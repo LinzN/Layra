@@ -1,7 +1,7 @@
 //! HTTP server: JSON API under `/api` and the embedded single-page web UI.
 
 use crate::calc::{self, CalcRequest, Settings};
-use crate::db::{Assignment, Db, Material, Spool, SpoolInput};
+use crate::db::{Assignment, Db, Job, Material, MeterConfig, Spool, SpoolInput};
 use crate::tracker::Live;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -23,6 +23,8 @@ pub struct AppState {
     pub live: Live,
     /// (username, password) for basic auth, `None` = no login.
     pub auth: Option<(String, String)>,
+    /// Tells the MQTT tracker to (re)subscribe power meter topics.
+    pub meters_changed: Arc<tokio::sync::Notify>,
 }
 
 type ApiResult<T> = Result<Json<T>, ApiError>;
@@ -279,13 +281,12 @@ async fn overview(State(st): State<AppState>) -> ApiResult<Value> {
             let usages = st.db.usages(j.id).unwrap_or_default();
             let filament: f64 = usages.iter().map(|u| u.cost).sum();
             let grams: f64 = usages.iter().map(|u| u.grams).sum();
-            let power = st.db.printer_power(&name).unwrap_or(settings.default_power_w);
             json!({
                 "id": j.id,
                 "filename": j.filename,
                 "started": j.started,
                 "grams": grams,
-                "cost": calc::job_cost(filament, j.print_duration, power, j.heater_wh, &settings),
+                "cost": cost_of(&st.db, &j, filament, &settings),
             })
         });
 
@@ -302,12 +303,27 @@ async fn overview(State(st): State<AppState>) -> ApiResult<Value> {
             ]),
             "toolheads": toolheads,
             "job": job,
+            "meter": lp.filter(|l| l.meter_updated.is_some()).map(|l| json!({
+                "power_w": l.meter_power,
+                "seconds_since_update": l.meter_updated.map(|t| t.elapsed().as_secs()),
+            })),
         }));
     }
     Ok(Json(json!({ "printers": printers, "low_stock_g": settings.low_stock_g })))
 }
 
 // ---------- jobs ----------
+
+/// Costs of a job: measured energy if the printer's meter delivered data, else the estimate.
+fn cost_of(db: &Db, j: &Job, filament: f64, settings: &Settings) -> calc::JobCost {
+    let printer = db.printer(&j.printer).ok().flatten();
+    let power = printer.as_ref().and_then(|p| p.power_w).unwrap_or(settings.default_power_w);
+    let metered = j.meter_wh.map(|wh| calc::Metered {
+        wh,
+        includes_heater: printer.as_ref().is_some_and(|p| p.meter.includes_heater),
+    });
+    calc::job_cost(filament, j.print_duration, power, j.heater_wh, metered, settings)
+}
 
 #[derive(Deserialize)]
 struct JobQuery {
@@ -324,8 +340,7 @@ async fn list_jobs(State(st): State<AppState>, Query(q): Query<JobQuery>) -> Api
         let usages = st.db.usages(j.id)?;
         let filament: f64 = usages.iter().map(|u| u.cost).sum();
         let grams: f64 = usages.iter().map(|u| u.grams).sum();
-        let power = st.db.printer_power(&j.printer).unwrap_or(settings.default_power_w);
-        let cost = calc::job_cost(filament, j.print_duration, power, j.heater_wh, &settings);
+        let cost = cost_of(&st.db, &j, filament, &settings);
         sum_g += grams;
         sum_cost += cost.total;
         sum_secs += j.print_duration;
@@ -433,6 +448,8 @@ struct PrinterUpdate {
     power_w: Option<f64>,
     #[serde(default)]
     heater_w: Option<f64>,
+    #[serde(default)]
+    meter: MeterConfig,
 }
 
 async fn update_printer(State(st): State<AppState>, Path(name): Path<String>, Json(p): Json<PrinterUpdate>) -> ApiResult<Value> {
@@ -441,7 +458,9 @@ async fn update_printer(State(st): State<AppState>, Path(name): Path<String>, Js
         &p.display_name,
         p.power_w.filter(|w| *w > 0.0),
         p.heater_w.filter(|w| *w > 0.0),
+        &p.meter,
     )?;
+    st.meters_changed.notify_one();
     Ok(Json(json!({ "ok": true })))
 }
 

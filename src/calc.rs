@@ -71,6 +71,10 @@ pub struct JobCost {
     pub energy_kwh: f64,
     /// Share of the chamber heater in `energy_kwh`.
     pub heater_kwh: f64,
+    /// `true` if the printer's energy comes from a power meter instead of the estimate.
+    pub measured: bool,
+    /// Average printer power during the print (measured or configured), in W.
+    pub avg_power_w: f64,
     pub electricity: f64,
     pub wear: f64,
     pub total: f64,
@@ -78,13 +82,38 @@ pub struct JobCost {
     pub suggested_price: f64,
 }
 
+/// Measured energy of a print from a power meter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Metered {
+    /// Energy measured during the print in Wh.
+    pub wh: f64,
+    /// The meter also powers the chamber heater (its energy is already contained).
+    pub includes_heater: bool,
+}
+
 /// Cost of a finished (or running) print.
 ///
-/// `heater_wh` is the measured energy of an optional chamber heater.
-pub fn job_cost(filament_cost: f64, print_seconds: f64, power_w: f64, heater_wh: f64, s: &Settings) -> JobCost {
+/// `power_w` is the estimated printer power, used when no meter reading exists.
+/// `heater_wh` is the energy of an optional chamber heater, `metered` the reading
+/// of an optional power meter.
+pub fn job_cost(
+    filament_cost: f64,
+    print_seconds: f64,
+    power_w: f64,
+    heater_wh: f64,
+    metered: Option<Metered>,
+    s: &Settings,
+) -> JobCost {
     let hours = print_seconds.max(0.0) / 3600.0;
     let heater_kwh = heater_wh.max(0.0) / 1000.0;
-    let energy_kwh = power_w / 1000.0 * hours + heater_kwh;
+    let (printer_kwh, energy_kwh) = match metered {
+        Some(m) if m.includes_heater => {
+            let total = m.wh.max(0.0) / 1000.0;
+            ((total - heater_kwh).max(0.0), total.max(heater_kwh))
+        }
+        Some(m) => (m.wh.max(0.0) / 1000.0, m.wh.max(0.0) / 1000.0 + heater_kwh),
+        None => (power_w / 1000.0 * hours, power_w / 1000.0 * hours + heater_kwh),
+    };
     let electricity = energy_kwh * s.electricity_price_kwh;
     let wear = s.wear_per_hour() * hours;
     let total = filament_cost + electricity + wear;
@@ -92,6 +121,8 @@ pub fn job_cost(filament_cost: f64, print_seconds: f64, power_w: f64, heater_wh:
         filament: filament_cost,
         energy_kwh,
         heater_kwh,
+        measured: metered.is_some(),
+        avg_power_w: if hours > 0.0 { printer_kwh * 1000.0 / hours } else { 0.0 },
         electricity,
         wear,
         total,
@@ -213,7 +244,7 @@ mod tests {
             margin_pct: 50.0,
             ..Settings::default()
         };
-        let c = job_cost(3.0, 5.0 * 3600.0, 200.0, 0.0, &s);
+        let c = job_cost(3.0, 5.0 * 3600.0, 200.0, 0.0, None, &s);
         approx(c.energy_kwh, 1.0);
         approx(c.electricity, 0.30);
         approx(c.wear, 1.5);
@@ -257,12 +288,31 @@ mod tests {
     #[test]
     fn heater_energy_is_added() {
         let s = Settings { electricity_price_kwh: 0.30, ..Settings::default() };
-        let c = job_cost(0.0, 3600.0, 200.0, 500.0, &s);
+        let c = job_cost(0.0, 3600.0, 200.0, 500.0, None, &s);
         approx(c.heater_kwh, 0.5);
         approx(c.energy_kwh, 0.7);
         approx(c.electricity, 0.21);
         let r = calculate(&CalcRequest { hours: 2.0, power_w: Some(100.0), heater_w: Some(250.0), ..CalcRequest::default() }, &s);
         approx(r.energy_kwh, 0.7);
+    }
+
+    #[test]
+    fn meter_replaces_estimate() {
+        let s = Settings { electricity_price_kwh: 0.30, ..Settings::default() };
+        // 2 h, estimate would be 200 W = 0.4 kWh; the meter measured 0.3 kWh
+        let c = job_cost(0.0, 7200.0, 200.0, 0.0, Some(Metered { wh: 300.0, includes_heater: false }), &s);
+        assert!(c.measured);
+        approx(c.energy_kwh, 0.3);
+        approx(c.avg_power_w, 150.0);
+        // separate heater is added on top
+        let c = job_cost(0.0, 7200.0, 200.0, 500.0, Some(Metered { wh: 300.0, includes_heater: false }), &s);
+        approx(c.energy_kwh, 0.8);
+        approx(c.heater_kwh, 0.5);
+        // heater behind the same meter is already contained
+        let c = job_cost(0.0, 7200.0, 200.0, 500.0, Some(Metered { wh: 800.0, includes_heater: true }), &s);
+        approx(c.energy_kwh, 0.8);
+        approx(c.avg_power_w, 150.0);
+        approx(c.electricity, 0.24);
     }
 
     #[test]

@@ -11,14 +11,20 @@
 //! `chamberHeaterPower` (current watts) or `chamberHeaterOn` (bool, then the
 //! rated power configured for the printer is used). The power is integrated over
 //! time while a job runs and added to its energy costs.
+//!
+//! Optional power meter per printer (smart plug via Tasmota, Shelly, Zigbee2MQTT, …):
+//! any MQTT topic, the power (W) and/or an energy counter are read from the payload
+//! by a configurable JSON path. While a job runs, the counter difference (or the
+//! integrated power) is booked on the job and replaces the estimated printer power.
 
 use crate::config::MqttConfig;
-use crate::db::{normalize_color, Db};
+use crate::db::{normalize_color, Db, Printer};
 use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
+use tokio::sync::Notify;
 
 /// Most recent data of one printer, for the live view.
 #[derive(Clone, Debug)]
@@ -27,6 +33,32 @@ pub struct LivePrinter {
     pub online: bool,
     pub updated: Instant,
     last_touch: Option<Instant>,
+    /// Last power reading of the printer's power meter.
+    pub meter_power: Option<f64>,
+    pub meter_updated: Option<Instant>,
+    meter_prev: Option<MeterSample>,
+}
+
+impl LivePrinter {
+    fn new(online: bool) -> Self {
+        Self {
+            state: Value::Null,
+            online,
+            updated: Instant::now(),
+            last_touch: None,
+            meter_power: None,
+            meter_updated: None,
+            meter_prev: None,
+        }
+    }
+}
+
+/// Previous meter message, to compute the energy between two messages.
+#[derive(Clone, Copy, Debug)]
+struct MeterSample {
+    time: f64,
+    power_w: Option<f64>,
+    energy_wh: Option<f64>,
 }
 
 pub type Live = Arc<RwLock<HashMap<String, LivePrinter>>>;
@@ -36,6 +68,21 @@ const MAX_TOOLHEADS: i64 = 8;
 
 /// Route one MQTT message. `base` is the bridge's base topic.
 pub fn handle_message(db: &Db, live: &Live, base: &str, topic: &str, payload: &[u8]) {
+    handle_message_at(db, live, base, topic, payload, unix_now());
+}
+
+/// Like [`handle_message`] with an explicit receive time (unix seconds).
+pub fn handle_message_at(db: &Db, live: &Live, base: &str, topic: &str, payload: &[u8], now: f64) {
+    match db.printers_with_meter(topic) {
+        Ok(printers) if !printers.is_empty() => {
+            for p in &printers {
+                process_meter_at(db, live, p, payload, now);
+            }
+            return;
+        }
+        Ok(_) => {}
+        Err(e) => tracing::error!("database: {e}"),
+    }
     let Some(rest) = topic.strip_prefix(base).and_then(|r| r.strip_prefix('/')) else { return };
     let Some((printer, kind)) = rest.split_once('/') else { return };
     if printer == "bridge" {
@@ -46,12 +93,7 @@ pub fn handle_message(db: &Db, live: &Live, base: &str, topic: &str, payload: &[
         "availability" => {
             let online = text.trim() == "online";
             let mut l = live.write().unwrap_or_else(|p| p.into_inner());
-            let e = l.entry(printer.to_string()).or_insert_with(|| LivePrinter {
-                state: Value::Null,
-                online,
-                updated: Instant::now(),
-                last_touch: None,
-            });
+            let e = l.entry(printer.to_string()).or_insert_with(|| LivePrinter::new(online));
             e.online = online;
         }
         "state" => {
@@ -61,12 +103,7 @@ pub fn handle_message(db: &Db, live: &Live, base: &str, topic: &str, payload: &[
             };
             let touch = {
                 let mut l = live.write().unwrap_or_else(|p| p.into_inner());
-                let e = l.entry(printer.to_string()).or_insert_with(|| LivePrinter {
-                    state: Value::Null,
-                    online: true,
-                    updated: Instant::now(),
-                    last_touch: None,
-                });
+                let e = l.entry(printer.to_string()).or_insert_with(|| LivePrinter::new(true));
                 if let Some(a) = v.get("available").and_then(Value::as_bool) {
                     e.online = a;
                 }
@@ -81,7 +118,7 @@ pub fn handle_message(db: &Db, live: &Live, base: &str, topic: &str, payload: &[
             if touch {
                 log_err(db.touch_printer(printer));
             }
-            process_state(db, printer, &v);
+            process_state_at(db, printer, &v, now);
         }
         "event" => {
             if let Ok(v) = serde_json::from_str::<Value>(&text) {
@@ -109,6 +146,7 @@ fn unix_now() -> f64 {
 }
 
 /// Apply one state message: keep toolhead assignments in sync, then track the job.
+#[cfg(test)]
 pub fn process_state(db: &Db, printer: &str, v: &Value) {
     process_state_at(db, printer, v, unix_now());
 }
@@ -270,8 +308,126 @@ fn finish(db: &Db, printer: &str, v: &Value, status: &str) -> Result<(), String>
     Ok(())
 }
 
+/// Longest gap between two meter messages over which the power is integrated.
+/// (Tasmota sends its telemetry every 300 s by default.)
+const MAX_METER_GAP_S: f64 = 900.0;
+/// Larger jumps of an energy counter between two messages are treated as a reset.
+const MAX_METER_STEP_WH: f64 = 5000.0;
+
+/// Read a number at a dot-separated path (`ENERGY.Power`, `aenergy.total`, `0.power`).
+/// An empty path reads the whole payload. Numbers in strings are accepted.
+pub fn read_number(payload: &str, path: &str) -> Option<f64> {
+    let path = path.trim();
+    let text = payload.trim();
+    let root: Value = match serde_json::from_str(text) {
+        Ok(v) => v,
+        Err(_) if path.is_empty() => return text.replace(',', ".").parse().ok().filter(|x: &f64| x.is_finite()),
+        Err(_) => return None,
+    };
+    let mut v = &root;
+    for part in path.split('.').filter(|p| !p.is_empty()) {
+        v = match v {
+            Value::Object(m) => m.get(part).or_else(|| {
+                m.iter().find(|(k, _)| k.eq_ignore_ascii_case(part)).map(|(_, x)| x)
+            })?,
+            Value::Array(a) => a.get(part.parse::<usize>().ok()?)?,
+            _ => return None,
+        };
+    }
+    match v {
+        Value::Number(n) => n.as_f64(),
+        Value::String(s) => s.trim().replace(',', ".").parse().ok(),
+        Value::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
+        _ => None,
+    }
+    .filter(|x| x.is_finite())
+}
+
+/// Process one message of a printer's power meter.
+pub fn process_meter_at(db: &Db, live: &Live, printer: &Printer, payload: &[u8], now: f64) {
+    let text = String::from_utf8_lossy(payload);
+    let m = &printer.meter;
+    let power = if m.power_key.trim().is_empty() && !m.energy_key.trim().is_empty() {
+        None
+    } else {
+        read_number(&text, &m.power_key).map(|w| w.max(0.0))
+    };
+    let energy = (!m.energy_key.trim().is_empty())
+        .then(|| read_number(&text, &m.energy_key))
+        .flatten()
+        .map(|e| e * m.energy_factor());
+    if power.is_none() && energy.is_none() {
+        // e.g. a Tasmota STATE message on another key, or a wrong path
+        tracing::debug!("{}: no meter value in message on {}", printer.name, m.topic);
+        return;
+    }
+
+    let prev = {
+        let mut l = live.write().unwrap_or_else(|p| p.into_inner());
+        let e = l.entry(printer.name.clone()).or_insert_with(|| LivePrinter::new(false));
+        if power.is_some() {
+            e.meter_power = power;
+        }
+        e.meter_updated = Some(Instant::now());
+        let prev = e.meter_prev;
+        e.meter_prev = Some(MeterSample {
+            time: now,
+            // keep the last known power when a message only carries the counter
+            power_w: power.or(prev.and_then(|p| p.power_w)),
+            energy_wh: energy.or(prev.and_then(|p| p.energy_wh)),
+        });
+        prev
+    };
+
+    let Some(prev) = prev else { return };
+    let wh = match (energy, prev.energy_wh) {
+        (Some(e), Some(pe)) if e >= pe && e - pe <= MAX_METER_STEP_WH => e - pe,
+        (Some(_), Some(_)) => 0.0, // counter reset or implausible jump
+        _ => match prev.power_w {
+            Some(w) => w * (now - prev.time).clamp(0.0, MAX_METER_GAP_S) / 3600.0,
+            None => 0.0,
+        },
+    };
+    match db.running_job(&printer.name) {
+        Ok(Some(job)) => {
+            if let Err(e) = db.add_meter_energy(job.id, wh) {
+                tracing::error!("database: {e}");
+            }
+        }
+        Ok(None) => {}
+        Err(e) => tracing::error!("database: {e}"),
+    }
+}
+
+/// Subscribe the meter topics from the database and drop removed ones.
+async fn sync_meter_subscriptions(client: &AsyncClient, db: &Db, subscribed: &tokio::sync::Mutex<BTreeSet<String>>, fresh: bool) {
+    let wanted: BTreeSet<String> = match db.meter_topics() {
+        Ok(t) => t.into_iter().collect(),
+        Err(e) => {
+            tracing::error!("database: {e}");
+            return;
+        }
+    };
+    let mut sub = subscribed.lock().await;
+    if fresh {
+        sub.clear();
+    }
+    for t in wanted.difference(&sub) {
+        tracing::info!("subscribing power meter topic {t}");
+        if let Err(e) = client.subscribe(t.clone(), QoS::AtMostOnce).await {
+            tracing::error!("subscribe {t}: {e}");
+        }
+    }
+    for t in sub.difference(&wanted) {
+        let _ = client.unsubscribe(t.clone()).await;
+    }
+    *sub = wanted;
+}
+
 /// Connect to the broker and process messages forever (reconnects automatically).
-pub async fn run(cfg: MqttConfig, db: Arc<Db>, live: Live) {
+///
+/// `meters_changed` is notified when a meter topic was edited in the web UI.
+pub async fn run(cfg: MqttConfig, db: Arc<Db>, live: Live, meters_changed: Arc<Notify>) {
     let mut opts = MqttOptions::new(cfg.client_id.clone(), cfg.host.clone(), cfg.port);
     opts.set_keep_alive(Duration::from_secs(30));
     if !cfg.username.is_empty() {
@@ -280,6 +436,16 @@ pub async fn run(cfg: MqttConfig, db: Arc<Db>, live: Live) {
     let (client, mut eventloop) = AsyncClient::new(opts, 64);
     let base = cfg.base_topic.trim_end_matches('/').to_string();
     let topics = ["state", "event", "availability"].map(|k| format!("{base}/+/{k}"));
+    let subscribed: Arc<tokio::sync::Mutex<BTreeSet<String>>> = Default::default();
+    {
+        let (client, db, subscribed) = (client.clone(), db.clone(), subscribed.clone());
+        tokio::spawn(async move {
+            loop {
+                meters_changed.notified().await;
+                sync_meter_subscriptions(&client, &db, &subscribed, false).await;
+            }
+        });
+    }
 
     loop {
         match eventloop.poll().await {
@@ -290,6 +456,7 @@ pub async fn run(cfg: MqttConfig, db: Arc<Db>, live: Live) {
                         tracing::error!("subscribe {t}: {e}");
                     }
                 }
+                sync_meter_subscriptions(&client, &db, &subscribed, true).await;
             }
             Ok(Event::Incoming(Packet::Publish(p))) => {
                 let db = db.clone();
@@ -430,7 +597,7 @@ mod tests {
     #[test]
     fn chamber_heater_energy() {
         let db = Db::open_memory();
-        db.update_printer("u1", "U1", None, Some(300.0)).unwrap();
+        db.update_printer("u1", "U1", None, Some(300.0), &Default::default()).unwrap();
         let mut s = state("printing", 0.0, 0);
         s["chamberHeaterOn"] = json!(true);
         process_state_at(&db, "u1", &s, 1000.0);
@@ -446,6 +613,70 @@ mod tests {
         // two capped gaps (2 x 120 s) + 59 min at 300 W + 1 min at 150 W
         let expected = 2.0 * 300.0 * 120.0 / 3600.0 + 300.0 * 59.0 / 60.0 + 150.0 / 60.0;
         assert!((wh - expected).abs() < 1e-6, "{wh} != {expected}");
+    }
+
+    #[test]
+    fn meter_paths() {
+        let tasmota = r#"{"Time":"2026-12-05T21:00:00","ENERGY":{"Total":12.345,"Power":87,"Voltage":230}}"#;
+        assert_eq!(read_number(tasmota, "ENERGY.Power"), Some(87.0));
+        assert_eq!(read_number(tasmota, "energy.total"), Some(12.345));
+        assert_eq!(read_number("123.4", ""), Some(123.4));
+        assert_eq!(read_number(r#"{"a":[{"w":"5,5"}]}"#, "a.0.w"), Some(5.5));
+        assert_eq!(read_number(tasmota, "ENERGY.Missing"), None);
+        assert_eq!(read_number("on", ""), None);
+    }
+
+    fn meter_printer(db: &Db, energy_key: &str, includes_heater: bool) -> Printer {
+        use crate::db::MeterConfig;
+        let meter = MeterConfig {
+            topic: "tele/u1plug/SENSOR".into(),
+            power_key: "ENERGY.Power".into(),
+            energy_key: energy_key.into(),
+            energy_unit: "kWh".into(),
+            includes_heater,
+        };
+        db.update_printer("u1", "U1", None, None, &meter).unwrap();
+        db.printer("u1").unwrap().unwrap()
+    }
+
+    #[test]
+    fn meter_power_is_integrated_during_job() {
+        let db = Db::open_memory();
+        let live: Live = Default::default();
+        let base = "snapmaker2mqtt";
+        meter_printer(&db, "", false);
+        let msg = |w: f64| format!(r#"{{"ENERGY":{{"Power":{w}}}}}"#);
+        let topic = "tele/u1plug/SENSOR";
+        // idle before the print: not booked
+        handle_message_at(&db, &live, base, topic, msg(10.0).as_bytes(), 0.0);
+        handle_message_at(&db, &live, base, "snapmaker2mqtt/u1/state", state("printing", 0.0, 0).to_string().as_bytes(), 50.0);
+        handle_message_at(&db, &live, base, topic, msg(200.0).as_bytes(), 60.0); // 60 s at 10 W
+        handle_message_at(&db, &live, base, topic, msg(100.0).as_bytes(), 60.0 + 1800.0); // gap capped to 900 s at 200 W
+        handle_message_at(&db, &live, base, topic, msg(100.0).as_bytes(), 60.0 + 1800.0 + 3600.0); // capped 900 s at 100 W
+        let job = db.running_job("u1").unwrap().unwrap();
+        let expected = 10.0 * 60.0 / 3600.0 + 200.0 * 900.0 / 3600.0 + 100.0 * 900.0 / 3600.0;
+        assert!((job.meter_wh.unwrap() - expected).abs() < 1e-9, "{:?} != {expected}", job.meter_wh);
+        assert_eq!(live.read().unwrap()["u1"].meter_power, Some(100.0));
+    }
+
+    #[test]
+    fn meter_counter_is_preferred_and_resets_ignored() {
+        let db = Db::open_memory();
+        let live: Live = Default::default();
+        let p = meter_printer(&db, "ENERGY.Total", true);
+        let msg = |w: f64, kwh: f64| format!(r#"{{"ENERGY":{{"Power":{w},"Total":{kwh}}}}}"#);
+        process_state(&db, "u1", &state("printing", 0.0, 0));
+        process_meter_at(&db, &live, &p, msg(150.0, 10.000).as_bytes(), 0.0);
+        process_meter_at(&db, &live, &p, msg(150.0, 10.150).as_bytes(), 3600.0); // +150 Wh
+        process_meter_at(&db, &live, &p, msg(150.0, 0.010).as_bytes(), 3700.0); // reset → ignored
+        process_meter_at(&db, &live, &p, msg(150.0, 0.060).as_bytes(), 99_000.0); // +50 Wh, any gap
+        let job = db.running_job("u1").unwrap().unwrap();
+        assert!((job.meter_wh.unwrap() - 200.0).abs() < 1e-6, "{:?}", job.meter_wh);
+        // after the job nothing is booked
+        process_state(&db, "u1", &state("complete", 0.0, 0));
+        process_meter_at(&db, &live, &p, msg(150.0, 0.500).as_bytes(), 100_000.0);
+        let job = &db.jobs(1).unwrap()[0];
+        assert!((job.meter_wh.unwrap() - 200.0).abs() < 1e-6);
     }
 
     #[test]

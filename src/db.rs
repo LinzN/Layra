@@ -65,7 +65,12 @@ CREATE TABLE IF NOT EXISTS printers (
     display_name TEXT NOT NULL DEFAULT '',
     power_w      REAL,
     last_seen    TEXT,
-    heater_w     REAL
+    heater_w     REAL,
+    meter_topic           TEXT NOT NULL DEFAULT '',
+    meter_power_key       TEXT NOT NULL DEFAULT '',
+    meter_energy_key      TEXT NOT NULL DEFAULT '',
+    meter_energy_unit     TEXT NOT NULL DEFAULT 'kWh',
+    meter_includes_heater INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS assignments (
     printer  TEXT NOT NULL,
@@ -86,7 +91,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     active_toolhead INTEGER,
     note            TEXT NOT NULL DEFAULT '',
     heater_wh       REAL NOT NULL DEFAULT 0,
-    last_sample     REAL
+    last_sample     REAL,
+    meter_wh        REAL
 );
 CREATE INDEX IF NOT EXISTS jobs_printer_status ON jobs(printer, status);
 CREATE TABLE IF NOT EXISTS job_usage (
@@ -219,6 +225,48 @@ pub struct Printer {
     pub last_seen: Option<String>,
     /// Rated power of the chamber heater, used when the heater reports no watts.
     pub heater_w: Option<f64>,
+    /// Optional power meter (smart plug) of this printer.
+    pub meter: MeterConfig,
+}
+
+/// Power meter of a printer, read from any MQTT topic (Tasmota, Shelly, Zigbee2MQTT, …).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct MeterConfig {
+    /// MQTT topic of the meter; empty = no meter.
+    pub topic: String,
+    /// Path of the current power (W) in the JSON payload, e.g. `ENERGY.Power`.
+    /// Empty: the payload itself is the number.
+    pub power_key: String,
+    /// Optional path of an energy counter, e.g. `ENERGY.Total`. Preferred over the
+    /// power value because it does not depend on the message interval.
+    pub energy_key: String,
+    /// Unit of the energy counter: `kWh` or `Wh`.
+    pub energy_unit: String,
+    /// The meter also measures the chamber heater.
+    pub includes_heater: bool,
+}
+
+impl MeterConfig {
+    fn validate(&self) -> DbResult<()> {
+        let t = self.topic.trim();
+        if t.contains('+') || t.contains('#') {
+            return Err("Das Topic des Strommessgeräts darf keine Platzhalter (+, #) enthalten".into());
+        }
+        if !matches!(self.energy_unit.as_str(), "" | "kWh" | "Wh") {
+            return Err("Einheit des Zählers muss kWh oder Wh sein".into());
+        }
+        Ok(())
+    }
+
+    /// Factor from the counter unit to Wh.
+    pub fn energy_factor(&self) -> f64 {
+        if self.energy_unit == "Wh" {
+            1.0
+        } else {
+            1000.0
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -245,6 +293,8 @@ pub struct Job {
     pub heater_wh: f64,
     /// Unix time (s) of the last state sample, for integrating heater power.
     pub last_sample: Option<f64>,
+    /// Energy measured by the printer's power meter in Wh (`None` = no meter data).
+    pub meter_wh: Option<f64>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -300,11 +350,32 @@ fn row_job(r: &rusqlite::Row) -> rusqlite::Result<Job> {
         note: r.get(9)?,
         heater_wh: r.get(10)?,
         last_sample: r.get(11)?,
+        meter_wh: r.get(12)?,
     })
 }
 
 const JOB_COLS: &str =
-    "id, printer, filename, status, started, ended, print_duration, last_used_mm, active_toolhead, note, heater_wh, last_sample";
+    "id, printer, filename, status, started, ended, print_duration, last_used_mm, active_toolhead, note, heater_wh, last_sample, meter_wh";
+
+const PRINTER_COLS: &str = "name, display_name, power_w, last_seen, heater_w, meter_topic, meter_power_key, \
+     meter_energy_key, meter_energy_unit, meter_includes_heater";
+
+fn row_printer(r: &rusqlite::Row) -> rusqlite::Result<Printer> {
+    Ok(Printer {
+        name: r.get(0)?,
+        display_name: r.get(1)?,
+        power_w: r.get(2)?,
+        last_seen: r.get(3)?,
+        heater_w: r.get(4)?,
+        meter: MeterConfig {
+            topic: r.get(5)?,
+            power_key: r.get(6)?,
+            energy_key: r.get(7)?,
+            energy_unit: r.get(8)?,
+            includes_heater: r.get::<_, i64>(9)? != 0,
+        },
+    })
+}
 
 fn row_usage(r: &rusqlite::Row) -> rusqlite::Result<Usage> {
     Ok(Usage {
@@ -352,6 +423,12 @@ impl Db {
             ("printers", "heater_w", "REAL"),
             ("jobs", "heater_wh", "REAL NOT NULL DEFAULT 0"),
             ("jobs", "last_sample", "REAL"),
+            ("printers", "meter_topic", "TEXT NOT NULL DEFAULT ''"),
+            ("printers", "meter_power_key", "TEXT NOT NULL DEFAULT ''"),
+            ("printers", "meter_energy_key", "TEXT NOT NULL DEFAULT ''"),
+            ("printers", "meter_energy_unit", "TEXT NOT NULL DEFAULT 'kWh'"),
+            ("printers", "meter_includes_heater", "INTEGER NOT NULL DEFAULT 0"),
+            ("jobs", "meter_wh", "REAL"),
         ] {
             let exists: bool = conn
                 .prepare(&format!("SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?1"))
@@ -578,29 +655,37 @@ impl Db {
     pub fn printers(&self) -> DbResult<Vec<Printer>> {
         let c = self.c();
         let mut st = c
-            .prepare("SELECT name, display_name, power_w, last_seen, heater_w FROM printers ORDER BY name")
+            .prepare(&format!("SELECT {PRINTER_COLS} FROM printers ORDER BY name"))
             .map_err(err)?;
-        let rows = st
-            .query_map([], |r| {
-                Ok(Printer {
-                    name: r.get(0)?,
-                    display_name: r.get(1)?,
-                    power_w: r.get(2)?,
-                    last_seen: r.get(3)?,
-                    heater_w: r.get(4)?,
-                })
-            })
-            .map_err(err)?;
+        let rows = st.query_map([], row_printer).map_err(err)?;
         rows.collect::<Result<_, _>>().map_err(err)
     }
 
-    pub fn printer_power(&self, name: &str) -> Option<f64> {
+    pub fn printer(&self, name: &str) -> DbResult<Option<Printer>> {
         self.c()
-            .query_row("SELECT power_w FROM printers WHERE name = ?1", params![name], |r| r.get(0))
+            .query_row(&format!("SELECT {PRINTER_COLS} FROM printers WHERE name = ?1"), params![name], row_printer)
             .optional()
-            .ok()
-            .flatten()
-            .flatten()
+            .map_err(err)
+    }
+
+    /// Printers whose power meter publishes on `topic`.
+    pub fn printers_with_meter(&self, topic: &str) -> DbResult<Vec<Printer>> {
+        let c = self.c();
+        let mut st = c
+            .prepare(&format!("SELECT {PRINTER_COLS} FROM printers WHERE meter_topic = ?1 AND meter_topic != ''"))
+            .map_err(err)?;
+        let rows = st.query_map(params![topic], row_printer).map_err(err)?;
+        rows.collect::<Result<_, _>>().map_err(err)
+    }
+
+    /// All configured meter topics.
+    pub fn meter_topics(&self) -> DbResult<Vec<String>> {
+        let c = self.c();
+        let mut st = c
+            .prepare("SELECT DISTINCT meter_topic FROM printers WHERE meter_topic != '' ORDER BY meter_topic")
+            .map_err(err)?;
+        let rows = st.query_map([], |r| r.get(0)).map_err(err)?;
+        rows.collect::<Result<_, _>>().map_err(err)
     }
 
     pub fn printer_heater_power(&self, name: &str) -> Option<f64> {
@@ -618,13 +703,31 @@ impl Db {
         display_name: &str,
         power_w: Option<f64>,
         heater_w: Option<f64>,
+        meter: &MeterConfig,
     ) -> DbResult<()> {
+        meter.validate()?;
+        let unit = if meter.energy_unit == "Wh" { "Wh" } else { "kWh" };
         self.c()
             .execute(
-                "INSERT INTO printers (name, display_name, power_w, heater_w) VALUES (?1, ?2, ?3, ?4)
+                "INSERT INTO printers (name, display_name, power_w, heater_w, meter_topic, meter_power_key,
+                     meter_energy_key, meter_energy_unit, meter_includes_heater)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT(name) DO UPDATE SET display_name = excluded.display_name,
-                     power_w = excluded.power_w, heater_w = excluded.heater_w",
-                params![name, display_name.trim(), power_w, heater_w],
+                     power_w = excluded.power_w, heater_w = excluded.heater_w,
+                     meter_topic = excluded.meter_topic, meter_power_key = excluded.meter_power_key,
+                     meter_energy_key = excluded.meter_energy_key, meter_energy_unit = excluded.meter_energy_unit,
+                     meter_includes_heater = excluded.meter_includes_heater",
+                params![
+                    name,
+                    display_name.trim(),
+                    power_w,
+                    heater_w,
+                    meter.topic.trim(),
+                    meter.power_key.trim(),
+                    meter.energy_key.trim(),
+                    unit,
+                    meter.includes_heater as i64
+                ],
             )
             .map_err(err)?;
         Ok(())
@@ -775,6 +878,17 @@ impl Db {
                 "UPDATE jobs SET last_used_mm = ?1, print_duration = MAX(print_duration, ?2),
                      active_toolhead = COALESCE(?3, active_toolhead) WHERE id = ?4",
                 params![last_used_mm, print_duration, toolhead, id],
+            )
+            .map_err(err)?;
+        Ok(())
+    }
+
+    /// Add energy measured by the printer's power meter.
+    pub fn add_meter_energy(&self, id: i64, wh: f64) -> DbResult<()> {
+        self.c()
+            .execute(
+                "UPDATE jobs SET meter_wh = COALESCE(meter_wh, 0) + ?1 WHERE id = ?2",
+                params![wh.max(0.0), id],
             )
             .map_err(err)?;
         Ok(())

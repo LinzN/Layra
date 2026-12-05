@@ -58,10 +58,11 @@ async fn main() {
     };
     let live: tracker::Live = Default::default();
 
-    tokio::spawn(tracker::run(cfg.mqtt.clone(), db.clone(), live.clone()));
+    let meters_changed = Arc::new(tokio::sync::Notify::new());
+    tokio::spawn(tracker::run(cfg.mqtt.clone(), db.clone(), live.clone(), meters_changed.clone()));
 
     let auth = (!cfg.web.password.is_empty()).then(|| (cfg.web.username.clone(), cfg.web.password.clone()));
-    let app = web::router(web::AppState { db, live, auth });
+    let app = web::router(web::AppState { db, live, auth, meters_changed });
     let addr = format!("{}:{}", cfg.web.bind, cfg.web.port);
     let listener = match tokio::net::TcpListener::bind(&addr).await {
         Ok(l) => l,
