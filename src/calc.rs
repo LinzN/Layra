@@ -1,191 +1,183 @@
-//! Pure cost model for a single 3D print job.
-//!
-//! Kept free of any GUI code so it can be unit-tested and reused
-//! (e.g. from a CLI or a web service later on).
+//! Pure cost model. No I/O, fully unit-tested.
 
 use serde::{Deserialize, Serialize};
 
-/// A filament profile (material + spool data) that can be reused across jobs.
+/// Global settings that apply to every print (editable in the web UI).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct FilamentProfile {
-    pub name: String,
-    /// Price of one spool in EUR.
-    pub spool_price: f64,
-    /// Net filament weight of one spool in grams.
-    pub spool_weight_g: f64,
-}
-
-impl FilamentProfile {
-    /// Price per gram in EUR.
-    pub fn price_per_g(&self) -> f64 {
-        if self.spool_weight_g > 0.0 {
-            self.spool_price / self.spool_weight_g
-        } else {
-            0.0
-        }
-    }
-}
-
-/// One filament used in a job (multi-material prints have several).
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct FilamentUsage {
-    /// Index into the profile list.
-    pub profile: usize,
-    /// Filament used in grams (as reported by the slicer).
-    pub grams: f64,
-}
-
-/// Machine-related settings that rarely change.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct MachineSettings {
-    /// Average power draw while printing, in watts.
-    pub avg_power_w: f64,
+#[serde(default)]
+pub struct Settings {
     /// Electricity price in EUR per kWh.
     pub electricity_price_kwh: f64,
-    /// Purchase price of the printer in EUR.
+    /// Average printer power draw in watts, used when a printer has no own value.
+    pub default_power_w: f64,
+    /// Purchase price of one printer in EUR.
     pub printer_price: f64,
     /// Expected printer lifetime in print hours.
     pub lifetime_hours: f64,
-    /// Maintenance / spare parts (nozzles, belts, PEI sheets, ...) in EUR per print hour.
+    /// Maintenance / spare parts in EUR per print hour.
     pub maintenance_per_hour: f64,
+    /// Hourly rate for manual work in EUR.
+    pub hourly_rate: f64,
+    /// Failure surcharge in percent on production costs (calculator only).
+    pub failure_rate_pct: f64,
+    /// Profit margin in percent.
+    pub margin_pct: f64,
+    /// Spools below this remaining weight (grams) are flagged as low.
+    pub low_stock_g: f64,
 }
 
-impl Default for MachineSettings {
+impl Default for Settings {
     fn default() -> Self {
         Self {
-            avg_power_w: 150.0,
             electricity_price_kwh: 0.35,
+            default_power_w: 150.0,
             printer_price: 1000.0,
             lifetime_hours: 5000.0,
             maintenance_per_hour: 0.05,
-        }
-    }
-}
-
-/// Business settings: labor, failure risk, margin.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct BusinessSettings {
-    /// Hourly rate for manual work (prep, post-processing) in EUR.
-    pub hourly_rate: f64,
-    /// Failure rate in percent; added as surcharge on production costs.
-    pub failure_rate_pct: f64,
-    /// Profit margin in percent on top of total cost.
-    pub margin_pct: f64,
-}
-
-impl Default for BusinessSettings {
-    fn default() -> Self {
-        Self {
             hourly_rate: 20.0,
             failure_rate_pct: 10.0,
             margin_pct: 30.0,
+            low_stock_g: 150.0,
         }
     }
 }
 
-/// Everything specific to one print job.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct Job {
-    pub name: String,
-    pub print_hours: u32,
-    pub print_minutes: u32,
-    pub filaments: Vec<FilamentUsage>,
-    /// Manual work (slicing, removal, support removal, sanding, ...) in minutes.
-    pub labor_minutes: f64,
-    /// Fixed extras such as packaging, magnets, inserts, in EUR.
-    pub extras: f64,
-    /// Number of identical parts produced by this print (for per-piece price).
-    pub quantity: u32,
+impl Settings {
+    /// Machine wear (depreciation + maintenance) per print hour.
+    pub fn wear_per_hour(&self) -> f64 {
+        let depreciation = if self.lifetime_hours > 0.0 {
+            self.printer_price / self.lifetime_hours
+        } else {
+            0.0
+        };
+        depreciation + self.maintenance_per_hour
+    }
 }
 
-impl Default for Job {
+/// Grams of filament for a given length.
+///
+/// `mm` filament length, `diameter_mm` filament diameter, `density` in g/cm³.
+pub fn mm_to_grams(mm: f64, diameter_mm: f64, density: f64) -> f64 {
+    let radius = diameter_mm / 2.0;
+    let volume_cm3 = mm * std::f64::consts::PI * radius * radius / 1000.0;
+    volume_cm3 * density
+}
+
+/// Costs of a tracked print, derived from its actual duration and filament.
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct JobCost {
+    pub filament: f64,
+    /// Total energy (printer + chamber heater).
+    pub energy_kwh: f64,
+    /// Share of the chamber heater in `energy_kwh`.
+    pub heater_kwh: f64,
+    pub electricity: f64,
+    pub wear: f64,
+    pub total: f64,
+    /// Total incl. margin – suggested selling price.
+    pub suggested_price: f64,
+}
+
+/// Cost of a finished (or running) print.
+///
+/// `heater_wh` is the measured energy of an optional chamber heater.
+pub fn job_cost(filament_cost: f64, print_seconds: f64, power_w: f64, heater_wh: f64, s: &Settings) -> JobCost {
+    let hours = print_seconds.max(0.0) / 3600.0;
+    let heater_kwh = heater_wh.max(0.0) / 1000.0;
+    let energy_kwh = power_w / 1000.0 * hours + heater_kwh;
+    let electricity = energy_kwh * s.electricity_price_kwh;
+    let wear = s.wear_per_hour() * hours;
+    let total = filament_cost + electricity + wear;
+    JobCost {
+        filament: filament_cost,
+        energy_kwh,
+        heater_kwh,
+        electricity,
+        wear,
+        total,
+        suggested_price: total * (1.0 + s.margin_pct / 100.0),
+    }
+}
+
+/// One filament line in a calculator request.
+#[derive(Clone, Debug, Deserialize)]
+pub struct CalcFilament {
+    pub grams: f64,
+    pub price_per_kg: f64,
+}
+
+/// Request of the manual quote calculator.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct CalcRequest {
+    pub hours: f64,
+    pub minutes: f64,
+    pub filaments: Vec<CalcFilament>,
+    pub labor_minutes: f64,
+    pub extras: f64,
+    pub quantity: u32,
+    /// Printer power; falls back to the global default.
+    pub power_w: Option<f64>,
+    /// Average power of a chamber heater during the print (0 / none = no heater).
+    pub heater_w: Option<f64>,
+}
+
+impl Default for CalcRequest {
     fn default() -> Self {
         Self {
-            name: String::new(),
-            print_hours: 2,
-            print_minutes: 0,
-            filaments: vec![FilamentUsage { profile: 0, grams: 50.0 }],
-            labor_minutes: 10.0,
+            hours: 0.0,
+            minutes: 0.0,
+            filaments: Vec::new(),
+            labor_minutes: 0.0,
             extras: 0.0,
             quantity: 1,
+            power_w: None,
+            heater_w: None,
         }
     }
 }
 
-impl Job {
-    pub fn duration_hours(&self) -> f64 {
-        self.print_hours as f64 + self.print_minutes as f64 / 60.0
-    }
-}
-
-/// Computed cost breakdown, all values in EUR unless noted.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Breakdown {
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct CalcResult {
     pub filament_grams: f64,
     pub filament: f64,
     pub energy_kwh: f64,
     pub electricity: f64,
-    pub depreciation: f64,
-    pub maintenance: f64,
-    /// Surcharge for failed prints (applies to filament, electricity and machine costs).
+    pub wear: f64,
     pub failure: f64,
     pub labor: f64,
     pub extras: f64,
-    /// Sum of all costs (break-even price).
     pub total_cost: f64,
     pub margin: f64,
-    /// Suggested selling price for the whole job.
     pub price: f64,
     pub cost_per_piece: f64,
     pub price_per_piece: f64,
 }
 
-/// Calculate the full cost breakdown for a job.
-pub fn calculate(
-    job: &Job,
-    profiles: &[FilamentProfile],
-    machine: &MachineSettings,
-    business: &BusinessSettings,
-) -> Breakdown {
-    let hours = job.duration_hours();
-
-    let (filament_grams, filament) = job
-        .filaments
-        .iter()
-        .fold((0.0, 0.0), |(g, c), usage| {
-            let per_g = profiles.get(usage.profile).map_or(0.0, |p| p.price_per_g());
-            (g + usage.grams, c + usage.grams * per_g)
-        });
-
-    let energy_kwh = machine.avg_power_w / 1000.0 * hours;
-    let electricity = energy_kwh * machine.electricity_price_kwh;
-
-    let depreciation = if machine.lifetime_hours > 0.0 {
-        machine.printer_price / machine.lifetime_hours * hours
-    } else {
-        0.0
-    };
-    let maintenance = machine.maintenance_per_hour * hours;
-
-    let production = filament + electricity + depreciation + maintenance;
-    let failure = production * business.failure_rate_pct / 100.0;
-
-    let labor = job.labor_minutes / 60.0 * business.hourly_rate;
-    let extras = job.extras;
-
+/// Quote calculator: like a tracked job plus labor, extras and failure surcharge.
+pub fn calculate(req: &CalcRequest, s: &Settings) -> CalcResult {
+    let hours = req.hours.max(0.0) + req.minutes.max(0.0) / 60.0;
+    let (filament_grams, filament) = req.filaments.iter().fold((0.0, 0.0), |(g, c), f| {
+        (g + f.grams, c + f.grams * f.price_per_kg / 1000.0)
+    });
+    let power = req.power_w.unwrap_or(s.default_power_w) + req.heater_w.unwrap_or(0.0).max(0.0);
+    let energy_kwh = power / 1000.0 * hours;
+    let electricity = energy_kwh * s.electricity_price_kwh;
+    let wear = s.wear_per_hour() * hours;
+    let production = filament + electricity + wear;
+    let failure = production * s.failure_rate_pct / 100.0;
+    let labor = req.labor_minutes.max(0.0) / 60.0 * s.hourly_rate;
+    let extras = req.extras.max(0.0);
     let total_cost = production + failure + labor + extras;
-    let margin = total_cost * business.margin_pct / 100.0;
+    let margin = total_cost * s.margin_pct / 100.0;
     let price = total_cost + margin;
-
-    let qty = job.quantity.max(1) as f64;
-
-    Breakdown {
+    let qty = req.quantity.max(1) as f64;
+    CalcResult {
         filament_grams,
         filament,
         energy_kwh,
         electricity,
-        depreciation,
-        maintenance,
+        wear,
         failure,
         labor,
         extras,
@@ -197,82 +189,85 @@ pub fn calculate(
     }
 }
 
-/// Built-in starter profiles; the user can edit them in the GUI.
-pub fn default_profiles() -> Vec<FilamentProfile> {
-    vec![
-        FilamentProfile { name: "PLA".into(), spool_price: 20.0, spool_weight_g: 1000.0 },
-        FilamentProfile { name: "PETG".into(), spool_price: 22.0, spool_weight_g: 1000.0 },
-        FilamentProfile { name: "TPU".into(), spool_price: 30.0, spool_weight_g: 1000.0 },
-        FilamentProfile { name: "ABS/ASA".into(), spool_price: 25.0, spool_weight_g: 1000.0 },
-    ]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn approx(a: f64, b: f64) {
-        assert!((a - b).abs() < 1e-9, "{a} != {b}");
+        assert!((a - b).abs() < 1e-6, "{a} != {b}");
     }
 
     #[test]
-    fn full_example() {
-        let profiles = vec![
-            FilamentProfile { name: "PLA".into(), spool_price: 20.0, spool_weight_g: 1000.0 },
-            FilamentProfile { name: "PETG".into(), spool_price: 25.0, spool_weight_g: 1000.0 },
-        ];
-        let machine = MachineSettings {
-            avg_power_w: 200.0,
+    fn grams_from_length() {
+        // 1 m of 1.75 mm PLA (1.24 g/cm³) ≈ 2.98 g
+        approx((mm_to_grams(1000.0, 1.75, 1.24) * 100.0).round() / 100.0, 2.98);
+    }
+
+    #[test]
+    fn job_cost_example() {
+        let s = Settings {
             electricity_price_kwh: 0.30,
             printer_price: 1000.0,
             lifetime_hours: 5000.0,
             maintenance_per_hour: 0.10,
+            margin_pct: 50.0,
+            ..Settings::default()
         };
-        let business = BusinessSettings { hourly_rate: 30.0, failure_rate_pct: 10.0, margin_pct: 50.0 };
-        let job = Job {
-            name: "Test".into(),
-            print_hours: 5,
-            print_minutes: 0,
+        let c = job_cost(3.0, 5.0 * 3600.0, 200.0, 0.0, &s);
+        approx(c.energy_kwh, 1.0);
+        approx(c.electricity, 0.30);
+        approx(c.wear, 1.5);
+        approx(c.total, 4.8);
+        approx(c.suggested_price, 7.2);
+    }
+
+    #[test]
+    fn calculator_example() {
+        let s = Settings {
+            electricity_price_kwh: 0.30,
+            default_power_w: 200.0,
+            printer_price: 1000.0,
+            lifetime_hours: 5000.0,
+            maintenance_per_hour: 0.10,
+            hourly_rate: 30.0,
+            failure_rate_pct: 10.0,
+            margin_pct: 50.0,
+            low_stock_g: 0.0,
+        };
+        let req = CalcRequest {
+            hours: 5.0,
+            minutes: 0.0,
             filaments: vec![
-                FilamentUsage { profile: 0, grams: 100.0 },
-                FilamentUsage { profile: 1, grams: 40.0 },
+                CalcFilament { grams: 100.0, price_per_kg: 20.0 },
+                CalcFilament { grams: 40.0, price_per_kg: 25.0 },
             ],
             labor_minutes: 30.0,
             extras: 1.0,
             quantity: 2,
+            power_w: None,
+            heater_w: None,
         };
-
-        let b = calculate(&job, &profiles, &machine, &business);
-        approx(b.filament_grams, 140.0);
-        approx(b.filament, 2.0 + 1.0); // 100g*0.02 + 40g*0.025
-        approx(b.energy_kwh, 1.0); // 200W * 5h
-        approx(b.electricity, 0.30);
-        approx(b.depreciation, 1.0); // 0.2 EUR/h * 5h
-        approx(b.maintenance, 0.5);
-        approx(b.failure, 0.48); // 10% of 4.80
-        approx(b.labor, 15.0);
-        approx(b.total_cost, 4.80 + 0.48 + 15.0 + 1.0);
-        approx(b.price, b.total_cost * 1.5);
-        approx(b.price_per_piece, b.price / 2.0);
+        let r = calculate(&req, &s);
+        approx(r.filament, 3.0);
+        approx(r.failure, 0.48);
+        approx(r.total_cost, 4.8 + 0.48 + 15.0 + 1.0);
+        approx(r.price_per_piece, r.total_cost * 1.5 / 2.0);
     }
 
     #[test]
-    fn zero_quantity_and_lifetime_are_safe() {
-        let job = Job { quantity: 0, ..Job::default() };
-        let machine = MachineSettings { lifetime_hours: 0.0, ..MachineSettings::default() };
-        let b = calculate(&job, &default_profiles(), &machine, &BusinessSettings::default());
-        assert!(b.price_per_piece.is_finite());
-        approx(b.depreciation, 0.0);
+    fn heater_energy_is_added() {
+        let s = Settings { electricity_price_kwh: 0.30, ..Settings::default() };
+        let c = job_cost(0.0, 3600.0, 200.0, 500.0, &s);
+        approx(c.heater_kwh, 0.5);
+        approx(c.energy_kwh, 0.7);
+        approx(c.electricity, 0.21);
+        let r = calculate(&CalcRequest { hours: 2.0, power_w: Some(100.0), heater_w: Some(250.0), ..CalcRequest::default() }, &s);
+        approx(r.energy_kwh, 0.7);
     }
 
     #[test]
-    fn missing_profile_counts_as_free() {
-        let job = Job {
-            filaments: vec![FilamentUsage { profile: 99, grams: 10.0 }],
-            ..Job::default()
-        };
-        let b = calculate(&job, &default_profiles(), &MachineSettings::default(), &BusinessSettings::default());
-        approx(b.filament, 0.0);
-        approx(b.filament_grams, 10.0);
+    fn zero_lifetime_is_safe() {
+        let s = Settings { lifetime_hours: 0.0, maintenance_per_hour: 0.0, ..Settings::default() };
+        approx(s.wear_per_hour(), 0.0);
     }
 }

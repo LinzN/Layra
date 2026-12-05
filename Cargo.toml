@@ -1,16 +1,41 @@
 [package]
 name = "layra"
-version = "1.0.0"
+version = "2.0.0"
 edition = "2021"
-rust-version = "1.95"
-description = "Layra - 3D print cost calculator (filament, energy, machine wear, labor, margin)"
+rust-version = "1.85"
+description = "Layra - filament inventory and print cost tracking server for Snapmaker U1 (via snapmaker2mqtt)"
+authors = ["LinzN <niklas.linz@mirranet.de>"]
+repository = "https://github.com/LinzN/Layra"
 
 [dependencies]
-eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "persistence", "wayland", "x11"] }
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal"] }
+rumqttc = { version = "0.25", default-features = false }
+rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_norway = "0.9"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+base64 = "0.23"
 
 [profile.release]
 opt-level = 3
 lto = true
 strip = true
 
+# Debian package (cargo install cargo-deb && cargo deb)
+[package.metadata.deb]
+maintainer = "LinzN <niklas.linz@mirranet.de>"
+section = "net"
+priority = "optional"
+extended-description = "Self-hosted web app that tracks filament consumption of Snapmaker U1 printers via snapmaker2mqtt, manages the spool inventory and calculates print costs."
+assets = [
+  ["target/release/layra", "usr/bin/", "755"],
+  ["packaging/config.yml", "etc/layra/config.yml", "640"],
+  ["README.md", "usr/share/doc/layra/README.md", "644"],
+]
+conf-files = ["/etc/layra/config.yml"]
+maintainer-scripts = "packaging/debian/"
+systemd-units = { unit-name = "layra", unit-scripts = "packaging/", enable = true, start = true }

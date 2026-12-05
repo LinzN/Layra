@@ -1,0 +1,1007 @@
+//! SQLite persistence: settings, materials, spools, printers, toolhead
+//! assignments and tracked print jobs.
+
+use crate::calc::{mm_to_grams, Settings};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::sync::{Mutex, MutexGuard};
+
+pub type DbResult<T> = Result<T, String>;
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+pub fn now() -> String {
+    chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+/// Default filament diameter in mm.
+pub const DEFAULT_DIAMETER: f64 = 1.75;
+/// Density used when a material is unknown (PLA).
+pub const DEFAULT_DENSITY: f64 = 1.24;
+
+const DEFAULT_MATERIALS: &[(&str, f64)] = &[
+    ("PLA", 1.24),
+    ("PETG", 1.27),
+    ("TPU", 1.21),
+    ("ABS", 1.04),
+    ("ASA", 1.07),
+    ("PA", 1.14),
+    ("PC", 1.20),
+    ("PVA", 1.23),
+    ("HIPS", 1.04),
+];
+
+const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS materials (
+    name    TEXT PRIMARY KEY COLLATE NOCASE,
+    density REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS spools (
+    id            INTEGER PRIMARY KEY,
+    material      TEXT NOT NULL,
+    subtype       TEXT NOT NULL DEFAULT '',
+    vendor        TEXT NOT NULL DEFAULT '',
+    color_name    TEXT NOT NULL DEFAULT '',
+    color_hex     TEXT NOT NULL DEFAULT '#888888',
+    diameter      REAL NOT NULL DEFAULT 1.75,
+    initial_g     REAL NOT NULL,
+    used_g        REAL NOT NULL DEFAULT 0,
+    price         REAL NOT NULL DEFAULT 0,
+    empty_spool_g REAL NOT NULL DEFAULT 0,
+    purchased     TEXT,
+    location      TEXT NOT NULL DEFAULT '',
+    note          TEXT NOT NULL DEFAULT '',
+    archived      INTEGER NOT NULL DEFAULT 0,
+    created       TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS printers (
+    name         TEXT PRIMARY KEY,
+    display_name TEXT NOT NULL DEFAULT '',
+    power_w      REAL,
+    last_seen    TEXT,
+    heater_w     REAL
+);
+CREATE TABLE IF NOT EXISTS assignments (
+    printer  TEXT NOT NULL,
+    toolhead INTEGER NOT NULL,
+    spool_id INTEGER NOT NULL,
+    manual   INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (printer, toolhead)
+);
+CREATE TABLE IF NOT EXISTS jobs (
+    id              INTEGER PRIMARY KEY,
+    printer         TEXT NOT NULL,
+    filename        TEXT NOT NULL DEFAULT '',
+    status          TEXT NOT NULL,
+    started         TEXT NOT NULL,
+    ended           TEXT,
+    print_duration  REAL NOT NULL DEFAULT 0,
+    last_used_mm    REAL NOT NULL DEFAULT 0,
+    active_toolhead INTEGER,
+    note            TEXT NOT NULL DEFAULT '',
+    heater_wh       REAL NOT NULL DEFAULT 0,
+    last_sample     REAL
+);
+CREATE INDEX IF NOT EXISTS jobs_printer_status ON jobs(printer, status);
+CREATE TABLE IF NOT EXISTS job_usage (
+    id       INTEGER PRIMARY KEY,
+    job_id   INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    toolhead INTEGER NOT NULL,
+    spool_id INTEGER,
+    mm       REAL NOT NULL DEFAULT 0,
+    grams    REAL NOT NULL DEFAULT 0,
+    cost     REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS job_usage_job ON job_usage(job_id);
+"#;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Spool {
+    pub id: i64,
+    pub material: String,
+    pub subtype: String,
+    pub vendor: String,
+    pub color_name: String,
+    pub color_hex: String,
+    pub diameter: f64,
+    pub initial_g: f64,
+    pub used_g: f64,
+    pub price: f64,
+    pub empty_spool_g: f64,
+    pub purchased: Option<String>,
+    pub location: String,
+    pub note: String,
+    pub archived: bool,
+    pub created: String,
+}
+
+impl Spool {
+    pub fn remaining_g(&self) -> f64 {
+        (self.initial_g - self.used_g).max(0.0)
+    }
+    pub fn price_per_g(&self) -> f64 {
+        if self.initial_g > 0.0 {
+            self.price / self.initial_g
+        } else {
+            0.0
+        }
+    }
+    /// Short human-readable label, e.g. "PLA Basic Rot (Snapmaker) #3".
+    pub fn label(&self) -> String {
+        let mut s = self.material.clone();
+        for part in [&self.subtype, &self.color_name] {
+            if !part.is_empty() {
+                s.push(' ');
+                s.push_str(part);
+            }
+        }
+        if !self.vendor.is_empty() {
+            s.push_str(&format!(" ({})", self.vendor));
+        }
+        format!("{s} #{}", self.id)
+    }
+}
+
+/// Fields the user can set when creating or editing a spool.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct SpoolInput {
+    pub material: String,
+    pub subtype: String,
+    pub vendor: String,
+    pub color_name: String,
+    pub color_hex: String,
+    pub diameter: f64,
+    pub initial_g: f64,
+    pub price: f64,
+    pub empty_spool_g: f64,
+    pub purchased: Option<String>,
+    pub location: String,
+    pub note: String,
+    pub archived: bool,
+    /// Create several identical spools at once (create only).
+    pub count: u32,
+}
+
+impl Default for SpoolInput {
+    fn default() -> Self {
+        Self {
+            material: "PLA".into(),
+            subtype: String::new(),
+            vendor: String::new(),
+            color_name: String::new(),
+            color_hex: "#888888".into(),
+            diameter: DEFAULT_DIAMETER,
+            initial_g: 1000.0,
+            price: 0.0,
+            empty_spool_g: 0.0,
+            purchased: None,
+            location: String::new(),
+            note: String::new(),
+            archived: false,
+            count: 1,
+        }
+    }
+}
+
+impl SpoolInput {
+    fn validate(&self) -> DbResult<()> {
+        if self.material.trim().is_empty() {
+            return Err("Material darf nicht leer sein".into());
+        }
+        if self.initial_g <= 0.0 {
+            return Err("Gewicht muss größer als 0 sein".into());
+        }
+        if self.diameter <= 0.0 || self.price < 0.0 {
+            return Err("Ungültiger Durchmesser oder Preis".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Material {
+    pub name: String,
+    pub density: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Printer {
+    pub name: String,
+    pub display_name: String,
+    pub power_w: Option<f64>,
+    pub last_seen: Option<String>,
+    /// Rated power of the chamber heater, used when the heater reports no watts.
+    pub heater_w: Option<f64>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Assignment {
+    pub printer: String,
+    pub toolhead: i64,
+    pub spool_id: i64,
+    pub manual: bool,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Job {
+    pub id: i64,
+    pub printer: String,
+    pub filename: String,
+    pub status: String,
+    pub started: String,
+    pub ended: Option<String>,
+    pub print_duration: f64,
+    pub last_used_mm: f64,
+    pub active_toolhead: Option<i64>,
+    pub note: String,
+    /// Energy of the chamber heater during this job in Wh.
+    pub heater_wh: f64,
+    /// Unix time (s) of the last state sample, for integrating heater power.
+    pub last_sample: Option<f64>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Usage {
+    pub id: i64,
+    pub job_id: i64,
+    pub toolhead: i64,
+    pub spool_id: Option<i64>,
+    pub mm: f64,
+    pub grams: f64,
+    pub cost: f64,
+}
+
+pub struct Db {
+    conn: Mutex<Connection>,
+}
+
+fn row_spool(r: &rusqlite::Row) -> rusqlite::Result<Spool> {
+    Ok(Spool {
+        id: r.get(0)?,
+        material: r.get(1)?,
+        subtype: r.get(2)?,
+        vendor: r.get(3)?,
+        color_name: r.get(4)?,
+        color_hex: r.get(5)?,
+        diameter: r.get(6)?,
+        initial_g: r.get(7)?,
+        used_g: r.get(8)?,
+        price: r.get(9)?,
+        empty_spool_g: r.get(10)?,
+        purchased: r.get(11)?,
+        location: r.get(12)?,
+        note: r.get(13)?,
+        archived: r.get::<_, i64>(14)? != 0,
+        created: r.get(15)?,
+    })
+}
+
+const SPOOL_COLS: &str = "id, material, subtype, vendor, color_name, color_hex, diameter, initial_g, used_g, \
+     price, empty_spool_g, purchased, location, note, archived, created";
+
+fn row_job(r: &rusqlite::Row) -> rusqlite::Result<Job> {
+    Ok(Job {
+        id: r.get(0)?,
+        printer: r.get(1)?,
+        filename: r.get(2)?,
+        status: r.get(3)?,
+        started: r.get(4)?,
+        ended: r.get(5)?,
+        print_duration: r.get(6)?,
+        last_used_mm: r.get(7)?,
+        active_toolhead: r.get(8)?,
+        note: r.get(9)?,
+        heater_wh: r.get(10)?,
+        last_sample: r.get(11)?,
+    })
+}
+
+const JOB_COLS: &str =
+    "id, printer, filename, status, started, ended, print_duration, last_used_mm, active_toolhead, note, heater_wh, last_sample";
+
+fn row_usage(r: &rusqlite::Row) -> rusqlite::Result<Usage> {
+    Ok(Usage {
+        id: r.get(0)?,
+        job_id: r.get(1)?,
+        toolhead: r.get(2)?,
+        spool_id: r.get(3)?,
+        mm: r.get(4)?,
+        grams: r.get(5)?,
+        cost: r.get(6)?,
+    })
+}
+
+/// Normalize a color to "#RRGGBB" (upper case). Accepts "#rgb", "rrggbb", "#RRGGBBAA".
+pub fn normalize_color(c: &str) -> Option<String> {
+    let h = c.trim().trim_start_matches('#');
+    let h = match h.len() {
+        3 => h.chars().flat_map(|c| [c, c]).collect::<String>(),
+        6 | 8 => h[..6].to_string(),
+        _ => return None,
+    };
+    if h.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some(format!("#{}", h.to_ascii_uppercase()))
+    } else {
+        None
+    }
+}
+
+impl Db {
+    pub fn open(path: &str) -> DbResult<Self> {
+        let conn = Connection::open(path).map_err(err)?;
+        Self::init(conn)
+    }
+
+    #[cfg(test)]
+    pub fn open_memory() -> Self {
+        Self::init(Connection::open_in_memory().unwrap()).unwrap()
+    }
+
+    fn init(conn: Connection) -> DbResult<Self> {
+        conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;").map_err(err)?;
+        conn.execute_batch(SCHEMA).map_err(err)?;
+        // Migrations for databases created by older versions.
+        for (table, column, def) in [
+            ("printers", "heater_w", "REAL"),
+            ("jobs", "heater_wh", "REAL NOT NULL DEFAULT 0"),
+            ("jobs", "last_sample", "REAL"),
+        ] {
+            let exists: bool = conn
+                .prepare(&format!("SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?1"))
+                .and_then(|mut st| st.exists(params![column]))
+                .map_err(err)?;
+            if !exists {
+                conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {def}")).map_err(err)?;
+            }
+        }
+        for (name, density) in DEFAULT_MATERIALS {
+            conn.execute(
+                "INSERT OR IGNORE INTO materials (name, density) VALUES (?1, ?2)",
+                params![name, density],
+            )
+            .map_err(err)?;
+        }
+        Ok(Self { conn: Mutex::new(conn) })
+    }
+
+    fn c(&self) -> MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    // ---------- settings ----------
+
+    pub fn settings(&self) -> Settings {
+        let c = self.c();
+        c.query_row("SELECT value FROM settings WHERE key = 'settings'", [], |r| r.get::<_, String>(0))
+            .optional()
+            .ok()
+            .flatten()
+            .and_then(|v| serde_json::from_str(&v).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_settings(&self, s: &Settings) -> DbResult<()> {
+        let v = serde_json::to_string(s).map_err(err)?;
+        self.c()
+            .execute(
+                "INSERT INTO settings (key, value) VALUES ('settings', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![v],
+            )
+            .map_err(err)?;
+        Ok(())
+    }
+
+    // ---------- materials ----------
+
+    pub fn materials(&self) -> DbResult<Vec<Material>> {
+        let c = self.c();
+        let mut st = c.prepare("SELECT name, density FROM materials ORDER BY name").map_err(err)?;
+        let rows = st
+            .query_map([], |r| Ok(Material { name: r.get(0)?, density: r.get(1)? }))
+            .map_err(err)?;
+        rows.collect::<Result<_, _>>().map_err(err)
+    }
+
+    pub fn upsert_material(&self, m: &Material) -> DbResult<()> {
+        if m.name.trim().is_empty() || m.density <= 0.0 {
+            return Err("Ungültiges Material".into());
+        }
+        self.c()
+            .execute(
+                "INSERT INTO materials (name, density) VALUES (?1, ?2)
+                 ON CONFLICT(name) DO UPDATE SET density = excluded.density",
+                params![m.name.trim(), m.density],
+            )
+            .map_err(err)?;
+        Ok(())
+    }
+
+    pub fn delete_material(&self, name: &str) -> DbResult<()> {
+        self.c().execute("DELETE FROM materials WHERE name = ?1", params![name]).map_err(err)?;
+        Ok(())
+    }
+
+    fn density_of(c: &Connection, material: &str) -> f64 {
+        c.query_row("SELECT density FROM materials WHERE name = ?1", params![material], |r| r.get(0))
+            .unwrap_or(DEFAULT_DENSITY)
+    }
+
+    // ---------- spools ----------
+
+    pub fn spools(&self, include_archived: bool) -> DbResult<Vec<Spool>> {
+        let c = self.c();
+        let sql = format!(
+            "SELECT {SPOOL_COLS} FROM spools {} ORDER BY archived, material, color_name, id",
+            if include_archived { "" } else { "WHERE archived = 0" }
+        );
+        let mut st = c.prepare(&sql).map_err(err)?;
+        let rows = st.query_map([], row_spool).map_err(err)?;
+        rows.collect::<Result<_, _>>().map_err(err)
+    }
+
+    pub fn spool(&self, id: i64) -> DbResult<Option<Spool>> {
+        Self::spool_c(&self.c(), id)
+    }
+
+    fn spool_c(c: &Connection, id: i64) -> DbResult<Option<Spool>> {
+        c.query_row(&format!("SELECT {SPOOL_COLS} FROM spools WHERE id = ?1"), params![id], row_spool)
+            .optional()
+            .map_err(err)
+    }
+
+    /// Creates `count` spools and returns their ids.
+    pub fn create_spools(&self, input: &SpoolInput) -> DbResult<Vec<i64>> {
+        input.validate()?;
+        let color = normalize_color(&input.color_hex).unwrap_or_else(|| "#888888".into());
+        let mut c = self.c();
+        let tx = c.transaction().map_err(err)?;
+        let mut ids = Vec::new();
+        for _ in 0..input.count.clamp(1, 100) {
+            tx.execute(
+                "INSERT INTO spools (material, subtype, vendor, color_name, color_hex, diameter, initial_g, price,
+                     empty_spool_g, purchased, location, note, archived, created)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13)",
+                params![
+                    input.material.trim(),
+                    input.subtype.trim(),
+                    input.vendor.trim(),
+                    input.color_name.trim(),
+                    color,
+                    input.diameter,
+                    input.initial_g,
+                    input.price,
+                    input.empty_spool_g,
+                    input.purchased,
+                    input.location.trim(),
+                    input.note,
+                    now()
+                ],
+            )
+            .map_err(err)?;
+            ids.push(tx.last_insert_rowid());
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO materials (name, density) VALUES (?1, ?2)",
+            params![input.material.trim(), DEFAULT_DENSITY],
+        )
+        .map_err(err)?;
+        tx.commit().map_err(err)?;
+        Ok(ids)
+    }
+
+    pub fn update_spool(&self, id: i64, input: &SpoolInput) -> DbResult<()> {
+        input.validate()?;
+        let color = normalize_color(&input.color_hex).unwrap_or_else(|| "#888888".into());
+        let c = self.c();
+        let n = c
+            .execute(
+                "UPDATE spools SET material=?1, subtype=?2, vendor=?3, color_name=?4, color_hex=?5, diameter=?6,
+                     initial_g=?7, price=?8, empty_spool_g=?9, purchased=?10, location=?11, note=?12, archived=?13
+                 WHERE id=?14",
+                params![
+                    input.material.trim(),
+                    input.subtype.trim(),
+                    input.vendor.trim(),
+                    input.color_name.trim(),
+                    color,
+                    input.diameter,
+                    input.initial_g,
+                    input.price,
+                    input.empty_spool_g,
+                    input.purchased,
+                    input.location.trim(),
+                    input.note,
+                    input.archived as i64,
+                    id
+                ],
+            )
+            .map_err(err)?;
+        if n == 0 {
+            return Err("Spule nicht gefunden".into());
+        }
+        if input.archived {
+            c.execute("DELETE FROM assignments WHERE spool_id = ?1", params![id]).map_err(err)?;
+        }
+        c.execute(
+            "INSERT OR IGNORE INTO materials (name, density) VALUES (?1, ?2)",
+            params![input.material.trim(), DEFAULT_DENSITY],
+        )
+        .map_err(err)?;
+        Ok(())
+    }
+
+    /// Correct the remaining weight (e.g. after weighing the spool).
+    pub fn set_remaining(&self, id: i64, remaining_g: f64) -> DbResult<()> {
+        let c = self.c();
+        let n = c
+            .execute(
+                "UPDATE spools SET used_g = MAX(0, initial_g - ?1) WHERE id = ?2",
+                params![remaining_g.max(0.0), id],
+            )
+            .map_err(err)?;
+        if n == 0 {
+            return Err("Spule nicht gefunden".into());
+        }
+        Ok(())
+    }
+
+    /// Deletes a spool. Past usage stays in the print history (as "unknown spool").
+    pub fn delete_spool(&self, id: i64) -> DbResult<()> {
+        let c = self.c();
+        c.execute("UPDATE job_usage SET spool_id = NULL WHERE spool_id = ?1", params![id]).map_err(err)?;
+        c.execute("DELETE FROM assignments WHERE spool_id = ?1", params![id]).map_err(err)?;
+        c.execute("DELETE FROM spools WHERE id = ?1", params![id]).map_err(err)?;
+        Ok(())
+    }
+
+    // ---------- printers ----------
+
+    pub fn touch_printer(&self, name: &str) -> DbResult<()> {
+        self.c()
+            .execute(
+                "INSERT INTO printers (name, display_name, last_seen) VALUES (?1, ?1, ?2)
+                 ON CONFLICT(name) DO UPDATE SET last_seen = excluded.last_seen",
+                params![name, now()],
+            )
+            .map_err(err)?;
+        Ok(())
+    }
+
+    pub fn printers(&self) -> DbResult<Vec<Printer>> {
+        let c = self.c();
+        let mut st = c
+            .prepare("SELECT name, display_name, power_w, last_seen, heater_w FROM printers ORDER BY name")
+            .map_err(err)?;
+        let rows = st
+            .query_map([], |r| {
+                Ok(Printer {
+                    name: r.get(0)?,
+                    display_name: r.get(1)?,
+                    power_w: r.get(2)?,
+                    last_seen: r.get(3)?,
+                    heater_w: r.get(4)?,
+                })
+            })
+            .map_err(err)?;
+        rows.collect::<Result<_, _>>().map_err(err)
+    }
+
+    pub fn printer_power(&self, name: &str) -> Option<f64> {
+        self.c()
+            .query_row("SELECT power_w FROM printers WHERE name = ?1", params![name], |r| r.get(0))
+            .optional()
+            .ok()
+            .flatten()
+            .flatten()
+    }
+
+    pub fn printer_heater_power(&self, name: &str) -> Option<f64> {
+        self.c()
+            .query_row("SELECT heater_w FROM printers WHERE name = ?1", params![name], |r| r.get(0))
+            .optional()
+            .ok()
+            .flatten()
+            .flatten()
+    }
+
+    pub fn update_printer(
+        &self,
+        name: &str,
+        display_name: &str,
+        power_w: Option<f64>,
+        heater_w: Option<f64>,
+    ) -> DbResult<()> {
+        self.c()
+            .execute(
+                "INSERT INTO printers (name, display_name, power_w, heater_w) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(name) DO UPDATE SET display_name = excluded.display_name,
+                     power_w = excluded.power_w, heater_w = excluded.heater_w",
+                params![name, display_name.trim(), power_w, heater_w],
+            )
+            .map_err(err)?;
+        Ok(())
+    }
+
+    pub fn delete_printer(&self, name: &str) -> DbResult<()> {
+        let c = self.c();
+        c.execute("DELETE FROM assignments WHERE printer = ?1", params![name]).map_err(err)?;
+        c.execute("DELETE FROM printers WHERE name = ?1", params![name]).map_err(err)?;
+        Ok(())
+    }
+
+    // ---------- assignments ----------
+
+    pub fn assignments(&self) -> DbResult<Vec<Assignment>> {
+        let c = self.c();
+        let mut st = c
+            .prepare("SELECT printer, toolhead, spool_id, manual FROM assignments ORDER BY printer, toolhead")
+            .map_err(err)?;
+        let rows = st
+            .query_map([], |r| {
+                Ok(Assignment {
+                    printer: r.get(0)?,
+                    toolhead: r.get(1)?,
+                    spool_id: r.get(2)?,
+                    manual: r.get::<_, i64>(3)? != 0,
+                })
+            })
+            .map_err(err)?;
+        rows.collect::<Result<_, _>>().map_err(err)
+    }
+
+    pub fn assignment(&self, printer: &str, toolhead: i64) -> DbResult<Option<Assignment>> {
+        self.c()
+            .query_row(
+                "SELECT printer, toolhead, spool_id, manual FROM assignments WHERE printer = ?1 AND toolhead = ?2",
+                params![printer, toolhead],
+                |r| {
+                    Ok(Assignment {
+                        printer: r.get(0)?,
+                        toolhead: r.get(1)?,
+                        spool_id: r.get(2)?,
+                        manual: r.get::<_, i64>(3)? != 0,
+                    })
+                },
+            )
+            .optional()
+            .map_err(err)
+    }
+
+    /// Assign a spool to a toolhead. A spool can only sit in one toolhead at a time.
+    pub fn assign(&self, printer: &str, toolhead: i64, spool_id: Option<i64>, manual: bool) -> DbResult<()> {
+        let c = self.c();
+        match spool_id {
+            None => {
+                c.execute(
+                    "DELETE FROM assignments WHERE printer = ?1 AND toolhead = ?2",
+                    params![printer, toolhead],
+                )
+                .map_err(err)?;
+            }
+            Some(id) => {
+                if Self::spool_c(&c, id)?.is_none() {
+                    return Err("Spule nicht gefunden".into());
+                }
+                c.execute("DELETE FROM assignments WHERE spool_id = ?1", params![id]).map_err(err)?;
+                c.execute(
+                    "INSERT INTO assignments (printer, toolhead, spool_id, manual) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(printer, toolhead) DO UPDATE SET spool_id = excluded.spool_id, manual = excluded.manual",
+                    params![printer, toolhead, id, manual as i64],
+                )
+                .map_err(err)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Find the best spool for a loaded filament (from RFID / touchscreen data).
+    ///
+    /// Matches material type and color; prefers the given vendor, already opened
+    /// spools, then the oldest. Spools assigned elsewhere are skipped.
+    pub fn find_matching_spool(&self, ftype: &str, color: Option<&str>, vendor: Option<&str>) -> DbResult<Option<i64>> {
+        if ftype.trim().is_empty() {
+            return Ok(None);
+        }
+        let color = color.and_then(normalize_color);
+        let c = self.c();
+        let mut st = c
+            .prepare(&format!(
+                "SELECT {SPOOL_COLS} FROM spools
+                 WHERE archived = 0 AND used_g < initial_g AND material = ?1 COLLATE NOCASE
+                   AND id NOT IN (SELECT spool_id FROM assignments)
+                 ORDER BY id"
+            ))
+            .map_err(err)?;
+        let mut candidates: Vec<Spool> = st
+            .query_map(params![ftype.trim()], row_spool)
+            .map_err(err)?
+            .collect::<Result<_, _>>()
+            .map_err(err)?;
+        match &color {
+            Some(col) => candidates.retain(|s| normalize_color(&s.color_hex).as_deref() == Some(col.as_str())),
+            // Without color information only an unambiguous match is safe.
+            None if candidates.len() != 1 => return Ok(None),
+            None => {}
+        }
+        if let Some(v) = vendor.filter(|v| !v.trim().is_empty()) {
+            if candidates.iter().any(|s| s.vendor.eq_ignore_ascii_case(v.trim())) {
+                candidates.retain(|s| s.vendor.eq_ignore_ascii_case(v.trim()));
+            }
+        }
+        candidates.sort_by(|a, b| (a.used_g <= 0.0).cmp(&(b.used_g <= 0.0)).then(a.id.cmp(&b.id)));
+        Ok(candidates.first().map(|s| s.id))
+    }
+
+    // ---------- jobs ----------
+
+    pub fn running_job(&self, printer: &str) -> DbResult<Option<Job>> {
+        self.c()
+            .query_row(
+                &format!("SELECT {JOB_COLS} FROM jobs WHERE printer = ?1 AND status = 'running' ORDER BY id DESC LIMIT 1"),
+                params![printer],
+                row_job,
+            )
+            .optional()
+            .map_err(err)
+    }
+
+    pub fn create_job(&self, printer: &str, filename: &str, toolhead: Option<i64>) -> DbResult<i64> {
+        let c = self.c();
+        c.execute(
+            "INSERT INTO jobs (printer, filename, status, started, active_toolhead) VALUES (?1, ?2, 'running', ?3, ?4)",
+            params![printer, filename, now(), toolhead],
+        )
+        .map_err(err)?;
+        Ok(c.last_insert_rowid())
+    }
+
+    pub fn update_job_progress(
+        &self,
+        id: i64,
+        last_used_mm: f64,
+        print_duration: f64,
+        toolhead: Option<i64>,
+    ) -> DbResult<()> {
+        self.c()
+            .execute(
+                "UPDATE jobs SET last_used_mm = ?1, print_duration = MAX(print_duration, ?2),
+                     active_toolhead = COALESCE(?3, active_toolhead) WHERE id = ?4",
+                params![last_used_mm, print_duration, toolhead, id],
+            )
+            .map_err(err)?;
+        Ok(())
+    }
+
+    /// Add chamber heater energy and remember the sample time.
+    pub fn add_heater_energy(&self, id: i64, wh: f64, sample_time: f64) -> DbResult<()> {
+        self.c()
+            .execute(
+                "UPDATE jobs SET heater_wh = heater_wh + ?1, last_sample = ?2 WHERE id = ?3",
+                params![wh.max(0.0), sample_time, id],
+            )
+            .map_err(err)?;
+        Ok(())
+    }
+
+    pub fn finish_job(&self, id: i64, status: &str) -> DbResult<()> {
+        self.c()
+            .execute(
+                "UPDATE jobs SET status = ?1, ended = ?2 WHERE id = ?3 AND status = 'running'",
+                params![status, now(), id],
+            )
+            .map_err(err)?;
+        Ok(())
+    }
+
+    pub fn set_job_note(&self, id: i64, note: &str) -> DbResult<()> {
+        self.c().execute("UPDATE jobs SET note = ?1 WHERE id = ?2", params![note, id]).map_err(err)?;
+        Ok(())
+    }
+
+    pub fn jobs(&self, limit: u32) -> DbResult<Vec<Job>> {
+        let c = self.c();
+        let mut st = c
+            .prepare(&format!("SELECT {JOB_COLS} FROM jobs ORDER BY id DESC LIMIT ?1"))
+            .map_err(err)?;
+        let rows = st.query_map(params![limit], row_job).map_err(err)?;
+        rows.collect::<Result<_, _>>().map_err(err)
+    }
+
+    pub fn usages(&self, job_id: i64) -> DbResult<Vec<Usage>> {
+        let c = self.c();
+        let mut st = c
+            .prepare("SELECT id, job_id, toolhead, spool_id, mm, grams, cost FROM job_usage WHERE job_id = ?1 ORDER BY toolhead, id")
+            .map_err(err)?;
+        let rows = st.query_map(params![job_id], row_usage).map_err(err)?;
+        rows.collect::<Result<_, _>>().map_err(err)
+    }
+
+    /// Book `mm` of filament on a job/toolhead and deduct it from the spool (if any).
+    pub fn add_usage(&self, job_id: i64, toolhead: i64, spool_id: Option<i64>, mm: f64) -> DbResult<()> {
+        if mm <= 0.0 {
+            return Ok(());
+        }
+        let mut c = self.c();
+        let tx = c.transaction().map_err(err)?;
+        let spool = match spool_id {
+            Some(id) => Self::spool_c(&tx, id)?,
+            None => None,
+        };
+        let (grams, cost) = match &spool {
+            Some(s) => {
+                let g = mm_to_grams(mm, s.diameter, Self::density_of(&tx, &s.material));
+                (g, g * s.price_per_g())
+            }
+            None => (mm_to_grams(mm, DEFAULT_DIAMETER, DEFAULT_DENSITY), 0.0),
+        };
+        let spool_id = spool.as_ref().map(|s| s.id);
+        let existing: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM job_usage WHERE job_id = ?1 AND toolhead = ?2 AND spool_id IS ?3",
+                params![job_id, toolhead, spool_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        match existing {
+            Some(uid) => tx.execute(
+                "UPDATE job_usage SET mm = mm + ?1, grams = grams + ?2, cost = cost + ?3 WHERE id = ?4",
+                params![mm, grams, cost, uid],
+            ),
+            None => tx.execute(
+                "INSERT INTO job_usage (job_id, toolhead, spool_id, mm, grams, cost) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![job_id, toolhead, spool_id, mm, grams, cost],
+            ),
+        }
+        .map_err(err)?;
+        if let Some(id) = spool_id {
+            tx.execute("UPDATE spools SET used_g = used_g + ?1 WHERE id = ?2", params![grams, id])
+                .map_err(err)?;
+        }
+        tx.commit().map_err(err)
+    }
+
+    /// Move a usage line to another spool (or to none) and fix both spools' weights.
+    pub fn reassign_usage(&self, usage_id: i64, spool_id: Option<i64>) -> DbResult<()> {
+        let mut c = self.c();
+        let tx = c.transaction().map_err(err)?;
+        let u = tx
+            .query_row(
+                "SELECT id, job_id, toolhead, spool_id, mm, grams, cost FROM job_usage WHERE id = ?1",
+                params![usage_id],
+                row_usage,
+            )
+            .optional()
+            .map_err(err)?
+            .ok_or("Verbrauch nicht gefunden")?;
+        if let Some(old) = u.spool_id {
+            tx.execute("UPDATE spools SET used_g = MAX(0, used_g - ?1) WHERE id = ?2", params![u.grams, old])
+                .map_err(err)?;
+        }
+        let new = match spool_id {
+            Some(id) => Some(Self::spool_c(&tx, id)?.ok_or("Spule nicht gefunden")?),
+            None => None,
+        };
+        let (grams, cost) = match &new {
+            Some(s) => {
+                let g = mm_to_grams(u.mm, s.diameter, Self::density_of(&tx, &s.material));
+                (g, g * s.price_per_g())
+            }
+            None => (mm_to_grams(u.mm, DEFAULT_DIAMETER, DEFAULT_DENSITY), 0.0),
+        };
+        if let Some(s) = &new {
+            tx.execute("UPDATE spools SET used_g = used_g + ?1 WHERE id = ?2", params![grams, s.id])
+                .map_err(err)?;
+        }
+        tx.execute(
+            "UPDATE job_usage SET spool_id = ?1, grams = ?2, cost = ?3 WHERE id = ?4",
+            params![new.as_ref().map(|s| s.id), grams, cost, usage_id],
+        )
+        .map_err(err)?;
+        tx.commit().map_err(err)
+    }
+
+    /// Delete a job; the filament it used is credited back to the spools.
+    pub fn delete_job(&self, id: i64) -> DbResult<()> {
+        let mut c = self.c();
+        let tx = c.transaction().map_err(err)?;
+        tx.execute(
+            "UPDATE spools SET used_g = MAX(0, used_g - COALESCE(
+                 (SELECT SUM(grams) FROM job_usage WHERE job_usage.spool_id = spools.id AND job_id = ?1), 0))
+             WHERE id IN (SELECT spool_id FROM job_usage WHERE job_id = ?1)",
+            params![id],
+        )
+        .map_err(err)?;
+        tx.execute("DELETE FROM job_usage WHERE job_id = ?1", params![id]).map_err(err)?;
+        tx.execute("DELETE FROM jobs WHERE id = ?1", params![id]).map_err(err)?;
+        tx.commit().map_err(err)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pla_red() -> SpoolInput {
+        SpoolInput {
+            material: "PLA".into(),
+            color_name: "Rot".into(),
+            color_hex: "#ff0000".into(),
+            vendor: "Snapmaker".into(),
+            initial_g: 1000.0,
+            price: 20.0,
+            ..SpoolInput::default()
+        }
+    }
+
+    #[test]
+    fn colors_normalize() {
+        assert_eq!(normalize_color("ff0000").as_deref(), Some("#FF0000"));
+        assert_eq!(normalize_color("#F00").as_deref(), Some("#FF0000"));
+        assert_eq!(normalize_color("#FF0000FF").as_deref(), Some("#FF0000"));
+        assert_eq!(normalize_color("rot"), None);
+    }
+
+    #[test]
+    fn usage_deducts_and_reverts() {
+        let db = Db::open_memory();
+        let id = db.create_spools(&pla_red()).unwrap()[0];
+        let job = db.create_job("u1", "a.gcode", Some(0)).unwrap();
+        db.add_usage(job, 0, Some(id), 1000.0).unwrap();
+        db.add_usage(job, 0, Some(id), 1000.0).unwrap();
+        let s = db.spool(id).unwrap().unwrap();
+        assert!((s.used_g - 2.0 * mm_to_grams(1000.0, 1.75, 1.24)).abs() < 1e-9);
+        let u = db.usages(job).unwrap();
+        assert_eq!(u.len(), 1);
+        assert!((u[0].cost - u[0].grams * 0.02).abs() < 1e-9);
+
+        db.delete_job(job).unwrap();
+        assert!(db.spool(id).unwrap().unwrap().used_g.abs() < 1e-9);
+    }
+
+    #[test]
+    fn reassign_moves_weight() {
+        let db = Db::open_memory();
+        let a = db.create_spools(&pla_red()).unwrap()[0];
+        let job = db.create_job("u1", "a.gcode", Some(0)).unwrap();
+        db.add_usage(job, 1, None, 500.0).unwrap();
+        let uid = db.usages(job).unwrap()[0].id;
+        db.reassign_usage(uid, Some(a)).unwrap();
+        assert!(db.spool(a).unwrap().unwrap().used_g > 1.0);
+        db.reassign_usage(uid, None).unwrap();
+        assert!(db.spool(a).unwrap().unwrap().used_g.abs() < 1e-9);
+    }
+
+    #[test]
+    fn matching_prefers_opened_and_skips_assigned() {
+        let db = Db::open_memory();
+        let ids = db.create_spools(&SpoolInput { count: 3, ..pla_red() }).unwrap();
+        db.set_remaining(ids[2], 400.0).unwrap();
+        assert_eq!(db.find_matching_spool("pla", Some("FF0000"), Some("Snapmaker")).unwrap(), Some(ids[2]));
+        db.assign("u1", 0, Some(ids[2]), false).unwrap();
+        assert_eq!(db.find_matching_spool("PLA", Some("#ff0000"), None).unwrap(), Some(ids[0]));
+        assert_eq!(db.find_matching_spool("PETG", Some("#ff0000"), None).unwrap(), None);
+        assert_eq!(db.find_matching_spool("PLA", Some("#00ff00"), None).unwrap(), None);
+        // ambiguous without color
+        assert_eq!(db.find_matching_spool("PLA", None, None).unwrap(), None);
+    }
+
+    #[test]
+    fn spool_sits_in_one_toolhead_only() {
+        let db = Db::open_memory();
+        let id = db.create_spools(&pla_red()).unwrap()[0];
+        db.assign("u1", 0, Some(id), true).unwrap();
+        db.assign("u2", 3, Some(id), true).unwrap();
+        let all = db.assignments().unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].printer, "u2");
+    }
+}
