@@ -266,13 +266,13 @@ function printerCard(p) {
         <span class="spacer"></span>
         ${job ? `<span>${grams(job.grams)} · bisher ${eur(job.cost.total)}</span>` : ""}
       </div>` : `<div class="small muted" style="margin-top:6px">${s.bedTemperature != null ? `Bett ${num(s.bedTemperature, 0)} °C` : ""}</div>`}
-    ${heaterLine(s)}
+    ${heaterLine(s, p)}
     ${meterLine(p)}
     <div class="heads">${p.toolheads.map((t) => headCard(p, t, s.activeToolhead)).join("")}</div>
   </div>`;
 }
 
-function heaterLine(s) {
+function heaterLine(s, p) {
   if (s.chamberHeaterOn == null && s.chamberHeaterPower == null) return "";
   const on = s.chamberHeaterOn ?? (s.chamberHeaterPower > 0);
   const temp = s.chamberHeaterTemperature ?? s.cavityTemperature;
@@ -280,6 +280,7 @@ function heaterLine(s) {
     <span class="badge ${on ? "b-warn" : ""}">Bauraumheizung ${on ? "an" : "aus"}</span>
     ${temp != null ? `<span>${num(temp, 0)} °C${s.chamberHeaterTarget ? " / " + num(s.chamberHeaterTarget, 0) + " °C" : ""}</span>` : ""}
     ${s.chamberHeaterPower != null ? `<span class="muted">· ${num(s.chamberHeaterPower, 0)} W</span>` : ""}
+    ${s.chamberHeaterPower == null && !p.heater_w && !p.meter_includes_heater ? `<a class="small" href="#settings" title="Ohne Nennleistung zählt die Heizung nicht zu den Stromkosten">Nennleistung eintragen</a>` : ""}
   </div>`;
 }
 

@@ -50,7 +50,9 @@ The split between toolheads is as exact as the state interval of the bridge (`pu
 ### Chamber heater (optional)
 
 A chamber heater such as the Panda Breath is included in the energy costs when the printer's state message contains
-one of these keys (to be published by snapmaker2mqtt):
+one of these keys. snapmaker2mqtt adds `chamberHeaterOn`, `chamberHeaterTemperature` and `chamberHeaterTarget` for a
+Panda Breath configured under `chamberHeaters:` in its config.yml. Its own topics (`<base>/<heater>/…`) are ignored by
+Layra.
 
 | Key                        | Type   | Use                                                                    |
 |----------------------------|--------|------------------------------------------------------------------------|
@@ -58,6 +60,11 @@ one of these keys (to be published by snapmaker2mqtt):
 | `chamberHeaterOn`          | bool   | heater on/off – the rated power set per printer in the UI is used      |
 | `chamberHeaterTemperature` | number | shown on the overview (optional)                                       |
 | `chamberHeaterTarget`      | number | shown on the overview (optional)                                       |
+
+The Panda Breath does not report its power, and snapmaker2mqtt only knows whether it is switched to heating (auto
+mode: while the bed target is at or above the heater threshold). Layra then counts the rated power you enter per
+printer for that whole time, which is an upper bound because the heater cycles once the chamber is warm. For exact
+values put the Panda Breath on a power meter plug and tick *inkl. Heizung* (same plug as the printer).
 
 While a job runs, the heater power is integrated between state messages (gaps longer than 120 s are capped) and
 stored with the job. Its energy is added to the electricity costs and shown separately. The quote calculator has an
