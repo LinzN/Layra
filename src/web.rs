@@ -254,7 +254,8 @@ async fn overview(State(st): State<AppState>) -> ApiResult<Value> {
         let lp = live.get(&name);
         let state = lp.map(|l| l.state.clone()).unwrap_or(Value::Null);
         let mut toolheads = Vec::new();
-        for t in 0..8i64 {
+        let heads = state.get("toolheadCount").and_then(Value::as_i64).unwrap_or(8).clamp(1, 8);
+        for t in 0..heads {
             let loaded = state.get(format!("toolhead{t}FilamentLoaded")).and_then(Value::as_bool);
             let assigned = assignments.iter().find(|a| a.printer == name && a.toolhead == t);
             if loaded.is_none() && assigned.is_none() && t >= 4 {
@@ -297,10 +298,12 @@ async fn overview(State(st): State<AppState>) -> ApiResult<Value> {
             "heater_w": st.db.printer_heater_power(&name),
             "meter_includes_heater": st.db.printer(&name).ok().flatten().is_some_and(|p| p.meter.includes_heater),
             "online": lp.is_some_and(|l| l.online),
+            "source": state.get("source").cloned().unwrap_or(json!("snapmaker")),
+            "last_job": state.get("lastJob").cloned(),
             "seconds_since_update": lp.map(|l| l.updated.elapsed().as_secs()),
             "state": pick(&state, &[
                 "printState", "machineState", "machineAction", "filename", "progress", "remaining", "eta",
-                "printDuration", "currentLayer", "totalLayers", "activeToolhead", "bedTemperature", "bedTarget",
+                "printDuration", "toolhead0Temperature", "toolhead0Target", "currentLayer", "totalLayers", "activeToolhead", "bedTemperature", "bedTarget",
                 "cavityTemperature", "filamentUsed", "chamberHeaterOn", "chamberHeaterPower",
                 "chamberHeaterTemperature", "chamberHeaterTarget",
             ]),

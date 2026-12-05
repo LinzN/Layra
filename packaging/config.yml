@@ -14,4 +14,9 @@ mqtt:
   clientId: layra
   # must match mqtt.baseTopic of snapmaker2mqtt
   baseTopic: snapmaker2mqtt
+eufymake:
+  # AnkerMake / eufyMake printers via eufymake2mqtt (same broker)
+  enabled: true
+  # must match mqtt.publishTopic of eufymake2mqtt
+  topic: eufymake2mqtt/printers/{serial}/data
 database: /var/lib/layra/layra.db

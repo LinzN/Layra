@@ -17,7 +17,7 @@
 //! by a configurable JSON path. While a job runs, the counter difference (or the
 //! integrated power) is booked on the job and replaces the estimated printer power.
 
-use crate::config::MqttConfig;
+use crate::config::{EufyMakeConfig, MqttConfig};
 use crate::db::{normalize_color, Db, Printer};
 use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS};
 use serde_json::Value;
@@ -40,7 +40,7 @@ pub struct LivePrinter {
 }
 
 impl LivePrinter {
-    fn new(online: bool) -> Self {
+    pub(crate) fn new(online: bool) -> Self {
         Self {
             state: Value::Null,
             online,
@@ -67,8 +67,18 @@ pub type Live = Arc<RwLock<HashMap<String, LivePrinter>>>;
 const MAX_TOOLHEADS: i64 = 8;
 
 /// Route one MQTT message. `base` is the bridge's base topic.
+#[cfg(test)]
 pub fn handle_message(db: &Db, live: &Live, base: &str, topic: &str, payload: &[u8]) {
     handle_message_at(db, live, base, topic, payload, unix_now());
+}
+
+/// Route a message: AnkerMake printers (eufymake2mqtt), then the snapmaker2mqtt topics.
+pub fn route(db: &Db, live: &Live, base: &str, anker: Option<&str>, topic: &str, payload: &[u8], now: f64) {
+    if let Some(serial) = anker.and_then(|t| crate::anker::serial_from_topic(t, topic)) {
+        crate::anker::handle(db, live, serial, payload, now);
+        return;
+    }
+    handle_message_at(db, live, base, topic, payload, now);
 }
 
 /// Like [`handle_message`] with an explicit receive time (unix seconds).
@@ -258,6 +268,11 @@ fn track(db: &Db, printer: &str, v: &Value, now: f64) -> Result<(), String> {
         "printing" | "paused" => {
             let job = match db.running_job(printer)? {
                 // Same job continues (filamentUsed never shrinks within a job).
+                // a job started before its file name was known keeps going under that name
+                Some(j) if j.filename.is_empty() && !filename.is_empty() && used.is_none_or(|u| u + 1.0 >= j.last_used_mm) => {
+                    db.set_job_filename(j.id, filename)?;
+                    j
+                }
                 Some(j) if j.filename == filename && used.is_none_or(|u| u + 1.0 >= j.last_used_mm) => j,
                 Some(j) => {
                     tracing::warn!("{printer}: job #{} ended unnoticed, closing it", j.id);
@@ -297,10 +312,10 @@ fn start_job(db: &Db, printer: &str, filename: &str, toolhead: Option<i64>) -> R
 }
 
 /// Book the remaining filament (if the final value is known) and close the job.
-fn finish(db: &Db, printer: &str, v: &Value, status: &str) -> Result<(), String> {
+pub(crate) fn finish(db: &Db, printer: &str, v: &Value, status: &str) -> Result<(), String> {
     let Some(job) = db.running_job(printer)? else { return Ok(()) };
     let filename = v.get("filename").and_then(Value::as_str);
-    let same_job = filename.is_none_or(|f| f.is_empty() || f == job.filename);
+    let same_job = filename.is_none_or(|f| f.is_empty() || f == job.filename || job.filename.is_empty());
     let mut last = job.last_used_mm;
     if same_job {
         if let Some(u) = v.get("filamentUsed").and_then(Value::as_f64) {
@@ -437,7 +452,7 @@ async fn sync_meter_subscriptions(client: &AsyncClient, db: &Db, subscribed: &to
 /// Connect to the broker and process messages forever (reconnects automatically).
 ///
 /// `meters_changed` is notified when a meter topic was edited in the web UI.
-pub async fn run(cfg: MqttConfig, db: Arc<Db>, live: Live, meters_changed: Arc<Notify>) {
+pub async fn run(cfg: MqttConfig, eufy: EufyMakeConfig, db: Arc<Db>, live: Live, meters_changed: Arc<Notify>) {
     let mut opts = MqttOptions::new(cfg.client_id.clone(), cfg.host.clone(), cfg.port);
     opts.set_keep_alive(Duration::from_secs(30));
     if !cfg.username.is_empty() {
@@ -445,7 +460,22 @@ pub async fn run(cfg: MqttConfig, db: Arc<Db>, live: Live, meters_changed: Arc<N
     }
     let (client, mut eventloop) = AsyncClient::new(opts, 64);
     let base = cfg.base_topic.trim_end_matches('/').to_string();
-    let topics = ["state", "event", "availability"].map(|k| format!("{base}/+/{k}"));
+    let mut topics: Vec<String> = ["state", "event", "availability"].iter().map(|k| format!("{base}/+/{k}")).collect();
+    let anker: Option<String> = (eufy.enabled && !eufy.topic.trim().is_empty()).then(|| eufy.topic.trim().to_string());
+    if let Some(t) = &anker {
+        topics.push(crate::anker::topic_pattern(t));
+    }
+    {
+        let (db, live) = (db.clone(), live.clone());
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(60));
+            loop {
+                tick.tick().await;
+                let (db, live) = (db.clone(), live.clone());
+                let _ = tokio::task::spawn_blocking(move || crate::anker::check_silent(&db, &live)).await;
+            }
+        });
+    }
     let subscribed: Arc<tokio::sync::Mutex<BTreeSet<String>>> = Default::default();
     {
         let (client, db, subscribed) = (client.clone(), db.clone(), subscribed.clone());
@@ -472,8 +502,9 @@ pub async fn run(cfg: MqttConfig, db: Arc<Db>, live: Live, meters_changed: Arc<N
                 let db = db.clone();
                 let live = live.clone();
                 let base = base.clone();
+                let anker = anker.clone();
                 let res = tokio::task::spawn_blocking(move || {
-                    handle_message(&db, &live, &base, &p.topic, &p.payload);
+                    route(&db, &live, &base, anker.as_deref(), &p.topic, &p.payload, unix_now());
                 })
                 .await;
                 if let Err(e) = res {

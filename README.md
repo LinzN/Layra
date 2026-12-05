@@ -97,6 +97,28 @@ Only energy while a job of that printer runs is booked. With a counter, the diff
 Tasmota a counter is recommended, its default telemetry interval is 5 minutes). Prints with meter data show the
 measured kWh and the average printer power in the print history; the overview shows the current power.
 
+### AnkerMake / eufyMake printers (eufymake2mqtt)
+
+AnkerMake M5 / M5C printers are tracked through [eufymake2mqtt](https://github.com/LinzN/eufymake2mqtt), which mirrors
+the printers' cloud notices to the same broker (`eufymake2mqtt/printers/<serial>/data` by default, set `eufymake.topic`
+in config.yml if you changed `mqtt.publishTopic` there). Each printer appears under its serial number; give it a
+display name and power value in the settings like any other printer.
+
+| commandType | Used for                                                                |
+|-------------|-------------------------------------------------------------------------|
+| 1000        | print state (1 printing, 2 paused, 0 ended, 8 aborted)                  |
+| 1001        | file name, progress, elapsed / remaining time, `filamentUsed` if present |
+| 1003 / 1004 | nozzle / bed temperature                                                |
+| 1052        | layers                                                                  |
+
+- The printers have one toolhead and no RFID: choose the loaded spool on the overview page. It stays assigned.
+- Filament comes from `filamentUsed` (with `filamentUnit`) of the 1001 message. A value that stays constant during the
+  print is treated as the total of the file and booked along the progress; a growing value is booked as it is. If your
+  firmware sends no filament value, the print is tracked with time and energy only and the filament stays at 0 g.
+- A switched-off printer sends nothing. It is shown as off after 10 minutes without messages, and a print that has not
+  reported for 20 minutes is closed (as finished if it was at ≥ 99 %, else as interrupted). A power meter plug works
+  for these printers as well.
+
 ---
 
 ## Installation (Debian / Ubuntu)

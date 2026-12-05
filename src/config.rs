@@ -9,6 +9,8 @@ use std::path::Path;
 pub struct Config {
     pub web: WebConfig,
     pub mqtt: MqttConfig,
+    /// AnkerMake / eufyMake printers via eufymake2mqtt (same broker).
+    pub eufymake: EufyMakeConfig,
     /// Path of the SQLite database file.
     pub database: String,
 }
@@ -39,7 +41,26 @@ pub struct MqttConfig {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { web: WebConfig::default(), mqtt: MqttConfig::default(), database: "layra.db".into() }
+        Self {
+            web: WebConfig::default(),
+            mqtt: MqttConfig::default(),
+            eufymake: EufyMakeConfig::default(),
+            database: "layra.db".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EufyMakeConfig {
+    pub enabled: bool,
+    /// Must match `mqtt.publishTopic` of eufymake2mqtt; `{serial}` is the printer.
+    pub topic: String,
+}
+
+impl Default for EufyMakeConfig {
+    fn default() -> Self {
+        Self { enabled: true, topic: "eufymake2mqtt/printers/{serial}/data".into() }
     }
 }
 

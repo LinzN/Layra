@@ -256,6 +256,8 @@ function printerCard(p) {
       <span class="dot ${p.online ? "on" : ""}" title="${p.online ? "online" : "offline"}"></span>
       <h3 style="margin:0">${esc(p.display_name)}</h3>
       ${p.display_name !== p.name ? `<span class="muted small">${esc(p.name)}</span>` : ""}
+      ${p.source === "ankermake" ? `<span class="badge" title="über eufymake2mqtt">AnkerMake</span>` : ""}
+      ${!p.online && p.source === "ankermake" ? `<span class="small muted">ausgeschaltet${p.seconds_since_update != null ? " · zuletzt vor " + dur(p.seconds_since_update) : ""}</span>` : ""}
       <span class="spacer"></span>${badge(printStateBadge, s.printState)}
     </div>
     ${active ? `
@@ -267,7 +269,7 @@ function printerCard(p) {
         ${s.remaining != null ? `<span>· noch ${dur(s.remaining)}</span>` : ""}
         <span class="spacer"></span>
         ${job ? `<span>${grams(job.grams)} · bisher ${eur(job.cost.total)}</span>` : ""}
-      </div>` : `<div class="small muted" style="margin-top:6px">${s.bedTemperature != null ? `Bett ${num(s.bedTemperature, 0)} °C` : ""}</div>`}
+      </div>` : `<div class="small muted" style="margin-top:6px">${[s.toolhead0Temperature != null && p.source === "ankermake" ? `Düse ${num(s.toolhead0Temperature, 0)} °C` : "", s.bedTemperature != null ? `Bett ${num(s.bedTemperature, 0)} °C` : "", p.last_job ? "letzter Druck " + (p.last_job === "complete" ? "fertig" : "abgebrochen") : ""].filter(Boolean).join(" · ")}</div>`}
     ${heaterLine(s, p)}
     ${meterLine(p)}
     <div class="heads">${p.toolheads.map((t) => headCard(p, t, s.activeToolhead)).join("")}</div>
@@ -305,13 +307,14 @@ function meterLine(p) {
 
 function headCard(p, t, activeTh) {
   const sp = t.spool;
-  const rfid = t.loaded ? [t.vendor, t.type, t.subtype].filter(Boolean).join(" ") : "leer";
+  const anker = p.source === "ankermake";
+  const rfid = anker ? "Spule von Hand wählen" : t.loaded ? [t.vendor, t.type, t.subtype].filter(Boolean).join(" ") : "leer";
   return `<div class="head-card ${activeTh === t.index && p.state.printState === "printing" ? "active" : ""}">
     <div class="row">
-      <span class="sw lg" style="background:${t.loaded ? colorOf(t.color) : "transparent"};${t.loaded ? "" : "border-style:dashed"}"></span>
+      <span class="sw lg" style="background:${t.loaded ? colorOf(t.color) : anker && sp ? esc(sp.color_hex) : "transparent"};${t.loaded || (anker && sp) ? "" : "border-style:dashed"}"></span>
       <div style="min-width:0">
         <div><strong>T${t.index + 1}</strong> <span class="muted small">${esc(rfid)}</span></div>
-        ${sp ? `<div class="small" title="${esc(sp.label)}">${esc(sp.label)}</div>` : `<div class="small muted">${t.loaded ? "keine Spule zugeordnet" : "–"}</div>`}
+        ${sp ? `<div class="small" title="${esc(sp.label)}">${esc(sp.label)}</div>` : `<div class="small muted">${t.loaded || anker ? "keine Spule zugeordnet" : "–"}</div>`}
       </div>
     </div>
     ${sp ? `<div class="row small"><div style="flex:1">${meter(sp.remaining_pct, sp.low)}</div><span>${grams(sp.remaining_g)}</span>${t.manual ? `<span class="badge" title="manuell zugeordnet">manuell</span>` : `<span class="badge" title="automatisch über RFID">auto</span>`}</div>` : ""}

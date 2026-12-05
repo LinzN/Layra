@@ -3,6 +3,7 @@
 //! Reads printer state and events from snapmaker2mqtt, books the used filament
 //! on the spools in the inventory and serves a web UI.
 
+mod anker;
 mod calc;
 mod config;
 mod db;
@@ -59,7 +60,7 @@ async fn main() {
     let live: tracker::Live = Default::default();
 
     let meters_changed = Arc::new(tokio::sync::Notify::new());
-    tokio::spawn(tracker::run(cfg.mqtt.clone(), db.clone(), live.clone(), meters_changed.clone()));
+    tokio::spawn(tracker::run(cfg.mqtt.clone(), cfg.eufymake.clone(), db.clone(), live.clone(), meters_changed.clone()));
 
     let auth = (!cfg.web.password.is_empty()).then(|| (cfg.web.username.clone(), cfg.web.password.clone()));
     let app = web::router(web::AppState { db, live, auth, meters_changed });
