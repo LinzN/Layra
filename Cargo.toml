@@ -1,0 +1,16 @@
+[package]
+name = "layra"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.95"
+description = "Layra - 3D print cost calculator (filament, energy, machine wear, labor, margin)"
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "persistence", "wayland", "x11"] }
+serde = { version = "1", features = ["derive"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
+
