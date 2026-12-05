@@ -241,8 +241,9 @@ async fn overview(State(st): State<AppState>) -> ApiResult<Value> {
     let live = st.live.read().unwrap_or_else(|p| p.into_inner()).clone();
 
     let mut all: Vec<String> = names.keys().cloned().collect();
-    for k in live.keys() {
-        if !all.contains(k) {
+    for (k, l) in &live {
+        // only printers: an availability message alone (e.g. of a chamber heater) is not enough
+        if !all.contains(k) && l.state.get("printState").is_some() {
             all.push(k.clone());
         }
     }
@@ -293,6 +294,8 @@ async fn overview(State(st): State<AppState>) -> ApiResult<Value> {
         printers.push(json!({
             "name": name,
             "display_name": names.get(&name).cloned().unwrap_or_else(|| name.clone()),
+            "heater_w": st.db.printer_heater_power(&name),
+            "meter_includes_heater": st.db.printer(&name).ok().flatten().is_some_and(|p| p.meter.includes_heater),
             "online": lp.is_some_and(|l| l.online),
             "seconds_since_update": lp.map(|l| l.updated.elapsed().as_secs()),
             "state": pick(&state, &[

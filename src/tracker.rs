@@ -101,6 +101,16 @@ pub fn handle_message_at(db: &Db, live: &Live, base: &str, topic: &str, payload:
                 tracing::warn!("invalid state JSON from {printer}");
                 return;
             };
+            // Printers always report `printState`. Other devices of the bridge, such as a
+            // chamber heater (`<base>/<heater>/state`), are not printers: their data arrives
+            // through the printer's own state (`chamberHeater*`).
+            if v.get("printState").is_none() {
+                let mut l = live.write().unwrap_or_else(|p| p.into_inner());
+                if l.get(printer).is_some_and(|e| e.meter_updated.is_none()) {
+                    l.remove(printer);
+                }
+                return;
+            }
             let touch = {
                 let mut l = live.write().unwrap_or_else(|p| p.into_inner());
                 let e = l.entry(printer.to_string()).or_insert_with(|| LivePrinter::new(true));
@@ -677,6 +687,20 @@ mod tests {
         process_meter_at(&db, &live, &p, msg(150.0, 0.500).as_bytes(), 100_000.0);
         let job = &db.jobs(1).unwrap()[0];
         assert!((job.meter_wh.unwrap() - 200.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn chamber_heater_topics_are_no_printer() {
+        let db = Db::open_memory();
+        let live: Live = Default::default();
+        let heater = json!({"available": true, "device": "ACEBE6913ABC", "printer": "u1", "printerState": "printing",
+            "active": true, "activeFor": "u1", "heating": true, "temperature": 38.5});
+        handle_message(&db, &live, "snapmaker2mqtt", "snapmaker2mqtt/panda-01/availability", b"online");
+        handle_message(&db, &live, "snapmaker2mqtt", "snapmaker2mqtt/panda-01/state", heater.to_string().as_bytes());
+        handle_message(&db, &live, "snapmaker2mqtt", "snapmaker2mqtt/panda-01/event",
+            br#"{"event":"activated","heater":"panda-01","printer":"u1"}"#);
+        assert!(live.read().unwrap().is_empty());
+        assert!(db.printers().unwrap().is_empty());
     }
 
     #[test]
