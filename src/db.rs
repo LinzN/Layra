@@ -915,6 +915,11 @@ impl Db {
         Ok(())
     }
 
+    pub fn set_job_filename(&self, id: i64, filename: &str) -> DbResult<()> {
+        self.c().execute("UPDATE jobs SET filename = ?1 WHERE id = ?2", params![filename, id]).map_err(err)?;
+        Ok(())
+    }
+
     pub fn set_job_note(&self, id: i64, note: &str) -> DbResult<()> {
         self.c().execute("UPDATE jobs SET note = ?1 WHERE id = ?2", params![note, id]).map_err(err)?;
         Ok(())
