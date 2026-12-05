@@ -63,6 +63,33 @@ While a job runs, the heater power is integrated between state messages (gaps lo
 stored with the job. Its energy is added to the electricity costs and shown separately. The quote calculator has an
 optional average heater power as well.
 
+### Power meter (optional)
+
+Instead of the estimated printer power, Layra can use the real consumption from a power meter / smart plug that
+publishes to MQTT (Tasmota, Shelly, Zigbee2MQTT, …). Set it per printer under *Einstellungen → Strommessgeräte*:
+
+| Field          | Meaning                                                                                  |
+|----------------|------------------------------------------------------------------------------------------|
+| Topic          | MQTT topic of the meter (no wildcards)                                                   |
+| Feld Leistung  | JSON path of the current power in W, e.g. `ENERGY.Power`; empty = the payload is the number |
+| Feld Zähler    | optional JSON path of an energy counter, e.g. `ENERGY.Total` – preferred when set        |
+| Einheit        | unit of the counter (`kWh` or `Wh`)                                                      |
+| inkl. Heizung  | the chamber heater is on the same plug, so its energy is not added a second time         |
+
+Templates for the common firmwares:
+
+| Template     | Topic                          | Power          | Counter              |
+|--------------|--------------------------------|----------------|----------------------|
+| Tasmota      | `tele/<device>/SENSOR`         | `ENERGY.Power` | `ENERGY.Total` (kWh) |
+| Shelly Gen2+ | `<device>/status/switch:0`     | `apower`       | `aenergy.total` (Wh) |
+| Shelly Gen1  | `shellies/<device>/relay/0/power` | *(empty)*   | –                    |
+| Zigbee2MQTT  | `zigbee2mqtt/<device>`         | `power`        | `energy` (kWh)       |
+
+Only energy while a job of that printer runs is booked. With a counter, the difference between two messages is used
+(resets are ignored); with power only, the last power value is integrated over time (gaps capped at 15 minutes – with
+Tasmota a counter is recommended, its default telemetry interval is 5 minutes). Prints with meter data show the
+measured kWh and the average printer power in the print history; the overview shows the current power.
+
 ---
 
 ## Installation (Debian / Ubuntu)

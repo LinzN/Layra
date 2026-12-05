@@ -267,6 +267,7 @@ function printerCard(p) {
         ${job ? `<span>${grams(job.grams)} · bisher ${eur(job.cost.total)}</span>` : ""}
       </div>` : `<div class="small muted" style="margin-top:6px">${s.bedTemperature != null ? `Bett ${num(s.bedTemperature, 0)} °C` : ""}</div>`}
     ${heaterLine(s)}
+    ${meterLine(p)}
     <div class="heads">${p.toolheads.map((t) => headCard(p, t, s.activeToolhead)).join("")}</div>
   </div>`;
 }
@@ -279,6 +280,23 @@ function heaterLine(s) {
     <span class="badge ${on ? "b-warn" : ""}">Bauraumheizung ${on ? "an" : "aus"}</span>
     ${temp != null ? `<span>${num(temp, 0)} °C${s.chamberHeaterTarget ? " / " + num(s.chamberHeaterTarget, 0) + " °C" : ""}</span>` : ""}
     ${s.chamberHeaterPower != null ? `<span class="muted">· ${num(s.chamberHeaterPower, 0)} W</span>` : ""}
+  </div>`;
+}
+
+const meterPresets = {
+  "Tasmota": { topic: "tele/GERÄT/SENSOR", power: "ENERGY.Power", energy: "ENERGY.Total", unit: "kWh" },
+  "Shelly Gen2+": { topic: "GERÄT/status/switch:0", power: "apower", energy: "aenergy.total", unit: "Wh" },
+  "Shelly Gen1": { topic: "shellies/GERÄT/relay/0/power", power: "", energy: "", unit: "kWh" },
+  "Zigbee2MQTT": { topic: "zigbee2mqtt/GERÄT", power: "power", energy: "energy", unit: "kWh" },
+};
+
+function meterLine(p) {
+  if (!p.meter) return "";
+  const m = p.meter, stale = m.seconds_since_update > 1200;
+  const kwh = p.job && p.job.cost.measured ? ` · dieser Druck ${num(p.job.cost.energy_kwh, 3)} kWh` : "";
+  return `<div class="row small" style="margin-top:8px">
+    <span class="badge ${stale ? "" : "b-ok"}" title="Strommessgerät${stale ? " – seit " + dur(m.seconds_since_update) + " keine Daten" : ""}">⚡ ${m.power_w != null ? num(m.power_w, 0) + " W" : "Zähler"}</span>
+    <span class="muted">gemessen${kwh}</span>
   </div>`;
 }
 
@@ -437,8 +455,8 @@ views.jobs = async () => {
             ${u.spool_id ? `<span class="muted">${esc(u.spool_label)}</span>` : `<select data-usage="${u.id}" style="padding:2px 4px;font-size:12px">${spoolOptions(null)}</select>`}
             ${u.spool_id ? `<button class="ghost small" data-reassign="${u.id}" title="Andere Spule zuordnen">ändern</button>` : ""}
           </div>`).join("") || `<span class="muted">–</span>`}</td>
-        <td class="num" title="Filament ${eur(j.cost.filament)} · Strom ${eur(j.cost.electricity)} (${num(j.cost.energy_kwh, 2)} kWh${j.cost.heater_kwh > 0 ? ", davon Bauraumheizung " + num(j.cost.heater_kwh, 2) + " kWh" : ""}) · Verschleiß ${eur(j.cost.wear)}">${eur(j.cost.total)}
-          <div class="small muted">F ${eur(j.cost.filament)} · S ${eur(j.cost.electricity)} · V ${eur(j.cost.wear)}</div>${j.cost.heater_kwh > 0 ? `<div class="small muted">inkl. Heizung ${num(j.cost.heater_kwh, 2)} kWh</div>` : ""}</td>
+        <td class="num" title="Filament ${eur(j.cost.filament)} · Strom ${eur(j.cost.electricity)} (${num(j.cost.energy_kwh, 2)} kWh ${j.cost.measured ? "gemessen, Ø Drucker " + num(j.cost.avg_power_w, 0) + " W" : "geschätzt"}${j.cost.heater_kwh > 0 ? ", davon Bauraumheizung " + num(j.cost.heater_kwh, 2) + " kWh" : ""}) · Verschleiß ${eur(j.cost.wear)}">${eur(j.cost.total)}
+          <div class="small muted">F ${eur(j.cost.filament)} · S ${eur(j.cost.electricity)}${j.cost.measured ? " ⚡" : ""} · V ${eur(j.cost.wear)}</div>${j.cost.heater_kwh > 0 ? `<div class="small muted">inkl. Heizung ${num(j.cost.heater_kwh, 2)} kWh</div>` : ""}</td>
         <td class="num">${eur(j.cost.suggested_price)}</td>
         <td class="num"><button class="ghost" data-note="${j.id}">Notiz</button><button class="ghost danger" data-del="${j.id}">Löschen</button></td>
       </tr>`).join("")}</tbody></table>`
@@ -572,6 +590,20 @@ views.settings = async () => {
         </tbody></table>` : `<div class="muted">Drucker erscheinen automatisch, sobald snapmaker2mqtt Daten sendet.</div>`}
         <div class="small muted" style="margin-top:10px">Bauraumheizung (z. B. Panda Breath): Meldet snapmaker2mqtt im State <code>chamberHeaterPower</code> (W), wird dieser Wert verwendet. Bei nur <code>chamberHeaterOn</code> rechnet Layra mit der hier eingetragenen Nennleistung.</div>
       </div>
+      ${printers.length ? `<div class="card"><h3>Strommessgeräte (MQTT)</h3>
+        <table><thead><tr><th>Drucker</th><th>Vorlage</th><th>Topic</th><th title="Pfad im JSON, leer = Nachricht ist nur die Zahl">Feld Leistung (W)</th><th title="Optionaler Energiezähler, genauer als die Leistung">Feld Zähler</th><th>Einheit</th><th title="Hängt die Bauraumheizung an derselben Steckdose?">inkl. Heizung</th><th></th></tr></thead><tbody>
+        ${printers.map((p) => `<tr data-meter="${esc(p.name)}">
+          <td>${esc(p.display_name || p.name)}</td>
+          <td><select name="preset" style="width:130px"><option value="">–</option>${Object.keys(meterPresets).map((k) => `<option>${k}</option>`).join("")}</select></td>
+          <td><input name="mt" value="${esc(p.meter.topic)}" placeholder="kein Messgerät" style="width:100%;min-width:180px"></td>
+          <td><input name="mp" value="${esc(p.meter.power_key)}" placeholder="(ganze Nachricht)" style="width:130px"></td>
+          <td><input name="me" value="${esc(p.meter.energy_key)}" placeholder="keiner" style="width:130px"></td>
+          <td><select name="mu"><option ${p.meter.energy_unit !== "Wh" ? "selected" : ""}>kWh</option><option ${p.meter.energy_unit === "Wh" ? "selected" : ""}>Wh</option></select></td>
+          <td style="text-align:center"><input type="checkbox" name="mh" ${p.meter.includes_heater ? "checked" : ""}></td>
+          <td class="num"><button class="ghost" data-save>Speichern</button></td></tr>`).join("")}
+        </tbody></table>
+        <div class="small muted" style="margin-top:10px">Mit einem Strommessgerät (z. B. Smart-Steckdose mit Tasmota, Shelly oder Zigbee2MQTT) rechnet Layra mit dem gemessenen Verbrauch statt mit der geschätzten Leistung. Gezählt wird nur, solange ein Druck läuft. Ist ein Zähler-Feld angegeben, nimmt Layra dessen Differenz, sonst die Leistung über die Zeit. Die Vorlage füllt die Felder aus, im Topic musst du nur noch den Gerätenamen ersetzen. Hängt die Bauraumheizung an derselben Steckdose, setze den Haken, damit sie nicht doppelt zählt.</div>
+      </div>` : ""}
       <div class="card"><h3>Materialien (Dichte für die Umrechnung mm → g)</h3>
         <table><thead><tr><th>Material</th><th class="num">Dichte (g/cm³)</th><th></th></tr></thead><tbody>
         ${mats.map((m) => `<tr data-m="${esc(m.name)}"><td>${esc(m.name)}</td><td class="num"><input type="number" min="0.1" step="0.01" style="width:100px" value="${m.density}"></td>
@@ -587,16 +619,28 @@ views.settings = async () => {
   };
   view.querySelectorAll("tr[data-p]").forEach((tr) => {
     const name = tr.dataset.p;
-    $("[data-save]", tr).onclick = async () => {
-      const pw = $("[name=pw]", tr).value, hw = $("[name=hw]", tr).value;
-      await api(`/printers/${encodeURIComponent(name)}`, { method: "PUT", body: { display_name: $("[name=dn]", tr).value, power_w: pw ? +pw : null, heater_w: hw ? +hw : null } });
-      toast("Drucker gespeichert");
-    };
+    $("[data-save]", tr).onclick = () => savePrinter(name);
     $("[data-delp]", tr).onclick = async () => {
       if (!(await confirmDlg("Drucker entfernen?", `${esc(name)} wird aus der Liste entfernt (die Druckhistorie bleibt). Sendet er wieder Daten, erscheint er erneut.`, "Entfernen"))) return;
       await api(`/printers/${encodeURIComponent(name)}`, { method: "DELETE" }); views.settings();
     };
   });
+  view.querySelectorAll("tr[data-meter]").forEach((tr) => {
+    const name = tr.dataset.meter;
+    $("[name=preset]", tr).onchange = (e) => {
+      const p = meterPresets[e.target.value]; if (!p) return;
+      $("[name=mt]", tr).value = p.topic; $("[name=mp]", tr).value = p.power; $("[name=me]", tr).value = p.energy; $("[name=mu]", tr).value = p.unit;
+      $("[name=mt]", tr).focus();
+    };
+    $("[data-save]", tr).onclick = () => savePrinter(name);
+  });
+  async function savePrinter(name) {
+    const tr = view.querySelector(`tr[data-p="${CSS.escape(name)}"]`), mr = view.querySelector(`tr[data-meter="${CSS.escape(name)}"]`);
+    const pw = $("[name=pw]", tr).value, hw = $("[name=hw]", tr).value;
+    const meter = { topic: $("[name=mt]", mr).value.trim(), power_key: $("[name=mp]", mr).value.trim(), energy_key: $("[name=me]", mr).value.trim(), energy_unit: $("[name=mu]", mr).value, includes_heater: $("[name=mh]", mr).checked };
+    await api(`/printers/${encodeURIComponent(name)}`, { method: "PUT", body: { display_name: $("[name=dn]", tr).value, power_w: pw ? +pw : null, heater_w: hw ? +hw : null, meter } });
+    toast("Drucker gespeichert");
+  }
   view.querySelectorAll("tr[data-m]").forEach((tr) => {
     const name = tr.dataset.m;
     $("[data-msave]", tr).onclick = async () => { await api("/materials", { method: "PUT", body: { name, density: +$("input", tr).value } }); toast("Gespeichert"); };
