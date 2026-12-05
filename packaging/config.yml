@@ -1,0 +1,17 @@
+# Layra configuration. Restart after changes: systemctl restart layra
+web:
+  bind: 0.0.0.0
+  port: 8090
+  # HTTP basic auth – leave the password empty to disable the login
+  username: admin
+  password: ''
+mqtt:
+  # the broker snapmaker2mqtt publishes to
+  host: 127.0.0.1
+  port: 1883
+  username: ''
+  password: ''
+  clientId: layra
+  # must match mqtt.baseTopic of snapmaker2mqtt
+  baseTopic: snapmaker2mqtt
+database: /var/lib/layra/layra.db

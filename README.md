@@ -1,72 +1,180 @@
 # Layra
 
-A small native desktop app (Rust + [egui](https://github.com/emilk/egui)) to calculate the
-real cost and a selling price for 3D prints. Built for Mirra's PrintLab. Runs on Windows and Linux.
+Self-hosted filament inventory and print cost tracking for **Snapmaker U1** printers. Built for Mirra's PrintLab.
 
-The UI is in German; code and docs are in English.
+Layra listens to the MQTT topics of [snapmaker2mqtt](https://github.com/LinzN/snapmaker2mqtt), books every
+millimetre of filament the printers use on the right spool in your inventory and calculates what each print really
+cost. Everything is managed in a web UI (German).
 
-## What it calculates
+```
+Snapmaker U1 ──► snapmaker2mqtt ──► MQTT broker ──► Layra ──► web UI (http://server:8090)
+                                                      │
+                                                      └── SQLite (spools, prints, settings)
+```
 
-| Item | Formula |
-|---|---|
-| Filament | Σ grams × (spool price ÷ spool weight), multi-material supported |
-| Electricity | avg. power (W) ÷ 1000 × print hours × price per kWh |
-| Printer depreciation | printer price ÷ lifetime hours × print hours |
-| Maintenance | maintenance €/h × print hours (nozzles, belts, build plates, ...) |
-| Failure surcharge | failure rate % × (filament + electricity + depreciation + maintenance) |
-| Labor | manual minutes ÷ 60 × hourly rate |
-| Extras | fixed amount (packaging, magnets, heat inserts, ...) |
-| **Total cost** | sum of all above (break-even) |
-| **Selling price** | total cost × (1 + margin %) |
-
-With a quantity > 1 (several parts on one plate) the per-piece cost and price are shown as well.
-Prices are shown without VAT (small business rule, § 19 UStG).
+---
 
 ## Features
 
-- Live calculation while typing, German number format (`0,35`)
-- Editable filament profiles (name, spool price, spool weight)
-- Several filaments per job (multi-material / multi-toolhead)
-- All settings and the last job are saved automatically
-- "Zusammenfassung kopieren" copies a plain-text breakdown to the clipboard
-- Light / dark / system theme
+- **Automatic print tracking** – every print is recorded with printer, file, duration, status and the filament used
+  per toolhead. Works for multi-color prints and cancelled prints, and survives a restart of Layra.
+- **Spool inventory** – add spools with material, variant, vendor, color, net weight and purchase price (several
+  identical spools at once). Remaining weight, remaining value and a "low stock" warning are always up to date.
+- **Automatic spool detection** – when a spool is loaded, Layra compares the RFID data of the U1 (type, color,
+  vendor) with the inventory and assigns the matching spool to the toolhead. Opened spools are preferred. Third-party
+  spools are assigned by hand on the overview page; manual assignments stay until the filament is unloaded.
+- **Costs per print** – filament (from the spool's purchase price), electricity (power × print time × price per kWh,
+  plus an optional chamber heater such as the Panda Breath) and machine wear (depreciation + maintenance per hour), plus a suggested selling price with your margin.
+- **Re-weighing** – correct a spool by entering the scale reading (the empty spool weight is subtracted) or the
+  remaining grams directly.
+- **Corrections** – assign unknown usage to a spool afterwards, move usage to another spool, delete a print (its
+  filament is credited back).
+- **Quote calculator** – price a planned print from slicer values, incl. labor, extras, failure surcharge and
+  per-piece price.
+- Prices without VAT (small business rule, § 19 UStG).
+
+---
+
+## How consumption is measured
+
+snapmaker2mqtt publishes `filamentUsed` (mm of filament used by the current job) and `activeToolhead` in every state
+message. Layra books the growth of `filamentUsed` since the previous message on the toolhead that was active, and
+through the toolhead's assignment on that spool. The final value from `print_finished` / `print_cancelled` /
+`print_failed` closes the job.
+
+Millimetres are converted to grams with the spool's diameter and the material density
+(`g = mm × π × (d/2)² / 1000 × density`). Densities can be edited under *Einstellungen → Materialien*.
+
+The split between toolheads is as exact as the state interval of the bridge (`publishInterval`, default 1 s).
+
+### Chamber heater (optional)
+
+A chamber heater such as the Panda Breath is included in the energy costs when the printer's state message contains
+one of these keys (to be published by snapmaker2mqtt):
+
+| Key                        | Type   | Use                                                                    |
+|----------------------------|--------|------------------------------------------------------------------------|
+| `chamberHeaterPower`       | number | current power in W – preferred, integrated over time                   |
+| `chamberHeaterOn`          | bool   | heater on/off – the rated power set per printer in the UI is used      |
+| `chamberHeaterTemperature` | number | shown on the overview (optional)                                       |
+| `chamberHeaterTarget`      | number | shown on the overview (optional)                                       |
+
+While a job runs, the heater power is integrated between state messages (gaps longer than 120 s are capped) and
+stored with the job. Its energy is added to the electricity costs and shown separately. The quote calculator has an
+optional average heater power as well.
+
+---
+
+## Installation (Debian / Ubuntu)
+
+Download `layra_<version>_amd64.deb` from the [releases](https://github.com/LinzN/Layra/releases) and install it:
+
+```bash
+sudo apt install ./layra_2.0.0_amd64.deb
+sudo nano /etc/layra/config.yml      # MQTT broker, optional password
+sudo systemctl restart layra
+```
+
+Open `http://<server>:8090`.
+
+| Path                       | Content                                  |
+|----------------------------|------------------------------------------|
+| `/etc/layra/config.yml`    | configuration (kept on updates)          |
+| `/var/lib/layra/layra.db`  | database – back this file up             |
+| `journalctl -u layra -f`   | log                                      |
+
+The service runs as the system user `layra`.
+
+### Configuration
+
+```yaml
+web:
+  bind: 0.0.0.0
+  port: 8090
+  username: admin
+  password: ''              # set a password to enable the login (HTTP basic auth)
+mqtt:
+  host: 127.0.0.1           # the broker snapmaker2mqtt publishes to
+  port: 1883
+  username: ''
+  password: ''
+  clientId: layra
+  baseTopic: snapmaker2mqtt # must match mqtt.baseTopic of snapmaker2mqtt
+database: /var/lib/layra/layra.db
+```
+
+Everything cost-related (electricity price, printer power, printer price, lifetime, maintenance, margin, …) is set in
+the web UI under *Einstellungen*. Printers appear automatically as soon as snapmaker2mqtt publishes their state; each
+printer can get a display name and its own power value there.
+
+### Other platforms
+
+```bash
+layra --config config.yml   # creates a default config.yml if missing
+```
+
+A Windows binary is attached to every release as well.
+
+---
 
 ## Build
 
-Requires a current stable Rust toolchain (egui 0.38 needs Rust ≥ 1.95).
+Requires a current stable Rust toolchain.
 
 ```bash
-cargo build --release
-# Linux:   target/release/layra
-# Windows: target\release\layra.exe
-```
-
-Linux runtime needs X11 or Wayland and OpenGL (Mesa) – present on any normal desktop.
-On Windows the release build has no console window.
-
-Run the tests:
-
-```bash
+cargo build --release   # target/release/layra
 cargo test
+cargo install cargo-deb && cargo deb   # target/debian/layra_<version>_amd64.deb
 ```
+
+The web UI is a single file (`static/index.html`) compiled into the binary.
 
 ## Release
 
-Actions → **Release** → *Run workflow* → enter the version number.
-The workflow builds Linux and Windows binaries and publishes them as release `v<version>`.
+Actions → **Release** → *Run workflow* → enter the version number. The workflow builds the `.deb`, a Linux binary and
+a Windows binary and publishes them as release `v<version>`.
 
-## Project layout
+---
+
+## API
+
+All data is available as JSON under `/api` (same login as the web UI):
+
+| Method & path                      | Description                                          |
+|------------------------------------|------------------------------------------------------|
+| `GET /api/overview`                | printers, live state, toolheads with spools          |
+| `GET/POST /api/spools`             | inventory incl. summary / add spools (`count`)       |
+| `PUT/DELETE /api/spools/{id}`      | edit / delete a spool                                |
+| `POST /api/spools/{id}/remaining`  | `{"remaining_g": 420}` or `{"gross_g": 580}`         |
+| `POST /api/assign`                 | `{"printer":"u1","toolhead":0,"spool_id":3}`         |
+| `GET /api/jobs?limit=200`          | prints with usage and costs                          |
+| `PUT/DELETE /api/jobs/{id}`        | note / delete (credits the filament back)            |
+| `PUT /api/usages/{id}`             | `{"spool_id": 3}` – move usage to another spool      |
+| `GET/PUT /api/settings`            | cost settings                                        |
+| `GET/PUT /api/materials`           | materials and densities                              |
+| `PUT/DELETE /api/printers/{name}`  | display name, power, chamber heater power            |
+| `POST /api/calculate`              | quote calculator                                     |
+
+---
+
+## Project structure
 
 ```
-src/calc.rs   pure cost model + unit tests (no GUI dependency)
-src/main.rs   egui GUI, persistence, formatting
+src/
+├── main.rs      # entry point, CLI, startup
+├── config.rs    # config.yml
+├── tracker.rs   # MQTT client, print tracking, automatic spool assignment
+├── db.rs        # SQLite schema and queries
+├── calc.rs      # cost model
+└── web.rs       # HTTP API and embedded UI
+static/index.html  # web UI
+packaging/         # systemd unit, default config, Debian maintainer script
 ```
 
-## Where settings are stored
+## Related projects
 
-eframe's persistence directory:
+- [snapmaker2mqtt](https://github.com/LinzN/snapmaker2mqtt) – the bridge Layra reads from
 
-- Linux: `~/.local/share/layra/`
-- Windows: `%APPDATA%\Layra\data\`
+## Author
 
-Delete it to reset everything to defaults.
+**LinzN** – [GitHub](https://github.com/LinzN)

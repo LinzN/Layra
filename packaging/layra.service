@@ -1,0 +1,21 @@
+[Unit]
+Description=Layra - filament inventory and print cost tracking
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=layra
+Group=layra
+WorkingDirectory=/var/lib/layra
+ExecStart=/usr/bin/layra --config /etc/layra/config.yml
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/layra
+
+[Install]
+WantedBy=multi-user.target

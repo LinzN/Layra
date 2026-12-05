@@ -1,0 +1,13 @@
+#!/bin/sh
+set -e
+if [ "$1" = "configure" ]; then
+    if ! getent passwd layra >/dev/null; then
+        adduser --system --group --home /var/lib/layra --no-create-home --quiet layra
+    fi
+    mkdir -p /var/lib/layra
+    chown layra:layra /var/lib/layra
+    chmod 750 /var/lib/layra
+    chown root:layra /etc/layra/config.yml
+    chmod 640 /etc/layra/config.yml
+fi
+#DEBHELPER#

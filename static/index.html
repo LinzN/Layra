@@ -1,0 +1,614 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Layra</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='4' y='20' width='24' height='5' rx='2' fill='%23f97316'/%3E%3Crect x='7' y='13' width='18' height='5' rx='2' fill='%23fb923c'/%3E%3Crect x='10' y='6' width='12' height='5' rx='2' fill='%23fdba74'/%3E%3C/svg%3E">
+<style>
+:root {
+  --bg: #f6f5f3; --panel: #ffffff; --panel2: #f1efec; --text: #1c1917; --muted: #78716c;
+  --line: #e7e5e4; --accent: #ea580c; --accent-soft: #ffedd5; --ok: #16a34a; --warn: #d97706; --bad: #dc2626;
+  --radius: 12px; --shadow: 0 1px 2px rgba(0,0,0,.05), 0 2px 8px rgba(0,0,0,.04);
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #141210; --panel: #1d1a17; --panel2: #262220; --text: #f5f5f4; --muted: #a8a29e;
+    --line: #34302c; --accent: #fb923c; --accent-soft: #3b2414; --shadow: none; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
+header { position: sticky; top: 0; z-index: 10; background: var(--panel); border-bottom: 1px solid var(--line); }
+.bar { max-width: 1280px; margin: 0 auto; display: flex; align-items: center; gap: 24px; padding: 0 20px; height: 56px; }
+.logo { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 18px; letter-spacing: .3px; }
+.logo svg { width: 24px; height: 24px; }
+nav { display: flex; gap: 2px; overflow-x: auto; }
+nav a { padding: 8px 12px; border-radius: 8px; color: var(--muted); text-decoration: none; font-weight: 500; white-space: nowrap; }
+nav a:hover { background: var(--panel2); color: var(--text); }
+nav a.active { background: var(--accent-soft); color: var(--accent); }
+main { max-width: 1280px; margin: 0 auto; padding: 20px; }
+h2 { font-size: 20px; margin: 0; }
+h3 { font-size: 15px; margin: 0 0 10px; }
+.head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 4px 0 16px; flex-wrap: wrap; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 16px; }
+.grid { display: grid; gap: 16px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.tile { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; }
+.tile .k { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .4px; }
+.tile .v { font-size: 22px; font-weight: 650; margin-top: 2px; font-variant-numeric: tabular-nums; }
+.muted { color: var(--muted); }
+.small { font-size: 12px; }
+.row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.spacer { flex: 1; }
+button, .btn { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+button:hover { background: var(--panel2); }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+button.primary:hover { filter: brightness(1.05); }
+button.ghost { border-color: transparent; background: transparent; color: var(--muted); padding: 4px 8px; }
+button.ghost:hover { color: var(--text); background: var(--panel2); }
+button.danger { color: var(--bad); }
+input, select, textarea { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; min-width: 0; }
+input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+input[type=color] { padding: 2px; height: 34px; width: 48px; }
+input[type=number] { text-align: right; }
+label.f { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+label.f > input, label.f > select, label.f > textarea { font-size: 14px; }
+.form { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+.form .wide { grid-column: 1 / -1; }
+table { width: 100%; border-collapse: collapse; }
+th { text-align: left; font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .3px; padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+td { padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+tr:last-child td { border-bottom: none; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tablewrap { overflow-x: auto; }
+.sw { display: inline-block; width: 18px; height: 18px; border-radius: 50%; border: 1px solid rgba(0,0,0,.15); vertical-align: middle; flex: none; }
+.sw.lg { width: 34px; height: 34px; }
+.badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--panel2); color: var(--muted); white-space: nowrap; }
+.b-ok { background: #dcfce7; color: #166534; } .b-run { background: #dbeafe; color: #1e40af; }
+.b-warn { background: #fef3c7; color: #92400e; } .b-bad { background: #fee2e2; color: #991b1b; }
+@media (prefers-color-scheme: dark) {
+  .b-ok { background: #14532d; color: #bbf7d0; } .b-run { background: #1e3a8a; color: #bfdbfe; }
+  .b-warn { background: #78350f; color: #fde68a; } .b-bad { background: #7f1d1d; color: #fecaca; }
+}
+.meter { height: 6px; background: var(--panel2); border-radius: 99px; overflow: hidden; min-width: 80px; }
+.meter > div { height: 100%; background: var(--ok); border-radius: 99px; }
+.meter.low > div { background: var(--warn); } .meter.empty > div { background: var(--bad); }
+.printers { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 16px; }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--bad); display: inline-block; }
+.dot.on { background: var(--ok); }
+.progress { height: 8px; background: var(--panel2); border-radius: 99px; overflow: hidden; margin: 8px 0 4px; }
+.progress > div { height: 100%; background: var(--accent); }
+.heads { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-top: 14px; }
+.head-card { border: 1px solid var(--line); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 6px; background: var(--panel2); }
+.head-card.active { border-color: var(--accent); }
+.head-card select { width: 100%; font-size: 13px; }
+.empty { text-align: center; padding: 40px 20px; color: var(--muted); }
+dialog { border: 1px solid var(--line); border-radius: 14px; padding: 0; background: var(--panel); color: var(--text); width: min(720px, calc(100vw - 24px)); box-shadow: 0 20px 50px rgba(0,0,0,.25); }
+dialog::backdrop { background: rgba(0,0,0,.35); }
+dialog .dh { padding: 16px 20px; border-bottom: 1px solid var(--line); font-weight: 650; font-size: 16px; }
+dialog .db { padding: 18px 20px; }
+dialog .df { padding: 14px 20px; border-top: 1px solid var(--line); display: flex; justify-content: flex-end; gap: 8px; }
+#toast { position: fixed; right: 20px; bottom: 20px; background: var(--text); color: var(--bg); padding: 10px 14px; border-radius: 10px; opacity: 0; transform: translateY(10px); transition: .2s; pointer-events: none; z-index: 100; max-width: 420px; }
+#toast.show { opacity: 1; transform: none; }
+#toast.err { background: var(--bad); color: #fff; }
+.chips { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+.chip { background: var(--panel); border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px; font-size: 13px; }
+.calc { display: grid; grid-template-columns: 1fr 360px; gap: 16px; align-items: start; }
+.result-row { display: flex; justify-content: space-between; padding: 5px 0; border-bottom: 1px dashed var(--line); font-variant-numeric: tabular-nums; }
+.price { text-align: center; margin-top: 14px; padding: 14px; background: var(--accent-soft); border-radius: 10px; }
+.price .v { font-size: 30px; font-weight: 700; color: var(--accent); }
+.usage { display: flex; align-items: center; gap: 6px; white-space: nowrap; font-size: 13px; }
+@media (max-width: 900px) { .calc { grid-template-columns: 1fr; } .printers { grid-template-columns: 1fr; } }
+@media (max-width: 520px) { .heads { grid-template-columns: 1fr; } .bar { gap: 10px; padding: 0 10px; } main { padding: 12px; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <div class="logo">
+      <svg viewBox="0 0 32 32"><rect x="4" y="20" width="24" height="5" rx="2" fill="#f97316"/><rect x="7" y="13" width="18" height="5" rx="2" fill="#fb923c"/><rect x="10" y="6" width="12" height="5" rx="2" fill="#fdba74"/></svg>
+      Layra
+    </div>
+    <nav id="nav">
+      <a href="#overview" data-v="overview">Übersicht</a>
+      <a href="#stock" data-v="stock">Lager</a>
+      <a href="#jobs" data-v="jobs">Drucke</a>
+      <a href="#calc" data-v="calc">Kalkulator</a>
+      <a href="#settings" data-v="settings">Einstellungen</a>
+    </nav>
+  </div>
+</header>
+<main id="view"></main>
+
+<dialog id="dlg"><form method="dialog" id="dlgForm"><div class="dh" id="dlgTitle"></div><div class="db" id="dlgBody"></div><div class="df" id="dlgFoot"></div></form></dialog>
+<div id="toast"></div>
+
+<script>
+"use strict";
+// ---------- helpers ----------
+const $ = (s, el = document) => el.querySelector(s);
+const nf = (d) => new Intl.NumberFormat("de-DE", { minimumFractionDigits: d, maximumFractionDigits: d });
+const eur = (v) => nf(2).format(v || 0) + " €";
+const grams = (v) => (Math.abs(v) >= 1000 ? nf(2).format(v / 1000) + " kg" : nf(0).format(v || 0) + " g");
+const num = (v, d = 1) => nf(d).format(v || 0);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const dur = (sec) => { sec = Math.max(0, Math.round(sec || 0)); const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60); return h ? `${h} h ${m} min` : `${m} min`; };
+const dt = (iso) => iso ? new Date(iso).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", year: "2-digit", hour: "2-digit", minute: "2-digit" }) : "–";
+const colorOf = (c) => { if (!c) return "#888"; const h = String(c).replace("#", ""); return "#" + h.slice(0, 6); };
+
+function toast(msg, err = false) {
+  const t = $("#toast"); t.textContent = msg; t.className = "show" + (err ? " err" : "");
+  clearTimeout(toast._t); toast._t = setTimeout(() => (t.className = ""), err ? 4500 : 2200);
+}
+async function api(path, opts = {}) {
+  const o = { ...opts, headers: { "Content-Type": "application/json" } };
+  if (o.body && typeof o.body !== "string") o.body = JSON.stringify(o.body);
+  const r = await fetch("/api" + path, o);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = j.error || r.statusText; toast(e, true); throw new Error(e); }
+  return j;
+}
+function meter(pct, low) {
+  const cls = pct <= 0.5 ? "empty" : low ? "low" : "";
+  return `<div class="meter ${cls}"><div style="width:${Math.max(0, Math.min(100, pct))}%"></div></div>`;
+}
+const statusBadge = {
+  running: ["läuft", "b-run"], finished: ["fertig", "b-ok"], cancelled: ["abgebrochen", "b-warn"],
+  failed: ["Fehler", "b-bad"], interrupted: ["unterbrochen", "b-warn"], ended: ["beendet", ""],
+};
+const printStateBadge = {
+  printing: ["druckt", "b-run"], paused: ["pausiert", "b-warn"], complete: ["fertig", "b-ok"],
+  cancelled: ["abgebrochen", "b-warn"], error: ["Fehler", "b-bad"], standby: ["bereit", ""],
+};
+const badge = (map, k) => { const [t, c] = map[k] || [k || "–", ""]; return `<span class="badge ${c}">${esc(t)}</span>`; };
+
+// ---------- dialog ----------
+function dialog(title, body, buttons) {
+  const d = $("#dlg");
+  $("#dlgTitle").textContent = title;
+  $("#dlgBody").innerHTML = body;
+  const foot = $("#dlgFoot"); foot.innerHTML = "";
+  return new Promise((resolve) => {
+    for (const b of buttons) {
+      const el = document.createElement("button");
+      el.type = b.submit ? "submit" : "button";
+      el.textContent = b.label; if (b.cls) el.className = b.cls;
+      el.onclick = async (ev) => {
+        if (b.submit && !$("#dlgForm").reportValidity()) return;
+        ev.preventDefault();
+        if (b.action) { try { if ((await b.action()) === false) return; } catch { return; } }
+        d.close(); resolve(b.value);
+      };
+      foot.appendChild(el);
+    }
+    d.onclose = () => resolve(undefined);
+    d.showModal();
+  });
+}
+const confirmDlg = (title, text, label = "Löschen") =>
+  dialog(title, `<p>${text}</p>`, [{ label: "Abbrechen", value: false }, { label, cls: "primary", value: true }]);
+
+// ---------- router ----------
+const views = {};
+let timer = null;
+async function route() {
+  const v = (location.hash || "#overview").slice(1);
+  document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.v === v));
+  clearInterval(timer);
+  await (views[v] || views.overview)();
+}
+window.addEventListener("hashchange", route);
+
+// ---------- overview ----------
+let spoolCache = [];
+async function loadSpools(archived = false) {
+  const r = await api("/spools" + (archived ? "?archived=true" : ""));
+  if (!archived) spoolCache = r.spools;
+  return r;
+}
+function spoolOptions(selected, filterType) {
+  const list = spoolCache.filter((s) => !s.archived);
+  const sorted = filterType
+    ? [...list].sort((a, b) => (b.material.toLowerCase() === filterType.toLowerCase()) - (a.material.toLowerCase() === filterType.toLowerCase()))
+    : list;
+  return `<option value="">— keine Spule —</option>` + sorted.map((s) =>
+    `<option value="${s.id}" ${s.id === selected ? "selected" : ""}>${esc(s.label)} · ${grams(s.remaining_g)}${s.assigned && s.id !== selected ? " · im Drucker" : ""}</option>`).join("");
+}
+
+views.overview = async () => {
+  const view = $("#view");
+  const render = async () => {
+    const [ov, st, jobs] = await Promise.all([api("/overview"), loadSpools(), api("/jobs?limit=500")]);
+    if (location.hash && location.hash !== "#overview") return;
+    if (document.activeElement && document.activeElement.tagName === "SELECT" && view.contains(document.activeElement)) return;
+    const now = new Date();
+    const month = jobs.jobs.filter((j) => { const d = new Date(j.started); return d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear(); });
+    const s = st.summary;
+    view.innerHTML = `
+      <div class="tiles">
+        <div class="tile"><div class="k">Spulen im Lager</div><div class="v">${s.count}</div></div>
+        <div class="tile"><div class="k">Filament verfügbar</div><div class="v">${grams(s.remaining_g)}</div></div>
+        <div class="tile"><div class="k">Lagerwert</div><div class="v">${eur(s.value)}</div></div>
+        <div class="tile"><div class="k">Fast leer</div><div class="v" style="color:${s.low ? "var(--warn)" : "inherit"}">${s.low}</div></div>
+        <div class="tile"><div class="k">Drucke diesen Monat</div><div class="v">${month.length}</div></div>
+        <div class="tile"><div class="k">Kosten diesen Monat</div><div class="v">${eur(month.reduce((a, j) => a + j.cost.total, 0))}</div></div>
+      </div>
+      ${ov.printers.length ? `<div class="printers">${ov.printers.map(printerCard).join("")}</div>`
+        : `<div class="card empty">Noch kein Drucker gesehen.<br><span class="small">Layra wartet auf Nachrichten von snapmaker2mqtt – prüfe die MQTT-Einstellungen in <code>config.yml</code>.</span></div>`}`;
+    view.querySelectorAll("select[data-assign]").forEach((sel) => sel.addEventListener("change", async () => {
+      const [printer, th] = sel.dataset.assign.split("|");
+      await api("/assign", { method: "POST", body: { printer, toolhead: +th, spool_id: sel.value ? +sel.value : null } });
+      toast("Zuordnung gespeichert"); render();
+    }));
+  };
+  view.innerHTML = `<div class="empty">Lade …</div>`;
+  await render();
+  timer = setInterval(() => render().catch(() => {}), 3000);
+};
+
+function printerCard(p) {
+  const s = p.state || {};
+  const active = s.printState === "printing" || s.printState === "paused";
+  const job = p.job;
+  return `<div class="card">
+    <div class="row">
+      <span class="dot ${p.online ? "on" : ""}" title="${p.online ? "online" : "offline"}"></span>
+      <h3 style="margin:0">${esc(p.display_name)}</h3>
+      ${p.display_name !== p.name ? `<span class="muted small">${esc(p.name)}</span>` : ""}
+      <span class="spacer"></span>${badge(printStateBadge, s.printState)}
+    </div>
+    ${active ? `
+      <div class="row" style="margin-top:10px"><strong style="overflow:hidden;text-overflow:ellipsis">${esc(s.filename)}</strong></div>
+      <div class="progress"><div style="width:${s.progress || 0}%"></div></div>
+      <div class="row small muted">
+        <span>${num(s.progress, 0)} %</span>
+        ${s.totalLayers ? `<span>· Schicht ${s.currentLayer}/${s.totalLayers}</span>` : ""}
+        ${s.remaining != null ? `<span>· noch ${dur(s.remaining)}</span>` : ""}
+        <span class="spacer"></span>
+        ${job ? `<span>${grams(job.grams)} · bisher ${eur(job.cost.total)}</span>` : ""}
+      </div>` : `<div class="small muted" style="margin-top:6px">${s.bedTemperature != null ? `Bett ${num(s.bedTemperature, 0)} °C` : ""}</div>`}
+    ${heaterLine(s)}
+    <div class="heads">${p.toolheads.map((t) => headCard(p, t, s.activeToolhead)).join("")}</div>
+  </div>`;
+}
+
+function heaterLine(s) {
+  if (s.chamberHeaterOn == null && s.chamberHeaterPower == null) return "";
+  const on = s.chamberHeaterOn ?? (s.chamberHeaterPower > 0);
+  const temp = s.chamberHeaterTemperature ?? s.cavityTemperature;
+  return `<div class="row small" style="margin-top:8px">
+    <span class="badge ${on ? "b-warn" : ""}">Bauraumheizung ${on ? "an" : "aus"}</span>
+    ${temp != null ? `<span>${num(temp, 0)} °C${s.chamberHeaterTarget ? " / " + num(s.chamberHeaterTarget, 0) + " °C" : ""}</span>` : ""}
+    ${s.chamberHeaterPower != null ? `<span class="muted">· ${num(s.chamberHeaterPower, 0)} W</span>` : ""}
+  </div>`;
+}
+
+function headCard(p, t, activeTh) {
+  const sp = t.spool;
+  const rfid = t.loaded ? [t.vendor, t.type, t.subtype].filter(Boolean).join(" ") : "leer";
+  return `<div class="head-card ${activeTh === t.index && p.state.printState === "printing" ? "active" : ""}">
+    <div class="row">
+      <span class="sw lg" style="background:${t.loaded ? colorOf(t.color) : "transparent"};${t.loaded ? "" : "border-style:dashed"}"></span>
+      <div style="min-width:0">
+        <div><strong>T${t.index + 1}</strong> <span class="muted small">${esc(rfid)}</span></div>
+        ${sp ? `<div class="small" title="${esc(sp.label)}">${esc(sp.label)}</div>` : `<div class="small muted">${t.loaded ? "keine Spule zugeordnet" : "–"}</div>`}
+      </div>
+    </div>
+    ${sp ? `<div class="row small"><div style="flex:1">${meter(sp.remaining_pct, sp.low)}</div><span>${grams(sp.remaining_g)}</span>${t.manual ? `<span class="badge" title="manuell zugeordnet">manuell</span>` : `<span class="badge" title="automatisch über RFID">auto</span>`}</div>` : ""}
+    <select data-assign="${esc(p.name)}|${t.index}">${spoolOptions(sp ? sp.id : null, t.type)}</select>
+  </div>`;
+}
+
+// ---------- stock ----------
+let showArchived = false, stockFilter = "";
+views.stock = async () => {
+  const view = $("#view");
+  const r = await loadSpools(showArchived);
+  const s = r.summary;
+  const f = stockFilter.toLowerCase();
+  const list = r.spools.filter((x) => !f || [x.label, x.location, x.note, x.color_name].join(" ").toLowerCase().includes(f));
+  view.innerHTML = `
+    <div class="head"><h2>Lager</h2>
+      <div class="row">
+        <input id="q" placeholder="Suchen …" value="${esc(stockFilter)}" style="width:200px">
+        <label class="row small muted"><input type="checkbox" id="arch" ${showArchived ? "checked" : ""}> Archivierte</label>
+        <button class="primary" id="add">+ Spule einpflegen</button>
+      </div>
+    </div>
+    <div class="chips">
+      <span class="chip"><strong>${s.count}</strong> Spulen · <strong>${grams(s.remaining_g)}</strong> · <strong>${eur(s.value)}</strong></span>
+      ${s.by_material.map((m) => `<span class="chip">${esc(m.material)}: ${grams(m.remaining_g)} (${m.count})</span>`).join("")}
+    </div>
+    <div class="card tablewrap" style="padding:4px 6px">
+    ${list.length ? `<table>
+      <thead><tr><th></th><th>Spule</th><th>Füllstand</th><th class="num">Rest</th><th class="num">€/kg</th><th class="num">Restwert</th><th>Ort / Status</th><th></th></tr></thead>
+      <tbody>${list.map((x) => `<tr style="${x.archived ? "opacity:.55" : ""}">
+        <td><span class="sw" style="background:${esc(x.color_hex)}"></span></td>
+        <td><strong>${esc(x.material)}${x.subtype ? " " + esc(x.subtype) : ""}</strong> ${esc(x.color_name)}<div class="small muted">${esc(x.vendor) || "–"} · #${x.id}${x.note ? " · " + esc(x.note) : ""}</div></td>
+        <td style="width:140px">${meter(x.remaining_pct, x.low)}</td>
+        <td class="num">${grams(x.remaining_g)}<div class="small muted">von ${grams(x.initial_g)}</div></td>
+        <td class="num">${eur(x.price_per_kg)}</td>
+        <td class="num">${eur(x.remaining_value)}</td>
+        <td>${x.assigned ? `<span class="badge b-run">${esc(x.assigned.printer_name)} · T${x.assigned.toolhead + 1}</span>` : ""}
+            ${x.archived ? `<span class="badge">archiviert</span>` : ""}${x.low && !x.archived ? ` <span class="badge b-warn">fast leer</span>` : ""}
+            <div class="small muted">${esc(x.location)}</div></td>
+        <td class="num">
+          <button class="ghost" data-weigh="${x.id}" title="Restgewicht korrigieren">Wiegen</button>
+          <button class="ghost" data-edit="${x.id}">Bearbeiten</button>
+        </td></tr>`).join("")}</tbody></table>`
+      : `<div class="empty">Keine Spulen${f ? " gefunden" : ". Lege deine erste Spule mit „+ Spule einpflegen“ an"}.</div>`}
+    </div>`;
+  const q = $("#q");
+  q.addEventListener("input", () => { stockFilter = q.value; clearTimeout(q._t); q._t = setTimeout(async () => { await views.stock(); const n = $("#q"); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 250); });
+  $("#arch").onchange = (e) => { showArchived = e.target.checked; views.stock(); };
+  $("#add").onclick = () => spoolDialog(null);
+  view.querySelectorAll("[data-edit]").forEach((b) => (b.onclick = () => spoolDialog(r.spools.find((x) => x.id === +b.dataset.edit))));
+  view.querySelectorAll("[data-weigh]").forEach((b) => (b.onclick = () => weighDialog(r.spools.find((x) => x.id === +b.dataset.weigh))));
+};
+
+async function spoolDialog(sp) {
+  const mats = await api("/materials");
+  const v = sp || { material: "PLA", subtype: "", vendor: "", color_name: "", color_hex: "#ffffff", diameter: 1.75, initial_g: 1000, price: 20, empty_spool_g: 0, purchased: new Date().toISOString().slice(0, 10), location: "", note: "" };
+  const body = `<div class="form">
+    <label class="f">Material *<input name="material" list="mats" required value="${esc(v.material)}"></label>
+    <datalist id="mats">${mats.map((m) => `<option value="${esc(m.name)}">`).join("")}</datalist>
+    <label class="f">Typ / Variante<input name="subtype" placeholder="Basic, Matte, Silk …" value="${esc(v.subtype)}"></label>
+    <label class="f">Hersteller<input name="vendor" placeholder="z. B. Snapmaker" value="${esc(v.vendor)}"></label>
+    <label class="f">Farbname<input name="color_name" placeholder="z. B. Rot" value="${esc(v.color_name)}"></label>
+    <label class="f">Farbe<span class="row"><input type="color" name="color_hex" value="${esc(v.color_hex)}"><input name="color_hex_txt" value="${esc(v.color_hex)}" style="width:100px" pattern="#?[0-9a-fA-F]{6}"></span></label>
+    <label class="f">Filament netto (g) *<input type="number" name="initial_g" min="1" step="1" required value="${v.initial_g}"></label>
+    <label class="f">Kaufpreis (€) *<input type="number" name="price" min="0" step="0.01" required value="${v.price}"></label>
+    <label class="f">Leerspule (g)<input type="number" name="empty_spool_g" min="0" step="1" value="${v.empty_spool_g}" title="Für das Nachwiegen"></label>
+    <label class="f">Durchmesser (mm)<input type="number" name="diameter" min="0.5" step="0.05" value="${v.diameter}"></label>
+    <label class="f">Kaufdatum<input type="date" name="purchased" value="${esc(v.purchased || "")}"></label>
+    <label class="f">Lagerort<input name="location" placeholder="z. B. Regal 2" value="${esc(v.location)}"></label>
+    ${sp ? `<label class="f">Status<select name="archived"><option value="0">aktiv</option><option value="1" ${sp.archived ? "selected" : ""}>archiviert (aufgebraucht)</option></select></label>`
+         : `<label class="f">Anzahl Spulen<input type="number" name="count" min="1" max="100" value="1"></label>`}
+    <label class="f wide">Notiz<input name="note" value="${esc(v.note)}"></label>
+    <div class="wide small muted">Die Farbe wird mit der RFID-Farbe des Druckers verglichen, damit Layra die Spule beim Einlegen automatisch erkennt.</div>
+  </div>`;
+  const read = () => {
+    const f = $("#dlgForm");
+    const g = (n) => f.elements[n] && f.elements[n].value;
+    let hex = g("color_hex_txt") || g("color_hex"); if (!hex.startsWith("#")) hex = "#" + hex;
+    const o = {
+      material: g("material").trim(), subtype: g("subtype"), vendor: g("vendor"), color_name: g("color_name"), color_hex: hex,
+      initial_g: +g("initial_g"), price: +g("price"), empty_spool_g: +g("empty_spool_g") || 0, diameter: +g("diameter") || 1.75,
+      purchased: g("purchased") || null, location: g("location"), note: g("note"),
+    };
+    if (sp) o.archived = g("archived") === "1"; else o.count = +g("count") || 1;
+    return o;
+  };
+  const buttons = [{ label: "Abbrechen" }];
+  if (sp) buttons.unshift({ label: "Löschen", cls: "danger", action: async () => {
+    if (!(await confirmDlg("Spule löschen?", `${esc(sp.label)} wird endgültig gelöscht. Die Druckhistorie bleibt erhalten. Für aufgebrauchte Spulen lieber „archiviert“ wählen.`))) return false;
+    await api(`/spools/${sp.id}`, { method: "DELETE" }); toast("Spule gelöscht"); route();
+  }});
+  buttons.push({ label: sp ? "Speichern" : "Einpflegen", cls: "primary", submit: true, action: async () => {
+    if (sp) { await api(`/spools/${sp.id}`, { method: "PUT", body: read() }); toast("Gespeichert"); }
+    else { const r = await api("/spools", { method: "POST", body: read() }); toast(r.ids.length > 1 ? `${r.ids.length} Spulen eingepflegt` : "Spule eingepflegt"); }
+    route();
+  }});
+  const p = dialog(sp ? `Spule #${sp.id} bearbeiten` : "Neue Spule einpflegen", body, buttons);
+  const f = $("#dlgForm");
+  f.elements.color_hex.oninput = () => (f.elements.color_hex_txt.value = f.elements.color_hex.value);
+  f.elements.color_hex_txt.oninput = () => { const t = f.elements.color_hex_txt.value; if (/^#?[0-9a-f]{6}$/i.test(t)) f.elements.color_hex.value = t.startsWith("#") ? t : "#" + t; };
+  return p;
+}
+
+function weighDialog(sp) {
+  const body = `<p class="muted">Aktuell gebucht: <strong>${grams(sp.remaining_g)}</strong> von ${grams(sp.initial_g)} (${esc(sp.label)})</p>
+    <div class="form">
+      <label class="f">Gewogen inkl. Spule (g)<input type="number" name="gross" min="0" step="1" placeholder="${sp.empty_spool_g ? "Leerspule " + sp.empty_spool_g + " g wird abgezogen" : "Leerspulengewicht fehlt"}" ${sp.empty_spool_g ? "" : "disabled"}></label>
+      <label class="f">oder Restfilament direkt (g)<input type="number" name="rest" min="0" step="1"></label>
+    </div>`;
+  return dialog("Restgewicht korrigieren", body, [{ label: "Abbrechen" }, { label: "Übernehmen", cls: "primary", submit: true, action: async () => {
+    const f = $("#dlgForm"); const gross = f.elements.gross.value, rest = f.elements.rest.value;
+    if (!gross && !rest) { toast("Bitte einen Wert eingeben", true); return false; }
+    await api(`/spools/${sp.id}/remaining`, { method: "POST", body: rest ? { remaining_g: +rest } : { gross_g: +gross } });
+    toast("Restgewicht aktualisiert"); route();
+  }}]);
+}
+
+// ---------- jobs ----------
+views.jobs = async () => {
+  const view = $("#view");
+  const [r] = await Promise.all([api("/jobs?limit=300"), loadSpools()]);
+  const s = r.summary;
+  view.innerHTML = `
+    <div class="head"><h2>Drucke</h2><span class="muted small">Werden automatisch über snapmaker2mqtt erfasst</span></div>
+    <div class="tiles">
+      <div class="tile"><div class="k">Drucke</div><div class="v">${r.jobs.length}</div></div>
+      <div class="tile"><div class="k">Filament</div><div class="v">${grams(s.grams)}</div></div>
+      <div class="tile"><div class="k">Druckzeit</div><div class="v">${dur(s.seconds)}</div></div>
+      <div class="tile"><div class="k">Kosten gesamt</div><div class="v">${eur(s.cost)}</div></div>
+    </div>
+    <div class="card tablewrap" style="padding:4px 6px">
+    ${r.jobs.length ? `<table>
+      <thead><tr><th>Start</th><th>Drucker</th><th>Datei</th><th>Status</th><th class="num">Dauer</th><th>Filament</th><th class="num">Kosten</th><th class="num">VK-Vorschlag</th><th></th></tr></thead>
+      <tbody>${r.jobs.map((j) => `<tr>
+        <td class="small">${dt(j.started)}</td>
+        <td>${esc(j.printer_name)}</td>
+        <td style="max-width:260px"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(j.filename)}">${esc(j.filename) || "–"}</div>${j.note ? `<div class="small muted">${esc(j.note)}</div>` : ""}</td>
+        <td>${badge(statusBadge, j.status)}</td>
+        <td class="num">${dur(j.print_duration)}</td>
+        <td>${j.usages.map((u) => `<div class="usage">
+            <span class="sw" style="width:12px;height:12px;background:${u.color_hex ? esc(u.color_hex) : "transparent"};${u.color_hex ? "" : "border-style:dashed"}"></span>
+            T${u.toolhead + 1} · ${grams(u.grams)}
+            ${u.spool_id ? `<span class="muted">${esc(u.spool_label)}</span>` : `<select data-usage="${u.id}" style="padding:2px 4px;font-size:12px">${spoolOptions(null)}</select>`}
+            ${u.spool_id ? `<button class="ghost small" data-reassign="${u.id}" title="Andere Spule zuordnen">ändern</button>` : ""}
+          </div>`).join("") || `<span class="muted">–</span>`}</td>
+        <td class="num" title="Filament ${eur(j.cost.filament)} · Strom ${eur(j.cost.electricity)} (${num(j.cost.energy_kwh, 2)} kWh${j.cost.heater_kwh > 0 ? ", davon Bauraumheizung " + num(j.cost.heater_kwh, 2) + " kWh" : ""}) · Verschleiß ${eur(j.cost.wear)}">${eur(j.cost.total)}
+          <div class="small muted">F ${eur(j.cost.filament)} · S ${eur(j.cost.electricity)} · V ${eur(j.cost.wear)}</div>${j.cost.heater_kwh > 0 ? `<div class="small muted">inkl. Heizung ${num(j.cost.heater_kwh, 2)} kWh</div>` : ""}</td>
+        <td class="num">${eur(j.cost.suggested_price)}</td>
+        <td class="num"><button class="ghost" data-note="${j.id}">Notiz</button><button class="ghost danger" data-del="${j.id}">Löschen</button></td>
+      </tr>`).join("")}</tbody></table>`
+      : `<div class="empty">Noch keine Drucke erfasst.</div>`}
+    </div>`;
+  const byId = (id) => r.jobs.find((j) => j.id === +id);
+  view.querySelectorAll("select[data-usage]").forEach((sel) => (sel.onchange = async () => {
+    if (!sel.value) return;
+    await api(`/usages/${sel.dataset.usage}`, { method: "PUT", body: { spool_id: +sel.value } });
+    toast("Spule zugeordnet und abgebucht"); views.jobs();
+  }));
+  view.querySelectorAll("[data-reassign]").forEach((b) => (b.onclick = async () => {
+    const uid = b.dataset.reassign;
+    const u = r.jobs.flatMap((j) => j.usages).find((x) => x.id === +uid);
+    await dialog("Spule ändern", `<p class="muted">${grams(u.grams)} von T${u.toolhead + 1} werden der gewählten Spule angerechnet und von der bisherigen zurückgebucht.</p>
+      <select name="sp" style="width:100%">${spoolOptions(u.spool_id)}</select>`, [{ label: "Abbrechen" }, { label: "Übernehmen", cls: "primary", action: async () => {
+        const v = $("#dlgForm").elements.sp.value;
+        await api(`/usages/${uid}`, { method: "PUT", body: { spool_id: v ? +v : null } }); toast("Geändert"); views.jobs();
+      }}]);
+  }));
+  view.querySelectorAll("[data-note]").forEach((b) => (b.onclick = () => {
+    const j = byId(b.dataset.note);
+    dialog("Notiz", `<input name="note" style="width:100%" placeholder="z. B. Kunde, Auftrag, Rechnung" value="${esc(j.note)}">`, [{ label: "Abbrechen" }, { label: "Speichern", cls: "primary", submit: true, action: async () => {
+      await api(`/jobs/${j.id}`, { method: "PUT", body: { note: $("#dlgForm").elements.note.value } }); views.jobs();
+    }}]);
+  }));
+  view.querySelectorAll("[data-del]").forEach((b) => (b.onclick = async () => {
+    const j = byId(b.dataset.del);
+    if (!(await confirmDlg("Druck löschen?", `„${esc(j.filename)}“ wird aus der Historie entfernt. Das verbrauchte Filament (${grams(j.grams)}) wird den Spulen wieder gutgeschrieben.`))) return;
+    await api(`/jobs/${j.id}`, { method: "DELETE" }); toast("Druck gelöscht"); views.jobs();
+  }));
+};
+
+// ---------- calculator ----------
+let calcState = { hours: 2, minutes: 0, filaments: [{ spool_id: "", grams: 50, price_per_kg: 20 }], labor_minutes: 10, extras: 0, quantity: 1, heater_w: 0 };
+views.calc = async () => {
+  await loadSpools();
+  const view = $("#view");
+  const c = calcState;
+  view.innerHTML = `
+    <div class="head"><h2>Kalkulator</h2><span class="muted small">Angebot für einen geplanten Druck – Werte aus dem Slicer eintragen</span></div>
+    <div class="calc">
+      <div class="grid">
+        <div class="card"><h3>Druck</h3><div class="form">
+          <label class="f">Druckdauer Stunden<input type="number" min="0" step="1" data-k="hours" value="${c.hours}"></label>
+          <label class="f">Minuten<input type="number" min="0" max="59" step="1" data-k="minutes" value="${c.minutes}"></label>
+          <label class="f">Stück pro Druck<input type="number" min="1" step="1" data-k="quantity" value="${c.quantity}"></label>
+          <label class="f">Arbeitszeit (min)<input type="number" min="0" step="1" data-k="labor_minutes" value="${c.labor_minutes}"></label>
+          <label class="f">Extras (€)<input type="number" min="0" step="0.1" data-k="extras" value="${c.extras}"></label>
+          <label class="f">Bauraumheizung Ø (W)<input type="number" min="0" step="10" data-k="heater_w" value="${c.heater_w}" title="0 = ohne Heizung"></label>
+        </div></div>
+        <div class="card"><h3>Filament</h3>
+          <table><thead><tr><th>Spule / Material</th><th class="num">Menge (g)</th><th class="num">€/kg</th><th></th></tr></thead>
+          <tbody>${c.filaments.map((f, i) => `<tr>
+            <td><select data-fi="${i}" data-fk="spool_id" style="width:100%"><option value="">frei (Preis eingeben)</option>${spoolCache.map((s) => `<option value="${s.id}" ${String(s.id) === String(f.spool_id) ? "selected" : ""}>${esc(s.label)}</option>`).join("")}</select></td>
+            <td class="num"><input type="number" min="0" step="0.1" style="width:90px" data-fi="${i}" data-fk="grams" value="${f.grams}"></td>
+            <td class="num"><input type="number" min="0" step="0.1" style="width:90px" data-fi="${i}" data-fk="price_per_kg" value="${+(+f.price_per_kg || 0).toFixed(2)}" ${f.spool_id ? "disabled" : ""}></td>
+            <td><button class="ghost" data-rm="${i}" title="Entfernen">✕</button></td></tr>`).join("")}</tbody></table>
+          <button style="margin-top:8px" id="addf">+ Filament</button>
+        </div>
+      </div>
+      <div class="card" id="result"></div>
+    </div>`;
+  const recalc = async () => {
+    const body = { ...c, filaments: c.filaments.map((f) => ({ grams: +f.grams || 0, price_per_kg: +f.price_per_kg || 0 })) };
+    const r = await api("/calculate", { method: "POST", body });
+    const row = (k, v, hint = "") => `<div class="result-row" title="${hint}"><span>${k}</span><span>${v}</span></div>`;
+    $("#result").innerHTML = `<h3>Ergebnis</h3>
+      ${row("Filament (" + grams(r.filament_grams) + ")", eur(r.filament))}
+      ${row("Strom (" + num(r.energy_kwh, 2) + " kWh" + (c.heater_w > 0 ? " inkl. Heizung" : "") + ")", eur(r.electricity))}
+      ${row("Verschleiß Drucker", eur(r.wear))}
+      ${row("Fehldruck-Puffer", eur(r.failure), "Aufschlag auf Filament, Strom und Verschleiß")}
+      ${row("Arbeitszeit", eur(r.labor))}
+      ${row("Extras", eur(r.extras))}
+      <div class="result-row"><strong>Selbstkosten</strong><strong>${eur(r.total_cost)}</strong></div>
+      ${row("Marge", eur(r.margin))}
+      <div class="price"><div class="small muted">Verkaufspreis</div><div class="v">${eur(r.price)}</div>
+        ${c.quantity > 1 ? `<div class="small">${eur(r.price_per_piece)} / Stück · Selbstkosten ${eur(r.cost_per_piece)} / Stück</div>` : ""}</div>
+      <div class="small muted" style="margin-top:10px">Strompreis, Leistung, Verschleiß, Stundensatz und Marge kommen aus den Einstellungen. Kleinunternehmer gem. § 19 UStG – ohne USt.</div>`;
+  };
+  view.querySelectorAll("[data-k]").forEach((el) => (el.oninput = () => { c[el.dataset.k] = +el.value; recalc(); }));
+  view.querySelectorAll("[data-fi]").forEach((el) => (el.oninput = el.onchange = () => {
+    const f = c.filaments[+el.dataset.fi];
+    if (el.dataset.fk === "spool_id") {
+      f.spool_id = el.value;
+      const s = spoolCache.find((x) => String(x.id) === el.value);
+      if (s) f.price_per_kg = s.price_per_kg;
+      views.calc(); return;
+    }
+    f[el.dataset.fk] = +el.value; recalc();
+  }));
+  view.querySelectorAll("[data-rm]").forEach((b) => (b.onclick = () => { c.filaments.splice(+b.dataset.rm, 1); views.calc(); }));
+  $("#addf").onclick = () => { c.filaments.push({ spool_id: "", grams: 0, price_per_kg: 20 }); views.calc(); };
+  recalc();
+};
+
+// ---------- settings ----------
+views.settings = async () => {
+  const view = $("#view");
+  const [{ settings: s, printers }, mats] = await Promise.all([api("/settings"), api("/materials")]);
+  const field = (k, label, unit, step = "0.01") => `<label class="f">${label} (${unit})<input type="number" min="0" step="${step}" name="${k}" value="${s[k]}"></label>`;
+  view.innerHTML = `
+    <div class="head"><h2>Einstellungen</h2></div>
+    <div class="grid">
+      <form class="card" id="sf"><h3>Kosten</h3>
+        <div class="form">
+          ${field("electricity_price_kwh", "Strompreis", "€/kWh", "0.001")}
+          ${field("default_power_w", "Ø Leistung Drucker", "W", "1")}
+          ${field("printer_price", "Anschaffungspreis Drucker", "€", "1")}
+          ${field("lifetime_hours", "Lebensdauer", "Druckstunden", "1")}
+          ${field("maintenance_per_hour", "Wartung / Verschleißteile", "€/h", "0.01")}
+          ${field("margin_pct", "Gewinnmarge", "%", "1")}
+        </div>
+        <h3 style="margin-top:18px">Kalkulator & Lager</h3>
+        <div class="form">
+          ${field("hourly_rate", "Stundensatz Arbeit", "€/h", "0.5")}
+          ${field("failure_rate_pct", "Fehldruckquote", "%", "0.5")}
+          ${field("low_stock_g", "Warnung „fast leer“ unter", "g", "10")}
+        </div>
+        <div class="row" style="margin-top:14px"><span class="small muted">Gilt für alle Drucke. Eine eigene Leistung pro Drucker überschreibt den Durchschnittswert.</span><span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
+      </form>
+      <div class="card"><h3>Drucker</h3>
+        ${printers.length ? `<table><thead><tr><th>Topic-Name</th><th>Anzeigename</th><th class="num">Leistung (W)</th><th class="num" title="Nennleistung, falls die Heizung keine Watt meldet">Bauraumheizung (W)</th><th>Zuletzt gesehen</th><th></th></tr></thead><tbody>
+        ${printers.map((p) => `<tr data-p="${esc(p.name)}">
+          <td><code>${esc(p.name)}</code></td>
+          <td><input name="dn" value="${esc(p.display_name)}" style="width:100%"></td>
+          <td class="num"><input type="number" name="pw" min="0" step="1" style="width:100px" placeholder="${s.default_power_w}" value="${p.power_w ?? ""}"></td>
+          <td class="num"><input type="number" name="hw" min="0" step="1" style="width:100px" placeholder="keine" value="${p.heater_w ?? ""}"></td>
+          <td class="small muted">${dt(p.last_seen)}</td>
+          <td class="num"><button class="ghost" data-save>Speichern</button><button class="ghost danger" data-delp>Entfernen</button></td></tr>`).join("")}
+        </tbody></table>` : `<div class="muted">Drucker erscheinen automatisch, sobald snapmaker2mqtt Daten sendet.</div>`}
+        <div class="small muted" style="margin-top:10px">Bauraumheizung (z. B. Panda Breath): Meldet snapmaker2mqtt im State <code>chamberHeaterPower</code> (W), wird dieser Wert verwendet. Bei nur <code>chamberHeaterOn</code> rechnet Layra mit der hier eingetragenen Nennleistung.</div>
+      </div>
+      <div class="card"><h3>Materialien (Dichte für die Umrechnung mm → g)</h3>
+        <table><thead><tr><th>Material</th><th class="num">Dichte (g/cm³)</th><th></th></tr></thead><tbody>
+        ${mats.map((m) => `<tr data-m="${esc(m.name)}"><td>${esc(m.name)}</td><td class="num"><input type="number" min="0.1" step="0.01" style="width:100px" value="${m.density}"></td>
+          <td class="num"><button class="ghost" data-msave>Speichern</button><button class="ghost danger" data-mdel>Entfernen</button></td></tr>`).join("")}
+        <tr><td><input id="mn" placeholder="Neues Material"></td><td class="num"><input id="md" type="number" min="0.1" step="0.01" style="width:100px" value="1.24"></td><td class="num"><button id="madd">Hinzufügen</button></td></tr>
+        </tbody></table>
+      </div>
+    </div>`;
+  $("#sf").onsubmit = async (e) => {
+    e.preventDefault();
+    const o = {}; for (const el of e.target.elements) if (el.name) o[el.name] = +el.value;
+    await api("/settings", { method: "PUT", body: o }); toast("Einstellungen gespeichert");
+  };
+  view.querySelectorAll("tr[data-p]").forEach((tr) => {
+    const name = tr.dataset.p;
+    $("[data-save]", tr).onclick = async () => {
+      const pw = $("[name=pw]", tr).value, hw = $("[name=hw]", tr).value;
+      await api(`/printers/${encodeURIComponent(name)}`, { method: "PUT", body: { display_name: $("[name=dn]", tr).value, power_w: pw ? +pw : null, heater_w: hw ? +hw : null } });
+      toast("Drucker gespeichert");
+    };
+    $("[data-delp]", tr).onclick = async () => {
+      if (!(await confirmDlg("Drucker entfernen?", `${esc(name)} wird aus der Liste entfernt (die Druckhistorie bleibt). Sendet er wieder Daten, erscheint er erneut.`, "Entfernen"))) return;
+      await api(`/printers/${encodeURIComponent(name)}`, { method: "DELETE" }); views.settings();
+    };
+  });
+  view.querySelectorAll("tr[data-m]").forEach((tr) => {
+    const name = tr.dataset.m;
+    $("[data-msave]", tr).onclick = async () => { await api("/materials", { method: "PUT", body: { name, density: +$("input", tr).value } }); toast("Gespeichert"); };
+    $("[data-mdel]", tr).onclick = async () => { await api(`/materials/${encodeURIComponent(name)}`, { method: "DELETE" }); views.settings(); };
+  });
+  $("#madd").onclick = async () => {
+    const name = $("#mn").value.trim(); if (!name) return;
+    await api("/materials", { method: "PUT", body: { name, density: +$("#md").value } }); views.settings();
+  };
+};
+
+route();
+</script>
+</body>
+</html>
