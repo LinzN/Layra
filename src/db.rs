@@ -418,6 +418,7 @@ impl Db {
     fn init(conn: Connection) -> DbResult<Self> {
         conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;").map_err(err)?;
         conn.execute_batch(SCHEMA).map_err(err)?;
+        conn.execute_batch(crate::orders::SCHEMA).map_err(err)?;
         // Migrations for databases created by older versions.
         for (table, column, def) in [
             ("printers", "heater_w", "REAL"),
@@ -448,7 +449,7 @@ impl Db {
         Ok(Self { conn: Mutex::new(conn) })
     }
 
-    fn c(&self) -> MutexGuard<'_, Connection> {
+    pub(crate) fn c(&self) -> MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|p| p.into_inner())
     }
 

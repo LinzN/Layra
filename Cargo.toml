@@ -1,6 +1,6 @@
 [package]
 name = "layra"
-version = "2.2.0"
+version = "2.3.0"
 edition = "2021"
 rust-version = "1.85"
 description = "Layra - filament inventory and print cost tracking server for Snapmaker U1 (via snapmaker2mqtt)"
@@ -19,6 +19,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 base64 = "0.23"
+png = "0.18"
+miniz_oxide = "0.9"
 
 [profile.release]
 opt-level = 3

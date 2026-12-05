@@ -7,6 +7,9 @@ mod anker;
 mod calc;
 mod config;
 mod db;
+mod invoice;
+mod orders;
+mod pdf;
 mod tracker;
 mod web;
 
