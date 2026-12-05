@@ -31,6 +31,9 @@ Snapmaker U1 ──► snapmaker2mqtt ──► MQTT broker ──► Layra ─�
   filament is credited back).
 - **Quote calculator** – price a planned print from slicer values, incl. labor, extras, failure surcharge and
   per-piece price.
+- **Orders & invoices** – create orders for a customer, add tracked prints (price and costs are filled in from the
+  print) or free positions such as shipping, see costs and profit per order, and turn an order into a PDF invoice
+  with your logo (see below).
 - Prices without VAT (small business rule, § 19 UStG).
 
 ---
@@ -121,6 +124,22 @@ display name and power value in the settings like any other printer.
 
 ---
 
+## Orders and invoices
+
+Under **Aufträge** you create an order (title, customer, address). Prints are added from the order page or with
+"+ Auftrag" in the print list. Each print can belong to one order only. Description, price (the suggested price) and
+costs are taken from the print and can be changed. Free positions (shipping, design work, …) work too; the first line
+of a description is the title, further lines are printed smaller below it.
+
+"Rechnung erstellen" freezes the positions into an invoice with the next number (per year, prefix from the settings,
+e.g. `PL-{YYYY}-` → `PL-2026-0001`) and opens the PDF. Invoices are never deleted: under **Rechnungen** they are
+marked as paid (with date) or cancelled. The PDF is A4 with a DIN 5008 address window, fold marks and the § 19 UStG
+note, and is designed for black-and-white printers.
+
+Company data, bank details, texts and the logo are set under **Einstellungen → Firma & Rechnung**. The logo can be a
+PNG, JPG or SVG; the browser converts it to PNG (optionally grayscale). An icon without the company name works best,
+since the name is printed next to it.
+
 ## Installation (Debian / Ubuntu)
 
 Download `layra_<version>_amd64.deb` from the [releases](https://github.com/LinzN/Layra/releases) and install it:
@@ -210,6 +229,16 @@ All data is available as JSON under `/api` (same login as the web UI):
 | `GET/PUT /api/materials`           | materials and densities                              |
 | `PUT/DELETE /api/printers/{name}`  | display name, power, chamber heater power            |
 | `POST /api/calculate`              | quote calculator                                     |
+| `GET/POST /api/orders`             | orders / create an order                             |
+| `GET/PUT/DELETE /api/orders/{id}`  | order with positions and invoices                    |
+| `POST /api/orders/{id}/items`      | `{"job_id": 7}` or `{"description":…,"unit_price":…}` |
+| `PUT/DELETE /api/items/{id}`       | edit / remove a position                             |
+| `POST /api/orders/{id}/invoice`    | create an invoice `{"date","service_date","note"}`   |
+| `GET /api/invoices`                | all invoices                                         |
+| `PUT /api/invoices/{id}`           | `{"status":"bezahlt","paid_date":"2026-12-05"}`      |
+| `GET /api/invoices/{id}/pdf`       | invoice as PDF                                       |
+| `GET/PUT /api/company`             | company data for invoices                            |
+| `GET/PUT/DELETE /api/company/logo` | logo (PUT the raw PNG bytes)                         |
 
 ---
 
@@ -222,6 +251,9 @@ src/
 ├── tracker.rs   # MQTT client, print tracking, automatic spool assignment
 ├── db.rs        # SQLite schema and queries
 ├── calc.rs      # cost model
+├── orders.rs    # orders, positions, invoices, company data
+├── invoice.rs   # invoice layout
+├── pdf/         # minimal PDF writer (core fonts, PNG images)
 └── web.rs       # HTTP API and embedded UI
 static/index.html  # web UI
 packaging/         # systemd unit, default config, Debian maintainer script

@@ -1,0 +1,402 @@
+//! Invoice PDF: A4 after DIN 5008 (form B, window envelope), black and white only so it
+//! prints cleanly on a monochrome laser printer.
+
+use crate::orders::{Company, Invoice};
+use crate::pdf::{text_width, wrap, Font, Image, Page, Pdf};
+
+const LEFT: f64 = 20.0;
+const RIGHT: f64 = 193.0;
+const BODY: f64 = 9.5;
+const LINE: f64 = 4.6;
+/// Content must end above this (footer below).
+const BOTTOM: f64 = 262.0;
+
+// table columns (right edges for the numbers)
+const COL_DESC: f64 = 33.0;
+const COL_QTY: f64 = 137.0;
+const COL_UNIT: f64 = 167.0;
+
+/// "1.234,56 €"
+pub fn money(v: f64) -> String {
+    let cents = (v * 100.0).round() as i64;
+    let (sign, cents) = if cents < 0 { ("-", -cents) } else { ("", cents) };
+    let euros = (cents / 100).to_string();
+    let mut grouped = String::new();
+    for (i, c) in euros.chars().enumerate() {
+        if i > 0 && (euros.len() - i) % 3 == 0 {
+            grouped.push('.');
+        }
+        grouped.push(c);
+    }
+    format!("{sign}{grouped},{:02} €", cents % 100)
+}
+
+fn quantity(q: f64) -> String {
+    if (q - q.round()).abs() < 1e-9 {
+        format!("{}", q.round() as i64)
+    } else {
+        format!("{q:.2}").trim_end_matches('0').replace('.', ",")
+    }
+}
+
+/// "2026-12-06" → "06.12.2026"
+pub fn date_de(iso: &str) -> String {
+    match chrono::NaiveDate::parse_from_str(iso, "%Y-%m-%d") {
+        Ok(d) => d.format("%d.%m.%Y").to_string(),
+        Err(_) => iso.to_string(),
+    }
+}
+
+fn non_empty(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).map(String::from).collect()
+}
+
+struct Writer<'a> {
+    pdf: Pdf,
+    page: Page,
+    y: f64,
+    inv: &'a Invoice,
+    company: &'a Company,
+}
+
+impl Writer<'_> {
+    fn new_page(&mut self) {
+        let done = std::mem::take(&mut self.page);
+        self.pdf.pages.push(done);
+        // short header on follow-up pages
+        let name = if self.company.name.is_empty() { "Rechnung" } else { &self.company.name };
+        self.page.text(LEFT, 18.0, 10.0, Font::Bold, name);
+        self.page.text_right(RIGHT, 18.0, 9.0, Font::Mono, &format!("Rechnung {}", self.inv.number));
+        self.page.line(LEFT, 22.0, RIGHT, 22.0, 0.5);
+        self.y = 32.0;
+    }
+
+    fn ensure(&mut self, height: f64) {
+        if self.y + height > BOTTOM {
+            self.new_page();
+        }
+    }
+
+    fn table_header(&mut self) {
+        let y = self.y;
+        let p = &mut self.page;
+        p.text(LEFT, y, 9.5, Font::Bold, "Pos.");
+        p.text(COL_DESC, y, 9.5, Font::Bold, "Artikel");
+        p.text_right(COL_QTY, y, 9.5, Font::Bold, "Menge");
+        p.text_right(COL_UNIT, y, 9.5, Font::Bold, "Einzelpreis");
+        p.text_right(RIGHT, y, 9.5, Font::Bold, "Gesamt");
+        p.line(LEFT, y + 3.0, RIGHT, y + 3.0, 0.5);
+        self.y += 10.0;
+    }
+
+    /// Paragraph of wrapped text, optionally with a bold lead-in ("Zahlung: ").
+    fn paragraph(&mut self, lead: &str, text: &str, size: f64) {
+        let lead_w = if lead.is_empty() { 0.0 } else { text_width(lead, size, Font::Bold) };
+        let mut first = true;
+        // the first line is shorter by the lead-in
+        let mut rest = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        while !rest.is_empty() || first {
+            let width = RIGHT - LEFT - if first { lead_w } else { 0.0 };
+            let lines = wrap(&rest, size, Font::Regular, width);
+            let line = lines.first().cloned().unwrap_or_default();
+            self.ensure(LINE);
+            if first && !lead.is_empty() {
+                self.page.text(LEFT, self.y, size, Font::Bold, lead);
+            }
+            self.page.text(LEFT + if first { lead_w } else { 0.0 }, self.y, size, Font::Regular, &line);
+            self.y += size * 0.5;
+            rest = rest.get(line.len()..).unwrap_or("").trim_start().to_string();
+            first = false;
+        }
+    }
+}
+
+/// Render the invoice. `logo` is PNG data.
+pub fn render(inv: &Invoice, company: &Company, logo: Option<&[u8]>) -> Result<Vec<u8>, String> {
+    let mut w = Writer { pdf: Pdf::new(&format!("Rechnung {}", inv.number)), page: Page::default(), y: 0.0, inv, company };
+
+    // ---- letterhead: logo, name and tagline left; "Rechnung" and number right
+    let mut x = LEFT;
+    if let Some(png) = logo {
+        let img = Image::from_png(png)?;
+        let (iw, ih) = (img.width as f64, img.height as f64);
+        let idx = w.pdf.add_image(img);
+        // a wide logo (with lettering) gets more room than a square icon
+        let scale = (if company.name.is_empty() { 80.0 } else { 45.0 } / iw).min(17.0 / ih);
+        let (lw, lh) = (iw * scale, ih * scale);
+        w.page.image(idx, LEFT, 12.0 + (17.0 - lh) / 2.0, lw, lh);
+        x = LEFT + lw + 4.0;
+    }
+    if !company.name.is_empty() {
+        let has_tag = !company.tagline.trim().is_empty();
+        let ny = if has_tag { 21.0 } else { 23.0 };
+        // "Mirra's PrintLab": first word bold, the rest regular
+        let (first, rest) = company.name.split_once(' ').map_or((company.name.as_str(), ""), |(a, b)| (a, b));
+        w.page.text(x, ny, 17.0, Font::Bold, first);
+        if !rest.is_empty() {
+            let fx = x + text_width(first, 17.0, Font::Bold) + text_width(" ", 17.0, Font::Regular);
+            w.page.text(fx, ny, 17.0, Font::Regular, rest);
+        }
+        if has_tag {
+            w.page.text_spaced(x + 0.3, ny + 5.5, 6.5, Font::Mono, &company.tagline.trim().to_uppercase(), 0.55);
+        }
+    }
+    w.page.text_right(RIGHT, 21.0, 21.0, Font::Bold, "Rechnung");
+    w.page.text_right(RIGHT, 27.0, 9.0, Font::Mono, &format!("Nr. {}", inv.number));
+    w.page.line(LEFT, 33.0, RIGHT, 33.0, 0.7);
+
+    // fold and punch marks
+    w.page.line(4.0, 105.0, 8.0, 105.0, 0.2);
+    w.page.line(4.0, 148.5, 10.0, 148.5, 0.2);
+
+    // ---- address window (DIN 5008 form B)
+    let return_line = non_empty(&[&company.name, &company.owner, &company.street, &company.zip_city]).join(" · ");
+    if !return_line.is_empty() {
+        let size = if text_width(&return_line, 6.5, Font::Regular) > 82.0 { 5.5 } else { 6.5 };
+        w.page.text(LEFT, 47.0, size, Font::Regular, &return_line);
+        w.page.line(LEFT, 48.0, LEFT + text_width(&return_line, size, Font::Regular), 48.0, 0.15);
+    }
+    let mut ay = 54.5;
+    w.page.text(LEFT, ay, 10.5, Font::Bold, &inv.customer_name);
+    for l in inv.customer_address.lines().map(str::trim).filter(|l| !l.is_empty()).take(5) {
+        ay += 5.2;
+        w.page.text(LEFT, ay, 10.5, Font::Regular, l);
+    }
+
+    // ---- info block
+    let mut info: Vec<(&str, String)> =
+        vec![("Rechnungsdatum", date_de(&inv.date)), ("Liefer-/Leistungsdatum", date_de(&inv.service_date))];
+    if let Some(o) = inv.order_id {
+        info.push(("Auftragsnummer", format!("A-{o}")));
+    }
+    if inv.status != "bezahlt" {
+        info.push(("Zahlbar bis", date_de(&inv.due_date)));
+    }
+    let mut iy = 47.0;
+    for (k, v) in &info {
+        w.page.text(130.0, iy, 8.5, Font::Regular, k);
+        w.page.text_right(RIGHT, iy, 8.5, Font::Bold, v);
+        iy += 5.2;
+    }
+
+    // ---- greeting and positions
+    w.y = 94.0;
+    if inv.status == "storniert" {
+        w.page.text(LEFT, w.y, 13.0, Font::Bold, "Diese Rechnung wurde storniert.");
+        w.y += 7.0;
+    } else if !company.greeting.trim().is_empty() {
+        w.page.text(LEFT, w.y, 13.0, Font::Bold, company.greeting.trim());
+        w.y += 7.0;
+    }
+    if !company.intro.trim().is_empty() {
+        let name = if company.name.is_empty() { "uns" } else { &company.name };
+        w.paragraph("", &company.intro.replace("{name}", name), BODY);
+    }
+    w.y += 8.0;
+    w.table_header();
+
+    for (n, item) in inv.items.iter().enumerate() {
+        // first line of the description is the article, further lines are details
+        let mut desc = item.description.lines().map(str::trim).filter(|l| !l.is_empty());
+        let title = desc.next().unwrap_or("");
+        let details: Vec<&str> = desc.collect();
+        let title_lines = wrap(title, BODY, Font::Bold, COL_QTY - 18.0 - COL_DESC);
+        let detail_lines: Vec<String> = details
+            .iter()
+            .flat_map(|d| wrap(d, 8.0, Font::Regular, COL_QTY - 18.0 - COL_DESC))
+            .collect();
+        let h = title_lines.len() as f64 * LINE + detail_lines.len() as f64 * 3.8 + 4.0;
+        if w.y + h > BOTTOM {
+            w.new_page();
+            w.table_header();
+        }
+        let y = w.y;
+        let p = &mut w.page;
+        p.text(LEFT, y, BODY, Font::Regular, &format!("{}", n + 1));
+        let mut ly = y;
+        for l in &title_lines {
+            p.text(COL_DESC, ly, BODY, Font::Bold, l);
+            ly += LINE;
+        }
+        p.gray(0.25);
+        for l in &detail_lines {
+            ly -= 0.6;
+            p.text(COL_DESC, ly, 8.0, Font::Regular, l);
+            ly += 4.4;
+        }
+        p.gray(0.0);
+        p.text_right(COL_QTY, y, BODY, Font::Regular, &quantity(item.quantity));
+        p.text_right(COL_UNIT, y, BODY, Font::Regular, &money(item.unit_price));
+        p.text_right(RIGHT, y, BODY, Font::Regular, &money(item.total));
+        w.y = ly + 4.0;
+    }
+    w.page.gray(0.45);
+    w.page.line(LEFT, w.y - 5.0, RIGHT, w.y - 5.0, 0.2);
+    w.page.gray(0.0);
+
+    // ---- total
+    w.ensure(32.0);
+    let tx = 125.0;
+    w.y += 3.0;
+    w.page.line(tx, w.y - 4.0, RIGHT, w.y - 4.0, 0.5);
+    w.y += 3.0;
+    w.page.text(tx, w.y, 10.5, Font::Bold, "Gesamtbetrag");
+    w.page.text_right(RIGHT, w.y + 0.3, 15.0, Font::Bold, &money(inv.total));
+    w.y += 14.0;
+
+    if company.small_business {
+        w.ensure(16.0);
+        w.page.rounded_rect(LEFT, w.y - 6.5, RIGHT - LEFT, 11.0, 2.0, 0.35);
+        w.page.text(LEFT + 5.0, w.y, 9.0, Font::Regular, "Gemäß § 19 UStG wird keine Umsatzsteuer berechnet (Kleinunternehmerregelung).");
+        w.y += 13.0;
+    }
+
+    let payment = if inv.status == "bezahlt" {
+        format!("Der Betrag wurde am {} beglichen.", inv.paid_date.as_deref().map(date_de).unwrap_or_default())
+    } else if !company.iban.trim().is_empty() {
+        format!(
+            "Bitte überweise den Betrag bis zum {} unter Angabe der Rechnungsnummer {} auf das unten genannte Konto.",
+            date_de(&inv.due_date),
+            inv.number
+        )
+    } else {
+        format!("Bitte begleiche den Betrag bis zum {}.", date_de(&inv.due_date))
+    };
+    if inv.status != "storniert" {
+        w.paragraph("Zahlung: ", &payment, BODY);
+    }
+    if !inv.note.trim().is_empty() {
+        w.y += 3.0;
+        w.paragraph("", inv.note.trim(), BODY);
+    }
+    if !company.closing_text.trim().is_empty() {
+        w.y += 3.0;
+        w.paragraph("", company.closing_text.trim(), BODY);
+    }
+
+    // ---- footer on every page
+    let last = std::mem::take(&mut w.page);
+    w.pdf.pages.push(last);
+    let cols: [(String, Vec<String>); 3] = [
+        (
+            company.name.clone(),
+            non_empty(&[&prefixed("Inhaber: ", &company.owner), &company.street, &company.zip_city]),
+        ),
+        (
+            "Kontakt".into(),
+            non_empty(&[&company.email, &company.website, &prefixed("Tel. ", &company.phone)]),
+        ),
+        (
+            "Steuer & Bank".into(),
+            non_empty(&[
+                &prefixed("Steuernummer: ", &company.tax_number),
+                &prefixed("Bank: ", &company.bank),
+                &prefixed("IBAN: ", &company.iban),
+                &prefixed("BIC: ", &company.bic),
+            ]),
+        ),
+    ];
+    let pages = w.pdf.pages.len();
+    for (n, page) in w.pdf.pages.iter_mut().enumerate() {
+        page.line(LEFT, 266.0, RIGHT, 266.0, 0.3);
+        for (c, (head, lines)) in cols.iter().enumerate() {
+            if lines.is_empty() && c > 0 {
+                continue;
+            }
+            let x = LEFT + c as f64 * 60.0;
+            page.text(x, 271.5, 7.5, Font::Bold, head);
+            for (i, l) in lines.iter().enumerate() {
+                page.text(x, 275.5 + i as f64 * 3.6, 7.5, Font::Regular, l);
+            }
+        }
+        if pages > 1 {
+            page.text_right(RIGHT, 292.0, 7.0, Font::Regular, &format!("Seite {} von {pages}", n + 1));
+        }
+    }
+    Ok(w.pdf.finish())
+}
+
+fn prefixed(prefix: &str, v: &str) -> String {
+    if v.trim().is_empty() {
+        String::new()
+    } else {
+        format!("{prefix}{}", v.trim())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::orders::InvoiceItem;
+
+    #[test]
+    fn formats() {
+        assert_eq!(money(1234.5), "1.234,50 €");
+        assert_eq!(money(12.99), "12,99 €");
+        assert_eq!(money(0.0), "0,00 €");
+        assert_eq!(money(1234567.0), "1.234.567,00 €");
+        assert_eq!(quantity(2.0), "2");
+        assert_eq!(quantity(1.5), "1,5");
+        assert_eq!(date_de("2026-12-06"), "06.12.2026");
+    }
+
+    /// Writes a sample to $LAYRA_SAMPLE_PDF (logo from $LAYRA_SAMPLE_LOGO): cargo test sample -- --ignored
+    #[test]
+    #[ignore]
+    fn sample() {
+        let logo = std::env::var("LAYRA_SAMPLE_LOGO").ok().map(|p| std::fs::read(p).unwrap());
+        let inv = Invoice {
+            id: 1, number: "PL-2026-0001".into(), order_id: Some(3), date: "2026-12-06".into(),
+            service_date: "2026-12-05".into(), due_date: "2026-12-20".into(),
+            customer_name: "Erika Mustermann".into(), customer_address: "Musterweg 12\n12345 Musterstadt".into(),
+            customer_email: String::new(),
+            items: vec![
+                InvoiceItem { description: "3D-gedruckter Hase (Bunny)\nFarbe: Schwarz · Material: PLA".into(), quantity: 2.0, unit_price: 12.99, total: 25.98 },
+                InvoiceItem { description: "Gehäuse V3 für Sensorplatine, zweifarbig (weiß/rot), inkl. Einlegemuttern M3".into(), quantity: 1.0, unit_price: 34.5, total: 34.5 },
+                InvoiceItem { description: "Versand DHL Paket".into(), quantity: 1.0, unit_price: 5.49, total: 5.49 },
+            ],
+            total: 65.97, note: String::new(), status: "offen".into(), paid_date: None, created: String::new(),
+        };
+        let company = Company {
+            name: "Mirra's PrintLab".into(), tagline: "3D-Druck · Shop · eigene STL drucken".into(), owner: "Niklas Linz".into(), street: "Bezirksstraße 109".into(),
+            zip_city: "66440 Niederwürzbach".into(), email: "info@mirras-printlab.de".into(), website: "www.mirras-printlab.de".into(),
+            tax_number: "12/345/67890".into(), bank: "Musterbank".into(), iban: "DE00 1234 5678 9012 3456 78".into(), bic: "MUSTDEXXX".into(),
+            invoice_prefix: "PL-{YYYY}-".into(), ..Company::default()
+        };
+        let pdf = render(&inv, &company, logo.as_deref()).unwrap();
+        std::fs::write(std::env::var("LAYRA_SAMPLE_PDF").unwrap(), pdf).unwrap();
+    }
+
+    #[test]
+    fn renders_many_positions_on_several_pages() {
+        let inv = Invoice {
+            id: 1,
+            number: "PL-2026-0001".into(),
+            order_id: Some(3),
+            date: "2026-12-06".into(),
+            service_date: "2026-12-05".into(),
+            due_date: "2026-12-20".into(),
+            customer_name: "Erika Mustermann".into(),
+            customer_address: "Musterweg 1\n12345 Musterstadt".into(),
+            customer_email: String::new(),
+            items: (0..40)
+                .map(|i| InvoiceItem {
+                    description: format!("3D-gedruckter Hase (Bunny) schwarz, PLA, Variante {i} mit etwas längerer Beschreibung"),
+                    quantity: 1.0,
+                    unit_price: 12.99,
+                    total: 12.99,
+                })
+                .collect(),
+            total: 519.6,
+            note: String::new(),
+            status: "offen".into(),
+            paid_date: None,
+            created: String::new(),
+        };
+        let company = Company { name: "Mirra's PrintLab".into(), iban: "DE00 0000".into(), ..Company::default() };
+        let pdf = render(&inv, &company, None).unwrap();
+        let s = String::from_utf8_lossy(&pdf);
+        let count: usize = s.split("/Count ").nth(1).and_then(|r| r.split_whitespace().next()).unwrap().parse().unwrap();
+        assert!(count > 1, "multi-page expected, got {count}");
+    }
+}

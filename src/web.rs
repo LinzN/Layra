@@ -57,7 +57,17 @@ pub fn router(state: AppState) -> Router {
         .route("/materials", get(list_materials).put(put_material))
         .route("/materials/{name}", axum::routing::delete(delete_material))
         .route("/printers/{name}", put(update_printer).delete(delete_printer))
-        .route("/calculate", post(calculate));
+        .route("/calculate", post(calculate))
+        .route("/orders", get(list_orders).post(create_order))
+        .route("/orders/{id}", get(get_order).put(update_order).delete(delete_order))
+        .route("/orders/{id}/items", post(add_item))
+        .route("/orders/{id}/invoice", post(create_invoice))
+        .route("/items/{id}", put(update_item).delete(delete_item))
+        .route("/invoices", get(list_invoices))
+        .route("/invoices/{id}", put(update_invoice))
+        .route("/invoices/{id}/pdf", get(invoice_pdf))
+        .route("/company", get(get_company).put(put_company))
+        .route("/company/logo", get(get_logo).put(put_logo).delete(delete_logo));
 
     Router::new()
         .route("/", get(|| async { Html(INDEX_HTML) }))
@@ -340,6 +350,7 @@ async fn list_jobs(State(st): State<AppState>, Query(q): Query<JobQuery>) -> Api
     let settings = st.db.settings();
     let names = printer_names(&st.db);
     let spools: BTreeMap<i64, Spool> = st.db.spools(true)?.into_iter().map(|s| (s.id, s)).collect();
+    let job_orders: BTreeMap<i64, i64> = st.db.job_orders()?.into_iter().collect();
     let mut jobs = Vec::new();
     let (mut sum_g, mut sum_cost, mut sum_secs) = (0.0, 0.0, 0.0);
     for j in st.db.jobs(q.limit.unwrap_or(200).min(5000))? {
@@ -363,6 +374,7 @@ async fn list_jobs(State(st): State<AppState>, Query(q): Query<JobQuery>) -> Api
             })
             .collect();
         jobs.push(json!({
+            "order_id": job_orders.get(&j.id),
             "id": j.id,
             "printer": j.printer,
             "printer_name": names.get(&j.printer).cloned().unwrap_or_else(|| j.printer.clone()),
@@ -478,4 +490,162 @@ async fn delete_printer(State(st): State<AppState>, Path(name): Path<String>) ->
 
 async fn calculate(State(st): State<AppState>, Json(req): Json<CalcRequest>) -> ApiResult<calc::CalcResult> {
     Ok(Json(calc::calculate(&req, &st.db.settings())))
+}
+
+// ---------- orders & invoices ----------
+
+use crate::orders::{Company, InvoiceInput, ItemInput, OrderInput};
+
+fn order_summary(db: &Db, o: &crate::orders::Order) -> Value {
+    let items = db.items(o.id).unwrap_or_default();
+    let total: f64 = items.iter().map(|i| i.total()).sum();
+    let cost: f64 = items.iter().map(|i| i.cost * i.quantity).sum();
+    json!({
+        "order": o,
+        "number": format!("A-{}", o.id),
+        "items": items.len(),
+        "total": total,
+        "cost": cost,
+    })
+}
+
+async fn list_orders(State(st): State<AppState>) -> ApiResult<Value> {
+    let orders: Vec<Value> = st.db.orders()?.iter().map(|o| order_summary(&st.db, o)).collect();
+    Ok(Json(json!({ "orders": orders })))
+}
+
+async fn create_order(State(st): State<AppState>, Json(o): Json<OrderInput>) -> ApiResult<Value> {
+    Ok(Json(json!({ "id": st.db.create_order(&o)? })))
+}
+
+async fn get_order(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    let o = st.db.order(id)?.ok_or_else(|| "Auftrag nicht gefunden".to_string())?;
+    let items: Vec<Value> = st
+        .db
+        .items(id)?
+        .into_iter()
+        .map(|i| {
+            let total = i.total();
+            json!({ "item": i, "total": total })
+        })
+        .collect();
+    let invoices: Vec<_> = st.db.invoices()?.into_iter().filter(|i| i.order_id == Some(id)).collect();
+    let mut v = order_summary(&st.db, &o);
+    v["positions"] = json!(items);
+    v["invoices"] = json!(invoices);
+    Ok(Json(v))
+}
+
+async fn update_order(State(st): State<AppState>, Path(id): Path<i64>, Json(o): Json<OrderInput>) -> ApiResult<Value> {
+    st.db.update_order(id, &o)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn delete_order(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    st.db.delete_order(id)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// Readable name of a print file: "gehaeuse_v3.gcode" → "gehaeuse v3".
+fn print_name(filename: &str) -> String {
+    let base = filename.rsplit(['/', '\\']).next().unwrap_or(filename);
+    let stem = [".gcode.3mf", ".gcode", ".3mf", ".bgcode"]
+        .iter()
+        .find_map(|e| base.strip_suffix(e))
+        .unwrap_or(base);
+    stem.replace(['_', '-'], " ").trim().to_string()
+}
+
+async fn add_item(State(st): State<AppState>, Path(id): Path<i64>, Json(mut i): Json<ItemInput>) -> ApiResult<Value> {
+    if let Some(job_id) = i.job_id {
+        let job = st
+            .db
+            .jobs(5000)?
+            .into_iter()
+            .find(|j| j.id == job_id)
+            .ok_or_else(|| "Druck nicht gefunden".to_string())?;
+        let filament: f64 = st.db.usages(job.id)?.iter().map(|u| u.cost).sum();
+        let cost = cost_of(&st.db, &job, filament, &st.db.settings());
+        if i.description.trim().is_empty() {
+            i.description = format!("3D-Druck: {}", print_name(&job.filename));
+        }
+        if i.unit_price <= 0.0 {
+            i.unit_price = crate::orders::round2(cost.suggested_price);
+        }
+        i.cost = cost.total;
+    } else if i.description.trim().is_empty() {
+        return Err("Beschreibung fehlt".to_string().into());
+    }
+    Ok(Json(json!({ "id": st.db.add_item(id, &i)? })))
+}
+
+async fn update_item(State(st): State<AppState>, Path(id): Path<i64>, Json(i): Json<ItemInput>) -> ApiResult<Value> {
+    st.db.update_item(id, &i)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn delete_item(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    st.db.delete_item(id)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn create_invoice(State(st): State<AppState>, Path(id): Path<i64>, Json(i): Json<InvoiceInput>) -> ApiResult<Value> {
+    Ok(Json(json!({ "id": st.db.create_invoice(id, &i)? })))
+}
+
+async fn list_invoices(State(st): State<AppState>) -> ApiResult<Value> {
+    let invoices = st.db.invoices()?;
+    let open: f64 = invoices.iter().filter(|i| i.status == "offen").map(|i| i.total).sum();
+    let paid: f64 = invoices.iter().filter(|i| i.status == "bezahlt").map(|i| i.total).sum();
+    Ok(Json(json!({ "invoices": invoices, "summary": { "open": open, "paid": paid } })))
+}
+
+#[derive(Deserialize)]
+struct InvoiceUpdate {
+    status: String,
+    #[serde(default)]
+    paid_date: Option<String>,
+}
+
+async fn update_invoice(State(st): State<AppState>, Path(id): Path<i64>, Json(u): Json<InvoiceUpdate>) -> ApiResult<Value> {
+    st.db.set_invoice_status(id, &u.status, u.paid_date.as_deref())?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn invoice_pdf(State(st): State<AppState>, Path(id): Path<i64>) -> Result<Response, ApiError> {
+    let inv = st.db.invoice(id)?.ok_or_else(|| "Rechnung nicht gefunden".to_string())?;
+    let pdf = crate::invoice::render(&inv, &st.db.company(), st.db.logo().as_deref())?;
+    let name: String = inv.number.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/pdf".to_string()),
+            (header::CONTENT_DISPOSITION, format!("inline; filename=\"Rechnung-{name}.pdf\"")),
+        ],
+        pdf,
+    )
+        .into_response())
+}
+
+async fn get_company(State(st): State<AppState>) -> ApiResult<Value> {
+    Ok(Json(json!({ "company": st.db.company(), "has_logo": st.db.logo().is_some() })))
+}
+
+async fn put_company(State(st): State<AppState>, Json(c): Json<Company>) -> ApiResult<Value> {
+    st.db.save_company(&c)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn get_logo(State(st): State<AppState>) -> Result<Response, ApiError> {
+    let png = st.db.logo().ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Kein Logo".into()))?;
+    Ok(([(header::CONTENT_TYPE, "image/png")], png).into_response())
+}
+
+async fn put_logo(State(st): State<AppState>, body: axum::body::Bytes) -> ApiResult<Value> {
+    st.db.save_logo(Some(&body))?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn delete_logo(State(st): State<AppState>) -> ApiResult<Value> {
+    st.db.save_logo(None)?;
+    Ok(Json(json!({ "ok": true })))
 }
