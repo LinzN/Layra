@@ -153,6 +153,24 @@ Artikel sind feste Produkte oder Leistungen mit Preis: Shop-Artikel, Versand, De
 
 Mit **+ Auftrag** in der Artikelliste fügst du ihn direkt einem Auftrag hinzu. Ändern oder Löschen eines Artikels ändert keine bestehenden Aufträge oder Rechnungen.
 
+### Artikel bei eBay anbieten
+
+Ist eBay verbunden (Einstellungen → eBay), hat jeder Artikel unten den Haken **Bei eBay anbieten**. Damit verwaltest du deine eBay-Angebote komplett in Layra:
+
+- **Bestand**: wie viele Stück eBay verkaufen darf.
+- **eBay-Titel** (leer = Name, höchstens 80 Zeichen) und **eBay-Beschreibung** (leer = Details, eine Leerzeile macht einen neuen Absatz).
+- **Kategorie-Nr.**: leer = die Kategorie aus den Einstellungen.
+- **Zusätzliche Artikelmerkmale**: zum Beispiel `Farbe: Schwarz`, kommen zu den allgemeinen Merkmalen aus den Einstellungen dazu.
+- **Bilder**: bis zu 12, das erste ist das Titelbild. Ohne Bild nimmt Layra dein Logo.
+
+Beim **Speichern** stellt Layra den Artikel ein oder aktualisiert das laufende Angebot sofort: Preis, Titel, Beschreibung, Bilder und Bestand. In der Liste zeigt die Spalte **eBay**, ob das Angebot online ist (Klick öffnet es), den Bestand und wie oft verkauft wurde.
+
+- **Verkäufe**: Layra fragt alle 10 Minuten bei eBay nach (und wenn du die Artikel öffnest) und zieht verkaufte Stück vom Bestand ab. Bei Bestand 0 steht der Artikel auf **ausverkauft**. Trag neuen Bestand ein, dann ist er wieder online.
+- **Beenden**: Haken **Bei eBay anbieten** weg, Artikel **archivieren** oder **löschen** beendet das Angebot.
+- Klappt etwas nicht, steht die eBay-Meldung beim Artikel (rotes „eBay Fehler“, Text im Bearbeiten-Fenster). Der Artikel selbst ist trotzdem gespeichert.
+
+Angebote, die du früher direkt auf eBay eingestellt hast, sieht Layra nicht. Lege sie in Layra neu an und beende das alte Angebot auf eBay.
+
 ## Aufträge
 
 Ein Auftrag sammelt alles, was ein Kunde bekommt, und wird am Ende zur Rechnung.
@@ -229,6 +247,15 @@ Ist eBay eingerichtet (Einstellungen → eBay), hat jeder Auftrag eine Karte **e
 Beim **Angebot per Mail** gibt es den Haken **Bei eBay einstellen und den Link einsetzen**. Er fügt die Zeile „Du kannst es auch direkt auf eBay kaufen …“ in den Text ein. Beim Senden stellt Layra das Angebot ein und setzt den Link an der Stelle `{eBay-Link}` ein.
 
 Wichtig: eBay kennt keine privaten Angebote nur für einen Käufer. Das Angebot ist öffentlich auffindbar, der Titel macht klar, für wen es gedacht ist. Kauft trotzdem jemand anderes, kannst du den Kauf in eBay abbrechen.
+
+### eBay-Bestellungen
+
+Layra holt alle 10 Minuten neue eBay-Bestellungen (sofort: Einstellungen → eBay → **Bestellungen jetzt abrufen**). Jede bezahlte Bestellung wird ein Auftrag mit dem Etikett **eBay**, Status **offen**, Anschrift des Käufers und den Positionen (Artikel aus Layra mit Name, Details und Kosten, dazu der Versand). In der Auftragsliste findest du sie unter dem Filter **eBay**.
+
+- Kauft ein Kunde sein **Custom-Angebot** („Reserviert für …“), legt Layra keinen neuen Auftrag an, sondern setzt den bestehenden auf **offen** und übernimmt die Lieferanschrift.
+- In der Karte **eBay-Bestellung** meldest du den Versand: Versanddienst wählen, Sendungsnummer eintragen, **Versand an eBay melden**. Der Käufer sieht die Sendungsverfolgung bei eBay, der Auftrag geht auf **fertig**.
+- Wird die Bestellung auf eBay storniert, setzt Layra den Auftrag auf **storniert** (außer er ist schon abgerechnet).
+- Die Bezahlung läuft über eBay. Eine Rechnung kannst du wie gewohnt erstellen und gleich auf **bezahlt** setzen.
 
 ### Kopieren und Löschen
 
@@ -368,7 +395,7 @@ Mit **Testmail senden** prüfst du die Einstellungen. Solange kein Konto eingeri
 
 ### eBay
 
-Damit Layra Angebote bei eBay einstellen darf, brauchst du einmalig Schlüssel aus dem eBay-Entwicklerprogramm.
+Mit eBay verbunden verwaltest du in Layra deine Custom-Angebote, deine Artikel auf eBay (siehe Artikel) und die eBay-Bestellungen (siehe Aufträge). Damit Layra das darf, brauchst du einmalig Schlüssel aus dem eBay-Entwicklerprogramm.
 
 1. Auf **developer.ebay.com** mit deinem eBay-Konto ein Entwicklerkonto anlegen (kostenlos, die Freischaltung kann ein bis zwei Tage dauern).
 2. Unter **Application Keys** einen **Production**-Schlüsselsatz erzeugen (für Tests zuerst **Sandbox**). eBay verlangt dafür eine Einstellung zu den Benachrichtigungen bei Kontolöschungen: Da Layra keine Käuferdaten von eBay speichert, kannst du dort die Ausnahme („exempted from Marketplace Account Deletion“) beantragen.
@@ -390,6 +417,8 @@ In Layra unter **Einstellungen → eBay**:
   - *beim Senden des Angebots per Mail* (Standard): Der Haken im Mail-Fenster ist schon gesetzt.
   - *sofort bei neuer Shop-Anfrage*: Layra stellt jede passende Anfrage direkt zum Richtpreis ein. Der Kunde bekommt den Link in der Eingangsbestätigung („Wenn du gleich zum Richtpreis bestellen möchtest …“). Das ist bequem, aber ungeprüft: Der Preis ist nur geschätzt. Anfragen, die nicht in den Bauraum passen, werden nicht eingestellt.
 - **Versand-Positionen nicht in den eBay-Preis**: an lassen, wenn deine Versandrichtlinie den Versand berechnet.
+
+Unter der Karte steht, wann Layra zuletzt Bestellungen und Verkäufe abgerufen hat (alle 10 Minuten). **Bestellungen jetzt abrufen** holt sie sofort.
 
 Bedenke: Jedes eingestellte Angebot ist ein normales eBay-Angebot, es können die üblichen eBay-Gebühren anfallen.
 

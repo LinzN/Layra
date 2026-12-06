@@ -8,6 +8,8 @@ mod calc;
 mod config;
 mod db;
 mod ebay;
+mod ebay_orders;
+mod ebay_products;
 mod filament_types;
 mod invoice;
 mod mail;
@@ -67,6 +69,7 @@ async fn main() {
     let live: tracker::Live = Default::default();
 
     let meters_changed = Arc::new(tokio::sync::Notify::new());
+    tokio::spawn(ebay_orders::run(db.clone()));
     tokio::spawn(tracker::run(cfg.mqtt.clone(), cfg.eufymake.clone(), db.clone(), live.clone(), meters_changed.clone()));
 
     let auth = (!cfg.web.password.is_empty()).then(|| (cfg.web.username.clone(), cfg.web.password.clone()));

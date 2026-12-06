@@ -489,6 +489,8 @@ impl Db {
         conn.execute_batch(crate::mail::SCHEMA).map_err(err)?;
         conn.execute_batch(crate::filament_types::SCHEMA).map_err(err)?;
         conn.execute_batch(crate::ebay::SCHEMA).map_err(err)?;
+        conn.execute_batch(crate::ebay_products::SCHEMA).map_err(err)?;
+        conn.execute_batch(crate::ebay_orders::SCHEMA).map_err(err)?;
         // Migrations for databases created by older versions.
         for (table, column, def) in [
             ("printers", "heater_w", "REAL"),
