@@ -250,7 +250,7 @@ Mit **Angebot per Mail** (erscheint, sobald ein E-Mail-Konto eingerichtet ist) s
 
 ### Dateien
 
-Jeder Auftrag hat einen Bereich **Dateien**. Dort liegen die STL-Dateien aus Shop-Anfragen, und du kannst mit **Datei hinzufügen** eigene Dateien ablegen (z. B. das Slicer-Projekt oder Fotos). Ein Klick auf den Namen lädt die Datei herunter. Die Dateien liegen in der Layra-Datenbank und sind damit in der Datensicherung enthalten.
+Jeder Auftrag hat einen Bereich **Dateien**. Dort liegen die 3D-Dateien aus Shop-Anfragen (STL, 3MF, OBJ oder AMF), und du kannst mit **Datei hinzufügen** eigene Dateien ablegen (z. B. das Slicer-Projekt oder Fotos). Ein Klick auf den Namen lädt die Datei herunter. Die Dateien liegen in der Layra-Datenbank und sind damit in der Datensicherung enthalten.
 
 ### E-Mails
 
@@ -332,18 +332,18 @@ Oben rechts wählst du ein Jahr. Die Kacheln zeigen dann offene, überfällige u
 
 ## Shop-Anfragen
 
-Kunden können im Shop unter „Eigene STL drucken“ ein Modell hochladen. Layra übernimmt dabei:
+Kunden können im Shop unter „Eigenes Modell drucken“ eine 3D-Datei hochladen (STL, 3MF, OBJ oder AMF; STEP und andere CAD-Formate nimmt der Shop nicht an). Layra übernimmt dabei:
 
 1. **Auswahl**: Der Shop zeigt nur Materialien und Farben, die im Lager sind (mindestens eine Spule mit genug Rest, einstellbar), und die Qualitäten aus Layra.
 2. **Unverbindlicher Preis**: Aus Volumen, Oberfläche und Größe des Modells schätzt Layra Gewicht und Druckzeit und rechnet mit deinem Kalkulator (Spulenpreis, Strom, Verschleiß, Fehldruckquote, Arbeitszeit, Marge) einen Richtpreis. Der Kunde sieht eine Preisspanne (z. B. 7,50 – 10,50 €) und den Hinweis, dass sie unverbindlich ist. Passt das Modell nicht in den Bauraum, sagt der Shop das gleich.
-3. **Anfrage**: Schickt der Kunde die Anfrage ab, legt Layra einen Auftrag mit Status **Anfrage** an, mit Kunde, Nachricht, einer Position zum Richtpreis und der STL-Datei.
-4. **Mails**: Ist ein E-Mail-Konto eingerichtet, bekommt der Kunde sofort eine Eingangsbestätigung mit Auftragsnummer und unverbindlichem Preis (auf Deutsch oder Englisch, je nach Shop-Sprache), und du eine Benachrichtigung mit der STL im Anhang. „Antworten“ auf die Benachrichtigung geht direkt an den Kunden.
+3. **Anfrage**: Schickt der Kunde die Anfrage ab, legt Layra einen Auftrag mit Status **Anfrage** an, mit Kunde, Nachricht, einer Position zum Richtpreis und der 3D-Datei.
+4. **Mails**: Ist ein E-Mail-Konto eingerichtet, bekommt der Kunde sofort eine Eingangsbestätigung mit Auftragsnummer und unverbindlichem Preis (auf Deutsch oder Englisch, je nach Shop-Sprache), und du eine Benachrichtigung mit der 3D-Datei im Anhang. „Antworten“ auf die Benachrichtigung geht direkt an den Kunden.
 
 Neue Anfragen erkennst du an der roten Zahl bei **Aufträge** und unter dem Filter **Anfragen**.
 
 ### Eine Anfrage bearbeiten
 
-1. Auftrag öffnen, Nachricht lesen, STL unter **Dateien** herunterladen und slicen.
+1. Auftrag öffnen, Nachricht lesen, Datei unter **Dateien** herunterladen und slicen.
 2. Den Preis der Position an das Slicer-Ergebnis anpassen (**Bearbeiten**), oder nach dem Druck den echten Druck hinzufügen und die Richtpreis-Position entfernen. Versand oder Rabatt nach Bedarf ergänzen.
 3. **Angebot per Mail** schicken (Status „Angebot gesendet“) oder, wenn der Kunde schon zugesagt hat, gleich **Annehmen** (Status „offen“).
 4. Drucken, **Rechnung erstellen**, **Per Mail** schicken.
@@ -403,7 +403,7 @@ Die Daten bekommst du von deinem Mail-Anbieter (SMTP-Server, Port, Benutzername,
 | Absendername, Absenderadresse | so erscheinen die Mails beim Kunden |
 | Benachrichtigungen an | wohin Hinweise auf neue Anfragen gehen (leer = Absenderadresse) |
 | Shop-Anfragen automatisch bestätigen | Eingangsbestätigung mit unverbindlichem Preis an den Kunden |
-| Über neue Anfragen benachrichtigen | Mail an dich, mit der STL im Anhang (bis 20 MB) |
+| Über neue Anfragen benachrichtigen | Mail an dich, mit der 3D-Datei im Anhang (bis 20 MB) |
 | Kopie (BCC) an mich | jede Mail an Kunden auch an dich |
 
 Mit **Testmail senden** prüfst du die Einstellungen. Solange kein Konto eingerichtet ist, verschickt Layra nichts und die Knöpfe „per Mail“ fehlen.

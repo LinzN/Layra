@@ -20,7 +20,7 @@ use std::sync::Arc;
 const INDEX_HTML: &str = include_str!("../static/index.html");
 const LOGIN_HTML: &str = include_str!("../static/login.html");
 const HANDBOOK: &str = include_str!("../docs/handbuch.md");
-/// Largest upload (STL files).
+/// Largest upload (3D files).
 const UPLOAD_LIMIT: usize = 64 * 1024 * 1024;
 
 #[derive(Clone)]
@@ -1216,9 +1216,10 @@ async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResul
                 let text = field.text().await.map_err(|e| bad(e.to_string()))?;
                 data = Some(serde_json::from_str(&text).map_err(|e| bad(format!("Feld data: {e}")))?);
             }
-            "stl" => {
+            // 3D file of the request (STL, 3MF, OBJ, AMF …); "stl" is the historic field name
+            "stl" | "file" => {
                 let name = field.file_name().unwrap_or("modell.stl").to_string();
-                let ct = field.content_type().unwrap_or("model/stl").to_string();
+                let ct = field.content_type().unwrap_or("application/octet-stream").to_string();
                 let bytes = field.bytes().await.map_err(|e| bad(format!("Datei: {e}")))?;
                 file = Some((name, ct, bytes.to_vec()));
             }
