@@ -88,7 +88,7 @@ Darunter hat jeder Drucker eine Karte mit Status (druckt, pausiert, bereit, aus)
 - **Eine Spule steckt immer nur in einem Druckkopf.** Spulen, die schon einem anderen Drucker oder Druckkopf zugeordnet sind, sind im Auswahlfeld ausgegraut (mit „in Drucker T1“). Willst du sie umstecken, stell sie dort zuerst auf „— keine Spule —“. Die automatische Zuordnung nimmt ebenfalls nur freie Spulen.
 - **Nachbuchen**: Lief ein Druck ohne zugeordnete Spule, ist der Verbrauch trotzdem erfasst. Ordnest du die Spule danach zu (von Hand oder automatisch), bucht Layra den Verbrauch des laufenden Drucks und der Drucke der letzten 6 Stunden auf diesem Druckkopf auf die Spule nach. Die Meldung zeigt dann, wie viel nachgebucht wurde.
 
-Ein Drucker zeigt immer nur so viele Druckköpfe, wie er hat, auch wenn er ausgeschaltet ist (AnkerMake: einer, Snapmaker U1: vier).
+Ein Drucker zeigt immer nur so viele Druckköpfe, wie er hat, auch wenn er ausgeschaltet ist (AnkerMake: einer, Snapmaker U1: vier). Neben dem Namen steht, über welche Anbindung er kommt: **Snapmaker** oder **AnkerMake**.
 
 Ist eine Bauraumheizung (Panda Breath) oder ein Strommessgerät eingerichtet, zeigt die Karte deren Werte mit an.
 
