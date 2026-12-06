@@ -149,7 +149,7 @@ impl Db {
             )
             .map_err(err)?;
         if let Some(n) = e.quantity {
-            self.set_product_stock(product_id, n)?;
+            self.set_product_stock(product_id, n, &crate::inventory::Move::new("korrektur"))?;
         }
         Ok(())
     }
@@ -163,7 +163,7 @@ impl Db {
             )
             .map_err(err)?;
         // the eBay quantity is the article's stock
-        self.set_product_stock(e.product_id, e.quantity.max(0))?;
+        self.set_product_stock(e.product_id, e.quantity.max(0), &crate::inventory::Move::new("ebay"))?;
         Ok(())
     }
 
@@ -446,18 +446,18 @@ mod tests {
         db.set_ebay_product(id, &EbayProductInput { enabled: true, ..Default::default() }).unwrap();
         assert_eq!(db.ebay_product(id).unwrap().unwrap().quantity, 3);
         // changing the stock changes the eBay quantity
-        assert_eq!(db.adjust_product_stock(id, 2).unwrap(), 5);
+        assert_eq!(db.adjust_product_stock(id, 2, &crate::inventory::Move::new("druck")).unwrap(), 5);
         assert_eq!(db.ebay_product(id).unwrap().unwrap().quantity, 5);
-        assert_eq!(db.adjust_product_stock(id, -9).unwrap(), 0);
+        assert_eq!(db.adjust_product_stock(id, -9, &crate::inventory::Move::new("manuell")).unwrap(), 0);
         // a sale on eBay lowers the stock
         let mut e = db.ebay_product(id).unwrap().unwrap();
-        db.set_product_stock(id, 4).unwrap();
+        db.set_product_stock(id, 4, &crate::inventory::Move::new("manuell")).unwrap();
         e.quantity = 3;
         db.save_ebay_state(&e).unwrap();
         assert_eq!(product(&db, id).unwrap().stock, 3);
         // keeping the stock when the article is saved without one
         db.update_product(id, &ProductInput { name: "Vase".into(), price: 9.5, ..Default::default() }).unwrap();
         assert_eq!(product(&db, id).unwrap().stock, 3);
-        assert!(db.set_product_stock(id, -1).is_err());
+        assert!(db.set_product_stock(id, -1, &crate::inventory::Move::new("manuell")).is_err());
     }
 }

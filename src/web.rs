@@ -91,6 +91,7 @@ pub fn router(state: AppState) -> Router {
         .route("/products", get(list_products).post(create_product))
         .route("/products/{id}", put(update_product).delete(delete_product))
         .route("/products/{id}/stock", post(adjust_stock))
+        .route("/inventory", get(inventory))
         .route("/products/{id}/ebay", put(put_product_ebay).post(sync_product_ebay))
         .route("/products/{id}/images", post(upload_product_images).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
         .route("/product-images/{id}", get(get_product_image).delete(delete_product_image))
@@ -602,6 +603,7 @@ async fn list_jobs(State(st): State<AppState>, Query(q): Query<JobQuery>) -> Api
     let names = printer_names(&st.db);
     let spools: BTreeMap<i64, Spool> = st.db.spools(true)?.into_iter().map(|s| (s.id, s)).collect();
     let job_orders: BTreeMap<i64, i64> = st.db.job_orders()?.into_iter().collect();
+    let stocked: BTreeMap<i64, i64> = st.db.stocked_jobs()?.into_iter().collect();
     let mut jobs = Vec::new();
     let (mut sum_g, mut sum_cost, mut sum_secs) = (0.0, 0.0, 0.0);
     for j in st.db.jobs(q.limit.unwrap_or(200).min(5000))? {
@@ -626,6 +628,7 @@ async fn list_jobs(State(st): State<AppState>, Query(q): Query<JobQuery>) -> Api
             .collect();
         jobs.push(json!({
             "order_id": job_orders.get(&j.id),
+            "stocked": stocked.get(&j.id).copied().unwrap_or(0),
             "id": j.id,
             "printer": j.printer,
             "printer_name": names.get(&j.printer).cloned().unwrap_or_else(|| j.printer.clone()),
@@ -1017,11 +1020,52 @@ struct StockChange {
     /// Pieces to add (negative: take out).
     #[serde(default)]
     delta: i64,
+    /// "druck", "auftrag" or "manuell" (default).
+    #[serde(default)]
+    reason: String,
+    #[serde(default)]
+    note: String,
+    job_id: Option<i64>,
+    order_id: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct InventoryQuery {
+    product: Option<i64>,
+}
+
+/// Finished prints on stock with their value, plus the latest changes.
+async fn inventory(State(st): State<AppState>, Query(q): Query<InventoryQuery>) -> ApiResult<Value> {
+    let ebay = st.db.ebay_products()?;
+    let mut items = Vec::new();
+    let (mut pieces, mut cost, mut value) = (0, 0.0, 0.0);
+    for p in st.db.products()? {
+        if p.stock > 0 {
+            pieces += p.stock;
+            cost += p.cost * p.stock as f64;
+            value += p.price * p.stock as f64;
+        }
+        let mut v = json!(p);
+        v["ebay"] = json!(ebay.iter().find(|e| e.product_id == p.id));
+        items.push(v);
+    }
+    Ok(Json(json!({
+        "items": items,
+        "pieces": pieces,
+        "cost": (cost * 100.0).round() / 100.0,
+        "value": (value * 100.0).round() / 100.0,
+        "moves": st.db.stock_moves(q.product, if q.product.is_some() { 500 } else { 100 })?,
+    })))
 }
 
 /// Books finished pieces into (or out of) stock; eBay follows.
 async fn adjust_stock(State(st): State<AppState>, Path(id): Path<i64>, Json(c): Json<StockChange>) -> ApiResult<Value> {
-    let stock = st.db.adjust_product_stock(id, c.delta)?;
+    let reason = match c.reason.as_str() {
+        "druck" | "auftrag" => c.reason.as_str(),
+        _ => "manuell",
+    };
+    let m = crate::inventory::Move { reason, note: &c.note, job_id: c.job_id, order_id: c.order_id };
+    let stock = st.db.adjust_product_stock(id, c.delta, &m)?;
     let error = sync_if_listed(&st.db, id).await;
     Ok(Json(json!({ "stock": stock, "ebay": st.db.ebay_product(id)?, "ebay_error": error })))
 }

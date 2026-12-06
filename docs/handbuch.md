@@ -165,6 +165,17 @@ Rechts siehst du Filament, Strom, Verschleiß, einen Fehldruck-Puffer, Arbeitsze
 - **Zu Auftrag hinzufügen** legt das Ergebnis als Position in einen Auftrag (Menge = Stückzahl, Preis = Preis pro Stück, Kosten werden für die Gewinnübersicht mitgenommen).
 - **Als Artikel speichern** legt daraus einen Artikel an, den du immer wieder verkaufen kannst.
 
+## Inventar
+
+Unter **Inventar** siehst du alle fertig gedruckten Teile, die gerade auf Lager liegen: Artikel, Lagerort, Stückzahl, Kosten und Preis pro Stück und den Wert. Oben stehen die Summen: Teile auf Lager, Warenwert (zu Kosten) und Verkaufswert.
+
+- **Einbuchen aus einem Druck**: Unter **Drucke** hat jeder Druck den Knopf **Ins Inventar**. Wähle den Artikel (oder lege mit „+ Neuer Artikel …“ gleich einen an: Name aus dem Dateinamen, Preis aus dem VK-Vorschlag, Kosten = Druckkosten ÷ Stückzahl) und wie viele Stück der Druck ergeben hat. Danach steht beim Druck „Inventar 3×“.
+- **+** und **−** öffnen ein Fenster, in dem du Stück und eine Notiz eingibst (z. B. „Messe“, „Ausschuss“).
+- **Verlauf** zeigt jede Änderung des Artikels: wann, wie viel, Bestand danach und warum (Druck eingelagert, von Hand, für Auftrag, eBay-Verkauf, Bestand geändert). Die letzten Bewegungen aller Artikel stehen unten auf der Seite.
+- **auch ohne Bestand** zeigt auch Artikel, von denen gerade nichts da ist.
+
+Bei eBay eingestellte Artikel bieten immer genau den Inventarbestand an. Bei 0 Stück steht das Angebot auf „ausverkauft“, sobald du wieder etwas einbuchst, ist es wieder online.
+
 ## Artikel
 
 Artikel sind feste Produkte oder Leistungen mit Preis: Shop-Artikel, Versand, Designarbeit, Montage. Du legst sie einmal an und übernimmst sie mit einem Klick in Aufträge.
@@ -179,7 +190,7 @@ Mit **+ Auftrag** in der Artikelliste fügst du ihn direkt einem Auftrag hinzu. 
 
 ### Lagerbestand fertiger Teile
 
-Hast du Teile schon gedruckt, trägst du sie beim Artikel unter **Auf Lager** ein. In der Artikelliste buchst du mit **+** ein Stück ein (z. B. wenn ein Druck fertig ist) und mit **−** eines aus. Ist der Artikel bei eBay eingestellt, bietet eBay genau diesen Bestand an, und jede Änderung geht sofort zu eBay.
+Hast du Teile schon gedruckt, trägst du sie beim Artikel unter **Auf Lager** ein, dazu optional den **Lagerort**. In der Artikelliste buchst du mit **+** ein Stück ein und mit **−** eines aus. Ist der Artikel bei eBay eingestellt, bietet eBay genau diesen Bestand an, und jede Änderung geht sofort zu eBay.
 
 Fügst du einen Artikel mit Bestand einem Auftrag hinzu, fragt Layra, ob ein Stück aus dem Lager ausgebucht werden soll. Verkäufe auf eBay zieht Layra automatisch ab.
 
