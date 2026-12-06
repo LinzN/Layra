@@ -266,6 +266,19 @@ struct AssignInput {
 }
 
 async fn assign(State(st): State<AppState>, Json(a): Json<AssignInput>) -> ApiResult<Value> {
+    // a spool sits in one toolhead only: it has to be taken out there first
+    if let Some(id) = a.spool_id {
+        if let Some(o) = st.db.assignments()?.into_iter().find(|o| o.spool_id == id) {
+            if o.printer != a.printer || o.toolhead != a.toolhead {
+                let name = printer_names(&st.db).get(&o.printer).cloned().unwrap_or(o.printer.clone());
+                return Err(format!(
+                    "Diese Spule ist schon {name} · T{} zugeordnet. Nimm sie dort zuerst heraus.",
+                    o.toolhead + 1
+                )
+                .into());
+            }
+        }
+    }
     st.db.assign(&a.printer, a.toolhead, a.spool_id, true)?;
     // filament the running (or a just finished) print used without spool goes onto this spool
     let backfilled = match a.spool_id {
