@@ -17,8 +17,8 @@
 body { margin: 0; font: 14px/1.5 Inter, "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif; background: var(--bg); color: var(--text); -webkit-font-smoothing: antialiased; }
 a { color: var(--accent); }
 header { position: sticky; top: 0; z-index: 10; background: var(--panel); border-bottom: 1px solid var(--line); box-shadow: 0 1px 2px rgba(15,23,42,.03); }
-.bar { max-width: 1320px; margin: 0 auto; display: flex; align-items: stretch; gap: 32px; padding: 0 24px; height: 60px; }
-.logo { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; letter-spacing: -.2px; color: var(--text); }
+.bar { max-width: 1680px; margin: 0 auto; display: flex; align-items: stretch; gap: 24px; padding: 0 24px; height: 60px; }
+.logo { display: flex; align-items: center; gap: 10px; flex-shrink: 0; white-space: nowrap; font-weight: 700; font-size: 17px; letter-spacing: -.2px; color: var(--text); }
 .logo svg { width: 28px; height: 28px; }
 .logo .sub { font-weight: 500; font-size: 12px; color: var(--muted); border-left: 1px solid var(--line); padding-left: 10px; margin-left: 2px; letter-spacing: 0; }
 nav { display: flex; gap: 4px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; align-items: stretch; }
@@ -26,8 +26,8 @@ nav::-webkit-scrollbar { display: none; }
 nav a { display: flex; align-items: center; padding: 0 12px; color: var(--muted); text-decoration: none; font-weight: 500; white-space: nowrap; border-bottom: 2px solid transparent; border-top: 2px solid transparent; }
 nav a:hover { color: var(--text); }
 nav a.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
-.userbox { margin-left: auto; display: flex; align-items: center; gap: 8px; white-space: nowrap; }
-main { max-width: 1320px; margin: 0 auto; padding: 24px; }
+.userbox { margin-left: auto; flex-shrink: 0; display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+main { max-width: 1680px; margin: 0 auto; padding: 24px; }
 h2 { font-size: 20px; font-weight: 650; margin: 0; letter-spacing: -.2px; }
 h3 { font-size: 14px; font-weight: 650; margin: 0 0 12px; color: var(--text); }
 .head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 18px; flex-wrap: wrap; }
@@ -87,20 +87,20 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-sp
 .syslist { display: grid; gap: 10px; min-width: min(520px, 80vw); }
 .syslist > div { display: grid; grid-template-columns: 14px 70px 1fr; gap: 4px 10px; align-items: baseline; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); }
 .syslist .dot { box-shadow: none; } .syslist p { grid-column: 3; margin: 0; }
-@media (max-width: 1500px) { .logo .sub { display: none; } .bar { gap: 20px; } }
-@media (max-width: 1320px) { .sys span.t { display: none; } .sys button { padding: 6px 7px; } }
 .menubtn { display: none; align-self: center; align-items: center; gap: 8px; font-weight: 600; color: var(--text); padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
 .menubtn .burger { font-size: 18px; line-height: 1; }
-@media (max-width: 1240px) {
-  .bar { gap: 12px; position: relative; }
-  .menubtn { display: inline-flex; order: 2; }
-  .userbox { order: 3; margin-left: 0; }
-  .logo { margin-right: auto; }
-  nav { display: none; position: absolute; top: 100%; left: 0; right: 0; flex-direction: column; gap: 0; background: var(--panel); border-bottom: 1px solid var(--line); box-shadow: 0 12px 24px rgba(15,23,42,.12); padding: 6px 0; max-height: calc(100vh - 60px); overflow-y: auto; }
-  header.open nav { display: flex; }
-  nav a { padding: 12px 24px; border: 0; border-left: 3px solid transparent; font-size: 15px; }
-  nav a.active { border-left-color: var(--accent); background: #f5f8ff; }
-}
+/* compact header: set by fitHeader() whenever the full navigation does not fit */
+header.compact .bar { gap: 12px; position: relative; }
+header.compact .menubtn { display: inline-flex; order: 2; }
+header.compact .userbox { order: 3; margin-left: 0; }
+header.compact .logo { margin-right: auto; }
+header.compact nav { display: none; position: absolute; top: 100%; left: 0; right: 0; flex-direction: column; gap: 0; background: var(--panel); border-bottom: 1px solid var(--line); box-shadow: 0 12px 24px rgba(15,23,42,.12); padding: 6px 0; max-height: calc(100vh - 60px); overflow-y: auto; }
+header.compact.open nav { display: flex; }
+header.compact nav a { padding: 12px 24px; border: 0; border-left: 3px solid transparent; font-size: 15px; }
+header.compact nav a.active { border-left-color: var(--accent); background: #f5f8ff; }
+header.slim .logo .sub, header.slim .sys span.t { display: none; }
+header.slim .sys button { padding: 6px 7px; }
+#who { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 600px) {
   #who, .logo .name { display: none; }
   .menubtn #menucur { max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -285,6 +285,18 @@ function stackTables(root) {
   }
 }
 new MutationObserver(() => stackTables(document.body)).observe(document.body, { childList: true, subtree: true });
+// Switch to the menu button as soon as the navigation does not fit completely,
+// whatever makes it tight (window width, zoom, long user name, status texts).
+function fitHeader() {
+  const h = document.querySelector("header"), nav = $("#nav"), bar = document.querySelector(".bar");
+  const tight = () => nav.scrollWidth > nav.clientWidth + 1 || bar.scrollWidth > bar.clientWidth + 1;
+  // 1. everything, 2. without subtitle and status texts, 3. menu button
+  h.classList.remove("compact", "slim");
+  if (tight()) h.classList.add("slim");
+  if (tight()) h.classList.add("compact"); else setMenu(false);
+}
+window.addEventListener("resize", () => { clearTimeout(fitHeader.t); fitHeader.t = setTimeout(fitHeader, 50); });
+new ResizeObserver(() => { clearTimeout(fitHeader.t); fitHeader.t = setTimeout(fitHeader, 50); }).observe(document.querySelector(".userbox"));
 function setMenu(open) {
   document.querySelector("header").classList.toggle("open", open);
   $("#menubtn").setAttribute("aria-expanded", open ? "true" : "false");
@@ -1861,6 +1873,7 @@ async function showStatus() {
 }
 loadStatus();
 setInterval(() => loadStatus(), 60000);
+fitHeader();
 route();
 let me = null;
 api("/auth/me").then((r) => { me = r.user; $("#who").textContent = r.user ? r.user.username : ""; }).catch(() => {});
