@@ -513,6 +513,8 @@ impl Db {
             ("printers", "position", "INTEGER NOT NULL DEFAULT 0"),
             ("products", "stock", "INTEGER NOT NULL DEFAULT 0"),
             ("products", "location", "TEXT NOT NULL DEFAULT ''"),
+            ("product_images", "position", "INTEGER NOT NULL DEFAULT 0"),
+            ("ebay_products", "pushed", "TEXT NOT NULL DEFAULT ''"),
             ("ebay_orders", "payment_method", "TEXT NOT NULL DEFAULT ''"),
             ("ebay_orders", "invoice_id", "INTEGER"),
         ]

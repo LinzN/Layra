@@ -478,6 +478,20 @@ impl Api {
         Ok(())
     }
 
+    /// Downloads a picture from eBay's picture servers: (content type, bytes).
+    pub(crate) async fn download(&self, url: &str) -> DbResult<(String, Vec<u8>)> {
+        let r = self.http.get(url).send().await.map_err(|e| format!("Bild von eBay nicht ladbar: {e}"))?;
+        if !r.status().is_success() {
+            return Err(format!("Bild von eBay nicht ladbar: HTTP {}", r.status()));
+        }
+        let ct = r.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("image/jpeg").to_string();
+        let data = r.bytes().await.map_err(|e| format!("Bild von eBay nicht ladbar: {e}"))?.to_vec();
+        if data.len() > 12 * 1024 * 1024 {
+            return Err("Bild von eBay ist zu groß".into());
+        }
+        Ok((if ct.starts_with("image/") { ct } else { "image/jpeg".into() }, data))
+    }
+
     pub(crate) async fn upload_image(&self, name: &str, content_type: &str, data: Vec<u8>) -> DbResult<String> {
         let part = reqwest::multipart::Part::bytes(data).file_name(name.to_string()).mime_str(content_type).map_err(err)?;
         let form = reqwest::multipart::Form::new().part("image", part);

@@ -177,7 +177,7 @@ impl Db {
     pub fn product_images(&self, product_id: i64) -> DbResult<Vec<ProductImage>> {
         let c = self.c();
         let mut st = c
-            .prepare("SELECT id, product_id, name, content_type, length(data) FROM product_images WHERE product_id = ?1 ORDER BY id")
+            .prepare("SELECT id, product_id, name, content_type, length(data) FROM product_images WHERE product_id = ?1 ORDER BY position, id")
             .map_err(err)?;
         let rows = st
             .query_map(params![product_id], |r| {
@@ -196,7 +196,8 @@ impl Db {
         }
         let c = self.c();
         c.execute(
-            "INSERT INTO product_images (product_id, name, content_type, data, created) VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO product_images (product_id, name, content_type, data, created, position)
+             VALUES (?1, ?2, ?3, ?4, ?5, (SELECT COALESCE(MAX(position), 0) + 1 FROM product_images WHERE product_id = ?1))",
             params![product_id, name, crate::ebay::image_type(name, content_type), data, now()],
         )
         .map_err(err)?;
@@ -217,6 +218,72 @@ impl Db {
 
     fn set_image_url(&self, id: i64, url: &str) -> DbResult<()> {
         self.c().execute("UPDATE product_images SET eps_url = ?2 WHERE id = ?1", params![id, url]).map_err(err)?;
+        Ok(())
+    }
+
+    /// What Layra last sent to eBay for an article (title, HTML description, picture URLs,
+    /// price, quantity): a different value on eBay means it was changed there.
+    fn pushed(&self, product_id: i64) -> Value {
+        self.c()
+            .query_row("SELECT pushed FROM ebay_products WHERE product_id = ?1", params![product_id], |r| r.get::<_, String>(0))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or(Value::Null)
+    }
+
+    fn set_pushed(&self, product_id: i64, v: &Value) -> DbResult<()> {
+        self.c()
+            .execute("UPDATE ebay_products SET pushed = ?2 WHERE product_id = ?1", params![product_id, v.to_string()])
+            .map_err(err)?;
+        Ok(())
+    }
+
+    /// Takes over title and text that were changed on eBay.
+    fn set_ebay_texts(&self, product_id: i64, title: &str, description: &str) -> DbResult<()> {
+        self.c()
+            .execute(
+                "UPDATE ebay_products SET title = ?2, description = ?3 WHERE product_id = ?1",
+                params![product_id, title, description],
+            )
+            .map_err(err)?;
+        Ok(())
+    }
+
+    /// A picture that already is on eBay (taken over from an eBay listing).
+    fn add_ebay_image(&self, product_id: i64, url: &str, content_type: &str, data: &[u8]) -> DbResult<i64> {
+        let name = url.rsplit('/').next().unwrap_or("bild.jpg").to_string();
+        let c = self.c();
+        c.execute(
+            "INSERT INTO product_images (product_id, name, content_type, data, created, eps_url, position)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT COALESCE(MAX(position), 0) + 1 FROM product_images WHERE product_id = ?1))",
+            params![product_id, name, content_type, data, now(), url],
+        )
+        .map_err(err)?;
+        Ok(c.last_insert_rowid())
+    }
+
+    /// (id, eBay URL) of the pictures of an article, in order.
+    fn image_urls(&self, product_id: i64) -> DbResult<Vec<(i64, String)>> {
+        let c = self.c();
+        let mut st = c
+            .prepare("SELECT id, eps_url FROM product_images WHERE product_id = ?1 ORDER BY position, id")
+            .map_err(err)?;
+        let rows = st.query_map(params![product_id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
+        rows.collect::<Result<_, _>>().map_err(err)
+    }
+
+    /// Puts the pictures of an article in this order (the first is the title picture).
+    pub fn set_image_order(&self, product_id: i64, ids: &[i64]) -> DbResult<()> {
+        let mut c = self.c();
+        let tx = c.transaction().map_err(err)?;
+        for (i, id) in ids.iter().enumerate() {
+            tx.execute(
+                "UPDATE product_images SET position = ?3 WHERE id = ?1 AND product_id = ?2",
+                params![id, product_id, i as i64 + 1],
+            )
+            .map_err(err)?;
+        }
+        tx.commit().map_err(err)?;
         Ok(())
     }
 
@@ -368,49 +435,183 @@ async fn sync_inner(db: &Db, product_id: i64, e: &mut EbayProduct) -> DbResult<(
     }
     e.status = "aktiv".into();
     e.price = p.price;
+    db.set_pushed(
+        product_id,
+        &json!({ "title": title, "description": description, "images": images, "price": p.price, "quantity": e.quantity }),
+    )?;
     Ok(())
 }
 
-/// Reads sales back from eBay: the stock on eBay becomes the stock in Layra.
+/// eBay HTML description → plain text as Layra keeps it (blank line = new paragraph).
+fn html_to_text(h: &str) -> String {
+    let mut t = h.replace("\r", "");
+    for (a, b) in [("<br>", "\n"), ("<br/>", "\n"), ("<br />", "\n"), ("</p>", "\n\n"), ("</div>", "\n"), ("</li>", "\n")] {
+        t = t.replace(a, b).replace(&a.to_uppercase(), b);
+    }
+    let mut out = String::new();
+    let mut tag = false;
+    for ch in t.chars() {
+        match ch {
+            '<' => tag = true,
+            '>' if tag => tag = false,
+            _ if !tag => out.push(ch),
+            _ => {}
+        }
+    }
+    let out = out.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&nbsp;", " ");
+    let lines: Vec<&str> = out.lines().map(str::trim).collect();
+    lines.join("\n").split("\n\n").map(str::trim).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n")
+}
+
+/// Keeps Layra and eBay in step: pushes articles whose last update failed again, then
+/// reads every listing back. Sales and quantity always come from eBay; price, title, text and
+/// pictures are taken over when they were changed on eBay since Layra last sent them.
 pub async fn refresh_all(db: &Db) -> DbResult<usize> {
+    let mut changed = 0;
+    for e in db.ebay_products()?.into_iter().filter(|e| e.enabled && !e.error.is_empty()) {
+        // a change in Layra that did not reach eBay (eBay down, token expired …)
+        if sync(db, e.product_id).await.is_ok() {
+            tracing::info!("eBay: Artikel {} nachträglich abgeglichen", e.product_id);
+            changed += 1;
+        }
+    }
     let active: Vec<EbayProduct> = db.ebay_products()?.into_iter().filter(|e| e.status == "aktiv" && !e.offer_id.is_empty()).collect();
     if active.is_empty() {
-        return Ok(0);
+        return Ok(changed);
     }
     let api = Api::new(db).await?;
-    let mut changed = 0;
     for mut e in active {
-        let v = match api.get(&format!("/sell/inventory/v1/offer/{}", e.offer_id)).await {
-            Ok(v) => v,
-            Err(msg) => {
-                tracing::warn!("eBay-Status Artikel {}: {msg}", e.product_id);
-                continue;
-            }
-        };
-        let sold = v.pointer("/listing/soldQuantity").and_then(Value::as_i64).unwrap_or(e.sold);
-        let available = v.get("availableQuantity").and_then(Value::as_i64);
-        let ended = v.pointer("/listing/listingStatus").and_then(Value::as_str) == Some("ENDED");
-        let before = (e.quantity, e.sold, e.status.clone());
-        if sold > e.sold {
-            // every sale lowers the stock in Layra too
-            e.quantity = (e.quantity - (sold - e.sold)).max(0);
-            e.sold = sold;
-        }
-        if let Some(a) = available {
-            e.quantity = a.max(0);
-        }
-        if e.quantity == 0 {
-            e.status = "ausverkauft".into();
-        } else if ended {
-            e.status = "beendet".into();
-        }
-        if before != (e.quantity, e.sold, e.status.clone()) {
-            changed += 1;
-            e.synced = now();
-            db.save_ebay_state(&e)?;
+        match pull_changes(db, &api, &mut e).await {
+            Ok(true) => changed += 1,
+            Ok(false) => {}
+            Err(msg) => tracing::warn!("eBay-Abgleich Artikel {}: {msg}", e.product_id),
         }
     }
     Ok(changed)
+}
+
+/// Reads one listing back from eBay. Returns whether anything changed in Layra.
+async fn pull_changes(db: &Db, api: &Api, e: &mut EbayProduct) -> DbResult<bool> {
+    let v = api.get(&format!("/sell/inventory/v1/offer/{}", e.offer_id)).await?;
+    let mut pushed = db.pushed(e.product_id);
+    let mut changed = false;
+
+    // sales and quantity
+    let sold = v.pointer("/listing/soldQuantity").and_then(Value::as_i64).unwrap_or(e.sold);
+    let available = v.get("availableQuantity").and_then(Value::as_i64);
+    let ended = v.pointer("/listing/listingStatus").and_then(Value::as_str) == Some("ENDED");
+    let before = (e.quantity, e.sold, e.status.clone());
+    if sold > e.sold {
+        // every sale lowers the stock in Layra too
+        e.quantity = (e.quantity - (sold - e.sold)).max(0);
+        e.sold = sold;
+    }
+    if let Some(a) = available {
+        e.quantity = a.max(0);
+    }
+    if e.quantity == 0 {
+        e.status = "ausverkauft".into();
+    } else if ended {
+        e.status = "beendet".into();
+    }
+
+    // price changed on eBay
+    let price = v.pointer("/pricingSummary/price/value").and_then(|x| x.as_str().and_then(|t| t.parse::<f64>().ok()).or(x.as_f64()));
+    if let (Some(price), Some(was)) = (price, pushed.get("price").and_then(Value::as_f64)) {
+        if (price - was).abs() > 0.005 {
+            db.c().execute("UPDATE products SET price = ?2 WHERE id = ?1", params![e.product_id, price]).map_err(|x| x.to_string())?;
+            tracing::info!("eBay: Preis von Artikel {} auf eBay geändert: {was:.2} → {price:.2}", e.product_id);
+            e.price = price;
+            pushed["price"] = json!(price);
+            changed = true;
+        }
+    }
+
+    // title, text and pictures live in the inventory item
+    if !e.sku.is_empty() && !pushed.is_null() {
+        let item = api.get(&format!("/sell/inventory/v1/inventory_item/{}", e.sku)).await?;
+        let mut title = e.title.clone();
+        let mut description = e.description.clone();
+        if let Some(t) = item.pointer("/product/title").and_then(Value::as_str) {
+            if pushed.get("title").and_then(Value::as_str).is_some_and(|was| was != t) {
+                tracing::info!("eBay: Titel von Artikel {} auf eBay geändert", e.product_id);
+                title = t.to_string();
+                pushed["title"] = json!(t);
+                changed = true;
+            }
+        }
+        let html = v.get("listingDescription").and_then(Value::as_str).or(item.pointer("/product/description").and_then(Value::as_str));
+        if let Some(h) = html {
+            if pushed.get("description").and_then(Value::as_str).is_some_and(|was| was != h) {
+                tracing::info!("eBay: Beschreibung von Artikel {} auf eBay geändert", e.product_id);
+                description = strip_footer(db, &html_to_text(h));
+                pushed["description"] = json!(h);
+                changed = true;
+            }
+        }
+        if title != e.title || description != e.description {
+            e.title = title;
+            e.description = description;
+            db.set_ebay_texts(e.product_id, &e.title, &e.description)?;
+        }
+        let urls: Vec<String> = item
+            .pointer("/product/imageUrls")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(|u| u.as_str().map(str::to_string)).collect())
+            .unwrap_or_default();
+        let was: Vec<String> = serde_json::from_value(pushed.get("images").cloned().unwrap_or(json!([]))).unwrap_or_default();
+        if !urls.is_empty() && urls != was {
+            take_over_images(db, api, e.product_id, &urls).await?;
+            tracing::info!("eBay: Bilder von Artikel {} auf eBay geändert", e.product_id);
+            pushed["images"] = json!(urls);
+            changed = true;
+        }
+    }
+
+    if changed {
+        db.set_pushed(e.product_id, &pushed)?;
+    }
+    if changed || before != (e.quantity, e.sold, e.status.clone()) {
+        e.synced = now();
+        db.save_ebay_state(e)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Drops the paragraphs Layra adds to every description (§ 19 note, company name).
+fn strip_footer(db: &Db, text: &str) -> String {
+    let c = db.company();
+    text.split("\n\n")
+        .filter(|p| !p.starts_with("Gemäß § 19 UStG") && (c.name.is_empty() || p.trim() != c.name.trim()))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// Makes the pictures of an article match the eBay listing: keeps known ones, downloads new
+/// ones, drops pictures that were removed on eBay, takes over the order.
+async fn take_over_images(db: &Db, api: &Api, product_id: i64, urls: &[String]) -> DbResult<()> {
+    let have = db.image_urls(product_id)?;
+    let mut order = Vec::new();
+    for u in urls {
+        if let Some((id, _)) = have.iter().find(|(_, x)| x == u) {
+            order.push(*id);
+            continue;
+        }
+        if db.logo().is_some() && have.is_empty() && urls.len() == 1 && u.contains("logo") {
+            continue;
+        }
+        let (ct, data) = api.download(u).await?;
+        order.push(db.add_ebay_image(product_id, u, &ct, &data)?);
+    }
+    for (id, u) in &have {
+        // only pictures that were on eBay and are gone there; new local ones wait for the next push
+        if !u.is_empty() && !urls.contains(u) {
+            db.delete_product_image(*id)?;
+        }
+    }
+    db.set_image_order(product_id, &order)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -433,6 +634,10 @@ mod tests {
         assert!(db.add_product_image(id, "a.stl", "model/stl", b"x").is_err());
         let img = db.add_product_image(id, "a.jpg", "", b"jpg").unwrap();
         assert_eq!(db.product_images(id).unwrap()[0].content_type, "image/jpeg");
+        let img2 = db.add_product_image(id, "b.png", "", b"png").unwrap();
+        db.set_image_order(id, &[img2, img]).unwrap();
+        assert_eq!(db.product_images(id).unwrap().iter().map(|i| i.id).collect::<Vec<_>>(), vec![img2, img]);
+        db.delete_product_image(img2).unwrap();
         assert_eq!(db.delete_product_image(img).unwrap(), Some(id));
         db.delete_ebay_product(id).unwrap();
         assert!(db.ebay_product(id).unwrap().is_none());
@@ -459,5 +664,13 @@ mod tests {
         db.update_product(id, &ProductInput { name: "Vase".into(), price: 9.5, ..Default::default() }).unwrap();
         assert_eq!(product(&db, id).unwrap().stock, 3);
         assert!(db.set_product_stock(id, -1, &crate::inventory::Move::new("manuell")).is_err());
+    }
+
+    #[test]
+    fn ebay_html_back_to_text() {
+        assert_eq!(html_to_text("<p>PLA<br>Wunschname</p><p>Gr&ouml;&szlig;e &amp; Farbe</p>"), "PLA\nWunschname\n\nGr&ouml;&szlig;e & Farbe");
+        assert_eq!(html_to_text("<div><b>Neu</b></div><ul><li>a</li><li>b</li></ul>"), "Neu\na\nb");
+        let db = Db::open_memory();
+        assert_eq!(strip_footer(&db, "Text\n\nGemäß § 19 UStG wird keine Umsatzsteuer berechnet."), "Text");
     }
 }

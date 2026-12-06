@@ -31,7 +31,8 @@ Snapmaker U1 ──► snapmaker2mqtt ──► MQTT broker ──► Layra ─�
 - **Inventory of finished prints** – each article has a stock and a storage place; book pieces in straight from a print
   (*Ins Inventar*, also several prints as one object), take them out for an order, see every change with its reason. eBay always offers exactly this stock.
 - **eBay articles and orders** – catalog articles marked "bei eBay anbieten" are listed and kept in sync (price, texts,
-  pictures, stock; archive/delete ends the listing); sales lower the stock. Paid eBay orders become Layra orders
+  pictures, stock; archive/delete ends the listing); sales lower the stock. Two-way: every 10 minutes Layra retries failed
+  pushes and reads each listing back (price, title, text, pictures changed on eBay are taken over). Paid eBay orders become Layra orders
   (buyer address, positions, shipping), a bought custom listing is linked to its order, and shipping with carrier and
   tracking number is reported back (Fulfillment API). Polled every 10 minutes. Each eBay order gets an invoice with the
   eBay payment method, paid right away (PayPal, card …) or open until eBay reports the payment (bank transfer).
@@ -282,6 +283,7 @@ All data is available as JSON under `/api` (same login as the web UI):
 | `POST /api/products/{id}/stock`    | change the stock: `{delta, reason: druck/auftrag/manuell, note, job_id or job_ids, order_id}`; eBay follows |
 | `PUT/POST /api/products/{id}/ebay` | eBay settings of an article and sync / sync now      |
 | `POST /api/products/{id}/images`, `GET/DELETE /api/product-images/{id}` | article pictures for eBay |
+| `PUT /api/products/{id}/images/order` | picture order `{ids: [...]}` (first = title picture), pushed to eBay |
 | `POST /api/products/ebay/refresh`  | read sales / stock back from eBay                    |
 | `POST /api/ebay/orders/sync`       | fetch eBay orders now                                |
 | `POST /api/orders/{id}/ebay/ship`  | `{"carrier":"DHL","tracking":"…"}` report shipping to eBay |
