@@ -909,7 +909,7 @@ views.order = async (id) => {
             <label class="btn" style="cursor:pointer">Datei hinzufügen<input type="file" id="fileup" multiple style="display:none"></label></div>
           ${o.files.length ? `<table><tbody>${o.files.map((f) => `<tr><td><a href="/api/files/${f.id}">${esc(f.name)}</a></td><td class="num small muted">${f.size >= 1048576 ? num(f.size / 1048576, 1) + " MB" : num(f.size / 1024, 0) + " KB"}</td><td class="small muted">${dt(f.created)}</td>
             <td class="num"><button class="ghost danger" data-fdel="${f.id}">Löschen</button></td></tr>`).join("")}</tbody></table>`
-          : `<div class="muted small">Keine Dateien. Hier landen z. B. die STL-Dateien aus Shop-Anfragen; du kannst auch Slicer-Projekte ablegen.</div>`}
+          : `<div class="muted small">Keine Dateien. Hier landen z. B. die 3D-Dateien aus Shop-Anfragen; du kannst auch Slicer-Projekte ablegen.</div>`}
         </div>
         ${o.mails.length ? `<div class="card"><h3>E-Mails</h3><table><tbody>${o.mails.map((m) => `<tr><td class="small">${dt(m.created)}</td><td>${esc({ bestaetigung: "Eingangsbestätigung", benachrichtigung: "Benachrichtigung an dich", angebot: "Angebot", rechnung: "Rechnung" }[m.kind] || m.kind)}</td>
           <td class="small">${esc(m.recipient)}</td><td>${m.error ? `<span class="badge b-bad" title="${esc(m.error)}">fehlgeschlagen</span>` : `<span class="badge b-ok">gesendet</span>`}</td></tr>`).join("")}</tbody></table></div>` : ""}
@@ -1333,7 +1333,7 @@ views.settings = async () => {
         </div>
         <div class="form">
           ${cf("name", "Firmenname", "Mirra's PrintLab")}
-          ${cf("tagline", "Zeile unter dem Namen", "3D-Druck · Shop · eigene STL drucken")}
+          ${cf("tagline", "Zeile unter dem Namen", "3D-Druck · Shop · eigene Modelle drucken")}
           ${cf("owner", "Inhaber")}
           ${cf("street", "Straße")}
           ${cf("zip_city", "PLZ Ort")}
@@ -1370,13 +1370,13 @@ views.settings = async () => {
         </div>
         <div style="margin-top:12px;display:grid;gap:6px">
           <label class="small"><input type="checkbox" name="confirm_requests" ${ml.confirm_requests ? "checked" : ""}> Shop-Anfragen dem Kunden automatisch bestätigen (mit unverbindlichem Richtpreis)</label>
-          <label class="small"><input type="checkbox" name="notify_owner" ${ml.notify_owner ? "checked" : ""}> Mich über neue Shop-Anfragen benachrichtigen (mit STL im Anhang)</label>
+          <label class="small"><input type="checkbox" name="notify_owner" ${ml.notify_owner ? "checked" : ""}> Mich über neue Shop-Anfragen benachrichtigen (mit 3D-Datei im Anhang)</label>
           <label class="small"><input type="checkbox" name="bcc_self" ${ml.bcc_self ? "checked" : ""}> Kopie (BCC) jeder Mail an Kunden an mich</label>
         </div>
         <div class="row" style="margin-top:14px"><button type="button" id="mailtest">Testmail senden</button><span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
       </form>
       <form class="card" id="shopf"><h3>Shop-Anbindung</h3>
-        <div class="small muted" style="margin-bottom:10px">Der Shop holt hier Materialien, Farben und den unverbindlichen Richtpreis für eigene STL-Dateien und legt Anfragen als Auftrag an. Er meldet sich mit einem API-Token an (in der config.php des Shops eintragen).</div>
+        <div class="small muted" style="margin-bottom:10px">Der Shop holt hier Materialien, Farben und den unverbindlichen Richtpreis für eigene 3D-Dateien und legt Anfragen als Auftrag an. Er meldet sich mit einem API-Token an (in der config.php des Shops eintragen).</div>
         <div class="small muted" style="margin-bottom:12px">Den Zugang für den Shop legst du unten unter <strong>API-Tokens</strong> an (Berechtigung „Shop“).</div>
         <div class="form">
           <label class="f wide">Shop-Adresse (für die Statusanzeige)<input name="url" value="${esc(shop.url || "")}" placeholder="https://shop.mirras-printlab.de" title="Layra fragt dort /health.php ab, um zu prüfen, ob der Shop erreichbar ist"></label>

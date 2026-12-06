@@ -1,4 +1,4 @@
-//! Shop connection: options and non-binding price estimates for custom STL prints, and
+//! Shop connection: options and non-binding price estimates for custom 3D prints, and
 //! requests from the shop that become orders with the status "anfrage".
 
 use crate::calc::{self, CalcFilament, CalcRequest};

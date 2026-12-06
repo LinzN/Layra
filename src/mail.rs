@@ -30,7 +30,7 @@ pub struct MailSettings {
     pub bcc_self: bool,
     /// Confirm shop requests to the customer with the non-binding price.
     pub confirm_requests: bool,
-    /// Tell the owner about new shop requests (with the STL attached).
+    /// Tell the owner about new shop requests (with the 3D file attached).
     pub notify_owner: bool,
 }
 
