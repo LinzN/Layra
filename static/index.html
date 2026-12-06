@@ -93,6 +93,9 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-sp
 .md table { margin: 8px 0 14px; } .md blockquote { margin: 10px 0; padding: 8px 14px; border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 0 6px 6px 0; }
 .md .toc { columns: 2; font-size: 14px; } .md .toc a { text-decoration: none; }
 button.icon { padding: 2px 7px; }
+nav a .cnt { margin-left: 6px; background: #dc2626; color: #fff; border-radius: 9px; font-size: 11px; font-weight: 700; padding: 0 6px; line-height: 17px; }
+.msg { white-space: pre-line; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; }
+.filters { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; } .filters button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
 dialog { border: 1px solid var(--line); border-radius: 10px; padding: 0; background: var(--panel); color: var(--text); width: min(720px, calc(100vw - 24px)); box-shadow: 0 24px 48px rgba(15,23,42,.18); }
 dialog::backdrop { background: rgba(15,23,42,.4); }
 dialog .dh { padding: 16px 22px; border-bottom: 1px solid var(--line); font-weight: 650; font-size: 16px; }
@@ -210,10 +213,19 @@ async function route() {
   const m = v.match(/^order-(\d+)$/);
   document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.v === (m ? "orders" : v)));
   clearInterval(timer);
+  updateRequestCount();
   if (m) return views.order(+m[1]);
   await (views[v] || views.overview)();
 }
 window.addEventListener("hashchange", route);
+async function updateRequestCount() {
+  try {
+    const { orders } = await fetch("/api/orders").then((r) => r.json());
+    const n = orders.filter((o) => o.order.status === "anfrage").length;
+    const a = document.querySelector('#nav a[data-v="orders"]');
+    a.innerHTML = `Aufträge${n ? `<span class="cnt" title="neue Anfragen">${n}</span>` : ""}`;
+  } catch { /* ignore */ }
+}
 
 // ---------- overview ----------
 let spoolCache = [];
@@ -516,7 +528,7 @@ views.jobs = async () => {
 
 // ---------- orders ----------
 const orderStatus = {
-  offen: ["offen", ""], in_arbeit: ["in Arbeit", "b-run"], fertig: ["fertig", "b-ok"],
+  anfrage: ["Anfrage", "b-warn"], angebot: ["Angebot gesendet", "b-run"], offen: ["offen", ""], in_arbeit: ["in Arbeit", "b-run"], fertig: ["fertig", "b-ok"],
   abgerechnet: ["abgerechnet", "b-ok"], storniert: ["storniert", "b-bad"],
 };
 const invoiceStatus = { offen: ["offen", "b-warn"], bezahlt: ["bezahlt", "b-ok"], storniert: ["storniert", "b-bad"] };
@@ -618,19 +630,30 @@ async function pickOrder(title, info, fn, newTitle = "") {
 
 views.orders = async () => {
   const view = $("#view");
-  const { orders } = await api("/orders");
-  const active = orders.filter((o) => !["abgerechnet", "storniert"].includes(o.order.status));
+  const { orders: all } = await api("/orders");
+  const groups = {
+    alle: ["Alle", () => true],
+    anfrage: ["Anfragen", (o) => ["anfrage", "angebot"].includes(o.order.status)],
+    aktiv: ["In Bearbeitung", (o) => ["offen", "in_arbeit", "fertig"].includes(o.order.status)],
+    erledigt: ["Erledigt", (o) => ["abgerechnet", "storniert"].includes(o.order.status)],
+  };
+  const g = groups[views.orders.filter] ? views.orders.filter : "alle";
+  const orders = all.filter(groups[g][1]);
+  const active = all.filter((o) => !["abgerechnet", "storniert", "anfrage", "angebot"].includes(o.order.status));
+  const requests = all.filter((o) => o.order.status === "anfrage");
   view.innerHTML = `
     <div class="head"><h2>Aufträge</h2><button class="primary" id="neworder">+ Neuer Auftrag</button></div>
     <div class="tiles">
+      <div class="tile"><div class="k">Neue Anfragen</div><div class="v" style="color:${requests.length ? "var(--warn)" : "inherit"}">${requests.length}</div></div>
       <div class="tile"><div class="k">Offene Aufträge</div><div class="v">${active.length}</div></div>
       <div class="tile"><div class="k">Offener Auftragswert</div><div class="v">${eur(active.reduce((a, o) => a + o.total, 0))}</div></div>
-      <div class="tile"><div class="k">Aufträge gesamt</div><div class="v">${orders.length}</div></div>
+      <div class="tile"><div class="k">Aufträge gesamt</div><div class="v">${all.length}</div></div>
     </div>
+    <div class="filters">${Object.entries(groups).map(([k, [t, f]]) => `<button class="${k === g ? "on" : ""}" data-filter="${k}">${t} (${all.filter(f).length})</button>`).join("")}</div>
     <div class="card tablewrap">
     ${orders.length ? `<table><thead><tr><th>Nr.</th><th>Titel</th><th>Kunde</th><th>Status</th><th class="num">Positionen</th><th class="num">Summe</th><th class="num">Kosten</th><th class="num">Gewinn</th><th>Angelegt</th></tr></thead>
       <tbody>${orders.map((o) => `<tr data-order="${o.order.id}" style="cursor:pointer">
-        <td><strong>${o.number}</strong></td><td>${esc(o.order.title) || `<span class="muted">–</span>`}</td>
+        <td><strong>${o.number}</strong></td><td>${o.order.source === "shop" ? `<span class="badge" title="aus dem Shop">Shop</span> ` : ""}${esc(o.order.title) || `<span class="muted">–</span>`}</td>
         <td>${esc(o.order.customer_name) || `<span class="muted">–</span>`}</td><td>${badge(orderStatus, o.order.status)}</td>
         <td class="num">${o.items}</td><td class="num">${eur(o.total)}</td><td class="num muted">${eur(o.cost)}</td>
         <td class="num" style="color:${o.total - o.cost < 0 ? "var(--bad)" : "inherit"}">${eur(o.total - o.cost)}</td><td class="small">${dt(o.order.created)}</td></tr>`).join("")}</tbody></table>`
@@ -638,7 +661,39 @@ views.orders = async () => {
     </div>`;
   $("#neworder").onclick = async () => { const r = await api("/orders", { method: "POST", body: {} }); location.hash = `#order-${r.id}`; };
   view.querySelectorAll("tr[data-order]").forEach((tr) => (tr.onclick = () => (location.hash = `#order-${tr.dataset.order}`)));
+  view.querySelectorAll("[data-filter]").forEach((b) => (b.onclick = () => { views.orders.filter = b.dataset.filter; views.orders(); }));
 };
+
+// Compose and send a mail with the quote or an invoice as PDF.
+async function mailDialog(kind, ctx) {
+  const { company: c } = await api("/company");
+  const en = ctx.language === "en";
+  const sig = [c.owner, c.name, c.website].filter((x) => x && x.trim()).join("\n");
+  const firm = c.name || (en ? "us" : "uns");
+  let subject, body;
+  if (kind === "quote") {
+    subject = en ? `Your quote A-${ctx.id} from ${firm}` : `Dein Angebot A-${ctx.id} von ${firm}`;
+    body = en
+      ? `Hello ${ctx.name},\n\nthank you for your request. Please find our quote of ${eur(ctx.total)} attached.\n\nIf you would like to accept it, simply reply to this email.\n\nBest regards\n${sig}`
+      : `Hallo ${ctx.name},\n\nvielen Dank für deine Anfrage. Im Anhang findest du unser Angebot über ${eur(ctx.total)}.\n\nWenn du es annehmen möchtest, antworte einfach auf diese Mail.\n\nViele Grüße\n${sig}`;
+  } else {
+    const pay = ctx.paid ? (en ? "The amount has already been paid, thank you!" : "Der Betrag ist bereits bezahlt, vielen Dank!")
+      : (en ? `Please transfer the amount by ${dateDe(ctx.due)}.` : `Bitte überweise den Betrag bis zum ${dateDe(ctx.due)}.`);
+    subject = en ? `Your invoice ${ctx.number} from ${firm}` : `Deine Rechnung ${ctx.number} von ${firm}`;
+    body = en ? `Hello ${ctx.name},\n\nplease find invoice ${ctx.number} of ${eur(ctx.total)} attached. ${pay}\n\nBest regards\n${sig}`
+      : `Hallo ${ctx.name},\n\nim Anhang findest du die Rechnung ${ctx.number} über ${eur(ctx.total)}. ${pay}\n\nViele Grüße\n${sig}`;
+  }
+  return dialog(kind === "quote" ? "Angebot per Mail senden" : "Rechnung per Mail senden", `<div class="form">
+      <label class="f wide">An<input type="email" name="to" required value="${esc(ctx.email)}"></label>
+      <label class="f wide">Betreff<input name="subject" required value="${esc(subject)}"></label>
+      <label class="f wide">Text<textarea name="body" rows="10">${esc(body)}</textarea></label></div>
+      <p class="small muted">${kind === "quote" ? "Das Angebot wird als PDF angehängt." : "Die Rechnung wird als PDF angehängt."}</p>`,
+    [{ label: "Abbrechen" }, { label: "Senden", cls: "primary", submit: true, action: async () => {
+      const f = $("#dlgForm").elements;
+      await api(kind === "quote" ? `/orders/${ctx.id}/mail-quote` : `/invoices/${ctx.invoiceId}/mail`, { method: "POST", body: { to: f.to.value, subject: f.subject.value, body: f.body.value } });
+      toast("E-Mail gesendet"); route();
+    }}]);
+}
 
 function itemDialog(orderId, it) {
   const v = it || { description: "", quantity: 1, unit_price: 0, cost: 0 };
@@ -662,7 +717,7 @@ views.order = async (id) => {
   const free = jobs.jobs.filter((j) => !j.order_id && j.status !== "running");
   view.innerHTML = `
     <div class="head"><div class="row"><a href="#orders" class="small" style="text-decoration:none">← Aufträge</a><h2 style="margin-left:8px">Auftrag ${o.number}</h2>${badge(orderStatus, ord.status)}</div>
-      <div class="row"><button class="danger" id="odel">Löschen</button><button id="ocopy" title="Neuer Auftrag mit denselben Positionen">Kopieren</button><button id="oquote" title="Angebot als PDF, wird nicht gespeichert">Angebot (PDF)</button><button class="primary" id="oinv">Rechnung erstellen</button></div></div>
+      <div class="row"><button class="danger" id="odel">Löschen</button><button id="ocopy" title="Neuer Auftrag mit denselben Positionen">Kopieren</button><button id="oquote" title="Angebot als PDF, wird nicht gespeichert">Angebot (PDF)</button>${o.mail_ready ? `<button id="oquotemail" title="Angebot als PDF an den Kunden schicken">Angebot per Mail</button>` : ""}<button class="primary" id="oinv">Rechnung erstellen</button></div></div>
     <div class="grid" style="grid-template-columns:minmax(300px,1fr) 2fr;align-items:start">
       <form class="card" id="of"><h3>Kunde & Auftrag</h3><div class="form" style="grid-template-columns:1fr">
         <label class="f">Titel<input name="title" value="${esc(ord.title)}" placeholder="z. B. 20 Schlüsselanhänger"></label>
@@ -695,10 +750,24 @@ views.order = async (id) => {
             <span style="font-size:16px">Summe <strong>${eur(o.total)}</strong></span></div>`
           : `<div class="empty">Noch keine Positionen. Füge einen erfassten Druck oder eine freie Position (z. B. Versand) hinzu.</div>`}
         </div>
+        ${ord.source === "shop" || ord.message ? `<div class="card"><div class="row" style="margin-bottom:8px"><h3 style="margin:0">Anfrage${ord.source === "shop" ? " aus dem Shop" : ""}</h3><span class="spacer"></span>
+            ${ord.status === "anfrage" || ord.status === "angebot" ? `<button id="reqok" title="Auftrag annehmen (Status offen)">Annehmen</button><button class="ghost danger" id="reqno" title="Anfrage ablehnen (Status storniert)">Ablehnen</button>` : ""}</div>
+          <div class="small muted" style="margin-bottom:8px">${ord.reference ? `Referenz ${esc(ord.reference)} · ` : ""}Sprache ${ord.language === "en" ? "Englisch" : "Deutsch"} · eingegangen ${dt(ord.created)}</div>
+          ${ord.message ? `<div class="msg">${esc(ord.message)}</div>` : `<div class="muted small">Keine Nachricht.</div>`}
+          ${ord.status === "anfrage" ? `<div class="small muted" style="margin-top:10px">Der Preis der Position ist der automatische Richtpreis. Prüfe und slice das Modell, passe den Preis an (oder füge den echten Druck hinzu) und schicke dann das Angebot.</div>` : ""}
+        </div>` : ""}
+        <div class="card"><div class="row" style="margin-bottom:8px"><h3 style="margin:0">Dateien</h3><span class="spacer"></span>
+            <label class="btn" style="cursor:pointer">Datei hinzufügen<input type="file" id="fileup" multiple style="display:none"></label></div>
+          ${o.files.length ? `<table><tbody>${o.files.map((f) => `<tr><td><a href="/api/files/${f.id}">${esc(f.name)}</a></td><td class="num small muted">${f.size >= 1048576 ? num(f.size / 1048576, 1) + " MB" : num(f.size / 1024, 0) + " KB"}</td><td class="small muted">${dt(f.created)}</td>
+            <td class="num"><button class="ghost danger" data-fdel="${f.id}">Löschen</button></td></tr>`).join("")}</tbody></table>`
+          : `<div class="muted small">Keine Dateien. Hier landen z. B. die STL-Dateien aus Shop-Anfragen; du kannst auch Slicer-Projekte ablegen.</div>`}
+        </div>
+        ${o.mails.length ? `<div class="card"><h3>E-Mails</h3><table><tbody>${o.mails.map((m) => `<tr><td class="small">${dt(m.created)}</td><td>${esc({ bestaetigung: "Eingangsbestätigung", benachrichtigung: "Benachrichtigung an dich", angebot: "Angebot", rechnung: "Rechnung" }[m.kind] || m.kind)}</td>
+          <td class="small">${esc(m.recipient)}</td><td>${m.error ? `<span class="badge b-bad" title="${esc(m.error)}">fehlgeschlagen</span>` : `<span class="badge b-ok">gesendet</span>`}</td></tr>`).join("")}</tbody></table></div>` : ""}
         <div class="card"><h3>Rechnungen zu diesem Auftrag</h3>
           ${o.invoices.length ? `<table><thead><tr><th>Nr.</th><th>Datum</th><th class="num">Betrag</th><th>Status</th><th></th></tr></thead><tbody>
             ${o.invoices.map((i) => `<tr><td><strong>${esc(i.number)}</strong></td><td>${dateDe(i.date)}</td><td class="num">${eur(i.total)}</td><td>${badge(invoiceStatus, i.status)}</td>
-            <td class="num"><a class="btn" href="/api/invoices/${i.id}/pdf" target="_blank">PDF</a></td></tr>`).join("")}</tbody></table>`
+            <td class="num"><a class="btn" href="/api/invoices/${i.id}/pdf" target="_blank">PDF</a>${o.mail_ready && i.status !== "storniert" ? `<button class="ghost" data-imail="${i.id}">Per Mail</button>` : ""}</td></tr>`).join("")}</tbody></table>`
           : `<div class="muted small">Noch keine Rechnung. „Rechnung erstellen“ friert Kunde und Positionen ein und vergibt die nächste Rechnungsnummer.</div>`}
         </div>
       </div>
@@ -744,6 +813,30 @@ views.order = async (id) => {
     if (c && !f.customer_email.value.trim()) f.customer_email.value = c.email;
   };
   $("#ocopy").onclick = async () => { const r = await api(`/orders/${id}/copy`, { method: "POST" }); toast(`Kopie A-${r.id} angelegt`); location.hash = `#order-${r.id}`; };
+  if ($("#oquotemail")) $("#oquotemail").onclick = async () => {
+    if ($("#of").querySelector("[name=customer_email]").value !== ord.customer_email) { toast("Bitte zuerst den Auftrag speichern", true); return; }
+    if (!o.positions.length) { toast("Der Auftrag hat keine Positionen", true); return; }
+    mailDialog("quote", { id, name: ord.customer_name, email: ord.customer_email, total: o.total, language: ord.language });
+  };
+  view.querySelectorAll("[data-imail]").forEach((b) => (b.onclick = () => {
+    const i = o.invoices.find((x) => x.id === +b.dataset.imail);
+    mailDialog("invoice", { invoiceId: i.id, number: i.number, name: i.customer_name, email: i.customer_email, total: i.total, due: i.due_date, paid: i.status === "bezahlt", language: ord.language });
+  }));
+  if ($("#reqok")) $("#reqok").onclick = async () => { await api(`/orders/${id}`, { method: "PUT", body: { ...ord, status: "offen" } }); toast("Anfrage angenommen"); route(); };
+  if ($("#reqno")) $("#reqno").onclick = async () => {
+    if (!(await confirmDlg("Anfrage ablehnen?", "Der Auftrag wird auf „storniert“ gesetzt. Dem Kunden wird keine Mail geschickt.", "Ablehnen"))) return;
+    await api(`/orders/${id}`, { method: "PUT", body: { ...ord, status: "storniert" } }); route();
+  };
+  $("#fileup").onchange = async (e) => {
+    const fd = new FormData(); for (const f of e.target.files) fd.append("file", f, f.name);
+    const r = await fetch(`/api/orders/${id}/files`, { method: "POST", body: fd });
+    if (!r.ok) { const j = await r.json().catch(() => ({})); toast(j.error || "Upload fehlgeschlagen", true); return; }
+    toast("Datei gespeichert"); route();
+  };
+  view.querySelectorAll("[data-fdel]").forEach((b) => (b.onclick = async () => {
+    if (!(await confirmDlg("Datei löschen?", "Die Datei wird aus dem Auftrag entfernt."))) return;
+    await api(`/files/${b.dataset.fdel}`, { method: "DELETE" }); route();
+  }));
   $("#oquote").onclick = () => {
     if (!o.positions.length) { toast("Der Auftrag hat keine Positionen", true); return; }
     window.open(`/api/orders/${id}/quote`, "_blank");
@@ -770,7 +863,8 @@ views.order = async (id) => {
 
 views.invoices = async () => {
   const view = $("#view");
-  const r = await api("/invoices");
+  const [r, ms] = await Promise.all([api("/invoices"), api("/mail-settings")]);
+  const mailReady = !!(ms.mail.host && ms.mail.from_email);
   const years = [...new Set(r.invoices.map((i) => i.date.slice(0, 4)))].sort().reverse();
   const yr = views.invoices.year && years.includes(views.invoices.year) ? views.invoices.year : "";
   const shown = r.invoices.filter((i) => !yr || i.date.startsWith(yr));
@@ -793,12 +887,16 @@ views.invoices = async () => {
         <td>${i.order_id ? `<a href="#order-${i.order_id}">A-${i.order_id}</a>` : "–"}</td><td class="num">${eur(i.total)}</td>
         <td class="small" style="color:${i.status === "offen" && i.due_date < today() ? "var(--bad)" : "inherit"}">${dateDe(i.due_date)}</td>
         <td>${overdue(i) ? `<span class="badge b-bad">überfällig</span>` : badge(invoiceStatus, i.status)}${i.paid_date ? `<div class="small muted">am ${dateDe(i.paid_date)}</div>` : ""}</td>
-        <td class="num"><a class="btn" href="/api/invoices/${i.id}/pdf" target="_blank">PDF</a>
+        <td class="num"><a class="btn" href="/api/invoices/${i.id}/pdf" target="_blank">PDF</a>${mailReady && i.status !== "storniert" ? `<button class="ghost" data-imail="${i.id}">Per Mail</button>` : ""}
           ${i.status === "offen" ? `<button class="ghost" data-paid="${i.id}">Bezahlt</button><button class="ghost danger" data-storno="${i.id}">Stornieren</button>` : ""}
           ${i.status === "bezahlt" ? `<button class="ghost" data-unpaid="${i.id}">Offen</button>` : ""}</td></tr>`).join("")}</tbody></table>`
       : `<div class="empty">Noch keine Rechnungen. Erstelle eine aus einem Auftrag.</div>`}
     </div>`;
   $("#invyear").onchange = (e) => { views.invoices.year = e.target.value; views.invoices(); };
+  view.querySelectorAll("[data-imail]").forEach((b) => (b.onclick = () => {
+    const i = r.invoices.find((x) => x.id === +b.dataset.imail);
+    mailDialog("invoice", { invoiceId: i.id, number: i.number, name: i.customer_name, email: i.customer_email, total: i.total, due: i.due_date, paid: i.status === "bezahlt", language: "de" });
+  }));
   view.querySelectorAll("[data-paid]").forEach((b) => (b.onclick = () => dialog("Als bezahlt markieren", `<label class="f">Zahlungseingang<input type="date" name="d" value="${today()}"></label>`,
     [{ label: "Abbrechen" }, { label: "Bezahlt", cls: "primary", action: async () => {
       await api(`/invoices/${b.dataset.paid}`, { method: "PUT", body: { status: "bezahlt", paid_date: $("#dlgForm").elements.d.value } }); route();
@@ -975,7 +1073,8 @@ views.calc = async () => {
 // ---------- settings ----------
 views.settings = async () => {
   const view = $("#view");
-  const [{ settings: s, printers }, mats, comp] = await Promise.all([api("/settings"), api("/materials"), api("/company")]);
+  const [{ settings: s, printers }, mats, comp, shop, ms] = await Promise.all([api("/settings"), api("/materials"), api("/company"), api("/shop-settings"), api("/mail-settings")]);
+  const ml = ms.mail;
   const c = comp.company;
   const cf = (k, label, ph = "", wide = false) => `<label class="f"${wide ? ' style="grid-column:1/-1"' : ""}>${label}<input name="${k}" value="${esc(c[k] ?? "")}" placeholder="${esc(ph)}"></label>`;
   const field = (k, label, unit, step = "0.01") => `<label class="f">${label} (${unit})<input type="number" min="0" step="${step}" name="${k}" value="${s[k]}"></label>`;
@@ -1034,6 +1133,47 @@ views.settings = async () => {
         <div class="row" style="margin-top:14px"><label class="small"><input type="checkbox" name="small_business" ${c.small_business ? "checked" : ""}> Kleinunternehmer gem. § 19 UStG (keine Umsatzsteuer)</label><span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
         <div class="small muted" style="margin-top:6px">Präfix: <code>{YYYY}</code> wird zum Jahr, z. B. <code>PL-{YYYY}-</code> → PL-2026-0001.</div>
       </form>
+      <form class="card" id="mailf"><h3>E-Mail</h3>
+        <div class="small muted" style="margin-bottom:10px">Damit verschickt Layra Eingangsbestätigungen für Shop-Anfragen, Angebote und Rechnungen. Die Zugangsdaten bekommst du von deinem Mail-Anbieter (SMTP).</div>
+        <div class="form">
+          <label class="f">SMTP-Server<input name="host" value="${esc(ml.host)}" placeholder="z. B. smtp.strato.de"></label>
+          <label class="f">Port<input type="number" name="port" min="1" max="65535" value="${ml.port}"></label>
+          <label class="f">Verschlüsselung<select name="security">${[["starttls", "STARTTLS (meist Port 587)"], ["tls", "SSL/TLS (meist Port 465)"], ["none", "keine"]].map(([k, t]) => `<option value="${k}" ${ml.security === k ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+          <label class="f">Benutzername<input name="username" value="${esc(ml.username)}" autocomplete="off"></label>
+          <label class="f">Passwort<input type="password" name="password" value="" autocomplete="new-password" placeholder="${ms.has_password ? "gespeichert – leer lassen zum Behalten" : ""}"></label>
+          <label class="f">Absendername<input name="from_name" value="${esc(ml.from_name)}" placeholder="${esc(comp.company.name || "Mirra's PrintLab")}"></label>
+          <label class="f">Absenderadresse<input type="email" name="from_email" value="${esc(ml.from_email)}" placeholder="info@…"></label>
+          <label class="f">Benachrichtigungen an<input type="email" name="owner_email" value="${esc(ml.owner_email)}" placeholder="leer = Absenderadresse"></label>
+        </div>
+        <div style="margin-top:12px;display:grid;gap:6px">
+          <label class="small"><input type="checkbox" name="confirm_requests" ${ml.confirm_requests ? "checked" : ""}> Shop-Anfragen dem Kunden automatisch bestätigen (mit unverbindlichem Richtpreis)</label>
+          <label class="small"><input type="checkbox" name="notify_owner" ${ml.notify_owner ? "checked" : ""}> Mich über neue Shop-Anfragen benachrichtigen (mit STL im Anhang)</label>
+          <label class="small"><input type="checkbox" name="bcc_self" ${ml.bcc_self ? "checked" : ""}> Kopie (BCC) jeder Mail an Kunden an mich</label>
+        </div>
+        <div class="row" style="margin-top:14px"><button type="button" id="mailtest">Testmail senden</button><span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
+      </form>
+      <form class="card" id="shopf"><h3>Shop-Anbindung</h3>
+        <div class="small muted" style="margin-bottom:10px">Der Shop holt hier Materialien, Farben und den unverbindlichen Richtpreis für eigene STL-Dateien und legt Anfragen als Auftrag an. Er meldet sich mit dem Token an (in der config.php des Shops eintragen).</div>
+        <div class="row" style="gap:8px;margin-bottom:12px"><input id="tok" readonly value="${esc(shop.token)}" placeholder="kein Token – Shop-Schnittstelle aus" style="flex:1;font-family:monospace">
+          <button type="button" id="tokcopy" ${shop.token ? "" : "disabled"}>Kopieren</button><button type="button" id="toknew">${shop.token ? "Neuer Token" : "Token erzeugen"}</button>${shop.token ? `<button type="button" class="ghost danger" id="tokoff">Ausschalten</button>` : ""}</div>
+        <div class="form">
+          <label class="f">Farbe anbieten ab (g Rest)<input type="number" name="min_stock_g" min="0" step="10" value="${shop.min_stock_g}"></label>
+          <label class="f">Arbeitszeit je Anfrage (min)<input type="number" name="labor_minutes" min="0" step="1" value="${shop.labor_minutes}"></label>
+          <label class="f">Mindestpreis (€)<input type="number" name="min_price" min="0" step="0.5" value="${shop.min_price}"></label>
+          <label class="f">Preisspanne ± (%)<input type="number" name="spread_pct" min="0" max="90" step="1" value="${shop.spread_pct}"></label>
+          <label class="f">Max. Größe X (mm)<input type="number" name="mx" min="1" step="1" value="${shop.max_size_mm[0]}"></label>
+          <label class="f">Y (mm)<input type="number" name="my" min="1" step="1" value="${shop.max_size_mm[1]}"></label>
+          <label class="f">Z (mm)<input type="number" name="mz" min="1" step="1" value="${shop.max_size_mm[2]}"></label>
+          <label class="f">Wandstärke (mm)<input type="number" name="wall_mm" min="0" step="0.1" value="${shop.wall_mm}" title="Wände, Boden und Deckel für die Gewichtsschätzung"></label>
+          <label class="f">Preis ohne Spule (€/kg)<input type="number" name="fallback_price_kg" min="0" step="0.5" value="${shop.fallback_price_kg}"></label>
+        </div>
+        <h3 style="margin-top:16px">Qualitäten</h3>
+        <table><thead><tr><th>Schlüssel</th><th>Name</th><th>Name (EN)</th><th class="num">Schicht (mm)</th><th class="num">Füllung (%)</th><th class="num" title="Wie viel Gramm der Drucker in dieser Qualität pro Stunde schafft">Durchsatz (g/h)</th></tr></thead>
+        <tbody>${shop.qualities.map((q, i) => `<tr data-q="${i}"><td><code>${esc(q.key)}</code></td><td><input name="name" value="${esc(q.name)}" style="width:110px"></td><td><input name="name_en" value="${esc(q.name_en)}" style="width:110px"></td>
+          <td class="num"><input type="number" name="layer_mm" min="0.04" step="0.01" value="${q.layer_mm}" style="width:80px"></td><td class="num"><input type="number" name="infill_pct" min="0" max="100" step="1" value="${q.infill_pct}" style="width:80px"></td>
+          <td class="num"><input type="number" name="speed_g_h" min="1" step="0.5" value="${q.speed_g_h}" style="width:80px"></td></tr>`).join("")}</tbody></table>
+        <div class="row" style="margin-top:14px"><span class="small muted">Richtpreis = Kalkulator mit Spulenpreis, Strom, Verschleiß, Fehldruckquote, Arbeitszeit und Marge.</span><span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
+      </form>
       <div class="card"><h3>Drucker</h3>
         ${printers.length ? `<table><thead><tr><th>Topic-Name</th><th>Anzeigename</th><th class="num">Leistung (W)</th><th class="num" title="Nennleistung, falls die Heizung keine Watt meldet">Bauraumheizung (W)</th><th>Zuletzt gesehen</th><th></th></tr></thead><tbody>
         ${printers.map((p) => `<tr data-p="${esc(p.name)}">
@@ -1077,6 +1217,36 @@ views.settings = async () => {
     }
     await api("/company", { method: "PUT", body: o }); toast("Firmendaten gespeichert");
   };
+  const mailBody = () => {
+    const o = { ...ml };
+    for (const el of $("#mailf").elements) { if (!el.name) continue; o[el.name] = el.type === "checkbox" ? el.checked : el.type === "number" ? +el.value : el.value.trim(); }
+    return o;
+  };
+  $("#mailf").onsubmit = async (e) => { e.preventDefault(); await api("/mail-settings", { method: "PUT", body: mailBody() }); toast("E-Mail-Einstellungen gespeichert"); views.settings(); };
+  $("#mailtest").onclick = () => dialog("Testmail senden", `<p class="muted">Speichert die Einstellungen und schickt eine Testmail.</p><label class="f">An<input type="email" name="to" required value="${esc(ml.owner_email || ml.from_email)}"></label>`,
+    [{ label: "Abbrechen" }, { label: "Senden", cls: "primary", submit: true, action: async () => {
+      const to = $("#dlgForm").elements.to.value;
+      await api("/mail-settings", { method: "PUT", body: mailBody() });
+      await api("/mail-test", { method: "POST", body: { to } }); toast("Testmail gesendet");
+    }}]);
+  const saveShop = async (token) => {
+    const f = $("#shopf").elements;
+    const o = { ...shop, token: token ?? shop.token, max_size_mm: [+f.mx.value, +f.my.value, +f.mz.value] };
+    for (const k of ["min_stock_g", "labor_minutes", "min_price", "spread_pct", "wall_mm", "fallback_price_kg"]) o[k] = +f[k].value;
+    o.qualities = shop.qualities.map((q, i) => { const tr = view.querySelector(`tr[data-q="${i}"]`); return { ...q, name: $("[name=name]", tr).value, name_en: $("[name=name_en]", tr).value, layer_mm: +$("[name=layer_mm]", tr).value, infill_pct: +$("[name=infill_pct]", tr).value, speed_g_h: +$("[name=speed_g_h]", tr).value }; });
+    await api("/shop-settings", { method: "PUT", body: o });
+  };
+  $("#shopf").onsubmit = async (e) => { e.preventDefault(); await saveShop(); toast("Shop-Einstellungen gespeichert"); };
+  $("#toknew").onclick = async () => {
+    if (shop.token && !(await confirmDlg("Neuen Token erzeugen?", "Der alte Token gilt dann nicht mehr. Trag den neuen in der config.php des Shops ein.", "Neuer Token"))) return;
+    const t = [...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, "0")).join("");
+    await saveShop(t); toast("Token erzeugt"); views.settings();
+  };
+  if ($("#tokoff")) $("#tokoff").onclick = async () => {
+    if (!(await confirmDlg("Shop-Schnittstelle ausschalten?", "Der Token wird gelöscht. Der Shop kann dann keine Preise mehr abrufen und keine Anfragen anlegen.", "Ausschalten"))) return;
+    await saveShop(""); views.settings();
+  };
+  $("#tokcopy").onclick = async () => { try { await navigator.clipboard.writeText(shop.token); toast("Token kopiert"); } catch { $("#tok").select(); } };
   $("#logoFile").onchange = async (e) => {
     const f = e.target.files[0]; if (!f) return;
     try {

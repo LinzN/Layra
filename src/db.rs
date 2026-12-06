@@ -448,6 +448,7 @@ impl Db {
         conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;").map_err(err)?;
         conn.execute_batch(SCHEMA).map_err(err)?;
         conn.execute_batch(crate::orders::SCHEMA).map_err(err)?;
+        conn.execute_batch(crate::mail::SCHEMA).map_err(err)?;
         // Migrations for databases created by older versions.
         for (table, column, def) in [
             ("printers", "heater_w", "REAL"),
@@ -460,7 +461,10 @@ impl Db {
             ("printers", "meter_includes_heater", "INTEGER NOT NULL DEFAULT 0"),
             ("jobs", "meter_wh", "REAL"),
             ("jobs", "manual", "INTEGER NOT NULL DEFAULT 0"),
-        ] {
+        ]
+        .into_iter()
+        .chain(crate::orders::MIGRATIONS.iter().copied())
+        {
             let exists: bool = conn
                 .prepare(&format!("SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?1"))
                 .and_then(|mut st| st.exists(params![column]))

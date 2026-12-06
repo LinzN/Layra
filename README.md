@@ -34,6 +34,9 @@ Snapmaker U1 ──► snapmaker2mqtt ──► MQTT broker ──► Layra ─�
 - **Orders, quotes & invoices** – orders for a customer with tracked prints, manually entered prints, catalog articles,
   free positions, shipping and discounts; costs and profit per order; quote and invoice as PDF with your logo; paid /
   overdue / cancelled invoices and a CSV export per year (see below).
+- **Shop requests** – the shop (printlab-shop) gets materials/colors in stock and a non-binding price for uploaded STL
+  files from Layra, and its requests become orders with the status *Anfrage*, the STL attached. Layra confirms them to
+  the customer by e-mail and notifies you. Quotes and invoices can be sent as PDF by e-mail (SMTP).
 - **Manual prints** – prints from printers without MQTT (or from before Layra) are entered by hand and deducted from
   the inventory.
 - **User manual** in German under *Hilfe* in the web UI ([docs/handbuch.md](docs/handbuch.md)).
@@ -268,6 +271,21 @@ All data is available as JSON under `/api` (same login as the web UI):
 | `GET/POST /api/products`, `PUT/DELETE /api/products/{id}` | catalog articles              |
 | `GET /api/invoices/export.csv?year=2026` | invoices as CSV                                |
 | `GET /api/handbook`                | user manual (Markdown)                               |
+| `GET/PUT /api/mail-settings`, `POST /api/mail-test` | SMTP account                                |
+| `GET/PUT /api/shop-settings`       | shop token, qualities, estimate parameters           |
+| `POST /api/orders/{id}/files`, `GET/DELETE /api/files/{id}` | files of an order (multipart upload) |
+| `POST /api/orders/{id}/mail-quote`, `POST /api/invoices/{id}/mail` | send quote / invoice as PDF `{to, subject, body}` |
+
+### Shop API
+
+For the shop, with `Authorization: Bearer <token>` (Einstellungen → Shop-Anbindung) instead of the login:
+
+| Method & path | Description |
+|---|---|
+| `GET /api/shop/options` | `{materials:[{name, density, colors:[{name, hex, available_g}]}], qualities:[{key, name, name_en, layer_mm, infill_pct}], max_size_mm, min_price, currency, small_business}` |
+| `POST /api/shop/estimate` | `{volume_mm3, area_mm2, size_mm:[x,y,z], material, color, quality, quantity}` → `{grams, hours, price_per_piece, price, low, high, cost_per_piece, fits, available, binding:false}` (per piece: grams, hours; total: price, low, high) |
+| `POST /api/shop/requests` | multipart: `data` (JSON `{reference, language, customer:{name, email, phone, address}, message, item:{file_name, …estimate fields}}`) and file `stl` (≤ 64 MB) → `{order_id, number, status, estimate, mail:{customer, owner}}` |
+| `GET /api/shop/requests/{number}?email=…` | `{number, status, status_text, status_text_en}`, 404 for unknown number or e-mail |
 | `POST /api/orders/{id}/invoice`    | create an invoice `{"date","service_date","note"}`   |
 | `GET /api/invoices`                | all invoices                                         |
 | `PUT /api/invoices/{id}`           | `{"status":"bezahlt","paid_date":"2026-12-05"}`      |
@@ -289,6 +307,8 @@ src/
 ├── orders.rs    # orders, positions, invoices, company data
 ├── invoice.rs   # invoice layout
 ├── pdf/         # minimal PDF writer (core fonts, PNG images)
+├── shop.rs      # shop API: options, price estimate
+├── mail.rs      # SMTP mails (request confirmation, quote, invoice)
 └── web.rs       # HTTP API and embedded UI
 static/index.html  # web UI
 packaging/         # systemd unit, default config, Debian maintainer script

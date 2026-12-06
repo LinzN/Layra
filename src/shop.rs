@@ -1,0 +1,308 @@
+//! Shop connection: options and non-binding price estimates for custom STL prints, and
+//! requests from the shop that become orders with the status "anfrage".
+
+use crate::calc::{self, CalcFilament, CalcRequest};
+use crate::db::{Db, Material, Spool};
+use crate::orders::round2;
+use serde::{Deserialize, Serialize};
+
+/// A print quality offered in the shop.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Quality {
+    pub key: String,
+    pub name: String,
+    pub name_en: String,
+    pub layer_mm: f64,
+    pub infill_pct: f64,
+    /// Throughput of the printer at this quality in grams per hour (for the print time).
+    pub speed_g_h: f64,
+}
+
+impl Default for Quality {
+    fn default() -> Self {
+        Self {
+            key: String::new(),
+            name: String::new(),
+            name_en: String::new(),
+            layer_mm: 0.2,
+            infill_pct: 15.0,
+            speed_g_h: 14.0,
+        }
+    }
+}
+
+fn q(key: &str, name: &str, name_en: &str, layer_mm: f64, infill_pct: f64, speed_g_h: f64) -> Quality {
+    Quality { key: key.into(), name: name.into(), name_en: name_en.into(), layer_mm, infill_pct, speed_g_h }
+}
+
+/// Settings of the shop connection (Einstellungen → Shop-Anbindung).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ShopSettings {
+    /// Bearer token of the shop; empty = shop API off.
+    pub token: String,
+    /// Colors are offered only with a spool that has at least this much left.
+    pub min_stock_g: f64,
+    /// Work per request (preparing, slicing, packing) in minutes.
+    pub labor_minutes: f64,
+    /// Lowest price of a request.
+    pub min_price: f64,
+    /// Price range shown to the customer: ± this percentage.
+    pub spread_pct: f64,
+    /// Largest part that fits the printers (x, y, z in mm).
+    pub max_size_mm: [f64; 3],
+    /// Wall thickness (perimeters, top and bottom) for the weight estimate.
+    pub wall_mm: f64,
+    /// Price per kg if no spool of the material has a price.
+    pub fallback_price_kg: f64,
+    pub qualities: Vec<Quality>,
+}
+
+impl Default for ShopSettings {
+    fn default() -> Self {
+        Self {
+            token: String::new(),
+            min_stock_g: 100.0,
+            labor_minutes: 15.0,
+            min_price: 5.0,
+            spread_pct: 15.0,
+            max_size_mm: [270.0, 270.0, 270.0],
+            wall_mm: 1.2,
+            fallback_price_kg: 25.0,
+            qualities: vec![
+                q("draft", "Entwurf", "Draft", 0.28, 10.0, 20.0),
+                q("standard", "Standard", "Standard", 0.2, 15.0, 14.0),
+                q("fine", "Fein", "Fine", 0.12, 15.0, 8.0),
+                q("strong", "Stabil", "Strong", 0.2, 40.0, 12.0),
+            ],
+        }
+    }
+}
+
+impl Db {
+    pub fn shop_settings(&self) -> ShopSettings {
+        self.setting_json("shop").unwrap_or_default()
+    }
+
+    pub fn save_shop_settings(&self, s: &ShopSettings) -> Result<(), String> {
+        if s.qualities.is_empty() || s.qualities.iter().any(|q| q.key.trim().is_empty() || q.speed_g_h <= 0.0) {
+            return Err("Jede Qualität braucht einen Schlüssel und einen Durchsatz über 0 g/h".into());
+        }
+        if s.max_size_mm.iter().any(|v| !v.is_finite() || *v <= 0.0) {
+            return Err("Ungültige maximale Größe".into());
+        }
+        self.set_setting("shop", &serde_json::to_string(s).map_err(|e| e.to_string())?)
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ColorOption {
+    pub name: String,
+    pub hex: String,
+    pub available_g: f64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct MaterialOption {
+    pub name: String,
+    pub density: f64,
+    pub colors: Vec<ColorOption>,
+}
+
+/// Materials and colors that are in stock (at least `min_stock_g` on one spool).
+pub fn options(spools: &[Spool], materials: &[Material], s: &ShopSettings) -> Vec<MaterialOption> {
+    let mut out: Vec<MaterialOption> = Vec::new();
+    for sp in spools.iter().filter(|sp| !sp.archived && sp.remaining_g() >= s.min_stock_g) {
+        let density = materials
+            .iter()
+            .find(|m| m.name.eq_ignore_ascii_case(&sp.material))
+            .map_or(crate::db::DEFAULT_DENSITY, |m| m.density);
+        let idx = match out.iter().position(|m| m.name.eq_ignore_ascii_case(&sp.material)) {
+            Some(i) => i,
+            None => {
+                out.push(MaterialOption { name: sp.material.clone(), density, colors: Vec::new() });
+                out.len() - 1
+            }
+        };
+        let color = if sp.color_name.trim().is_empty() { "Standard".to_string() } else { sp.color_name.trim().to_string() };
+        let colors = &mut out[idx].colors;
+        match colors.iter_mut().find(|c| c.name.eq_ignore_ascii_case(&color)) {
+            Some(c) => c.available_g += sp.remaining_g(),
+            None => colors.push(ColorOption { name: color, hex: sp.color_hex.clone(), available_g: sp.remaining_g() }),
+        }
+    }
+    for m in &mut out {
+        m.colors.sort_by_key(|c| c.name.to_lowercase());
+        for c in &mut m.colors {
+            c.available_g = c.available_g.round();
+        }
+    }
+    out.sort_by_key(|m| m.name.to_lowercase());
+    out
+}
+
+/// Geometry and choice of a part.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EstimateRequest {
+    pub volume_mm3: f64,
+    pub area_mm2: f64,
+    pub size_mm: [f64; 3],
+    pub material: String,
+    pub color: String,
+    pub quality: String,
+    pub quantity: u32,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct Estimate {
+    /// Per piece.
+    pub grams: f64,
+    /// Per piece.
+    pub hours: f64,
+    pub price_per_piece: f64,
+    /// Total for the quantity.
+    pub price: f64,
+    /// Range shown to the customer (total).
+    pub low: f64,
+    pub high: f64,
+    /// Production cost per piece (for the order position).
+    pub cost_per_piece: f64,
+    /// The part fits the build volume.
+    pub fits: bool,
+    /// Enough filament of this material and color is in stock.
+    pub available: bool,
+    /// Always false: the price is an estimate.
+    pub binding: bool,
+}
+
+fn floor_half(v: f64) -> f64 {
+    (v * 2.0).floor() / 2.0
+}
+fn ceil_half(v: f64) -> f64 {
+    (v * 2.0).ceil() / 2.0
+}
+
+pub fn estimate(
+    r: &EstimateRequest,
+    spools: &[Spool],
+    materials: &[Material],
+    shop: &ShopSettings,
+    settings: &calc::Settings,
+) -> Result<Estimate, String> {
+    if !(r.volume_mm3.is_finite() && r.volume_mm3 > 0.0) {
+        return Err("Das Modell hat kein Volumen".into());
+    }
+    let material = materials
+        .iter()
+        .find(|m| m.name.eq_ignore_ascii_case(r.material.trim()))
+        .ok_or_else(|| format!("Unbekanntes Material: {}", r.material))?;
+    let quality = shop
+        .qualities
+        .iter()
+        .find(|q| q.key.eq_ignore_ascii_case(r.quality.trim()))
+        .or_else(|| if r.quality.trim().is_empty() { shop.qualities.first() } else { None })
+        .ok_or_else(|| format!("Unbekannte Qualität: {}", r.quality))?;
+    let qty = r.quantity.max(1);
+
+    // shell (walls, top, bottom) solid, the inside with the infill percentage
+    let area = if r.area_mm2.is_finite() && r.area_mm2 > 0.0 { r.area_mm2 } else { 6.0 * r.volume_mm3.powf(2.0 / 3.0) };
+    let shell = (area * shop.wall_mm).min(r.volume_mm3);
+    let filled = shell + (r.volume_mm3 - shell) * quality.infill_pct.clamp(0.0, 100.0) / 100.0;
+    let grams = filled / 1000.0 * material.density;
+    let hours = grams / quality.speed_g_h + 0.1;
+
+    let same = |s: &&Spool| !s.archived && s.material.eq_ignore_ascii_case(&material.name);
+    let color_match = |s: &&Spool| r.color.trim().is_empty() || s.color_name.trim().eq_ignore_ascii_case(r.color.trim());
+    let avg_price = |list: Vec<&Spool>| {
+        let priced: Vec<f64> = list.iter().filter(|s| s.price > 0.0).map(|s| s.price_per_g() * 1000.0).collect();
+        (!priced.is_empty()).then(|| priced.iter().sum::<f64>() / priced.len() as f64)
+    };
+    let price_per_kg = avg_price(spools.iter().filter(same).filter(color_match).collect())
+        .or_else(|| avg_price(spools.iter().filter(same).collect()))
+        .unwrap_or(shop.fallback_price_kg);
+    let in_stock: f64 = spools.iter().filter(same).filter(color_match).map(|s| s.remaining_g()).sum();
+
+    let total_hours = hours * qty as f64;
+    let calc = calc::calculate(
+        &CalcRequest {
+            hours: total_hours.floor(),
+            minutes: (total_hours - total_hours.floor()) * 60.0,
+            filaments: vec![CalcFilament { grams: grams * qty as f64, price_per_kg }],
+            labor_minutes: shop.labor_minutes,
+            extras: 0.0,
+            quantity: qty,
+            power_w: None,
+            heater_w: None,
+        },
+        settings,
+    );
+    let price = calc.price.max(shop.min_price);
+    let spread = shop.spread_pct.clamp(0.0, 90.0) / 100.0;
+    let low = floor_half(price * (1.0 - spread)).max(shop.min_price.min(price));
+    let high = ceil_half(price * (1.0 + spread)).max(low);
+
+    let mut size = r.size_mm;
+    let mut max = shop.max_size_mm;
+    size.sort_by(f64::total_cmp);
+    max.sort_by(f64::total_cmp);
+    let fits = size.iter().zip(max.iter()).all(|(s, m)| *s <= *m);
+
+    Ok(Estimate {
+        grams: round2(grams),
+        hours: round2(hours),
+        price_per_piece: round2(price / qty as f64),
+        price: round2(price),
+        low,
+        high,
+        cost_per_piece: round2(calc.cost_per_piece),
+        fits,
+        available: in_stock > 0.0 && in_stock >= grams * qty as f64,
+        binding: false,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::SpoolInput;
+
+    #[test]
+    fn options_and_estimate() {
+        let db = Db::open_memory();
+        db.create_spools(&SpoolInput { material: "PLA".into(), color_name: "Rot".into(), initial_g: 1000.0, price: 20.0, ..SpoolInput::default() }).unwrap();
+        let empty = db.create_spools(&SpoolInput { material: "PETG".into(), color_name: "Blau".into(), initial_g: 1000.0, price: 25.0, ..SpoolInput::default() }).unwrap()[0];
+        db.set_remaining(empty, 50.0).unwrap();
+        let spools = db.spools(false).unwrap();
+        let mats = db.materials().unwrap();
+        let shop = ShopSettings::default();
+        let opts = options(&spools, &mats, &shop);
+        assert_eq!(opts.len(), 1, "PETG has only 50 g left");
+        assert_eq!(opts[0].name, "PLA");
+        assert_eq!(opts[0].colors[0].name, "Rot");
+
+        // a 20 mm cube
+        let req = EstimateRequest {
+            volume_mm3: 8000.0,
+            area_mm2: 2400.0,
+            size_mm: [20.0, 20.0, 20.0],
+            material: "pla".into(),
+            color: "rot".into(),
+            quality: "standard".into(),
+            quantity: 2,
+        };
+        let e = estimate(&req, &spools, &mats, &shop, &db.settings()).unwrap();
+        // shell 2880 mm³ + 15 % of 5120 → 3648 mm³ → 4.52 g
+        assert!((e.grams - 4.52).abs() < 0.01, "{e:?}");
+        assert!(e.fits && e.available && !e.binding);
+        assert!(e.low <= e.price && e.price <= e.high);
+        assert!(e.price >= shop.min_price);
+        assert!((e.price_per_piece * 2.0 - e.price).abs() < 0.02);
+
+        let big = EstimateRequest { size_mm: [300.0, 10.0, 10.0], ..req.clone() };
+        assert!(!estimate(&big, &spools, &mats, &shop, &db.settings()).unwrap().fits);
+        assert!(estimate(&EstimateRequest { material: "Holz".into(), ..req.clone() }, &spools, &mats, &shop, &db.settings()).is_err());
+        assert!(estimate(&EstimateRequest { quality: "ultra".into(), ..req }, &spools, &mats, &shop, &db.settings()).is_err());
+    }
+}

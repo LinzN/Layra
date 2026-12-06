@@ -3,7 +3,7 @@
 use crate::calc::{self, CalcRequest, Settings};
 use crate::db::{Assignment, Db, Job, ManualJob, Material, MeterConfig, Spool, SpoolInput};
 use crate::tracker::Live;
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
@@ -17,6 +17,8 @@ use std::sync::Arc;
 
 const INDEX_HTML: &str = include_str!("../static/index.html");
 const HANDBOOK: &str = include_str!("../docs/handbuch.md");
+/// Largest upload (STL files).
+const UPLOAD_LIMIT: usize = 64 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -72,6 +74,17 @@ pub fn router(state: AppState) -> Router {
         .route("/customers", get(list_customers))
         .route("/products", get(list_products).post(create_product))
         .route("/products/{id}", put(update_product).delete(delete_product))
+        .route("/shop/options", get(shop_options))
+        .route("/shop/estimate", post(shop_estimate))
+        .route("/shop/requests", post(shop_request).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
+        .route("/shop/requests/{number}", get(shop_request_status))
+        .route("/shop-settings", get(get_shop_settings).put(put_shop_settings))
+        .route("/mail-settings", get(get_mail_settings).put(put_mail_settings))
+        .route("/mail-test", post(mail_test))
+        .route("/orders/{id}/files", post(upload_file).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
+        .route("/files/{id}", get(download_file).delete(delete_file))
+        .route("/orders/{id}/mail-quote", post(mail_quote))
+        .route("/invoices/{id}/mail", post(mail_invoice))
         .route("/handbook", get(|| async { ([(header::CONTENT_TYPE, "text/markdown; charset=utf-8")], HANDBOOK) }))
         .route("/invoices", get(list_invoices))
         .route("/invoices/export.csv", get(export_invoices))
@@ -88,6 +101,21 @@ pub fn router(state: AppState) -> Router {
 }
 
 async fn basic_auth(State(st): State<AppState>, headers: HeaderMap, req: Request, next: Next) -> Response {
+    // the shop uses its own token instead of the login
+    if req.uri().path().starts_with("/api/shop/") {
+        let token = st.db.shop_settings().token;
+        let ok = !token.trim().is_empty()
+            && headers
+                .get(header::AUTHORIZATION)
+                .and_then(|h| h.to_str().ok())
+                .and_then(|h| h.strip_prefix("Bearer "))
+                .is_some_and(|t| t.trim() == token.trim());
+        return if ok {
+            next.run(req).await
+        } else {
+            ApiError(StatusCode::UNAUTHORIZED, "Ungültiger oder fehlender Shop-Token".into()).into_response()
+        };
+    }
     let Some((user, pass)) = &st.auth else { return next.run(req).await };
     let ok = headers
         .get(header::AUTHORIZATION)
@@ -545,6 +573,9 @@ async fn get_order(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult
     let mut v = order_summary(&st.db, &o);
     v["positions"] = json!(items);
     v["invoices"] = json!(invoices);
+    v["files"] = json!(st.db.files(id)?);
+    v["mails"] = json!(st.db.mail_log(id)?);
+    v["mail_ready"] = json!(st.db.mail_settings().configured());
     Ok(Json(v))
 }
 
@@ -561,10 +592,11 @@ async fn delete_order(State(st): State<AppState>, Path(id): Path<i64>) -> ApiRes
 /// Readable name of a print file: "gehaeuse_v3.gcode" → "gehaeuse v3".
 fn print_name(filename: &str) -> String {
     let base = filename.rsplit(['/', '\\']).next().unwrap_or(filename);
-    let stem = [".gcode.3mf", ".gcode", ".3mf", ".bgcode"]
+    let lower = base.to_lowercase();
+    let stem = [".gcode.3mf", ".gcode", ".3mf", ".bgcode", ".stl", ".obj", ".step", ".stp"]
         .iter()
-        .find_map(|e| base.strip_suffix(e))
-        .unwrap_or(base);
+        .find(|e| lower.ends_with(*e))
+        .map_or(base, |e| &base[..base.len() - e.len()]);
     stem.replace(['_', '-'], " ").trim().to_string()
 }
 
@@ -789,5 +821,351 @@ async fn put_logo(State(st): State<AppState>, body: axum::body::Bytes) -> ApiRes
 
 async fn delete_logo(State(st): State<AppState>) -> ApiResult<Value> {
     st.db.save_logo(None)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+
+// ---------- shop ----------
+
+async fn shop_options(State(st): State<AppState>) -> ApiResult<Value> {
+    let shop = st.db.shop_settings();
+    let materials = crate::shop::options(&st.db.spools(false)?, &st.db.materials()?, &shop);
+    let qualities: Vec<Value> = shop
+        .qualities
+        .iter()
+        .map(|q| json!({ "key": q.key, "name": q.name, "name_en": q.name_en, "layer_mm": q.layer_mm, "infill_pct": q.infill_pct }))
+        .collect();
+    Ok(Json(json!({
+        "materials": materials,
+        "qualities": qualities,
+        "max_size_mm": shop.max_size_mm,
+        "min_price": shop.min_price,
+        "currency": "EUR",
+        "small_business": st.db.company().small_business,
+    })))
+}
+
+fn run_estimate(db: &Db, r: &crate::shop::EstimateRequest) -> Result<crate::shop::Estimate, String> {
+    crate::shop::estimate(r, &db.spools(false)?, &db.materials()?, &db.shop_settings(), &db.settings())
+}
+
+async fn shop_estimate(State(st): State<AppState>, Json(r): Json<crate::shop::EstimateRequest>) -> ApiResult<Value> {
+    Ok(Json(json!(run_estimate(&st.db, &r)?)))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ShopCustomer {
+    name: String,
+    email: String,
+    phone: String,
+    address: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ShopItem {
+    file_name: String,
+    #[serde(flatten)]
+    estimate: crate::shop::EstimateRequest,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ShopRequest {
+    reference: String,
+    language: String,
+    customer: ShopCustomer,
+    message: String,
+    item: ShopItem,
+}
+
+fn bad(msg: impl Into<String>) -> ApiError {
+    ApiError(StatusCode::BAD_REQUEST, msg.into())
+}
+
+async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResult<Value> {
+    let mut data: Option<ShopRequest> = None;
+    let mut file: Option<(String, String, Vec<u8>)> = None;
+    while let Some(field) = mp.next_field().await.map_err(|e| bad(format!("Ungültige Anfrage: {e}")))? {
+        match field.name().unwrap_or("") {
+            "data" => {
+                let text = field.text().await.map_err(|e| bad(e.to_string()))?;
+                data = Some(serde_json::from_str(&text).map_err(|e| bad(format!("Feld data: {e}")))?);
+            }
+            "stl" => {
+                let name = field.file_name().unwrap_or("modell.stl").to_string();
+                let ct = field.content_type().unwrap_or("model/stl").to_string();
+                let bytes = field.bytes().await.map_err(|e| bad(format!("Datei: {e}")))?;
+                file = Some((name, ct, bytes.to_vec()));
+            }
+            _ => {}
+        }
+    }
+    let r = data.ok_or_else(|| bad("Feld data fehlt"))?;
+    if r.customer.name.trim().is_empty() || !r.customer.email.contains('@') {
+        return Err(bad("Name und E-Mail des Kunden fehlen"));
+    }
+    let estimate = run_estimate(&st.db, &r.item.estimate)?;
+    let file_name = if !r.item.file_name.trim().is_empty() {
+        r.item.file_name.trim().to_string()
+    } else {
+        file.as_ref().map(|f| f.0.clone()).unwrap_or_else(|| "Modell".into())
+    };
+    let shop = st.db.shop_settings();
+    let quality = shop
+        .qualities
+        .iter()
+        .find(|q| q.key.eq_ignore_ascii_case(r.item.estimate.quality.trim()))
+        .map(|q| q.name.clone())
+        .unwrap_or_else(|| r.item.estimate.quality.clone());
+    let color = if r.item.estimate.color.trim().is_empty() { "nach Absprache".to_string() } else { r.item.estimate.color.trim().to_string() };
+    let material = r.item.estimate.material.trim().to_uppercase();
+    let qty = r.item.estimate.quantity.max(1);
+
+    let mut note = format!("Shop-Anfrage {}", r.reference.trim());
+    if !r.customer.phone.trim().is_empty() {
+        note += &format!("\nTelefon: {}", r.customer.phone.trim());
+    }
+    let order = OrderInput {
+        title: format!("Anfrage: {}", print_name(&file_name)),
+        customer_name: r.customer.name.clone(),
+        customer_address: r.customer.address.clone(),
+        customer_email: r.customer.email.clone(),
+        status: None,
+        note,
+    };
+    let id = st.db.create_request(&order, "shop", &r.reference, &r.message, &r.language)?;
+    let [x, y, z] = r.item.estimate.size_mm;
+    st.db.add_item(
+        id,
+        &ItemInput {
+            job_id: None,
+            description: format!(
+                "3D-Druck: {}\n{}, {}, Qualität {}\nca. {} × {} × {} mm",
+                print_name(&file_name),
+                material,
+                color,
+                quality,
+                x.round(),
+                y.round(),
+                z.round()
+            ),
+            quantity: Some(qty as f64),
+            unit_price: estimate.price_per_piece,
+            cost: estimate.cost_per_piece,
+        },
+    )?;
+    if let Some((name, ct, bytes)) = &file {
+        st.db.add_file(id, name, ct, bytes)?;
+    }
+
+    // mails in the background, the shop does not wait for the SMTP server
+    let mail = st.db.mail_settings();
+    let send_customer = mail.configured() && mail.confirm_requests;
+    let send_owner = mail.configured() && mail.notify_owner;
+    if send_customer || send_owner {
+        let db = st.db.clone();
+        let est = estimate.clone();
+        let (material, quality, file_name) = (material.clone(), quality.clone(), file_name.clone());
+        let stl = file.clone();
+        tokio::spawn(async move {
+            let Ok(Some(o)) = db.order(id) else { return };
+            let company = db.company();
+            let info = crate::mail::RequestInfo {
+                file_name: &file_name,
+                material: &material,
+                color: &color,
+                quality: &quality,
+                quantity: qty,
+                estimate: &est,
+            };
+            if send_customer {
+                let (subject, body) = crate::mail::request_confirmation(&company, &o, &info);
+                let m = crate::mail::Mail {
+                    to: o.customer_email.clone(),
+                    subject,
+                    body,
+                    reply_to: None,
+                    attachments: Vec::new(),
+                    to_customer: true,
+                };
+                let _ = crate::mail::send_logged(&db, Some(id), "bestaetigung", m).await;
+            }
+            if send_owner {
+                let (subject, body) = crate::mail::request_notification(&o, &info);
+                let attachments = stl
+                    .filter(|f| f.2.len() <= 20 * 1024 * 1024)
+                    .map(|(name, ct, data)| vec![crate::mail::Attachment { name, content_type: ct, data }])
+                    .unwrap_or_default();
+                let to = db.mail_settings().owner_email_or_from();
+                let m = crate::mail::Mail { to, subject, body, reply_to: Some(o.customer_email.clone()), attachments, to_customer: false };
+                let _ = crate::mail::send_logged(&db, Some(id), "benachrichtigung", m).await;
+            }
+        });
+    }
+    Ok(Json(json!({
+        "order_id": id,
+        "number": format!("A-{id}"),
+        "status": "anfrage",
+        "estimate": estimate,
+        "mail": { "customer": send_customer, "owner": send_owner },
+    })))
+}
+
+#[derive(Deserialize)]
+struct StatusQuery {
+    #[serde(default)]
+    email: String,
+}
+
+const STATUS_TEXT: &[(&str, &str, &str)] = &[
+    ("anfrage", "Anfrage eingegangen, wird geprüft", "Request received, being reviewed"),
+    ("angebot", "Angebot verschickt", "Quote sent"),
+    ("offen", "Auftrag angenommen", "Order accepted"),
+    ("in_arbeit", "Wird gedruckt", "Printing"),
+    ("fertig", "Fertig", "Finished"),
+    ("abgerechnet", "Abgeschlossen", "Completed"),
+    ("storniert", "Storniert", "Cancelled"),
+];
+
+async fn shop_request_status(State(st): State<AppState>, Path(number): Path<String>, Query(q): Query<StatusQuery>) -> ApiResult<Value> {
+    let not_found = || ApiError(StatusCode::NOT_FOUND, "Anfrage nicht gefunden".into());
+    let id: i64 = number.trim().trim_start_matches(['A', 'a']).trim_start_matches('-').parse().map_err(|_| not_found())?;
+    let o = st.db.order(id)?.ok_or_else(not_found)?;
+    if q.email.trim().is_empty() || !o.customer_email.trim().eq_ignore_ascii_case(q.email.trim()) {
+        return Err(not_found());
+    }
+    let (_, de, en) = STATUS_TEXT.iter().find(|(k, _, _)| *k == o.status).copied().unwrap_or(("", "", ""));
+    Ok(Json(json!({ "number": format!("A-{id}"), "status": o.status, "status_text": de, "status_text_en": en })))
+}
+
+// ---------- settings: shop and mail ----------
+
+async fn get_shop_settings(State(st): State<AppState>) -> ApiResult<Value> {
+    Ok(Json(json!(st.db.shop_settings())))
+}
+
+async fn put_shop_settings(State(st): State<AppState>, Json(s): Json<crate::shop::ShopSettings>) -> ApiResult<Value> {
+    st.db.save_shop_settings(&s)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn get_mail_settings(State(st): State<AppState>) -> ApiResult<Value> {
+    let mut m = st.db.mail_settings();
+    let has_password = !m.password.is_empty();
+    m.password.clear();
+    Ok(Json(json!({ "mail": m, "has_password": has_password })))
+}
+
+async fn put_mail_settings(State(st): State<AppState>, Json(mut m): Json<crate::mail::MailSettings>) -> ApiResult<Value> {
+    // an empty password field keeps the stored password
+    if m.password.is_empty() {
+        m.password = st.db.mail_settings().password;
+    }
+    st.db.save_mail_settings(&m)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct MailTest {
+    to: String,
+}
+
+async fn mail_test(State(st): State<AppState>, Json(t): Json<MailTest>) -> ApiResult<Value> {
+    let company = st.db.company();
+    let m = crate::mail::Mail {
+        to: t.to,
+        subject: format!("Testmail von Layra{}", if company.name.is_empty() { String::new() } else { format!(" ({})", company.name) }),
+        body: "Das E-Mail-Konto in Layra ist richtig eingerichtet.\n".into(),
+        reply_to: None,
+        attachments: Vec::new(),
+        to_customer: false,
+    };
+    crate::mail::send(&st.db.mail_settings(), m).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+// ---------- files ----------
+
+async fn upload_file(State(st): State<AppState>, Path(id): Path<i64>, mut mp: Multipart) -> ApiResult<Value> {
+    let mut ids = Vec::new();
+    while let Some(field) = mp.next_field().await.map_err(|e| bad(format!("Upload: {e}")))? {
+        let name = field.file_name().unwrap_or("datei").to_string();
+        let ct = field.content_type().unwrap_or("application/octet-stream").to_string();
+        let bytes = field.bytes().await.map_err(|e| bad(format!("Upload: {e}")))?;
+        ids.push(st.db.add_file(id, &name, &ct, &bytes)?);
+    }
+    Ok(Json(json!({ "ids": ids })))
+}
+
+async fn download_file(State(st): State<AppState>, Path(id): Path<i64>) -> Result<Response, ApiError> {
+    let (f, data) = st.db.file(id)?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Datei nicht gefunden".into()))?;
+    let ascii: String = f.name.chars().map(|c| if c.is_ascii_alphanumeric() || ".-_".contains(c) { c } else { '_' }).collect();
+    Ok((
+        [
+            (header::CONTENT_TYPE, f.content_type.clone()),
+            (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{ascii}\"")),
+        ],
+        data,
+    )
+        .into_response())
+}
+
+async fn delete_file(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    st.db.delete_file(id)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+// ---------- mails with PDF ----------
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct MailText {
+    to: String,
+    subject: String,
+    body: String,
+}
+
+async fn mail_quote(State(st): State<AppState>, Path(id): Path<i64>, Json(t): Json<MailText>) -> ApiResult<Value> {
+    let o = st.db.order(id)?.ok_or_else(|| "Auftrag nicht gefunden".to_string())?;
+    let q = st.db.quote(id)?;
+    let pdf = crate::invoice::render_doc(&q, &st.db.company(), st.db.logo().as_deref(), crate::invoice::Kind::Quote)?;
+    let to = if t.to.trim().is_empty() { o.customer_email.clone() } else { t.to.trim().to_string() };
+    if to.is_empty() {
+        return Err("Der Auftrag hat keine E-Mail-Adresse".to_string().into());
+    }
+    let m = crate::mail::Mail {
+        to,
+        subject: t.subject,
+        body: t.body,
+        reply_to: None,
+        attachments: vec![crate::mail::Attachment { name: format!("Angebot-A-{id}.pdf"), content_type: "application/pdf".into(), data: pdf }],
+        to_customer: true,
+    };
+    crate::mail::send_logged(&st.db, Some(id), "angebot", m).await?;
+    if o.status == "anfrage" {
+        st.db.set_order_status(id, "angebot")?;
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn mail_invoice(State(st): State<AppState>, Path(id): Path<i64>, Json(t): Json<MailText>) -> ApiResult<Value> {
+    let inv = st.db.invoice(id)?.ok_or_else(|| "Rechnung nicht gefunden".to_string())?;
+    let pdf = crate::invoice::render(&inv, &st.db.company(), st.db.logo().as_deref())?;
+    let to = if t.to.trim().is_empty() { inv.customer_email.clone() } else { t.to.trim().to_string() };
+    if to.is_empty() {
+        return Err("Die Rechnung hat keine E-Mail-Adresse".to_string().into());
+    }
+    let name: String = inv.number.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+    let m = crate::mail::Mail {
+        to,
+        subject: t.subject,
+        body: t.body,
+        reply_to: None,
+        attachments: vec![crate::mail::Attachment { name: format!("Rechnung-{name}.pdf"), content_type: "application/pdf".into(), data: pdf }],
+        to_customer: true,
+    };
+    crate::mail::send_logged(&st.db, inv.order_id, "rechnung", m).await?;
     Ok(Json(json!({ "ok": true })))
 }
