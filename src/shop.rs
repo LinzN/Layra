@@ -42,6 +42,8 @@ fn q(key: &str, name: &str, name_en: &str, layer_mm: f64, infill_pct: f64, speed
 pub struct ShopSettings {
     /// Bearer token of the shop; empty = shop API off.
     pub token: String,
+    /// Address of the shop (e.g. https://shop.mirras-printlab.de) for the status display: Layra asks its health.php.
+    pub url: String,
     /// Colors are offered only with a spool that has at least this much left.
     pub min_stock_g: f64,
     /// Work per request (preparing, slicing, packing) in minutes.
@@ -63,6 +65,7 @@ impl Default for ShopSettings {
     fn default() -> Self {
         Self {
             token: String::new(),
+            url: String::new(),
             min_stock_g: 100.0,
             labor_minutes: 15.0,
             min_price: 5.0,

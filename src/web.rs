@@ -59,6 +59,8 @@ pub fn router(state: AppState) -> Router {
         .route("/users/{id}", axum::routing::delete(delete_user))
         .route("/tokens", get(list_tokens).post(create_token))
         .route("/tokens/{id}", axum::routing::delete(revoke_token))
+        .route("/health", get(health))
+        .route("/status", get(system_status))
         .route("/overview", get(overview))
         .route("/spools", get(list_spools).post(create_spools))
         .route("/spools/{id}", put(update_spool).delete(delete_spool))
@@ -91,6 +93,7 @@ pub fn router(state: AppState) -> Router {
         .route("/products/{id}/images", post(upload_product_images).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
         .route("/product-images/{id}", get(get_product_image).delete(delete_product_image))
         .route("/products/ebay/refresh", post(refresh_product_ebay))
+        .route("/shop/ping", get(shop_ping))
         .route("/shop/options", get(shop_options))
         .route("/shop/estimate", post(shop_estimate))
         .route("/shop/requests", post(shop_request).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
@@ -158,7 +161,7 @@ fn caller(db: &Db, headers: &HeaderMap) -> Result<Option<Caller>, String> {
     Ok(None)
 }
 
-const PUBLIC: &[&str] = &["/login", "/api/auth/state", "/api/auth/login", "/api/auth/setup"];
+const PUBLIC: &[&str] = &["/login", "/api/auth/state", "/api/auth/login", "/api/auth/setup", "/api/health"];
 
 async fn require_login(State(st): State<AppState>, headers: HeaderMap, mut req: Request, next: Next) -> Response {
     let path = req.uri().path().to_string();
@@ -186,6 +189,27 @@ async fn require_login(State(st): State<AppState>, headers: HeaderMap, mut req: 
         return ApiError(if who.is_some() { StatusCode::FORBIDDEN } else { StatusCode::UNAUTHORIZED }, msg.into()).into_response();
     }
     axum::response::Redirect::to("/login").into_response()
+}
+
+// ---------- status ----------
+
+/// Public: is Layra running (for monitoring and the shop).
+async fn health() -> Json<Value> {
+    Json(json!({ "status": "ok", "app": "layra", "version": env!("CARGO_PKG_VERSION") }))
+}
+
+/// For the shop (shop token): Layra is reachable and the token is valid.
+async fn shop_ping() -> Json<Value> {
+    Json(json!({ "status": "ok", "app": "layra", "version": env!("CARGO_PKG_VERSION") }))
+}
+
+/// Status of MQTT broker, shop and eBay connection for the header of the web UI.
+async fn system_status(State(st): State<AppState>, Query(q): Query<BTreeMap<String, String>>) -> ApiResult<Value> {
+    Ok(Json(json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "started": crate::status::started_at(),
+        "systems": crate::status::all(&st.db, q.get("fresh").is_some_and(|v| v == "1" || v == "true")).await,
+    })))
 }
 
 // ---------- login, users, tokens ----------

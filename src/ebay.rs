@@ -401,7 +401,7 @@ pub fn disconnect(db: &Db) -> DbResult<()> {
     db.write_ebay(&s)
 }
 
-async fn access_token(s: &EbaySettings) -> DbResult<String> {
+pub(crate) async fn access_token(s: &EbaySettings) -> DbResult<String> {
     if !s.connected() {
         return Err("Layra ist nicht mit eBay verbunden (Einstellungen → eBay)".into());
     }

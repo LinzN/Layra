@@ -17,6 +17,7 @@ mod mail;
 mod orders;
 mod pdf;
 mod shop;
+mod status;
 mod tracker;
 mod web;
 
@@ -94,6 +95,7 @@ async fn main() {
         }
         return;
     }
+    status::started();
     let live: tracker::Live = Default::default();
 
     let meters_changed = Arc::new(tokio::sync::Notify::new());
