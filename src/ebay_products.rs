@@ -50,7 +50,8 @@ CREATE INDEX IF NOT EXISTS product_images_product ON product_images(product_id);
 #[serde(default)]
 pub struct EbayProductInput {
     pub enabled: bool,
-    pub quantity: i64,
+    /// Sets the article's stock too; None keeps it.
+    pub quantity: Option<i64>,
     /// Empty: the article's name.
     pub title: String,
     /// Empty: the article's details.
@@ -132,7 +133,7 @@ impl Db {
 
     /// Saves the eBay settings of an article (not the listing state).
     pub fn set_ebay_product(&self, product_id: i64, e: &EbayProductInput) -> DbResult<()> {
-        if e.quantity < 0 {
+        if e.quantity.is_some_and(|n| n < 0) {
             return Err("Der Bestand kann nicht negativ sein".into());
         }
         if e.title.chars().count() > 80 {
@@ -141,12 +142,15 @@ impl Db {
         self.c()
             .execute(
                 "INSERT INTO ebay_products (product_id, enabled, quantity, title, description, category_id, aspects)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 VALUES (?1, ?2, COALESCE(?3, (SELECT stock FROM products WHERE id = ?1), 0), ?4, ?5, ?6, ?7)
                  ON CONFLICT(product_id) DO UPDATE SET enabled = excluded.enabled, quantity = excluded.quantity, title = excluded.title,
                    description = excluded.description, category_id = excluded.category_id, aspects = excluded.aspects",
                 params![product_id, e.enabled as i64, e.quantity, e.title.trim(), e.description.trim(), e.category_id.trim(), e.aspects.trim()],
             )
             .map_err(err)?;
+        if let Some(n) = e.quantity {
+            self.set_product_stock(product_id, n)?;
+        }
         Ok(())
     }
 
@@ -158,6 +162,8 @@ impl Db {
                 params![e.product_id, e.quantity, e.sku, e.offer_id, e.listing_id, e.url, e.status, e.error, e.price, e.sold, e.synced],
             )
             .map_err(err)?;
+        // the eBay quantity is the article's stock
+        self.set_product_stock(e.product_id, e.quantity.max(0))?;
         Ok(())
     }
 
@@ -416,19 +422,42 @@ mod tests {
     fn product_texts_and_images() {
         let db = Db::open_memory();
         let id = db.create_product(&ProductInput { name: "Schlüsselanhänger".into(), description: "PLA\nWunschname".into(), price: 4.5, ..Default::default() }).unwrap();
-        db.set_ebay_product(id, &EbayProductInput { enabled: true, quantity: 5, aspects: "Farbe: Rot".into(), ..Default::default() }).unwrap();
+        db.set_ebay_product(id, &EbayProductInput { enabled: true, quantity: Some(5), aspects: "Farbe: Rot".into(), ..Default::default() }).unwrap();
         let e = db.ebay_product(id).unwrap().unwrap();
         let (title, desc, aspects) = texts(&db, &product(&db, id).unwrap(), &e);
         assert_eq!(title, "Schlüsselanhänger");
         assert!(desc.starts_with("<p>PLA<br>Wunschname</p>"));
         assert_eq!(aspects["Marke"], json!(["Markenlos"]));
         assert_eq!(aspects["Farbe"], json!(["Rot"]));
-        assert!(db.set_ebay_product(id, &EbayProductInput { quantity: -1, ..Default::default() }).is_err());
+        assert!(db.set_ebay_product(id, &EbayProductInput { quantity: Some(-1), ..Default::default() }).is_err());
         assert!(db.add_product_image(id, "a.stl", "model/stl", b"x").is_err());
         let img = db.add_product_image(id, "a.jpg", "", b"jpg").unwrap();
         assert_eq!(db.product_images(id).unwrap()[0].content_type, "image/jpeg");
         assert_eq!(db.delete_product_image(img).unwrap(), Some(id));
         db.delete_ebay_product(id).unwrap();
         assert!(db.ebay_product(id).unwrap().is_none());
+    }
+
+    #[test]
+    fn stock_is_the_ebay_quantity() {
+        let db = Db::open_memory();
+        let id = db.create_product(&ProductInput { name: "Vase".into(), price: 9.0, stock: Some(3), ..Default::default() }).unwrap();
+        // switching eBay on without a quantity takes the stock
+        db.set_ebay_product(id, &EbayProductInput { enabled: true, ..Default::default() }).unwrap();
+        assert_eq!(db.ebay_product(id).unwrap().unwrap().quantity, 3);
+        // changing the stock changes the eBay quantity
+        assert_eq!(db.adjust_product_stock(id, 2).unwrap(), 5);
+        assert_eq!(db.ebay_product(id).unwrap().unwrap().quantity, 5);
+        assert_eq!(db.adjust_product_stock(id, -9).unwrap(), 0);
+        // a sale on eBay lowers the stock
+        let mut e = db.ebay_product(id).unwrap().unwrap();
+        db.set_product_stock(id, 4).unwrap();
+        e.quantity = 3;
+        db.save_ebay_state(&e).unwrap();
+        assert_eq!(product(&db, id).unwrap().stock, 3);
+        // keeping the stock when the article is saved without one
+        db.update_product(id, &ProductInput { name: "Vase".into(), price: 9.5, ..Default::default() }).unwrap();
+        assert_eq!(product(&db, id).unwrap().stock, 3);
+        assert!(db.set_product_stock(id, -1).is_err());
     }
 }

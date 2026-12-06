@@ -90,6 +90,7 @@ pub fn router(state: AppState) -> Router {
         .route("/customers", get(list_customers))
         .route("/products", get(list_products).post(create_product))
         .route("/products/{id}", put(update_product).delete(delete_product))
+        .route("/products/{id}/stock", post(adjust_stock))
         .route("/products/{id}/ebay", put(put_product_ebay).post(sync_product_ebay))
         .route("/products/{id}/images", post(upload_product_images).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
         .route("/product-images/{id}", get(get_product_image).delete(delete_product_image))
@@ -1009,6 +1010,20 @@ async fn update_product(State(st): State<AppState>, Path(id): Path<i64>, Json(p)
     // price, text or archiving go to eBay right away
     let error = sync_if_listed(&st.db, id).await;
     Ok(Json(json!({ "ok": true, "ebay_error": error })))
+}
+
+#[derive(Deserialize)]
+struct StockChange {
+    /// Pieces to add (negative: take out).
+    #[serde(default)]
+    delta: i64,
+}
+
+/// Books finished pieces into (or out of) stock; eBay follows.
+async fn adjust_stock(State(st): State<AppState>, Path(id): Path<i64>, Json(c): Json<StockChange>) -> ApiResult<Value> {
+    let stock = st.db.adjust_product_stock(id, c.delta)?;
+    let error = sync_if_listed(&st.db, id).await;
+    Ok(Json(json!({ "stock": stock, "ebay": st.db.ebay_product(id)?, "ebay_error": error })))
 }
 
 async fn delete_product(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {

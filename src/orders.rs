@@ -266,6 +266,8 @@ pub struct Product {
     /// Production cost, for the profit overview.
     pub cost: f64,
     pub archived: bool,
+    /// Finished pieces on stock; also the quantity offered on eBay.
+    pub stock: i64,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -276,6 +278,8 @@ pub struct ProductInput {
     pub price: f64,
     pub cost: f64,
     pub archived: bool,
+    /// None keeps the current stock.
+    pub stock: Option<i64>,
 }
 
 /// A customer from earlier orders.
@@ -700,7 +704,7 @@ impl Db {
     pub fn products(&self) -> DbResult<Vec<Product>> {
         let c = self.c();
         let mut st = c
-            .prepare("SELECT id, name, description, price, cost, archived FROM products ORDER BY archived, name COLLATE NOCASE")
+            .prepare("SELECT id, name, description, price, cost, archived, stock FROM products ORDER BY archived, name COLLATE NOCASE")
             .map_err(err)?;
         let rows = st
             .query_map([], |r| {
@@ -711,6 +715,7 @@ impl Db {
                     price: r.get(3)?,
                     cost: r.get(4)?,
                     archived: r.get::<_, i64>(5)? != 0,
+                    stock: r.get(6)?,
                 })
             })
             .map_err(err)?;
@@ -724,15 +729,42 @@ impl Db {
         if !p.price.is_finite() || !p.cost.is_finite() || p.cost < 0.0 {
             return Err("Ungültiger Preis".into());
         }
+        if p.stock.is_some_and(|n| n < 0) {
+            return Err("Der Bestand kann nicht negativ sein".into());
+        }
         Ok(())
+    }
+
+    /// Sets the stock of an article (and the eBay quantity, which follows it).
+    pub fn set_product_stock(&self, id: i64, stock: i64) -> DbResult<i64> {
+        if stock < 0 {
+            return Err("Der Bestand kann nicht negativ sein".into());
+        }
+        let c = self.c();
+        if c.execute("UPDATE products SET stock = ?2 WHERE id = ?1", params![id, stock]).map_err(err)? == 0 {
+            return Err("Artikel nicht gefunden".into());
+        }
+        c.execute("UPDATE ebay_products SET quantity = ?2 WHERE product_id = ?1", params![id, stock]).map_err(err)?;
+        Ok(stock)
+    }
+
+    /// Changes the stock by `delta` pieces (never below 0). Returns the new stock.
+    pub fn adjust_product_stock(&self, id: i64, delta: i64) -> DbResult<i64> {
+        let now: i64 = self
+            .c()
+            .query_row("SELECT stock FROM products WHERE id = ?1", params![id], |r| r.get(0))
+            .optional()
+            .map_err(err)?
+            .ok_or("Artikel nicht gefunden")?;
+        self.set_product_stock(id, (now + delta).max(0))
     }
 
     pub fn create_product(&self, p: &ProductInput) -> DbResult<i64> {
         Self::check_product(p)?;
         let c = self.c();
         c.execute(
-            "INSERT INTO products (name, description, price, cost, archived) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![p.name.trim(), p.description.trim(), round2(p.price), p.cost, p.archived as i64],
+            "INSERT INTO products (name, description, price, cost, archived, stock) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![p.name.trim(), p.description.trim(), round2(p.price), p.cost, p.archived as i64, p.stock.unwrap_or(0)],
         )
         .map_err(err)?;
         Ok(c.last_insert_rowid())
@@ -749,6 +781,9 @@ impl Db {
             .map_err(err)?;
         if n == 0 {
             return Err("Artikel nicht gefunden".into());
+        }
+        if let Some(stock) = p.stock {
+            self.set_product_stock(id, stock)?;
         }
         Ok(())
     }
@@ -989,7 +1024,7 @@ mod tests {
         db.delete_job(job).unwrap();
         assert!(db.spool(spool).unwrap().unwrap().used_g.abs() < 1e-6);
 
-        let p = db.create_product(&ProductInput { name: "Schlüsselanhänger".into(), description: "PLA, Wunschfarbe".into(), price: 3.5, cost: 0.4, archived: false }).unwrap();
+        let p = db.create_product(&ProductInput { name: "Schlüsselanhänger".into(), description: "PLA, Wunschfarbe".into(), price: 3.5, cost: 0.4, archived: false, stock: None }).unwrap();
         assert!(db.create_product(&ProductInput::default()).is_err());
         let o = db.create_order(&OrderInput { title: "Shop".into(), customer_name: "Erika".into(), customer_address: "Weg 2".into(), ..OrderInput::default() }).unwrap();
         db.add_product_item(o, p, 4.0).unwrap();
