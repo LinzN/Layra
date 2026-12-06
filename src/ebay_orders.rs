@@ -424,14 +424,20 @@ pub async fn run(db: std::sync::Arc<Db>) {
     tokio::time::sleep(Duration::from_secs(20)).await;
     loop {
         if db.ebay_settings().connected() {
+            let mut error = None;
             match sync(&db).await {
                 Ok(n) if n > 0 => tracing::info!("eBay: {n} Bestellung(en) übernommen"),
                 Ok(_) => {}
-                Err(e) => tracing::warn!("eBay-Bestellungen: {e}"),
+                Err(e) => {
+                    tracing::warn!("eBay-Bestellungen: {e}");
+                    error = Some(format!("Bestellungen: {e}"));
+                }
             }
             if let Err(e) = crate::ebay_products::refresh_all(&db).await {
                 tracing::warn!("eBay-Artikel: {e}");
+                error.get_or_insert(format!("Artikel: {e}"));
             }
+            crate::status::ebay_sync_result(error);
         }
         tokio::time::sleep(Duration::from_secs(600)).await;
     }

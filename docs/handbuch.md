@@ -18,6 +18,20 @@ Die Oberfläche hat diese Bereiche (oben in der Leiste):
 | Einstellungen | Kosten, Firma & Rechnung, E-Mail, Shop-Anbindung, Drucker, Strommessgeräte, Materialien |
 | Hilfe | dieses Handbuch |
 
+### Systemstatus
+
+Rechts oben in der Leiste zeigen drei Punkte, ob alles läuft:
+
+| Punkt | Grün | Gelb | Rot | Grau |
+| --- | --- | --- | --- | --- |
+| **MQTT** | Verbindung zum MQTT-Broker steht, Druckerdaten kommen an | – | Broker nicht erreichbar | – |
+| **Shop** | Shop ist erreichbar (Layra fragt jede Minute `health.php` ab) | Shop läuft, erreicht aber Layra nicht oder der eBay-Abgleich des Shops hängt | Shop nicht erreichbar | keine Shop-Adresse eingetragen |
+| **eBay** | Konto verbunden, Freigabe gültig | Freigabe läuft in weniger als 30 Tagen ab oder der letzte Abgleich ist fehlgeschlagen | nicht verbunden, Freigabe abgelaufen oder von eBay abgelehnt | eBay nicht eingerichtet |
+
+Ein Klick auf einen Punkt öffnet die Details: seit wann, welche Adresse, was eBay meldet, wann der Shop sich zuletzt bei Layra gemeldet hat. **Erneut prüfen** fragt Shop und eBay sofort neu ab. Ist Layra selbst nicht erreichbar (Dienst aus, Netzwerk weg), steht dort rot **Layra nicht erreichbar**.
+
+Auf schmalen Bildschirmen siehst du nur die Punkte; der Name steht im Tooltip.
+
 Der typische Weg ist: Spulen ins **Lager**, Drucker drucken (Layra bucht automatisch ab), Drucke in einen **Auftrag** übernehmen, **Rechnung** erstellen, Zahlungseingang markieren.
 
 ## Erste Schritte
@@ -394,6 +408,7 @@ Mit **Testmail senden** prüfst du die Einstellungen. Solange kein Konto eingeri
 
 ### Shop-Anbindung
 
+- **Shop-Adresse**: z. B. `https://shop.mirras-printlab.de`. Layra prüft darüber für den **Systemstatus** oben rechts, ob der Shop erreichbar ist (Abfrage von `/health.php`). Leer lassen geht auch, dann zeigt Layra nur, wann der Shop sich zuletzt gemeldet hat.
 - **Zugang**: Der Shop meldet sich mit einem **API-Token** mit Berechtigung **Shop** an (siehe API-Tokens). Ein früher hier erzeugter Token wurde beim Update als „Shop (bisheriger Token)“ übernommen und gilt weiter.
 - **Farbe anbieten ab (g Rest)**: Eine Farbe erscheint im Shop nur, wenn eine Spule mindestens so viel Rest hat.
 - **Arbeitszeit je Anfrage**: Zeit für Prüfen, Slicen und Verpacken, wird mit dem Stundensatz berechnet.

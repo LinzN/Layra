@@ -520,6 +520,7 @@ pub async fn run(cfg: MqttConfig, eufy: EufyMakeConfig, db: Arc<Db>, live: Live,
         match eventloop.poll().await {
             Ok(Event::Incoming(Packet::ConnAck(_))) => {
                 tracing::info!("MQTT connected to {}:{}", cfg.host, cfg.port);
+                crate::status::mqtt_up(&format!("{}:{}", cfg.host, cfg.port));
                 for t in &topics {
                     if let Err(e) = client.subscribe(t.clone(), QoS::AtLeastOnce).await {
                         tracing::error!("subscribe {t}: {e}");
@@ -543,6 +544,7 @@ pub async fn run(cfg: MqttConfig, eufy: EufyMakeConfig, db: Arc<Db>, live: Live,
             Ok(_) => {}
             Err(e) => {
                 tracing::warn!("MQTT connection error: {e}; retrying in 5 s");
+                crate::status::mqtt_down(&format!("{}:{}", cfg.host, cfg.port), &e.to_string());
                 tokio::time::sleep(Duration::from_secs(5)).await;
             }
         }

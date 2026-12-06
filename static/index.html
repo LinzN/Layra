@@ -78,6 +78,17 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-sp
 .printers { display: grid; grid-template-columns: repeat(auto-fit, minmax(480px, 1fr)); gap: 16px; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: #94a3b8; display: inline-block; box-shadow: 0 0 0 3px #f1f5f9; }
 .dot.on { background: #16a34a; box-shadow: 0 0 0 3px #dcfce7; }
+.sys { display: flex; align-items: center; gap: 4px; margin-right: 6px; }
+.sys button { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--panel2); border: 1px solid var(--line); color: var(--muted); cursor: pointer; }
+.sys button:hover { border-color: var(--line2); color: var(--text); }
+.sys .dot { width: 7px; height: 7px; box-shadow: none; }
+.dot.l-ok { background: #16a34a; } .dot.l-warn { background: #d97706; } .dot.l-bad { background: #dc2626; } .dot.l-off { background: #94a3b8; }
+.sys button.l-bad { border-color: #fecaca; color: #991b1b; background: #fef2f2; }
+.syslist { display: grid; gap: 10px; min-width: min(520px, 80vw); }
+.syslist > div { display: grid; grid-template-columns: 14px 70px 1fr; gap: 4px 10px; align-items: baseline; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); }
+.syslist .dot { box-shadow: none; } .syslist p { grid-column: 3; margin: 0; }
+@media (max-width: 1500px) { .logo .sub { display: none; } .bar { gap: 20px; } }
+@media (max-width: 1320px) { .sys span.t { display: none; } .sys button { padding: 6px 7px; } }
 .progress { height: 6px; background: #e8edf3; border-radius: 99px; overflow: hidden; margin: 10px 0 6px; }
 .progress > div { height: 100%; background: var(--accent); }
 .heads { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-top: 16px; }
@@ -135,7 +146,7 @@ dialog .df { padding: 14px 22px; border-top: 1px solid var(--line); background: 
       <a href="#settings" data-v="settings">Einstellungen</a>
       <a href="#help" data-v="help">Hilfe</a>
     </nav>
-    <div class="userbox"><span id="who" class="small muted"></span><button class="ghost small" id="logout" title="Abmelden">Abmelden</button></div>
+    <div class="userbox"><div id="sys" class="sys" aria-live="polite"></div><span id="who" class="small muted"></span><button class="ghost small" id="logout" title="Abmelden">Abmelden</button></div>
   </div>
 </header>
 <main id="view"></main>
@@ -1281,6 +1292,7 @@ views.calc = async () => {
 
 // ---------- settings ----------
 views.settings = async () => {
+  loadStatus();
   const view = $("#view");
   const [{ settings: s, printers }, mats, comp, shop, ms] = await Promise.all([api("/settings"), api("/materials"), api("/company"), api("/shop-settings"), api("/mail-settings")]);
   const eb = await api("/ebay-settings");
@@ -1367,6 +1379,7 @@ views.settings = async () => {
         <div class="small muted" style="margin-bottom:10px">Der Shop holt hier Materialien, Farben und den unverbindlichen Richtpreis für eigene STL-Dateien und legt Anfragen als Auftrag an. Er meldet sich mit einem API-Token an (in der config.php des Shops eintragen).</div>
         <div class="small muted" style="margin-bottom:12px">Den Zugang für den Shop legst du unten unter <strong>API-Tokens</strong> an (Berechtigung „Shop“).</div>
         <div class="form">
+          <label class="f wide">Shop-Adresse (für die Statusanzeige)<input name="url" value="${esc(shop.url || "")}" placeholder="https://shop.mirras-printlab.de" title="Layra fragt dort /health.php ab, um zu prüfen, ob der Shop erreichbar ist"></label>
           <label class="f">Farbe anbieten ab (g Rest)<input type="number" name="min_stock_g" min="0" step="10" value="${shop.min_stock_g}"></label>
           <label class="f">Arbeitszeit je Anfrage (min)<input type="number" name="labor_minutes" min="0" step="1" value="${shop.labor_minutes}"></label>
           <label class="f">Mindestpreis (€)<input type="number" name="min_price" min="0" step="0.5" value="${shop.min_price}"></label>
@@ -1487,10 +1500,11 @@ views.settings = async () => {
     const f = $("#shopf").elements;
     const o = { ...shop, token: token ?? shop.token, max_size_mm: [+f.mx.value, +f.my.value, +f.mz.value] };
     for (const k of ["min_stock_g", "labor_minutes", "min_price", "spread_pct", "wall_mm", "fallback_price_kg"]) o[k] = +f[k].value;
+    o.url = f.url.value.trim();
     o.qualities = shop.qualities.map((q, i) => { const tr = view.querySelector(`tr[data-q="${i}"]`); return { ...q, name: $("[name=name]", tr).value, name_en: $("[name=name_en]", tr).value, layer_mm: +$("[name=layer_mm]", tr).value, infill_pct: +$("[name=infill_pct]", tr).value, speed_g_h: +$("[name=speed_g_h]", tr).value }; });
     await api("/shop-settings", { method: "PUT", body: o });
   };
-  $("#shopf").onsubmit = async (e) => { e.preventDefault(); await saveShop(); toast("Shop-Einstellungen gespeichert"); };
+  $("#shopf").onsubmit = async (e) => { e.preventDefault(); await saveShop(); toast("Shop-Einstellungen gespeichert"); loadStatus(true); };
   $("#unew").onclick = () => dialog("Neuer Benutzer", `<div class="form"><label class="f wide">Benutzername<input name="u" required autocomplete="off"></label>
       <label class="f wide">Passwort (mindestens 8 Zeichen)<input type="password" name="p" required minlength="8" autocomplete="new-password"></label></div>`,
     [{ label: "Abbrechen" }, { label: "Anlegen", cls: "primary", submit: true, action: async () => {
@@ -1586,6 +1600,49 @@ async function imageToPng(file, bw) {
   } finally { URL.revokeObjectURL(url); }
 }
 
+// ---------- system status (header) ----------
+let sysState = null;
+const sysLevelText = { ok: "in Ordnung", warn: "Hinweis", bad: "Störung", off: "nicht eingerichtet" };
+async function loadStatus(fresh = false) {
+  try {
+    const r = await fetch("/api/status" + (fresh ? "?fresh=1" : ""), { headers: { Accept: "application/json" } });
+    if (r.status === 401) { location.href = "/login"; return; }
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    sysState = await r.json();
+  } catch (e) {
+    sysState = { down: true, error: String(e.message || e) };
+  }
+  renderStatus();
+}
+function renderStatus() {
+  const box = $("#sys");
+  if (!sysState) return;
+  if (sysState.down) {
+    box.innerHTML = `<button type="button" class="l-bad" title="Layra antwortet nicht: ${esc(sysState.error)}"><span class="dot l-bad"></span><span class="t">Layra nicht erreichbar</span></button>`;
+  } else {
+    box.innerHTML = sysState.systems.map((s) =>
+      `<button type="button" class="${s.level === "bad" ? "l-bad" : ""}" title="${esc(s.name)}: ${esc(s.text)}"><span class="dot l-${s.level}"></span><span class="t">${esc(s.name)}</span></button>`).join("");
+  }
+  box.querySelectorAll("button").forEach((b) => (b.onclick = showStatus));
+}
+function statusBody() {
+  if (sysState.down) return `<div class="syslist"><div><span class="dot l-bad"></span><strong>Layra</strong><span><span class="badge b-bad">nicht erreichbar</span></span><p class="small muted">Der Browser bekommt keine Antwort von Layra (${esc(sysState.error)}). Läuft der Dienst? <code>systemctl status layra</code></p></div></div>`;
+  const cls = { ok: "b-ok", warn: "b-warn", bad: "b-bad", off: "" };
+  return `<div class="syslist">
+    <div><span class="dot l-ok"></span><strong>Layra</strong><span><span class="badge b-ok">online</span></span><p class="small muted">Version ${esc(sysState.version)} · läuft seit ${dt(sysState.started)}</p></div>
+    ${sysState.systems.map((s) => `<div><span class="dot l-${s.level}"></span><strong>${esc(s.name)}</strong><span><span class="badge ${cls[s.level]}" title="${sysLevelText[s.level]}">${esc(s.text)}</span></span><p class="small muted">${esc(s.detail)}</p></div>`).join("")}
+  </div>`;
+}
+async function showStatus() {
+  const d = dialog("Systemstatus", statusBody(), [
+    { label: "Erneut prüfen", action: async () => { $("#dlgBody").innerHTML = `<p class="muted">Prüfe …</p>`; await loadStatus(true); $("#dlgBody").innerHTML = statusBody(); return false; } },
+    { label: "Einstellungen", action: () => { location.hash = "#settings"; } },
+    { label: "Schließen", cls: "primary" },
+  ]);
+  await d;
+}
+loadStatus();
+setInterval(() => loadStatus(), 60000);
 route();
 let me = null;
 api("/auth/me").then((r) => { me = r.user; $("#who").textContent = r.user ? r.user.username : ""; }).catch(() => {});
