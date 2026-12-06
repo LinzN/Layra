@@ -4,6 +4,7 @@
 //! on the spools in the inventory and serves a web UI.
 
 mod anker;
+mod auth;
 mod calc;
 mod config;
 mod db;
@@ -24,7 +25,7 @@ use std::sync::Arc;
 
 fn usage() -> ! {
     eprintln!(
-        "Layra {}\n\nUsage: layra [--config FILE]\n\n  --config FILE   config file (default: config.yml, created if missing)\n  --version       print version",
+        "Layra {}\n\nUsage: layra [--config FILE] [--set-password USER]\n\n  --config FILE         config file (default: config.yml, created if missing)\n  --set-password USER   set (or create) a login, reads the password from stdin, then exits\n  --version             print version",
         env!("CARGO_PKG_VERSION")
     );
     std::process::exit(2);
@@ -39,10 +40,12 @@ async fn main() {
         .init();
 
     let mut config_path = PathBuf::from("config.yml");
+    let mut set_password: Option<String> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--config" | "-c" => config_path = args.next().map(PathBuf::from).unwrap_or_else(|| usage()),
+            "--set-password" => set_password = Some(args.next().unwrap_or_else(|| usage())),
             "--version" | "-V" => {
                 println!("layra {}", env!("CARGO_PKG_VERSION"));
                 return;
@@ -66,14 +69,42 @@ async fn main() {
             std::process::exit(1);
         }
     };
+    if let Some(user) = set_password {
+        // forgotten password: `echo 'neues-passwort' | layra --config … --set-password niklas`
+        let mut pw = String::new();
+        if std::io::stdin().read_line(&mut pw).is_err() || pw.trim().is_empty() {
+            eprintln!("Passwort auf stdin erwartet");
+            std::process::exit(2);
+        }
+        let pw = pw.trim_end_matches(['\r', '\n']);
+        let existing = db.users().unwrap_or_default().into_iter().find(|u| u.username.eq_ignore_ascii_case(&user));
+        let r = match existing {
+            Some(u) => db.set_password(u.id, pw).map(|_| {
+                db.delete_sessions(u.id, None);
+                format!("Passwort von {} geändert", u.username)
+            }),
+            None => db.create_user(&user, pw).map(|_| format!("Benutzer {user} angelegt")),
+        };
+        match r {
+            Ok(m) => println!("{m}"),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let live: tracker::Live = Default::default();
 
     let meters_changed = Arc::new(tokio::sync::Notify::new());
     tokio::spawn(ebay_orders::run(db.clone()));
     tokio::spawn(tracker::run(cfg.mqtt.clone(), cfg.eufymake.clone(), db.clone(), live.clone(), meters_changed.clone()));
 
-    let auth = (!cfg.web.password.is_empty()).then(|| (cfg.web.username.clone(), cfg.web.password.clone()));
-    let app = web::router(web::AppState { db, live, auth, meters_changed });
+    db.migrate_auth(&cfg.web.username, &cfg.web.password);
+    if !db.has_users() {
+        tracing::warn!("Noch kein Benutzer: öffne die Weboberfläche und lege das Admin-Konto an");
+    }
+    let app = web::router(web::AppState { db, live, meters_changed });
     let addr = format!("{}:{}", cfg.web.bind, cfg.web.port);
     let listener = match tokio::net::TcpListener::bind(&addr).await {
         Ok(l) => l,

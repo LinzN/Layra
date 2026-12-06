@@ -26,6 +26,7 @@ nav::-webkit-scrollbar { display: none; }
 nav a { display: flex; align-items: center; padding: 0 12px; color: var(--muted); text-decoration: none; font-weight: 500; white-space: nowrap; border-bottom: 2px solid transparent; border-top: 2px solid transparent; }
 nav a:hover { color: var(--text); }
 nav a.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+.userbox { margin-left: auto; display: flex; align-items: center; gap: 8px; white-space: nowrap; }
 main { max-width: 1320px; margin: 0 auto; padding: 24px; }
 h2 { font-size: 20px; font-weight: 650; margin: 0; letter-spacing: -.2px; }
 h3 { font-size: 14px; font-weight: 650; margin: 0 0 12px; color: var(--text); }
@@ -134,6 +135,7 @@ dialog .df { padding: 14px 22px; border-top: 1px solid var(--line); background: 
       <a href="#settings" data-v="settings">Einstellungen</a>
       <a href="#help" data-v="help">Hilfe</a>
     </nav>
+    <div class="userbox"><span id="who" class="small muted"></span><button class="ghost small" id="logout" title="Abmelden">Abmelden</button></div>
   </div>
 </header>
 <main id="view"></main>
@@ -162,6 +164,7 @@ async function api(path, opts = {}) {
   const o = { ...opts, headers: { "Content-Type": "application/json" } };
   if (o.body && typeof o.body !== "string") o.body = JSON.stringify(o.body);
   const r = await fetch("/api" + path, o);
+  if (r.status === 401) { location.href = "/login"; throw new Error("Bitte anmelden"); }
   const j = await r.json().catch(() => ({}));
   if (!r.ok) { const e = j.error || r.statusText; toast(e, true); throw new Error(e); }
   return j;
@@ -759,7 +762,8 @@ function ebayOrderCard(e, carriers) {
   const cname = (c) => (carriers.find((x) => x.code === c) || { name: c }).name;
   return `<div class="card"><div class="row" style="margin-bottom:8px"><h3 style="margin:0">eBay-Bestellung</h3>
       <span class="badge ${pay[0]}">${esc(pay[1])}</span>${e.cancelled ? `<span class="badge b-bad">storniert</span>` : shipped ? `<span class="badge b-ok">versendet</span>` : `<span class="badge b-warn">nicht versendet</span>`}</div>
-    <div class="small muted">Bestellung ${esc(e.ebay_order_id)} · Käufer ${esc(e.buyer)} · ${eur(e.total)} inkl. Versand · ${dt(e.created)}</div>
+    <div class="small muted">Bestellung ${esc(e.ebay_order_id)} · Käufer ${esc(e.buyer)} · ${eur(e.total)} inkl. Versand${e.payment_method ? ` · ${esc(e.payment_method)}` : ""} · ${dt(e.created)}</div>
+    ${e.invoice_id ? `<div class="small" style="margin-top:4px"><a href="/api/invoices/${e.invoice_id}/pdf" target="_blank">Rechnung (PDF)</a> – automatisch erstellt${e.payment === "PAID" ? ", als bezahlt markiert" : ", wird bezahlt gesetzt, sobald eBay die Zahlung meldet"}</div>` : ""}
     ${shipped ? `<div style="margin-top:8px">${e.carrier ? `Versand mit ${esc(cname(e.carrier))}` : "Als versendet gemeldet"}${e.tracking ? `, Sendungsnummer <code>${esc(e.tracking)}</code>` : ""}${e.shipped ? ` <span class="small muted">(${dt(e.shipped)})</span>` : ""}</div>`
       : e.cancelled ? "" : `<div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
         <select id="shipcar">${carriers.map((c) => `<option value="${c.code}">${esc(c.name)}</option>`).join("")}</select>
@@ -1280,6 +1284,7 @@ views.settings = async () => {
   const view = $("#view");
   const [{ settings: s, printers }, mats, comp, shop, ms] = await Promise.all([api("/settings"), api("/materials"), api("/company"), api("/shop-settings"), api("/mail-settings")]);
   const eb = await api("/ebay-settings");
+  const [{ users }, { tokens }] = await Promise.all([api("/users"), api("/tokens")]);
   const ml = ms.mail;
   const c = comp.company;
   const cf = (k, label, ph = "", wide = false) => `<label class="f"${wide ? ' style="grid-column:1/-1"' : ""}>${label}<input name="${k}" value="${esc(c[k] ?? "")}" placeholder="${esc(ph)}"></label>`;
@@ -1359,9 +1364,8 @@ views.settings = async () => {
         <div class="row" style="margin-top:14px"><button type="button" id="mailtest">Testmail senden</button><span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
       </form>
       <form class="card" id="shopf"><h3>Shop-Anbindung</h3>
-        <div class="small muted" style="margin-bottom:10px">Der Shop holt hier Materialien, Farben und den unverbindlichen Richtpreis für eigene STL-Dateien und legt Anfragen als Auftrag an. Er meldet sich mit dem Token an (in der config.php des Shops eintragen).</div>
-        <div class="row" style="gap:8px;margin-bottom:12px"><input id="tok" readonly value="${esc(shop.token)}" placeholder="kein Token – Shop-Schnittstelle aus" style="flex:1;font-family:monospace">
-          <button type="button" id="tokcopy" ${shop.token ? "" : "disabled"}>Kopieren</button><button type="button" id="toknew">${shop.token ? "Neuer Token" : "Token erzeugen"}</button>${shop.token ? `<button type="button" class="ghost danger" id="tokoff">Ausschalten</button>` : ""}</div>
+        <div class="small muted" style="margin-bottom:10px">Der Shop holt hier Materialien, Farben und den unverbindlichen Richtpreis für eigene STL-Dateien und legt Anfragen als Auftrag an. Er meldet sich mit einem API-Token an (in der config.php des Shops eintragen).</div>
+        <div class="small muted" style="margin-bottom:12px">Den Zugang für den Shop legst du unten unter <strong>API-Tokens</strong> an (Berechtigung „Shop“).</div>
         <div class="form">
           <label class="f">Farbe anbieten ab (g Rest)<input type="number" name="min_stock_g" min="0" step="10" value="${shop.min_stock_g}"></label>
           <label class="f">Arbeitszeit je Anfrage (min)<input type="number" name="labor_minutes" min="0" step="1" value="${shop.labor_minutes}"></label>
@@ -1405,10 +1409,25 @@ views.settings = async () => {
           <label class="f wide">Artikelmerkmale (eins pro Zeile, „Name: Wert“)<textarea name="aspects" rows="3">${esc(eb.aspects)}</textarea></label>
           <label class="f wide">Automatisch einstellen<select name="auto">${[["aus", "nie, nur mit dem Knopf im Auftrag"], ["angebot", "beim Senden des Angebots per Mail (Link in der Mail)"], ["anfrage", "sofort bei neuer Shop-Anfrage zum Richtpreis (Link in der Eingangsbestätigung)"]].map(([k, t]) => `<option value="${k}" ${eb.auto === k ? "selected" : ""}>${t}</option>`).join("")}</select></label>
         </div>
-        <div style="margin-top:10px"><label class="small"><input type="checkbox" name="exclude_shipping" ${eb.exclude_shipping ? "checked" : ""}> Versand-Positionen nicht in den eBay-Preis (der Versand kommt aus der Versandrichtlinie)</label></div>
+        <div style="margin-top:10px;display:grid;gap:6px"><label class="small"><input type="checkbox" name="exclude_shipping" ${eb.exclude_shipping ? "checked" : ""}> Versand-Positionen nicht in den eBay-Preis (der Versand kommt aus der Versandrichtlinie)</label>
+          <label class="small"><input type="checkbox" name="auto_invoice" ${eb.auto_invoice ? "checked" : ""}> Für jede eBay-Bestellung automatisch eine Rechnung schreiben (mit Zahlungsart; bezahlt, sobald eBay die Zahlung meldet)</label></div>
         ${eb.connected ? `<div class="small muted" style="margin-top:10px">Bestellungen und Verkäufe holt Layra alle 10 Minuten von eBay${eb.orders_checked ? `, zuletzt ${dt(eb.orders_checked)}` : ""}.</div>` : ""}
         <div class="row" style="margin-top:14px"><button type="button" id="ebpol" ${eb.connected ? "" : "disabled"}>Richtlinien laden</button>${eb.connected ? `<button type="button" id="ebsync">Bestellungen jetzt abrufen</button>` : ""}<span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
       </form>
+      <div class="card"><h3>Benutzer</h3>
+        <div class="small muted" style="margin-bottom:10px">Wer sich an Layra anmelden darf. Ändert jemand sein Passwort, wird er überall sonst abgemeldet.</div>
+        <table><tbody>${users.map((u) => `<tr><td><strong>${esc(u.username)}</strong>${me && me.id === u.id ? ` <span class="badge">du</span>` : ""}</td><td class="small muted">${u.last_login ? `zuletzt angemeldet ${dt(u.last_login)}` : "noch nie angemeldet"}</td>
+          <td class="num"><button class="ghost" data-upw="${u.id}">Passwort ändern</button>${me && me.id === u.id ? "" : `<button class="ghost danger" data-udel="${u.id}">Löschen</button>`}</td></tr>`).join("")}</tbody></table>
+        <div class="row" style="margin-top:12px"><span class="spacer"></span><button type="button" id="unew">+ Benutzer</button></div>
+      </div>
+      <div class="card"><h3>API-Tokens</h3>
+        <div class="small muted" style="margin-bottom:10px">Zugänge für andere Programme. <strong>Shop</strong> darf nur die Shop-Schnittstelle nutzen (Preise, Anfragen), <strong>Admin</strong> die ganze Layra-API. Der Token wird nur einmal angezeigt; Layra speichert nur einen Fingerabdruck.</div>
+        ${tokens.length ? `<table><thead><tr><th>Name</th><th>Berechtigung</th><th>Token</th><th>Zuletzt benutzt</th><th></th></tr></thead><tbody>${tokens.map((t) => `<tr style="${t.revoked ? "opacity:.5" : ""}"><td><strong>${esc(t.name)}</strong></td>
+          <td><span class="badge ${t.scope === "admin" ? "b-warn" : ""}">${t.scope === "admin" ? "Admin" : "Shop"}</span></td><td><code>${esc(t.prefix)}…</code></td>
+          <td class="small muted">${t.revoked ? `widerrufen ${dt(t.revoked)}` : t.last_used ? dt(t.last_used) : "noch nie"}</td>
+          <td class="num">${t.revoked ? "" : `<button class="ghost danger" data-trev="${t.id}">Widerrufen</button>`}</td></tr>`).join("")}</tbody></table>` : `<div class="muted small">Noch keine Tokens.</div>`}
+        <div class="row" style="margin-top:12px"><span class="spacer"></span><button type="button" id="tnew">+ Token erzeugen</button></div>
+      </div>
       <div class="card"><h3>Drucker</h3>
         ${printers.length ? `<table><thead><tr><th>Topic-Name</th><th>Anzeigename</th><th class="num">Leistung (W)</th><th class="num" title="Nennleistung, falls die Heizung keine Watt meldet">Bauraumheizung (W)</th><th>Zuletzt gesehen</th><th></th></tr></thead><tbody>
         ${printers.map((p) => `<tr data-p="${esc(p.name)}">
@@ -1472,50 +1491,33 @@ views.settings = async () => {
     await api("/shop-settings", { method: "PUT", body: o });
   };
   $("#shopf").onsubmit = async (e) => { e.preventDefault(); await saveShop(); toast("Shop-Einstellungen gespeichert"); };
-  $("#toknew").onclick = async () => {
-    if (shop.token && !(await confirmDlg("Neuen Token erzeugen?", "Der alte Token gilt dann nicht mehr. Trag den neuen in der config.php des Shops ein.", "Neuer Token"))) return;
-    const t = [...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, "0")).join("");
-    await saveShop(t); toast("Token erzeugt"); views.settings();
-  };
-  if ($("#tokoff")) $("#tokoff").onclick = async () => {
-    if (!(await confirmDlg("Shop-Schnittstelle ausschalten?", "Der Token wird gelöscht. Der Shop kann dann keine Preise mehr abrufen und keine Anfragen anlegen.", "Ausschalten"))) return;
-    await saveShop(""); views.settings();
-  };
-  const ebayBody = () => {
-    const o = {};
-    for (const el of $("#ebayf").elements) { if (!el.name) continue; o[el.name] = el.type === "checkbox" ? el.checked : el.value.trim(); }
-    o.sandbox = o.sandbox === "1"; o.country = (o.country || "DE").toUpperCase();
-    return o;
-  };
-  $("#ebayf").onsubmit = async (e) => { e.preventDefault(); await api("/ebay-settings", { method: "PUT", body: ebayBody() }); toast("eBay-Einstellungen gespeichert"); views.settings(); };
-  if ($("#ebconn")) $("#ebconn").onclick = async () => {
-    await api("/ebay-settings", { method: "PUT", body: ebayBody() });
-    const { url } = await api("/ebay/consent");
-    window.open(url, "_blank");
-    dialog("Mit eBay verbinden", `<p>Im neuen Tab meldest du dich bei eBay an und bestätigst den Zugriff. Danach landest du auf der Seite, die bei deinem RuName hinterlegt ist.</p>
-      <p class="muted small">Kopiere die komplette Adresse aus der Adresszeile dieser Seite (sie enthält <code>code=…</code>) und füge sie hier ein. Der Code gilt nur 5 Minuten.</p>
-      <label class="f wide">Adresse oder Code<input name="code" required autocomplete="off"></label>`,
-      [{ label: "Abbrechen" }, { label: "Verbinden", cls: "primary", submit: true, action: async () => {
-        await api("/ebay/connect", { method: "POST", body: { code: $("#dlgForm").elements.code.value } }); toast("Mit eBay verbunden"); views.settings();
-      }}]);
-  };
-  if ($("#ebdisc")) $("#ebdisc").onclick = async () => {
-    if (!(await confirmDlg("eBay trennen?", "Layra kann dann keine Angebote mehr einstellen. Bestehende Angebote bleiben bei eBay.", "Trennen"))) return;
-    await api("/ebay/disconnect", { method: "POST" }); views.settings();
-  };
-  if ($("#ebsync")) $("#ebsync").onclick = async (e) => {
-    e.target.disabled = true;
-    try { const r = await api("/ebay/orders/sync", { method: "POST" }); toast(r.changed ? `${r.changed} eBay-Bestellung(en) übernommen` : "Keine neuen eBay-Bestellungen"); } finally { views.settings(); }
-  };
-  $("#ebpol").onclick = async () => {
-    const pol = await api("/ebay/policies");
-    view.querySelectorAll("select[data-pol]").forEach((sel) => {
-      const list = pol[sel.dataset.pol] || [], cur = sel.value;
-      sel.innerHTML = `<option value="">– wählen –</option>` + list.map((p) => `<option value="${esc(p.id)}" ${p.id === cur || list.length === 1 ? "selected" : ""}>${esc(p.name)}</option>`).join("");
-    });
-    toast(pol.payment.length && pol.return.length && pol.fulfillment.length ? "Richtlinien geladen – auswählen und speichern" : "Es fehlen Richtlinien in deinem eBay-Konto (Verkäufer-Cockpit → Geschäftsrichtlinien)", !(pol.payment.length && pol.return.length && pol.fulfillment.length));
-  };
-  $("#tokcopy").onclick = async () => { try { await navigator.clipboard.writeText(shop.token); toast("Token kopiert"); } catch { $("#tok").select(); } };
+  $("#unew").onclick = () => dialog("Neuer Benutzer", `<div class="form"><label class="f wide">Benutzername<input name="u" required autocomplete="off"></label>
+      <label class="f wide">Passwort (mindestens 8 Zeichen)<input type="password" name="p" required minlength="8" autocomplete="new-password"></label></div>`,
+    [{ label: "Abbrechen" }, { label: "Anlegen", cls: "primary", submit: true, action: async () => {
+      const f = $("#dlgForm").elements; await api("/users", { method: "POST", body: { username: f.u.value, password: f.p.value } }); toast("Benutzer angelegt"); views.settings();
+    }}]);
+  view.querySelectorAll("[data-upw]").forEach((b) => (b.onclick = () => dialog("Passwort ändern", `<div class="form"><label class="f wide">Neues Passwort (mindestens 8 Zeichen)<input type="password" name="p" required minlength="8" autocomplete="new-password"></label>
+      <label class="f wide">Wiederholen<input type="password" name="p2" required autocomplete="new-password"></label></div>`,
+    [{ label: "Abbrechen" }, { label: "Speichern", cls: "primary", submit: true, action: async () => {
+      const f = $("#dlgForm").elements; if (f.p.value !== f.p2.value) { toast("Die Passwörter sind nicht gleich", true); return false; }
+      await api(`/users/${b.dataset.upw}/password`, { method: "PUT", body: { password: f.p.value } }); toast("Passwort geändert");
+    }}])));
+  view.querySelectorAll("[data-udel]").forEach((b) => (b.onclick = async () => {
+    if (!(await confirmDlg("Benutzer löschen?", "Der Benutzer kann sich dann nicht mehr anmelden und wird überall abgemeldet.", "Löschen"))) return;
+    await api(`/users/${b.dataset.udel}`, { method: "DELETE" }); views.settings();
+  }));
+  $("#tnew").onclick = () => dialog("API-Token erzeugen", `<div class="form"><label class="f wide">Name<input name="n" required placeholder="z. B. Shop shop.mirras-printlab.de"></label>
+      <label class="f wide">Berechtigung<select name="s"><option value="shop">Shop – nur Shop-Schnittstelle (Preise, Anfragen)</option><option value="admin">Admin – ganze Layra-API</option></select></label></div>`,
+    [{ label: "Abbrechen" }, { label: "Erzeugen", cls: "primary", submit: true, action: async () => {
+      const f = $("#dlgForm").elements; const r = await api("/tokens", { method: "POST", body: { name: f.n.value, scope: f.s.value } });
+      setTimeout(() => dialog("Token erzeugt", `<p>Kopiere den Token jetzt. Er wird nicht noch einmal angezeigt.</p><div class="row" style="gap:8px"><input id="newtok" readonly value="${esc(r.token)}" style="flex:1;font-family:monospace"><button type="button" id="newtokcp">Kopieren</button></div>
+        <p class="small muted">Im Shop gehört er in die <code>config.php</code>. Andere Programme schicken ihn als <code>Authorization: Bearer …</code>.</p>`, [{ label: "Fertig", cls: "primary", action: () => views.settings() }]).then(() => views.settings()), 0);
+      setTimeout(() => { if ($("#newtokcp")) $("#newtokcp").onclick = async () => { try { await navigator.clipboard.writeText(r.token); toast("Token kopiert"); } catch { $("#newtok").select(); } }; }, 50);
+    }}]);
+  view.querySelectorAll("[data-trev]").forEach((b) => (b.onclick = async () => {
+    if (!(await confirmDlg("Token widerrufen?", "Programme mit diesem Token kommen danach nicht mehr in Layra hinein.", "Widerrufen"))) return;
+    await api(`/tokens/${b.dataset.trev}`, { method: "DELETE" }); toast("Token widerrufen"); views.settings();
+  }));
   $("#logoFile").onchange = async (e) => {
     const f = e.target.files[0]; if (!f) return;
     try {
@@ -1585,6 +1587,9 @@ async function imageToPng(file, bw) {
 }
 
 route();
+let me = null;
+api("/auth/me").then((r) => { me = r.user; $("#who").textContent = r.user ? r.user.username : ""; }).catch(() => {});
+$("#logout").onclick = async () => { await fetch("/api/auth/logout", { method: "POST" }); location.href = "/login"; };
 </script>
 </body>
 </html>

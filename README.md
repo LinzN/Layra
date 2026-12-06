@@ -24,10 +24,15 @@ Snapmaker U1 ──► snapmaker2mqtt ──► MQTT broker ──► Layra ─�
   listing with quantity 1 via the Sell Inventory API (OAuth authorization code grant, business policies, Media API
   for pictures) and the link goes to the customer by mail. Automatically when the quote is mailed or right when a
   shop request arrives; ended when the order is cancelled; a purchase moves the order to "offen".
+- **Login** – own login page with user accounts (Argon2 passwords, 30-day sessions, lockout after 5 failures), first
+  admin account created in the browser, `--set-password USER` (password on stdin) for a forgotten password. API tokens
+  with scope `shop` (only `/api/shop/`) or `admin` (whole API), shown once and stored as hash, revocable. API
+  clients may also use basic auth with a Layra user.
 - **eBay articles and orders** – catalog articles marked "bei eBay anbieten" are listed and kept in sync (price, texts,
   pictures, stock; archive/delete ends the listing); sales lower the stock. Paid eBay orders become Layra orders
   (buyer address, positions, shipping), a bought custom listing is linked to its order, and shipping with carrier and
-  tracking number is reported back (Fulfillment API). Polled every 10 minutes.
+  tracking number is reported back (Fulfillment API). Polled every 10 minutes. Each eBay order gets an invoice with the
+  eBay payment method, paid right away (PayPal, card …) or open until eBay reports the payment (bank transfer).
 - **Filament types** – templates such as "Elegoo PLA+ Schwarz" (vendor, material, color, weight, price); new spools
   are created from a type with one click, and the type shows how much of it is in stock.
 - **Automatic spool detection** – when a spool is loaded, Layra compares the RFID data of the U1 (type, color,
@@ -179,7 +184,7 @@ sudo curl -fsSL https://apt.mirranet.de/mirranet.gpg -o /etc/apt/keyrings/mirran
 echo "deb [signed-by=/etc/apt/keyrings/mirranet.gpg] https://apt.mirranet.de stable main" \
     | sudo tee /etc/apt/sources.list.d/mirranet.list
 sudo apt update && sudo apt install layra
-sudo nano /etc/layra/config.yml      # MQTT broker, optional password
+sudo nano /etc/layra/config.yml      # MQTT broker
 sudo systemctl restart layra
 ```
 
@@ -204,7 +209,7 @@ web:
   bind: 0.0.0.0
   port: 8090
   username: admin
-  password: ''              # set a password to enable the login (HTTP basic auth)
+  password: ''              # only read once: becomes the first user (users are managed in the web UI)
 mqtt:
   host: 127.0.0.1           # the broker snapmaker2mqtt publishes to
   port: 1883
@@ -274,6 +279,9 @@ All data is available as JSON under `/api` (same login as the web UI):
 | `POST /api/products/ebay/refresh`  | read sales / stock back from eBay                    |
 | `POST /api/ebay/orders/sync`       | fetch eBay orders now                                |
 | `POST /api/orders/{id}/ebay/ship`  | `{"carrier":"DHL","tracking":"…"}` report shipping to eBay |
+| `POST /api/auth/login`, `/logout`, `GET /api/auth/me` | session login (cookie) |
+| `GET/POST /api/users`, `PUT /api/users/{id}/password`, `DELETE /api/users/{id}` | user accounts |
+| `GET/POST /api/tokens`, `DELETE /api/tokens/{id}` | API tokens (`{"name","scope":"shop"|"admin"}`, the token is returned once) |
 | `GET/POST /api/filament-types`     | filament types (templates) with stock / add one      |
 | `PUT/DELETE /api/filament-types/{id}` | edit / delete a filament type (spools stay)       |
 | `POST /api/assign`                 | `{"printer":"u1","toolhead":0,"spool_id":3}`         |
@@ -298,13 +306,13 @@ All data is available as JSON under `/api` (same login as the web UI):
 | `GET /api/invoices/export.csv?year=2026` | invoices as CSV                                |
 | `GET /api/handbook`                | user manual (Markdown)                               |
 | `GET/PUT /api/mail-settings`, `POST /api/mail-test` | SMTP account                                |
-| `GET/PUT /api/shop-settings`       | shop token, qualities, estimate parameters           |
+| `GET/PUT /api/shop-settings`       | qualities, estimate parameters           |
 | `POST /api/orders/{id}/files`, `GET/DELETE /api/files/{id}` | files of an order (multipart upload) |
 | `POST /api/orders/{id}/mail-quote`, `POST /api/invoices/{id}/mail` | send quote / invoice as PDF `{to, subject, body}` |
 
 ### Shop API
 
-For the shop, with `Authorization: Bearer <token>` (Einstellungen → Shop-Anbindung) instead of the login:
+For the shop, with `Authorization: Bearer <token>` (API token with scope `shop` or `admin`, Einstellungen → API-Tokens):
 
 | Method & path | Description |
 |---|---|
@@ -333,6 +341,7 @@ src/
 ├── orders.rs    # orders, positions, invoices, company data
 ├── invoice.rs   # invoice layout
 ├── pdf/         # minimal PDF writer (core fonts, PNG images)
+├── auth.rs      # users, sessions, API tokens
 ├── ebay.rs      # eBay connection and custom-order listings (Sell Inventory API)
 ├── ebay_products.rs # catalog articles on eBay
 ├── ebay_orders.rs   # eBay orders (Fulfillment API)
