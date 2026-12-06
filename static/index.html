@@ -752,6 +752,19 @@ views.orders = async () => {
   view.querySelectorAll("[data-filter]").forEach((b) => (b.onclick = () => { views.orders.filter = b.dataset.filter; views.orders(); }));
 };
 
+function ebayCard(l, ready, ord, price) {
+  const st = { aktiv: ["b-ok", "online"], verkauft: ["b-run", "verkauft"], beendet: ["", "beendet"], fehler: ["b-bad", "fehlgeschlagen"] };
+  const [cls, label] = l ? st[l.status] || ["", l.status] : ["", ""];
+  return `<div class="card"><div class="row" style="margin-bottom:8px"><h3 style="margin:0">eBay</h3>${l ? `<span class="badge ${cls}">${label}</span>` : ""}<span class="spacer"></span>
+      ${l && l.status === "aktiv" ? `${price != null && Math.abs(l.price - price) > 0.005 ? `<button id="ebnew" title="Beendet das alte Angebot und stellt mit dem neuen Preis ein">Neu einstellen (${eur(price)})</button>` : ""}<button id="ebcopy">Link kopieren</button><button class="ghost danger" id="ebend">Beenden</button>`
+        : ready && ord.status !== "storniert" && (!l || l.status !== "verkauft") ? `<button id="ebnew">${l ? "Neu einstellen" : "Bei eBay einstellen"}</button>` : ""}</div>
+    ${l && l.url ? `<div><a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.url)}</a></div><div class="small muted">Preis ${eur(l.price)} · Artikel ${esc(l.listing_id)} · eingestellt ${dt(l.created)}</div>` : ""}
+    ${l && l.status === "fehler" ? `<div class="small" style="color:var(--bad);margin-top:6px">${esc(l.error)}</div>` : ""}
+    ${l && l.status === "verkauft" ? `<div class="small muted" style="margin-top:6px">Der Kunde hat gekauft. Die Bezahlung läuft über eBay.</div>` : ""}
+    ${!l ? `<div class="small muted">Stellt den Auftrag als Sofort-Kaufen-Angebot „Reserviert für ${esc(ord.customer_name || "…")}“ mit Menge 1 ein. Preis = Summe der Positionen ohne Versand. Bild: Fotos aus „Dateien“, sonst dein Logo.</div>` : ""}
+  </div>`;
+}
+
 // Compose and send a mail with the quote or an invoice as PDF.
 async function mailDialog(kind, ctx) {
   const { company: c } = await api("/company");
@@ -771,16 +784,30 @@ async function mailDialog(kind, ctx) {
     body = en ? `Hello ${ctx.name},\n\nplease find invoice ${ctx.number} of ${eur(ctx.total)} attached. ${pay}\n\nBest regards\n${sig}`
       : `Hallo ${ctx.name},\n\nim Anhang findest du die Rechnung ${ctx.number} über ${eur(ctx.total)}. ${pay}\n\nViele Grüße\n${sig}`;
   }
-  return dialog(kind === "quote" ? "Angebot per Mail senden" : "Rechnung per Mail senden", `<div class="form">
+  const ebayLine = en ? "You can also buy it directly on eBay (reserved for you): {eBay-Link}" : "Du kannst es auch direkt auf eBay kaufen (für dich reserviert): {eBay-Link}";
+  const greet = en ? "\n\nBest regards" : "\n\nViele Grüße";
+  const withLine = (b, on) => {
+    const lines = b.split("\n").filter((l) => !l.includes("{eBay-Link}"));
+    b = lines.join("\n").replace(/\n{3,}/g, "\n\n");
+    if (!on) return b;
+    const i = b.lastIndexOf(greet);
+    return i >= 0 ? b.slice(0, i) + "\n\n" + ebayLine + b.slice(i) : b + "\n\n" + ebayLine;
+  };
+  if (kind === "quote" && ctx.ebay) body = withLine(body, ctx.ebay.on);
+  const p = dialog(kind === "quote" ? "Angebot per Mail senden" : "Rechnung per Mail senden", `<div class="form">
       <label class="f wide">An<input type="email" name="to" required value="${esc(ctx.email)}"></label>
       <label class="f wide">Betreff<input name="subject" required value="${esc(subject)}"></label>
-      <label class="f wide">Text<textarea name="body" rows="10">${esc(body)}</textarea></label></div>
+      <label class="f wide">Text<textarea name="body" rows="10">${esc(body)}</textarea></label>
+      ${kind === "quote" && ctx.ebay ? `<label class="wide small"><input type="checkbox" name="ebay" ${ctx.ebay.on ? "checked" : ""}> Bei eBay als „Reserviert für ${esc(ctx.name)}“ einstellen und den Link einsetzen ({eBay-Link})</label>` : ""}</div>
       <p class="small muted">${kind === "quote" ? "Das Angebot wird als PDF angehängt." : "Die Rechnung wird als PDF angehängt."}</p>`,
     [{ label: "Abbrechen" }, { label: "Senden", cls: "primary", submit: true, action: async () => {
       const f = $("#dlgForm").elements;
-      await api(kind === "quote" ? `/orders/${ctx.id}/mail-quote` : `/invoices/${ctx.invoiceId}/mail`, { method: "POST", body: { to: f.to.value, subject: f.subject.value, body: f.body.value } });
+      await api(kind === "quote" ? `/orders/${ctx.id}/mail-quote` : `/invoices/${ctx.invoiceId}/mail`, { method: "POST", body: { to: f.to.value, subject: f.subject.value, body: f.body.value, ebay: !!(f.ebay && f.ebay.checked) } });
       toast("E-Mail gesendet"); route();
     }}]);
+  const cb = $("#dlgForm").elements.ebay;
+  if (cb) cb.onchange = () => { const t = $("#dlgForm").elements.body; t.value = withLine(t.value, cb.checked); };
+  return p;
 }
 
 function itemDialog(orderId, it) {
@@ -844,6 +871,7 @@ views.order = async (id) => {
           ${ord.message ? `<div class="msg">${esc(ord.message)}</div>` : `<div class="muted small">Keine Nachricht.</div>`}
           ${ord.status === "anfrage" ? `<div class="small muted" style="margin-top:10px">Der Preis der Position ist der automatische Richtpreis. Prüfe und slice das Modell, passe den Preis an (oder füge den echten Druck hinzu) und schicke dann das Angebot.</div>` : ""}
         </div>` : ""}
+        ${o.ebay || (o.ebay_ready && ord.status !== "storniert") ? ebayCard(o.ebay, o.ebay_ready, ord, o.ebay_price) : ""}
         <div class="card"><div class="row" style="margin-bottom:8px"><h3 style="margin:0">Dateien</h3><span class="spacer"></span>
             <label class="btn" style="cursor:pointer">Datei hinzufügen<input type="file" id="fileup" multiple style="display:none"></label></div>
           ${o.files.length ? `<table><tbody>${o.files.map((f) => `<tr><td><a href="/api/files/${f.id}">${esc(f.name)}</a></td><td class="num small muted">${f.size >= 1048576 ? num(f.size / 1048576, 1) + " MB" : num(f.size / 1024, 0) + " KB"}</td><td class="small muted">${dt(f.created)}</td>
@@ -863,8 +891,8 @@ views.order = async (id) => {
   $("#of").onsubmit = async (e) => {
     e.preventDefault();
     const f = e.target.elements;
-    await api(`/orders/${id}`, { method: "PUT", body: { title: f.title.value, customer_name: f.customer_name.value, customer_address: f.customer_address.value, customer_email: f.customer_email.value, status: f.status.value, note: f.note.value } });
-    toast("Auftrag gespeichert"); route();
+    const r = await api(`/orders/${id}`, { method: "PUT", body: { title: f.title.value, customer_name: f.customer_name.value, customer_address: f.customer_address.value, customer_email: f.customer_email.value, status: f.status.value, note: f.note.value } });
+    toast(r.ebay_ended ? "Auftrag gespeichert, eBay-Angebot beendet" : "Auftrag gespeichert"); route();
   };
   $("#jobpick").onchange = async (e) => {
     if (!e.target.value) return;
@@ -904,16 +932,29 @@ views.order = async (id) => {
   if ($("#oquotemail")) $("#oquotemail").onclick = async () => {
     if ($("#of").querySelector("[name=customer_email]").value !== ord.customer_email) { toast("Bitte zuerst den Auftrag speichern", true); return; }
     if (!o.positions.length) { toast("Der Auftrag hat keine Positionen", true); return; }
-    mailDialog("quote", { id, name: ord.customer_name, email: ord.customer_email, total: o.total, language: ord.language });
+    mailDialog("quote", { id, name: ord.customer_name, email: ord.customer_email, total: o.total, language: ord.language,
+      ebay: (o.ebay_ready || (o.ebay && o.ebay.status === "aktiv")) ? { on: o.ebay_auto === "angebot" || (o.ebay && o.ebay.status === "aktiv") } : null });
   };
   view.querySelectorAll("[data-imail]").forEach((b) => (b.onclick = () => {
     const i = o.invoices.find((x) => x.id === +b.dataset.imail);
     mailDialog("invoice", { invoiceId: i.id, number: i.number, name: i.customer_name, email: i.customer_email, total: i.total, due: i.due_date, paid: i.status === "bezahlt", language: ord.language });
   }));
+  const ebayGo = async (btn, path, msg) => {
+    btn.disabled = true; btn.textContent = "bitte warten …";
+    try { await api(path, { method: "POST" }); toast(msg); } catch { /* toast shown */ }
+    route();
+  };
+  if ($("#ebnew")) $("#ebnew").onclick = (e) => ebayGo(e.target, `/orders/${id}/ebay`, "Bei eBay eingestellt");
+  if ($("#ebend")) $("#ebend").onclick = async (e) => {
+    if (!(await confirmDlg("eBay-Angebot beenden?", "Das Angebot wird bei eBay beendet und kann nicht mehr gekauft werden.", "Beenden"))) return;
+    ebayGo(e.target, `/orders/${id}/ebay/end`, "eBay-Angebot beendet");
+  };
+  if ($("#ebcopy")) $("#ebcopy").onclick = async () => { try { await navigator.clipboard.writeText(o.ebay.url); toast("Link kopiert"); } catch { toast(o.ebay.url); } };
+  if (o.ebay && o.ebay.status === "aktiv") api(`/orders/${id}/ebay?refresh=1`).then((l) => { if (l && l.status !== "aktiv" && location.hash === `#order-${id}`) { toast(l.status === "verkauft" ? "Das eBay-Angebot wurde gekauft" : "Das eBay-Angebot ist beendet"); route(); } }).catch(() => {});
   if ($("#reqok")) $("#reqok").onclick = async () => { await api(`/orders/${id}`, { method: "PUT", body: { ...ord, status: "offen" } }); toast("Anfrage angenommen"); route(); };
   if ($("#reqno")) $("#reqno").onclick = async () => {
     if (!(await confirmDlg("Anfrage ablehnen?", "Der Auftrag wird auf „storniert“ gesetzt. Dem Kunden wird keine Mail geschickt.", "Ablehnen"))) return;
-    await api(`/orders/${id}`, { method: "PUT", body: { ...ord, status: "storniert" } }); route();
+    const r = await api(`/orders/${id}`, { method: "PUT", body: { ...ord, status: "storniert" } }); if (r.ebay_ended) toast("eBay-Angebot beendet"); route();
   };
   $("#fileup").onchange = async (e) => {
     const fd = new FormData(); for (const f of e.target.files) fd.append("file", f, f.name);
@@ -1162,6 +1203,7 @@ views.calc = async () => {
 views.settings = async () => {
   const view = $("#view");
   const [{ settings: s, printers }, mats, comp, shop, ms] = await Promise.all([api("/settings"), api("/materials"), api("/company"), api("/shop-settings"), api("/mail-settings")]);
+  const eb = await api("/ebay-settings");
   const ml = ms.mail;
   const c = comp.company;
   const cf = (k, label, ph = "", wide = false) => `<label class="f"${wide ? ' style="grid-column:1/-1"' : ""}>${label}<input name="${k}" value="${esc(c[k] ?? "")}" placeholder="${esc(ph)}"></label>`;
@@ -1262,6 +1304,34 @@ views.settings = async () => {
           <td class="num"><input type="number" name="speed_g_h" min="1" step="0.5" value="${q.speed_g_h}" style="width:80px"></td></tr>`).join("")}</tbody></table>
         <div class="row" style="margin-top:14px"><span class="small muted">Richtpreis = Kalkulator mit Spulenpreis, Strom, Verschleiß, Fehldruckquote, Arbeitszeit und Marge.</span><span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
       </form>
+      <form class="card" id="ebayf"><h3>eBay</h3>
+        <div class="small muted" style="margin-bottom:10px">Layra stellt Custom-Aufträge als Sofort-Kaufen-Angebot „Reserviert für …“ (Menge 1) bei eBay ein und schickt dem Kunden den Link. eBay kennt keine privaten Angebote für einen Käufer, deshalb ist das Angebot öffentlich, aber klar auf den Kunden ausgeschrieben. Wie du die Schlüssel bekommst, steht unter Hilfe → eBay.</div>
+        <div class="row" style="gap:8px;margin-bottom:12px">
+          ${eb.connected ? `<span class="badge b-ok">verbunden${eb.sandbox ? " (Sandbox)" : ""}</span><span class="small muted">bis ${dateDe((eb.refresh_expires || "").slice(0, 10))}</span>` : `<span class="badge">nicht verbunden</span>`}
+          ${eb.connected && eb.missing.length ? `<span class="badge b-warn">es fehlt: ${esc(eb.missing.join(", "))}</span>` : ""}${eb.connected && !eb.missing.length ? `<span class="badge b-ok">bereit</span>` : ""}
+          <span class="spacer"></span>
+          ${eb.connected ? `<button type="button" class="ghost danger" id="ebdisc">Trennen</button>` : `<button type="button" id="ebconn" ${eb.client_id && eb.has_secret && eb.ru_name ? "" : "disabled title=\"Zuerst Schlüssel eintragen und speichern\""}>Mit eBay verbinden</button>`}
+        </div>
+        <div class="form">
+          <label class="f">Umgebung<select name="sandbox"><option value="0">Live (ebay.de)</option><option value="1" ${eb.sandbox ? "selected" : ""}>Sandbox (Test)</option></select></label>
+          <label class="f">App ID (Client ID)<input name="client_id" value="${esc(eb.client_id)}" autocomplete="off"></label>
+          <label class="f">Cert ID (Client Secret)<input type="password" name="client_secret" value="" autocomplete="new-password" placeholder="${eb.has_secret ? "gespeichert – leer lassen zum Behalten" : ""}"></label>
+          <label class="f">RuName<input name="ru_name" value="${esc(eb.ru_name)}" autocomplete="off" placeholder="Name der Weiterleitung"></label>
+          <label class="f">Kategorie-Nr.<input name="category_id" value="${esc(eb.category_id)}" placeholder="eBay-Kategorie für Custom-Drucke"></label>
+          <label class="f">Marktplatz<select name="marketplace">${[["EBAY_DE", "eBay.de"], ["EBAY_AT", "eBay.at"]].map(([k, t]) => `<option value="${k}" ${eb.marketplace === k ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+          <label class="f">Zahlungsrichtlinie<select name="payment_policy" data-pol="payment"><option value="${esc(eb.payment_policy)}">${esc(eb.payment_policy || "– laden –")}</option></select></label>
+          <label class="f">Rücknahmerichtlinie<select name="return_policy" data-pol="return"><option value="${esc(eb.return_policy)}">${esc(eb.return_policy || "– laden –")}</option></select></label>
+          <label class="f">Versandrichtlinie<select name="fulfillment_policy" data-pol="fulfillment"><option value="${esc(eb.fulfillment_policy)}">${esc(eb.fulfillment_policy || "– laden –")}</option></select></label>
+          <label class="f">Artikelstandort PLZ<input name="postal_code" value="${esc(eb.postal_code)}"></label>
+          <label class="f">Ort<input name="city" value="${esc(eb.city)}"></label>
+          <label class="f">Land<input name="country" value="${esc(eb.country)}" maxlength="2" style="text-transform:uppercase"></label>
+          <label class="f wide">Titel<input name="title" value="${esc(eb.title)}" maxlength="120" title="{kunde}, {titel} und {nr} werden ersetzt; eBay erlaubt 80 Zeichen"></label>
+          <label class="f wide">Artikelmerkmale (eins pro Zeile, „Name: Wert“)<textarea name="aspects" rows="3">${esc(eb.aspects)}</textarea></label>
+          <label class="f wide">Automatisch einstellen<select name="auto">${[["aus", "nie, nur mit dem Knopf im Auftrag"], ["angebot", "beim Senden des Angebots per Mail (Link in der Mail)"], ["anfrage", "sofort bei neuer Shop-Anfrage zum Richtpreis (Link in der Eingangsbestätigung)"]].map(([k, t]) => `<option value="${k}" ${eb.auto === k ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+        </div>
+        <div style="margin-top:10px"><label class="small"><input type="checkbox" name="exclude_shipping" ${eb.exclude_shipping ? "checked" : ""}> Versand-Positionen nicht in den eBay-Preis (der Versand kommt aus der Versandrichtlinie)</label></div>
+        <div class="row" style="margin-top:14px"><button type="button" id="ebpol" ${eb.connected ? "" : "disabled"}>Richtlinien laden</button><span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
+      </form>
       <div class="card"><h3>Drucker</h3>
         ${printers.length ? `<table><thead><tr><th>Topic-Name</th><th>Anzeigename</th><th class="num">Leistung (W)</th><th class="num" title="Nennleistung, falls die Heizung keine Watt meldet">Bauraumheizung (W)</th><th>Zuletzt gesehen</th><th></th></tr></thead><tbody>
         ${printers.map((p) => `<tr data-p="${esc(p.name)}">
@@ -1333,6 +1403,36 @@ views.settings = async () => {
   if ($("#tokoff")) $("#tokoff").onclick = async () => {
     if (!(await confirmDlg("Shop-Schnittstelle ausschalten?", "Der Token wird gelöscht. Der Shop kann dann keine Preise mehr abrufen und keine Anfragen anlegen.", "Ausschalten"))) return;
     await saveShop(""); views.settings();
+  };
+  const ebayBody = () => {
+    const o = {};
+    for (const el of $("#ebayf").elements) { if (!el.name) continue; o[el.name] = el.type === "checkbox" ? el.checked : el.value.trim(); }
+    o.sandbox = o.sandbox === "1"; o.country = (o.country || "DE").toUpperCase();
+    return o;
+  };
+  $("#ebayf").onsubmit = async (e) => { e.preventDefault(); await api("/ebay-settings", { method: "PUT", body: ebayBody() }); toast("eBay-Einstellungen gespeichert"); views.settings(); };
+  if ($("#ebconn")) $("#ebconn").onclick = async () => {
+    await api("/ebay-settings", { method: "PUT", body: ebayBody() });
+    const { url } = await api("/ebay/consent");
+    window.open(url, "_blank");
+    dialog("Mit eBay verbinden", `<p>Im neuen Tab meldest du dich bei eBay an und bestätigst den Zugriff. Danach landest du auf der Seite, die bei deinem RuName hinterlegt ist.</p>
+      <p class="muted small">Kopiere die komplette Adresse aus der Adresszeile dieser Seite (sie enthält <code>code=…</code>) und füge sie hier ein. Der Code gilt nur 5 Minuten.</p>
+      <label class="f wide">Adresse oder Code<input name="code" required autocomplete="off"></label>`,
+      [{ label: "Abbrechen" }, { label: "Verbinden", cls: "primary", submit: true, action: async () => {
+        await api("/ebay/connect", { method: "POST", body: { code: $("#dlgForm").elements.code.value } }); toast("Mit eBay verbunden"); views.settings();
+      }}]);
+  };
+  if ($("#ebdisc")) $("#ebdisc").onclick = async () => {
+    if (!(await confirmDlg("eBay trennen?", "Layra kann dann keine Angebote mehr einstellen. Bestehende Angebote bleiben bei eBay.", "Trennen"))) return;
+    await api("/ebay/disconnect", { method: "POST" }); views.settings();
+  };
+  $("#ebpol").onclick = async () => {
+    const pol = await api("/ebay/policies");
+    view.querySelectorAll("select[data-pol]").forEach((sel) => {
+      const list = pol[sel.dataset.pol] || [], cur = sel.value;
+      sel.innerHTML = `<option value="">– wählen –</option>` + list.map((p) => `<option value="${esc(p.id)}" ${p.id === cur || list.length === 1 ? "selected" : ""}>${esc(p.name)}</option>`).join("");
+    });
+    toast(pol.payment.length && pol.return.length && pol.fulfillment.length ? "Richtlinien geladen – auswählen und speichern" : "Es fehlen Richtlinien in deinem eBay-Konto (Verkäufer-Cockpit → Geschäftsrichtlinien)", !(pol.payment.length && pol.return.length && pol.fulfillment.length));
   };
   $("#tokcopy").onclick = async () => { try { await navigator.clipboard.writeText(shop.token); toast("Token kopiert"); } catch { $("#tok").select(); } };
   $("#logoFile").onchange = async (e) => {

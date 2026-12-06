@@ -84,6 +84,13 @@ pub fn router(state: AppState) -> Router {
         .route("/shop-settings", get(get_shop_settings).put(put_shop_settings))
         .route("/mail-settings", get(get_mail_settings).put(put_mail_settings))
         .route("/mail-test", post(mail_test))
+        .route("/ebay-settings", get(get_ebay_settings).put(put_ebay_settings))
+        .route("/ebay/consent", get(ebay_consent))
+        .route("/ebay/connect", post(ebay_connect))
+        .route("/ebay/disconnect", post(ebay_disconnect))
+        .route("/ebay/policies", get(ebay_policies))
+        .route("/orders/{id}/ebay", get(get_order_ebay).post(create_order_ebay))
+        .route("/orders/{id}/ebay/end", post(end_order_ebay))
         .route("/orders/{id}/files", post(upload_file).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
         .route("/files/{id}", get(download_file).delete(delete_file))
         .route("/orders/{id}/mail-quote", post(mail_quote))
@@ -605,12 +612,25 @@ async fn get_order(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult
     v["files"] = json!(st.db.files(id)?);
     v["mails"] = json!(st.db.mail_log(id)?);
     v["mail_ready"] = json!(st.db.mail_settings().configured());
+    let ebay = st.db.ebay_settings();
+    v["ebay"] = json!(st.db.ebay_listing(id));
+    v["ebay_ready"] = json!(ebay.ready());
+    v["ebay_auto"] = json!(ebay.auto);
+    v["ebay_price"] = json!(crate::ebay::texts(&ebay, &st.db, &o).ok().map(|t| t.2));
     Ok(Json(v))
 }
 
 async fn update_order(State(st): State<AppState>, Path(id): Path<i64>, Json(o): Json<OrderInput>) -> ApiResult<Value> {
     st.db.update_order(id, &o)?;
-    Ok(Json(json!({ "ok": true })))
+    // a cancelled order must not stay buyable on eBay
+    let mut ebay_ended = false;
+    if st.db.order(id)?.is_some_and(|x| x.status == "storniert") && st.db.ebay_listing(id).is_some_and(|l| l.status == "aktiv") {
+        match crate::ebay::end_listing(&st.db, id).await {
+            Ok(_) => ebay_ended = true,
+            Err(e) => return Err(format!("Auftrag gespeichert, aber das eBay-Angebot ließ sich nicht beenden: {e}").into()),
+        }
+    }
+    Ok(Json(json!({ "ok": true, "ebay_ended": ebay_ended })))
 }
 
 async fn delete_order(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
@@ -1011,7 +1031,9 @@ async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResul
     let mail = st.db.mail_settings();
     let send_customer = mail.configured() && mail.confirm_requests;
     let send_owner = mail.configured() && mail.notify_owner;
-    if send_customer || send_owner {
+    let ebay = st.db.ebay_settings();
+    let auto_ebay = ebay.auto == crate::ebay::AUTO_REQUEST && ebay.ready() && estimate.fits;
+    if send_customer || send_owner || auto_ebay {
         let db = st.db.clone();
         let est = estimate.clone();
         let (material, quality, file_name) = (material.clone(), quality.clone(), file_name.clone());
@@ -1027,8 +1049,23 @@ async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResul
                 quantity: qty,
                 estimate: &est,
             };
+            // eBay listing at the guide price, so the customer can buy right away
+            let ebay_url = if auto_ebay {
+                match crate::ebay::create_listing(&db, id).await {
+                    Ok(l) => Some((l.url, l.price)),
+                    Err(e) => {
+                        tracing::warn!("eBay-Angebot für Anfrage A-{id}: {e}");
+                        None
+                    }
+                }
+            } else {
+                None
+            };
             if send_customer {
-                let (subject, body) = crate::mail::request_confirmation(&company, &o, &info);
+                let (subject, mut body) = crate::mail::request_confirmation(&company, &o, &info);
+                if let Some((url, price)) = &ebay_url {
+                    body = crate::mail::with_ebay_link(&body, url, &o.language, Some(*price));
+                }
                 let m = crate::mail::Mail {
                     to: o.customer_email.clone(),
                     subject,
@@ -1084,7 +1121,8 @@ async fn shop_request_status(State(st): State<AppState>, Path(number): Path<Stri
         return Err(not_found());
     }
     let (_, de, en) = STATUS_TEXT.iter().find(|(k, _, _)| *k == o.status).copied().unwrap_or(("", "", ""));
-    Ok(Json(json!({ "number": format!("A-{id}"), "status": o.status, "status_text": de, "status_text_en": en })))
+    let ebay_url = st.db.ebay_listing(id).filter(|l| l.status == "aktiv").map(|l| l.url);
+    Ok(Json(json!({ "number": format!("A-{id}"), "status": o.status, "status_text": de, "status_text_en": en, "ebay_url": ebay_url })))
 }
 
 // ---------- settings: shop and mail ----------
@@ -1172,6 +1210,80 @@ struct MailText {
     to: String,
     subject: String,
     body: String,
+    /// Quote only: list the order on eBay and put the link where the body says {eBay-Link}.
+    #[serde(default)]
+    ebay: bool,
+}
+
+const EBAY_PLACEHOLDER: &str = "{eBay-Link}";
+
+// ---------- eBay ----------
+
+async fn get_ebay_settings(State(st): State<AppState>) -> ApiResult<Value> {
+    Ok(Json(st.db.ebay_settings().public()))
+}
+
+async fn put_ebay_settings(State(st): State<AppState>, Json(s): Json<crate::ebay::EbaySettings>) -> ApiResult<Value> {
+    st.db.save_ebay_settings(s)?;
+    Ok(Json(st.db.ebay_settings().public()))
+}
+
+async fn ebay_consent(State(st): State<AppState>) -> ApiResult<Value> {
+    let s = st.db.ebay_settings();
+    if !s.has_keys() {
+        return Err(bad("Trage zuerst App ID, Cert ID und RuName ein und speichere"));
+    }
+    let state = format!("layra{}", chrono::Utc::now().timestamp());
+    Ok(Json(json!({ "url": s.consent_url(&state) })))
+}
+
+#[derive(Deserialize)]
+struct EbayCode {
+    code: String,
+}
+
+async fn ebay_connect(State(st): State<AppState>, Json(c): Json<EbayCode>) -> ApiResult<Value> {
+    let code = crate::ebay::extract_code(&c.code).ok_or_else(|| bad("Kein Code gefunden – füge die ganze Adresse ein, auf der eBay dich gelandet hat"))?;
+    crate::ebay::connect(&st.db, &code).await?;
+    Ok(Json(st.db.ebay_settings().public()))
+}
+
+async fn ebay_disconnect(State(st): State<AppState>) -> ApiResult<Value> {
+    crate::ebay::disconnect(&st.db)?;
+    Ok(Json(st.db.ebay_settings().public()))
+}
+
+async fn ebay_policies(State(st): State<AppState>) -> ApiResult<Value> {
+    Ok(Json(crate::ebay::policies(&st.db).await?))
+}
+
+#[derive(Deserialize)]
+struct RefreshQuery {
+    #[serde(default)]
+    refresh: String,
+}
+
+async fn get_order_ebay(State(st): State<AppState>, Path(id): Path<i64>, Query(q): Query<RefreshQuery>) -> ApiResult<Value> {
+    let l = if q.refresh == "1" || q.refresh == "true" {
+        match crate::ebay::refresh(&st.db, id).await {
+            Ok(l) => l,
+            Err(e) => {
+                tracing::warn!("eBay-Status für A-{id}: {e}");
+                st.db.ebay_listing(id)
+            }
+        }
+    } else {
+        st.db.ebay_listing(id)
+    };
+    Ok(Json(json!(l)))
+}
+
+async fn create_order_ebay(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    Ok(Json(json!(crate::ebay::create_listing(&st.db, id).await?)))
+}
+
+async fn end_order_ebay(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    Ok(Json(json!(crate::ebay::end_listing(&st.db, id).await?)))
 }
 
 async fn mail_quote(State(st): State<AppState>, Path(id): Path<i64>, Json(t): Json<MailText>) -> ApiResult<Value> {
@@ -1182,10 +1294,21 @@ async fn mail_quote(State(st): State<AppState>, Path(id): Path<i64>, Json(t): Js
     if to.is_empty() {
         return Err("Der Auftrag hat keine E-Mail-Adresse".to_string().into());
     }
+    let body = if t.ebay {
+        let l = crate::ebay::create_listing(&st.db, id).await?;
+        if t.body.contains(EBAY_PLACEHOLDER) {
+            t.body.replace(EBAY_PLACEHOLDER, &l.url)
+        } else {
+            crate::mail::with_ebay_link(&t.body, &l.url, &o.language, None)
+        }
+    } else {
+        // drop the line with the placeholder
+        t.body.lines().filter(|l| !l.contains(EBAY_PLACEHOLDER)).collect::<Vec<_>>().join("\n")
+    };
     let m = crate::mail::Mail {
         to,
         subject: t.subject,
-        body: t.body,
+        body,
         reply_to: None,
         attachments: vec![crate::mail::Attachment { name: format!("Angebot-A-{id}.pdf"), content_type: "application/pdf".into(), data: pdf }],
         to_customer: true,

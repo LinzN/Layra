@@ -20,6 +20,10 @@ Snapmaker U1 ──► snapmaker2mqtt ──► MQTT broker ──► Layra ─�
   per toolhead. Works for multi-color prints and cancelled prints, and survives a restart of Layra.
 - **Spool inventory** – add spools with material, variant, vendor, color, net weight and purchase price (several
   identical spools at once). Remaining weight, remaining value and a "low stock" warning are always up to date.
+- **eBay listings for custom orders** – an order (e.g. a shop request) is listed as a fixed-price "Reserviert für …"
+  listing with quantity 1 via the Sell Inventory API (OAuth authorization code grant, business policies, Media API
+  for pictures) and the link goes to the customer by mail. Automatically when the quote is mailed or right when a
+  shop request arrives; ended when the order is cancelled; a purchase moves the order to "offen".
 - **Filament types** – templates such as "Elegoo PLA+ Schwarz" (vendor, material, color, weight, price); new spools
   are created from a type with one click, and the type shows how much of it is in stock.
 - **Automatic spool detection** – when a spool is loaded, Layra compares the RFID data of the U1 (type, color,
@@ -256,6 +260,11 @@ All data is available as JSON under `/api` (same login as the web UI):
 | `GET/POST /api/spools`             | inventory incl. summary / add spools (`count`)       |
 | `PUT/DELETE /api/spools/{id}`      | edit / delete a spool                                |
 | `POST /api/spools/{id}/remaining`  | `{"remaining_g": 420}` or `{"gross_g": 580}`         |
+| `GET/PUT /api/ebay-settings`       | eBay keys, policies, category, automation (no secrets returned) |
+| `GET /api/ebay/consent`, `POST /api/ebay/connect` | eBay consent URL / exchange the code (`{"code": "<url or code>"}`) |
+| `GET /api/ebay/policies`           | business policies of the connected seller            |
+| `GET/POST /api/orders/{id}/ebay`   | listing of an order (`?refresh=1` asks eBay) / list it |
+| `POST /api/orders/{id}/ebay/end`   | end the listing                                      |
 | `GET/POST /api/filament-types`     | filament types (templates) with stock / add one      |
 | `PUT/DELETE /api/filament-types/{id}` | edit / delete a filament type (spools stay)       |
 | `POST /api/assign`                 | `{"printer":"u1","toolhead":0,"spool_id":3}`         |
@@ -293,7 +302,7 @@ For the shop, with `Authorization: Bearer <token>` (Einstellungen → Shop-Anbin
 | `GET /api/shop/options` | `{materials:[{name, density, colors:[{name, hex, available_g}]}], qualities:[{key, name, name_en, layer_mm, infill_pct}], max_size_mm, min_price, currency, small_business}` |
 | `POST /api/shop/estimate` | `{volume_mm3, area_mm2, size_mm:[x,y,z], material, color, quality, quantity}` → `{grams, hours, price_per_piece, price, low, high, cost_per_piece, fits, available, binding:false}` (per piece: grams, hours; total: price, low, high) |
 | `POST /api/shop/requests` | multipart: `data` (JSON `{reference, language, customer:{name, email, phone, address}, message, item:{file_name, …estimate fields}}`) and file `stl` (≤ 64 MB) → `{order_id, number, status, estimate, mail:{customer, owner}}` |
-| `GET /api/shop/requests/{number}?email=…` | `{number, status, status_text, status_text_en}`, 404 for unknown number or e-mail |
+| `GET /api/shop/requests/{number}?email=…` | `{number, status, status_text, status_text_en, ebay_url}` (`ebay_url` while a listing is online), 404 for unknown number or e-mail |
 | `POST /api/orders/{id}/invoice`    | create an invoice `{"date","service_date","note"}`   |
 | `GET /api/invoices`                | all invoices                                         |
 | `PUT /api/invoices/{id}`           | `{"status":"bezahlt","paid_date":"2026-12-05"}`      |
@@ -315,6 +324,7 @@ src/
 ├── orders.rs    # orders, positions, invoices, company data
 ├── invoice.rs   # invoice layout
 ├── pdf/         # minimal PDF writer (core fonts, PNG images)
+├── ebay.rs      # eBay listings for custom orders (Sell Inventory API)
 ├── filament_types.rs # filament types (spool templates)
 ├── shop.rs      # shop API: options, price estimate
 ├── mail.rs      # SMTP mails (request confirmation, quote, invoice)
