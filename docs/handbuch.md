@@ -206,9 +206,18 @@ Ist eBay verbunden (Einstellungen → eBay), hat jeder Artikel unten den Haken *
 - **eBay-Titel** (leer = Name, höchstens 80 Zeichen) und **eBay-Beschreibung** (leer = Details, eine Leerzeile macht einen neuen Absatz).
 - **Kategorie-Nr.**: leer = die Kategorie aus den Einstellungen.
 - **Zusätzliche Artikelmerkmale**: zum Beispiel `Farbe: Schwarz`, kommen zu den allgemeinen Merkmalen aus den Einstellungen dazu.
-- **Bilder**: bis zu 12, das erste ist das Titelbild. Ohne Bild nimmt Layra dein Logo.
+- **Bilder** stehen bei jedem Artikel (auch ohne eBay): bis zu 12 Fotos (JPG, PNG, WebP, mindestens 500 px). Das erste ist das Titelbild. Mit **←** und **→** änderst du die Reihenfolge, **★** macht ein Bild zum Titelbild, **×** löscht es. Reihenfolge und Löschen gelten sofort und gehen gleich zu eBay, neue Bilder werden beim Speichern hochgeladen. Ohne Bild nimmt eBay dein Logo.
 
 Beim **Speichern** stellt Layra den Artikel ein oder aktualisiert das laufende Angebot sofort: Preis, Titel, Beschreibung, Bilder und Bestand. In der Liste zeigt die Spalte **eBay**, ob das Angebot online ist (Klick öffnet es) und wie oft verkauft wurde.
+
+### Abgleich mit eBay
+
+Layra und eBay bleiben in beide Richtungen auf demselben Stand:
+
+- **Layra → eBay**: Jede Änderung (Preis, Texte, Bilder, Bestand, archivieren) geht beim Speichern sofort zu eBay. Klappt das nicht (eBay nicht erreichbar, Anmeldung abgelaufen), versucht Layra es alle 10 Minuten wieder, bis es klappt.
+- **eBay → Layra**: Alle 10 Minuten (und wenn du die Artikel öffnest) liest Layra jedes Angebot zurück. Verkäufe und Menge kommen immer von eBay. Preis, Titel, Beschreibung und Bilder übernimmt Layra, wenn sie auf eBay geändert wurden, seit Layra sie zuletzt geschickt hat. Neue Bilder von eBay lädt Layra herunter.
+
+Hinweis: Angebote, die Layra über die eBay-Schnittstelle einstellt, lassen sich auf eBay selbst nur eingeschränkt bearbeiten. Ändere sie am besten in Layra.
 
 - **Verkäufe**: Layra fragt alle 10 Minuten bei eBay nach (und wenn du die Artikel öffnest) und zieht verkaufte Stück vom Bestand ab. Bei Bestand 0 steht der Artikel auf **ausverkauft**. Buchst du neue Stück ein, ist er wieder online.
 - **Beenden**: Haken **Bei eBay anbieten** weg, Artikel **archivieren** oder **löschen** beendet das Angebot.

@@ -93,6 +93,7 @@ pub fn router(state: AppState) -> Router {
         .route("/products/{id}/stock", post(adjust_stock))
         .route("/inventory", get(inventory))
         .route("/products/{id}/ebay", put(put_product_ebay).post(sync_product_ebay))
+        .route("/products/{id}/images/order", put(order_product_images))
         .route("/products/{id}/images", post(upload_product_images).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
         .route("/product-images/{id}", get(get_product_image).delete(delete_product_image))
         .route("/products/ebay/refresh", post(refresh_product_ebay))
@@ -973,6 +974,17 @@ async fn upload_product_images(State(st): State<AppState>, Path(id): Path<i64>, 
     Ok(Json(json!({ "ids": ids, "ebay_error": error })))
 }
 
+#[derive(Deserialize)]
+struct ImageOrder {
+    ids: Vec<i64>,
+}
+
+async fn order_product_images(State(st): State<AppState>, Path(id): Path<i64>, Json(o): Json<ImageOrder>) -> ApiResult<Value> {
+    st.db.set_image_order(id, &o.ids)?;
+    let error = sync_if_listed(&st.db, id).await;
+    Ok(Json(json!({ "ok": true, "ebay_error": error })))
+}
+
 async fn get_product_image(State(st): State<AppState>, Path(id): Path<i64>) -> Result<Response, ApiError> {
     let (img, data, _) = st.db.product_image(id)?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Bild nicht gefunden".into()))?;
     Ok(([(header::CONTENT_TYPE, img.content_type)], data).into_response())
@@ -1050,6 +1062,7 @@ async fn inventory(State(st): State<AppState>, Query(q): Query<InventoryQuery>) 
         }
         let mut v = json!(p);
         v["ebay"] = json!(ebay.iter().find(|e| e.product_id == p.id));
+        v["images"] = json!(st.db.product_images(p.id)?);
         items.push(v);
     }
     Ok(Json(json!({
