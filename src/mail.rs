@@ -194,7 +194,7 @@ fn signature(c: &Company) -> String {
     [c.owner.trim(), c.name.trim(), c.website.trim()].iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join("\n")
 }
 
-fn number(v: f64, digits: usize) -> String {
+pub fn number(v: f64, digits: usize) -> String {
     format!("{v:.digits$}").replace('.', ",")
 }
 
@@ -206,6 +206,22 @@ pub struct RequestInfo<'a> {
     pub quality: &'a str,
     pub quantity: u32,
     pub estimate: &'a Estimate,
+}
+
+/// Adds the eBay link to a mail body, before the greeting at the end.
+/// With a price (shop request at the guide price) the line says so.
+pub fn with_ebay_link(body: &str, url: &str, language: &str, price: Option<f64>) -> String {
+    let text = match (language == "en", price) {
+        (true, Some(p)) => format!("If you want to order right away at the guide price of €{p:.2}, you can buy it directly on eBay (reserved for you): {url}"),
+        (true, None) => format!("You can also buy it directly on eBay (reserved for you): {url}"),
+        (false, Some(p)) => format!("Wenn du gleich zum Richtpreis von {} bestellen möchtest, kannst du direkt auf eBay kaufen (für dich reserviert): {url}", money(p)),
+        (false, None) => format!("Du kannst es auch direkt auf eBay kaufen (für dich reserviert): {url}"),
+    };
+    let marks = ["\nViele Grüße", "\nBest regards"];
+    match marks.iter().filter_map(|m| body.rfind(m)).max() {
+        Some(i) => format!("{}\n{text}\n{}", body[..i].trim_end_matches('\n').to_string() + "\n", &body[i..]),
+        None => format!("{}\n\n{text}\n", body.trim_end()),
+    }
 }
 
 /// Confirmation to the customer with the non-binding price.
@@ -277,4 +293,15 @@ pub fn request_notification(o: &Order, r: &RequestInfo) -> (String, String) {
         o.id
     );
     (subject, body)
+}
+
+#[cfg(test)]
+mod ebay_link_tests {
+    #[test]
+    fn link_goes_before_the_greeting() {
+        let b = super::with_ebay_link("Hallo Max,\n\nText.\n\nViele Grüße\nNiklas\n", "https://e/1", "de", None);
+        assert_eq!(b, "Hallo Max,\n\nText.\n\nDu kannst es auch direkt auf eBay kaufen (für dich reserviert): https://e/1\n\nViele Grüße\nNiklas\n");
+        let b = super::with_ebay_link("Hi", "https://e/1", "en", Some(9.5));
+        assert!(b.starts_with("Hi\n\nIf you want to order right away at the guide price of €9.50"));
+    }
 }

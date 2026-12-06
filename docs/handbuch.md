@@ -215,6 +215,21 @@ Jeder Auftrag hat einen Bereich **Dateien**. Dort liegen die STL-Dateien aus Sho
 
 Unter **E-Mails** siehst du jede Mail, die Layra zu diesem Auftrag verschickt hat (Eingangsbestätigung, Benachrichtigung, Angebot, Rechnung), mit Empfänger und ob der Versand geklappt hat. Fährst du über „fehlgeschlagen“, steht dort der Grund.
 
+### eBay-Angebot
+
+Ist eBay eingerichtet (Einstellungen → eBay), hat jeder Auftrag eine Karte **eBay**. **Bei eBay einstellen** legt ein Sofort-Kaufen-Angebot mit Menge 1 an, Titel zum Beispiel „Reserviert für Erika Musterfrau: Kamera Halter v2“.
+
+- **Preis**: Summe der Positionen. Versand-Positionen (Beschreibung beginnt mit „Versand“) bleiben draußen, den Versand berechnet eBay über deine Versandrichtlinie.
+- **Bilder**: Fotos (JPG, PNG, WebP) aus den **Dateien** des Auftrags, höchstens 12. Ohne Foto nimmt Layra dein Logo.
+- **Beschreibung**: die Positionen, der Hinweis, dass das Angebot für diesen Kunden reserviert ist, und bei Kleinunternehmern der Satz zu § 19 UStG.
+- **Link kopieren** und **Beenden**. Ändert sich der Preis im Auftrag, erscheint **Neu einstellen**: Das alte Angebot wird beendet, ein neues eingestellt.
+- Wird der Auftrag **storniert** (oder die Anfrage abgelehnt), beendet Layra das eBay-Angebot automatisch.
+- Öffnest du den Auftrag, fragt Layra bei eBay nach, ob gekauft wurde. Dann steht die Karte auf **verkauft**, und eine Anfrage oder ein Angebot springt auf **offen**. Bezahlung und Versandetikett laufen über eBay.
+
+Beim **Angebot per Mail** gibt es den Haken **Bei eBay einstellen und den Link einsetzen**. Er fügt die Zeile „Du kannst es auch direkt auf eBay kaufen …“ in den Text ein. Beim Senden stellt Layra das Angebot ein und setzt den Link an der Stelle `{eBay-Link}` ein.
+
+Wichtig: eBay kennt keine privaten Angebote nur für einen Käufer. Das Angebot ist öffentlich auffindbar, der Titel macht klar, für wen es gedacht ist. Kauft trotzdem jemand anderes, kannst du den Kauf in eBay abbrechen.
+
 ### Kopieren und Löschen
 
 **Kopieren** legt einen neuen offenen Auftrag mit denselben Kundendaten und Positionen an (ohne Verknüpfung zu den Drucken). Praktisch für Stammkunden und Nachbestellungen.
@@ -351,6 +366,33 @@ Mit **Testmail senden** prüfst du die Einstellungen. Solange kein Konto eingeri
 - **Preis ohne Spule**: Preis pro kg, wenn für ein Material keine Spule mit Preis im Lager ist.
 - **Qualitäten**: Name (deutsch und englisch), Schichthöhe, Füllung und **Durchsatz** in Gramm pro Stunde. Aus dem Durchsatz ergibt sich die geschätzte Druckzeit. Vergleiche ein paar Slicer-Ergebnisse mit der Schätzung und passe ihn an, dann werden die Richtpreise genauer.
 
+### eBay
+
+Damit Layra Angebote bei eBay einstellen darf, brauchst du einmalig Schlüssel aus dem eBay-Entwicklerprogramm.
+
+1. Auf **developer.ebay.com** mit deinem eBay-Konto ein Entwicklerkonto anlegen (kostenlos, die Freischaltung kann ein bis zwei Tage dauern).
+2. Unter **Application Keys** einen **Production**-Schlüsselsatz erzeugen (für Tests zuerst **Sandbox**). eBay verlangt dafür eine Einstellung zu den Benachrichtigungen bei Kontolöschungen: Da Layra keine Käuferdaten von eBay speichert, kannst du dort die Ausnahme („exempted from Marketplace Account Deletion“) beantragen.
+3. Notiere **App ID (Client ID)** und **Cert ID (Client Secret)**.
+4. Unter **User Tokens → Get a Token from eBay via Your Application** eine **eBay Redirect URL** anlegen. Bei **Your auth accepted URL** trägst du eine beliebige https-Seite ein, zum Beispiel deine Shop-Adresse. Der angezeigte Name (sieht aus wie `Niklas_Linz-NiklasLi-Layra-abcdefg`) ist der **RuName**.
+5. In deinem eBay-Verkäuferkonto unter **Verkaufen → Geschäftsrichtlinien** je eine Zahlungs-, Rücknahme- und Versandrichtlinie anlegen (falls noch nicht vorhanden).
+
+In Layra unter **Einstellungen → eBay**:
+
+- **Umgebung** (Live oder Sandbox), **App ID**, **Cert ID** und **RuName** eintragen und **Speichern**.
+- **Mit eBay verbinden**: Ein neuer Tab öffnet eBay. Anmelden und zustimmen. Danach landest du auf der Seite aus Schritt 4. Kopiere die **ganze Adresse** aus der Adresszeile (sie enthält `code=…`) in das Feld in Layra und klicke **Verbinden**. Der Code gilt nur 5 Minuten. Die Verbindung hält 18 Monate, danach einfach neu verbinden.
+- **Richtlinien laden**, die drei Richtlinien auswählen.
+- **Kategorie-Nr.**: die eBay-Kategorie für deine Custom-Drucke. Du findest die Nummer, wenn du auf eBay.de in die Kategorie gehst (Zahl in der Adresse) oder beim Einstellen eines Artikels.
+- **Artikelstandort**: PLZ, Ort und Land, von wo du versendest.
+- **Titel**: Vorlage mit `{kunde}`, `{titel}` (Auftragstitel ohne „Anfrage:“) und `{nr}` (A-12). eBay erlaubt 80 Zeichen, Layra kürzt.
+- **Artikelmerkmale**: Merkmale, die deine Kategorie verlangt, eins pro Zeile, zum Beispiel `Marke: Markenlos`. Mehrere Werte mit `|` trennen. Fehlt eines, nennt eBay es in der Fehlermeldung beim Einstellen.
+- **Automatisch einstellen**:
+  - *nie*: nur mit dem Knopf im Auftrag.
+  - *beim Senden des Angebots per Mail* (Standard): Der Haken im Mail-Fenster ist schon gesetzt.
+  - *sofort bei neuer Shop-Anfrage*: Layra stellt jede passende Anfrage direkt zum Richtpreis ein. Der Kunde bekommt den Link in der Eingangsbestätigung („Wenn du gleich zum Richtpreis bestellen möchtest …“). Das ist bequem, aber ungeprüft: Der Preis ist nur geschätzt. Anfragen, die nicht in den Bauraum passen, werden nicht eingestellt.
+- **Versand-Positionen nicht in den eBay-Preis**: an lassen, wenn deine Versandrichtlinie den Versand berechnet.
+
+Bedenke: Jedes eingestellte Angebot ist ein normales eBay-Angebot, es können die üblichen eBay-Gebühren anfallen.
+
 ## Typische Abläufe
 
 ### Shop-Bestellung
@@ -372,6 +414,8 @@ Mit **Testmail senden** prüfst du die Einstellungen. Solange kein Konto eingeri
 ### Anfrage aus dem Shop
 
 Siehe Abschnitt „Shop-Anfragen“: Anfrage öffnen, slicen, Preis anpassen, Angebot per Mail, annehmen, drucken, Rechnung per Mail.
+
+Mit eBay: Anfrage öffnen, Preis anpassen, **Angebot per Mail** mit dem Haken **Bei eBay einstellen**. Der Kunde kauft über den Link auf eBay, Layra setzt den Auftrag dann auf **offen**. Drucken, über eBay versenden.
 
 ### Druck auf einem anderen Drucker
 
@@ -406,6 +450,10 @@ Wenn deine eufymake2mqtt-Installation unter einem anderen Topic sendet (z. B. `a
 - **Log** bei Problemen: `journalctl -u layra -f`.
 
 ## Häufige Fragen
+
+**eBay meldet einen Fehler beim Einstellen.** Die Meldung steht in der eBay-Karte des Auftrags. Häufig fehlt ein Artikelmerkmal (unter Einstellungen → eBay ergänzen), die Kategorie passt nicht, oder es fehlt ein Bild. Danach **Bei eBay einstellen** noch einmal klicken.
+
+**„Verbinde Layra unter Einstellungen → eBay neu“.** Die Verbindung ist abgelaufen oder wurde bei eBay widerrufen. Einfach erneut **Mit eBay verbinden**.
 
 **Ein Drucker erscheint nicht.** Prüfe, ob er Daten an denselben MQTT-Broker sendet, den Layra in der config.yml nutzt, und ob `baseTopic` bzw. `eufymake.topic` stimmen. Im Log steht, worauf Layra hört.
 

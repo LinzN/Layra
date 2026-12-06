@@ -1,6 +1,6 @@
 [package]
 name = "layra"
-version = "2.6.0"
+version = "2.7.0"
 edition = "2021"
 rust-version = "1.85"
 description = "Layra - filament inventory and print cost tracking server for Snapmaker U1 (via snapmaker2mqtt)"
@@ -22,6 +22,7 @@ base64 = "0.23"
 png = "0.18"
 miniz_oxide = "0.9"
 lettre = { version = "0.11.25", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls", "ring", "webpki-roots", "hostname"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls-webpki-roots"] }
 
 [profile.release]
 opt-level = 3

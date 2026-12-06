@@ -7,6 +7,7 @@ mod anker;
 mod calc;
 mod config;
 mod db;
+mod ebay;
 mod filament_types;
 mod invoice;
 mod mail;
