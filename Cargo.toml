@@ -1,6 +1,6 @@
 [package]
 name = "layra"
-version = "2.3.0"
+version = "2.4.0"
 edition = "2021"
 rust-version = "1.85"
 description = "Layra - filament inventory and print cost tracking server for Snapmaker U1 (via snapmaker2mqtt)"
@@ -38,6 +38,7 @@ assets = [
   ["target/release/layra", "usr/bin/", "755"],
   ["packaging/config.yml", "etc/layra/config.yml", "640"],
   ["README.md", "usr/share/doc/layra/README.md", "644"],
+  ["docs/handbuch.md", "usr/share/doc/layra/handbuch.md", "644"],
 ]
 conf-files = ["/etc/layra/config.yml"]
 maintainer-scripts = "packaging/debian/"

@@ -52,6 +52,14 @@ CREATE TABLE IF NOT EXISTS invoices (
     paid_date        TEXT,
     created          TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS products (
+    id          INTEGER PRIMARY KEY,
+    name        TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    price       REAL NOT NULL DEFAULT 0,
+    cost        REAL NOT NULL DEFAULT 0,
+    archived    INTEGER NOT NULL DEFAULT 0
+);
 "#;
 
 pub const ORDER_STATUS: &[&str] = &["offen", "in_arbeit", "fertig", "abgerechnet", "storniert"];
@@ -85,6 +93,11 @@ pub struct Company {
     pub intro: String,
     /// Text at the end, e.g. a thank-you note.
     pub closing_text: String,
+    /// Days a quote (Angebot) is valid.
+    pub quote_days: u32,
+    /// Headline and intro of a quote.
+    pub quote_greeting: String,
+    pub quote_intro: String,
 }
 
 impl Default for Company {
@@ -108,6 +121,9 @@ impl Default for Company {
             greeting: "Vielen Dank für deine Bestellung!".into(),
             intro: "Für deinen Einkauf bei {name} stellen wir dir folgende Leistungen in Rechnung:".into(),
             closing_text: String::new(),
+            quote_days: 30,
+            quote_greeting: "Vielen Dank für deine Anfrage!".into(),
+            quote_intro: "Gerne biete ich dir folgende Leistungen an:".into(),
         }
     }
 }
@@ -200,6 +216,38 @@ pub struct InvoiceInput {
     /// Delivery / service date, default the invoice date.
     pub service_date: Option<String>,
     pub note: String,
+}
+
+/// A catalog article (shop product or service) with a fixed price.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Product {
+    pub id: i64,
+    pub name: String,
+    /// Further lines printed below the name (details).
+    pub description: String,
+    pub price: f64,
+    /// Production cost, for the profit overview.
+    pub cost: f64,
+    pub archived: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ProductInput {
+    pub name: String,
+    pub description: String,
+    pub price: f64,
+    pub cost: f64,
+    pub archived: bool,
+}
+
+/// A customer from earlier orders.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Customer {
+    pub name: String,
+    pub address: String,
+    pub email: String,
+    pub orders: i64,
 }
 
 pub fn round2(v: f64) -> f64 {
@@ -438,16 +486,195 @@ impl Db {
 
     pub fn update_item(&self, id: i64, i: &ItemInput) -> DbResult<()> {
         let qty = i.quantity.unwrap_or(1.0);
-        if !qty.is_finite() || qty <= 0.0 || !i.unit_price.is_finite() {
+        if !qty.is_finite() || qty <= 0.0 || !i.unit_price.is_finite() || !i.cost.is_finite() {
             return Err("Ungültige Menge oder ungültiger Preis".into());
         }
         self.c()
             .execute(
-                "UPDATE order_items SET description = ?1, quantity = ?2, unit_price = ?3 WHERE id = ?4",
-                params![i.description.trim(), qty, round2(i.unit_price), id],
+                "UPDATE order_items SET description = ?1, quantity = ?2, unit_price = ?3, cost = ?4 WHERE id = ?5",
+                params![i.description.trim(), qty, round2(i.unit_price), i.cost.max(0.0), id],
             )
             .map_err(err)?;
         Ok(())
+    }
+
+    /// Move a position one place up (`-1`) or down (`1`).
+    pub fn move_item(&self, id: i64, dir: i64) -> DbResult<()> {
+        let mut c = self.c();
+        let tx = c.transaction().map_err(err)?;
+        let order_id: i64 = tx
+            .query_row("SELECT order_id FROM order_items WHERE id = ?1", params![id], |r| r.get(0))
+            .optional()
+            .map_err(err)?
+            .ok_or("Position nicht gefunden")?;
+        // renumber first, older data may have gaps or duplicates
+        let ids: Vec<i64> = {
+            let mut st = tx.prepare("SELECT id FROM order_items WHERE order_id = ?1 ORDER BY position, id").map_err(err)?;
+            let rows = st.query_map(params![order_id], |r| r.get(0)).map_err(err)?;
+            rows.collect::<Result<_, _>>().map_err(err)?
+        };
+        let mut ids = ids;
+        if let Some(i) = ids.iter().position(|&x| x == id) {
+            let j = i as i64 + dir.signum();
+            if j >= 0 && (j as usize) < ids.len() {
+                ids.swap(i, j as usize);
+            }
+        }
+        for (n, iid) in ids.iter().enumerate() {
+            tx.execute("UPDATE order_items SET position = ?1 WHERE id = ?2", params![n as i64 + 1, iid]).map_err(err)?;
+        }
+        tx.commit().map_err(err)
+    }
+
+    /// Copy an order with its positions (without the link to prints) as a new open order.
+    pub fn copy_order(&self, id: i64) -> DbResult<i64> {
+        let o = self.order(id)?.ok_or("Auftrag nicht gefunden")?;
+        let new = self.create_order(&OrderInput {
+            title: if o.title.is_empty() { format!("Kopie von A-{id}") } else { format!("{} (Kopie)", o.title) },
+            customer_name: o.customer_name,
+            customer_address: o.customer_address,
+            customer_email: o.customer_email,
+            status: None,
+            note: o.note,
+        })?;
+        for i in self.items(id)? {
+            self.add_item(
+                new,
+                &ItemInput { job_id: None, description: i.description, quantity: Some(i.quantity), unit_price: i.unit_price, cost: i.cost },
+            )?;
+        }
+        Ok(new)
+    }
+
+    /// Customers of earlier orders, newest data first, one entry per name.
+    pub fn customers(&self) -> DbResult<Vec<Customer>> {
+        let c = self.c();
+        let mut st = c
+            .prepare(
+                "SELECT customer_name, customer_address, customer_email FROM orders
+                 WHERE TRIM(customer_name) <> '' ORDER BY id DESC",
+            )
+            .map_err(err)?;
+        let rows = st
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))
+            .map_err(err)?;
+        let mut out: Vec<Customer> = Vec::new();
+        for row in rows {
+            let (name, address, email) = row.map_err(err)?;
+            match out.iter_mut().find(|c| c.name.eq_ignore_ascii_case(name.trim())) {
+                Some(c) => c.orders += 1,
+                None => out.push(Customer { name: name.trim().to_string(), address, email, orders: 1 }),
+            }
+        }
+        out.sort_by_key(|c| c.name.to_lowercase());
+        Ok(out)
+    }
+
+    // ---------- products ----------
+
+    pub fn products(&self) -> DbResult<Vec<Product>> {
+        let c = self.c();
+        let mut st = c
+            .prepare("SELECT id, name, description, price, cost, archived FROM products ORDER BY archived, name COLLATE NOCASE")
+            .map_err(err)?;
+        let rows = st
+            .query_map([], |r| {
+                Ok(Product {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    description: r.get(2)?,
+                    price: r.get(3)?,
+                    cost: r.get(4)?,
+                    archived: r.get::<_, i64>(5)? != 0,
+                })
+            })
+            .map_err(err)?;
+        rows.collect::<Result<_, _>>().map_err(err)
+    }
+
+    fn check_product(p: &ProductInput) -> DbResult<()> {
+        if p.name.trim().is_empty() {
+            return Err("Der Artikel braucht einen Namen".into());
+        }
+        if !p.price.is_finite() || !p.cost.is_finite() || p.cost < 0.0 {
+            return Err("Ungültiger Preis".into());
+        }
+        Ok(())
+    }
+
+    pub fn create_product(&self, p: &ProductInput) -> DbResult<i64> {
+        Self::check_product(p)?;
+        let c = self.c();
+        c.execute(
+            "INSERT INTO products (name, description, price, cost, archived) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![p.name.trim(), p.description.trim(), round2(p.price), p.cost, p.archived as i64],
+        )
+        .map_err(err)?;
+        Ok(c.last_insert_rowid())
+    }
+
+    pub fn update_product(&self, id: i64, p: &ProductInput) -> DbResult<()> {
+        Self::check_product(p)?;
+        let n = self
+            .c()
+            .execute(
+                "UPDATE products SET name = ?1, description = ?2, price = ?3, cost = ?4, archived = ?5 WHERE id = ?6",
+                params![p.name.trim(), p.description.trim(), round2(p.price), p.cost, p.archived as i64, id],
+            )
+            .map_err(err)?;
+        if n == 0 {
+            return Err("Artikel nicht gefunden".into());
+        }
+        Ok(())
+    }
+
+    pub fn delete_product(&self, id: i64) -> DbResult<()> {
+        self.c().execute("DELETE FROM products WHERE id = ?1", params![id]).map_err(err)?;
+        Ok(())
+    }
+
+    /// Add a catalog article to an order.
+    pub fn add_product_item(&self, order_id: i64, product_id: i64, quantity: f64) -> DbResult<i64> {
+        let p = self
+            .products()?
+            .into_iter()
+            .find(|p| p.id == product_id)
+            .ok_or("Artikel nicht gefunden")?;
+        let description =
+            if p.description.is_empty() { p.name.clone() } else { format!("{}\n{}", p.name, p.description) };
+        self.add_item(order_id, &ItemInput { job_id: None, description, quantity: Some(quantity), unit_price: p.price, cost: p.cost })
+    }
+
+    /// A quote (Angebot) for an order as a document like an invoice; not stored.
+    pub fn quote(&self, order_id: i64) -> DbResult<Invoice> {
+        let order = self.order(order_id)?.ok_or("Auftrag nicht gefunden")?;
+        let items = self.items(order_id)?;
+        if items.is_empty() {
+            return Err("Der Auftrag hat keine Positionen".into());
+        }
+        let date = today();
+        let valid = date + chrono::Duration::days(self.company().quote_days as i64);
+        let frozen: Vec<InvoiceItem> = items
+            .iter()
+            .map(|i| InvoiceItem { description: i.description.clone(), quantity: i.quantity, unit_price: i.unit_price, total: i.total() })
+            .collect();
+        Ok(Invoice {
+            id: 0,
+            number: format!("A-{order_id}"),
+            order_id: Some(order_id),
+            date: date.to_string(),
+            service_date: String::new(),
+            due_date: valid.to_string(),
+            customer_name: order.customer_name,
+            customer_address: order.customer_address,
+            customer_email: order.customer_email,
+            total: round2(frozen.iter().map(|i| i.total).sum()),
+            items: frozen,
+            note: String::new(),
+            status: "angebot".into(),
+            paid_date: None,
+            created: crate::db::now(),
+        })
     }
 
     pub fn delete_item(&self, id: i64) -> DbResult<()> {
@@ -603,5 +830,65 @@ mod tests {
         db.set_invoice_status(id, "bezahlt", Some("2026-12-10")).unwrap();
         assert_eq!(db.invoice(id).unwrap().unwrap().paid_date.as_deref(), Some("2026-12-10"));
         assert!(db.set_invoice_status(id, "weg", None).is_err());
+    }
+
+    #[test]
+    fn manual_print_products_copy_and_quote() {
+        let db = Db::open_memory();
+        let spool = db
+            .create_spools(&crate::db::SpoolInput { material: "PLA".into(), initial_g: 1000.0, price: 20.0, ..crate::db::SpoolInput::default() })
+            .unwrap()[0];
+        let job = db
+            .create_manual_job(&crate::db::ManualJob {
+                printer: "Bambu".into(),
+                name: "Vase".into(),
+                date: Some("2026-12-01".into()),
+                hours: 2.5,
+                filaments: vec![
+                    crate::db::ManualFilament { spool_id: Some(spool), grams: 100.0, price_per_kg: 0.0 },
+                    crate::db::ManualFilament { spool_id: None, grams: 50.0, price_per_kg: 30.0 },
+                ],
+                note: String::new(),
+            })
+            .unwrap();
+        let j = db.job(job).unwrap().unwrap();
+        assert!(j.manual);
+        assert_eq!(j.status, "finished");
+        assert!((j.print_duration - 9000.0).abs() < 1e-6);
+        let u = db.usages(job).unwrap();
+        assert_eq!(u.len(), 2);
+        assert!((u[0].grams - 100.0).abs() < 1e-6 && (u[0].cost - 2.0).abs() < 1e-6);
+        assert!((u[1].cost - 1.5).abs() < 1e-6);
+        assert!((db.spool(spool).unwrap().unwrap().used_g - 100.0).abs() < 1e-6);
+        assert!(db.create_manual_job(&crate::db::ManualJob::default()).is_err());
+        db.delete_job(job).unwrap();
+        assert!(db.spool(spool).unwrap().unwrap().used_g.abs() < 1e-6);
+
+        let p = db.create_product(&ProductInput { name: "Schlüsselanhänger".into(), description: "PLA, Wunschfarbe".into(), price: 3.5, cost: 0.4, archived: false }).unwrap();
+        assert!(db.create_product(&ProductInput::default()).is_err());
+        let o = db.create_order(&OrderInput { title: "Shop".into(), customer_name: "Erika".into(), customer_address: "Weg 2".into(), ..OrderInput::default() }).unwrap();
+        db.add_product_item(o, p, 4.0).unwrap();
+        db.add_item(o, &ItemInput { description: "Rabatt".into(), unit_price: -2.0, ..ItemInput::default() }).unwrap();
+        let items = db.items(o).unwrap();
+        assert_eq!(items[0].description, "Schlüsselanhänger\nPLA, Wunschfarbe");
+        assert!((items[0].total() - 14.0).abs() < 1e-9);
+
+        db.move_item(items[1].id, -1).unwrap();
+        assert_eq!(db.items(o).unwrap()[0].description, "Rabatt");
+        db.move_item(items[1].id, -1).unwrap(); // already first
+        assert_eq!(db.items(o).unwrap()[0].description, "Rabatt");
+
+        let q = db.quote(o).unwrap();
+        assert_eq!(q.number, format!("A-{o}"));
+        assert!((q.total - 12.0).abs() < 1e-9);
+        let pdf = crate::invoice::render_doc(&q, &db.company(), None, crate::invoice::Kind::Quote).unwrap();
+        assert!(pdf.starts_with(b"%PDF"));
+
+        let c = db.copy_order(o).unwrap();
+        assert_eq!(db.items(c).unwrap().len(), 2);
+        assert_eq!(db.order(c).unwrap().unwrap().status, "offen");
+        let customers = db.customers().unwrap();
+        assert_eq!(customers.len(), 1);
+        assert_eq!(customers[0].orders, 2);
     }
 }

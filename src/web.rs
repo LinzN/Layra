@@ -1,7 +1,7 @@
 //! HTTP server: JSON API under `/api` and the embedded single-page web UI.
 
 use crate::calc::{self, CalcRequest, Settings};
-use crate::db::{Assignment, Db, Job, Material, MeterConfig, Spool, SpoolInput};
+use crate::db::{Assignment, Db, Job, ManualJob, Material, MeterConfig, Spool, SpoolInput};
 use crate::tracker::Live;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 const INDEX_HTML: &str = include_str!("../static/index.html");
+const HANDBOOK: &str = include_str!("../docs/handbuch.md");
 
 #[derive(Clone)]
 pub struct AppState {
@@ -51,6 +52,7 @@ pub fn router(state: AppState) -> Router {
         .route("/spools/{id}/remaining", post(set_remaining))
         .route("/assign", post(assign))
         .route("/jobs", get(list_jobs))
+        .route("/jobs/manual", post(create_manual_job))
         .route("/jobs/{id}", put(update_job).delete(delete_job))
         .route("/usages/{id}", put(reassign_usage))
         .route("/settings", get(get_settings).put(put_settings))
@@ -61,9 +63,18 @@ pub fn router(state: AppState) -> Router {
         .route("/orders", get(list_orders).post(create_order))
         .route("/orders/{id}", get(get_order).put(update_order).delete(delete_order))
         .route("/orders/{id}/items", post(add_item))
+        .route("/orders/{id}/products", post(add_product_item))
         .route("/orders/{id}/invoice", post(create_invoice))
+        .route("/orders/{id}/copy", post(copy_order))
+        .route("/orders/{id}/quote", get(quote_pdf))
         .route("/items/{id}", put(update_item).delete(delete_item))
+        .route("/items/{id}/move", post(move_item))
+        .route("/customers", get(list_customers))
+        .route("/products", get(list_products).post(create_product))
+        .route("/products/{id}", put(update_product).delete(delete_product))
+        .route("/handbook", get(|| async { ([(header::CONTENT_TYPE, "text/markdown; charset=utf-8")], HANDBOOK) }))
         .route("/invoices", get(list_invoices))
+        .route("/invoices/export.csv", get(export_invoices))
         .route("/invoices/{id}", put(update_invoice))
         .route("/invoices/{id}/pdf", get(invoice_pdf))
         .route("/company", get(get_company).put(put_company))
@@ -379,6 +390,7 @@ async fn list_jobs(State(st): State<AppState>, Query(q): Query<JobQuery>) -> Api
             "printer": j.printer,
             "printer_name": names.get(&j.printer).cloned().unwrap_or_else(|| j.printer.clone()),
             "filename": j.filename,
+            "manual": j.manual,
             "status": j.status,
             "started": j.started,
             "ended": j.ended,
@@ -494,7 +506,7 @@ async fn calculate(State(st): State<AppState>, Json(req): Json<CalcRequest>) -> 
 
 // ---------- orders & invoices ----------
 
-use crate::orders::{Company, InvoiceInput, ItemInput, OrderInput};
+use crate::orders::{Company, InvoiceInput, ItemInput, OrderInput, ProductInput};
 
 fn order_summary(db: &Db, o: &crate::orders::Order) -> Value {
     let items = db.items(o.id).unwrap_or_default();
@@ -556,16 +568,16 @@ fn print_name(filename: &str) -> String {
     stem.replace(['_', '-'], " ").trim().to_string()
 }
 
-async fn add_item(State(st): State<AppState>, Path(id): Path<i64>, Json(mut i): Json<ItemInput>) -> ApiResult<Value> {
+async fn add_item(State(st): State<AppState>, Path(id): Path<i64>, Json(i): Json<ItemInput>) -> ApiResult<Value> {
+    Ok(Json(json!({ "id": add_item_to(&st.db, id, i)? })))
+}
+
+/// Add a position; a print fills in description, price and costs.
+fn add_item_to(db: &Db, order_id: i64, mut i: ItemInput) -> Result<i64, String> {
     if let Some(job_id) = i.job_id {
-        let job = st
-            .db
-            .jobs(5000)?
-            .into_iter()
-            .find(|j| j.id == job_id)
-            .ok_or_else(|| "Druck nicht gefunden".to_string())?;
-        let filament: f64 = st.db.usages(job.id)?.iter().map(|u| u.cost).sum();
-        let cost = cost_of(&st.db, &job, filament, &st.db.settings());
+        let job = db.job(job_id)?.ok_or_else(|| "Druck nicht gefunden".to_string())?;
+        let filament: f64 = db.usages(job.id)?.iter().map(|u| u.cost).sum();
+        let cost = cost_of(db, &job, filament, &db.settings());
         if i.description.trim().is_empty() {
             i.description = format!("3D-Druck: {}", print_name(&job.filename));
         }
@@ -574,9 +586,147 @@ async fn add_item(State(st): State<AppState>, Path(id): Path<i64>, Json(mut i): 
         }
         i.cost = cost.total;
     } else if i.description.trim().is_empty() {
-        return Err("Beschreibung fehlt".to_string().into());
+        return Err("Beschreibung fehlt".to_string());
     }
-    Ok(Json(json!({ "id": st.db.add_item(id, &i)? })))
+    db.add_item(order_id, &i)
+}
+
+#[derive(Deserialize)]
+struct ManualJobRequest {
+    #[serde(flatten)]
+    job: ManualJob,
+    /// Put the print into this order right away.
+    #[serde(default)]
+    order_id: Option<i64>,
+    /// Price per piece for the order position (default: suggested price).
+    #[serde(default)]
+    unit_price: Option<f64>,
+    #[serde(default)]
+    quantity: Option<f64>,
+}
+
+async fn create_manual_job(State(st): State<AppState>, Json(r): Json<ManualJobRequest>) -> ApiResult<Value> {
+    if let Some(o) = r.order_id {
+        st.db.order(o)?.ok_or_else(|| "Auftrag nicht gefunden".to_string())?;
+    }
+    let id = st.db.create_manual_job(&r.job)?;
+    let mut item = None;
+    if let Some(o) = r.order_id {
+        let input = ItemInput {
+            job_id: Some(id),
+            quantity: r.quantity,
+            unit_price: r.unit_price.unwrap_or(0.0),
+            ..ItemInput::default()
+        };
+        item = Some(add_item_to(&st.db, o, input)?);
+    }
+    Ok(Json(json!({ "id": id, "item_id": item })))
+}
+
+#[derive(Deserialize)]
+struct ProductItem {
+    product_id: i64,
+    #[serde(default)]
+    quantity: Option<f64>,
+}
+
+async fn add_product_item(State(st): State<AppState>, Path(id): Path<i64>, Json(p): Json<ProductItem>) -> ApiResult<Value> {
+    Ok(Json(json!({ "id": st.db.add_product_item(id, p.product_id, p.quantity.unwrap_or(1.0))? })))
+}
+
+async fn copy_order(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    Ok(Json(json!({ "id": st.db.copy_order(id)? })))
+}
+
+#[derive(Deserialize)]
+struct MoveItem {
+    dir: i64,
+}
+
+async fn move_item(State(st): State<AppState>, Path(id): Path<i64>, Json(m): Json<MoveItem>) -> ApiResult<Value> {
+    st.db.move_item(id, m.dir)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn list_customers(State(st): State<AppState>) -> ApiResult<Value> {
+    Ok(Json(json!({ "customers": st.db.customers()? })))
+}
+
+async fn list_products(State(st): State<AppState>) -> ApiResult<Value> {
+    Ok(Json(json!({ "products": st.db.products()? })))
+}
+
+async fn create_product(State(st): State<AppState>, Json(p): Json<ProductInput>) -> ApiResult<Value> {
+    Ok(Json(json!({ "id": st.db.create_product(&p)? })))
+}
+
+async fn update_product(State(st): State<AppState>, Path(id): Path<i64>, Json(p): Json<ProductInput>) -> ApiResult<Value> {
+    st.db.update_product(id, &p)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn delete_product(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    st.db.delete_product(id)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+fn pdf_response(pdf: Vec<u8>, file: &str) -> Response {
+    let name: String = file.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+    (
+        [
+            (header::CONTENT_TYPE, "application/pdf".to_string()),
+            (header::CONTENT_DISPOSITION, format!("inline; filename=\"{name}.pdf\"")),
+        ],
+        pdf,
+    )
+        .into_response()
+}
+
+async fn quote_pdf(State(st): State<AppState>, Path(id): Path<i64>) -> Result<Response, ApiError> {
+    let q = st.db.quote(id)?;
+    let pdf = crate::invoice::render_doc(&q, &st.db.company(), st.db.logo().as_deref(), crate::invoice::Kind::Quote)?;
+    Ok(pdf_response(pdf, &format!("Angebot-{}", q.number)))
+}
+
+#[derive(Deserialize)]
+struct ExportQuery {
+    year: Option<i32>,
+}
+
+/// Invoices as CSV (semicolon, decimal comma, UTF-8 with BOM) for Excel and the tax office.
+async fn export_invoices(State(st): State<AppState>, Query(q): Query<ExportQuery>) -> Result<Response, ApiError> {
+    let csv_field = |s: &str| format!("\"{}\"", s.replace('"', "\"\"").replace(['\r', '\n'], " "));
+    let amount = |v: f64| format!("{v:.2}").replace('.', ",");
+    let mut out = String::from("\u{feff}Rechnungsnummer;Rechnungsdatum;Leistungsdatum;Kunde;Auftrag;Betrag;Status;Fällig;Bezahlt am\r\n");
+    let mut invoices = st.db.invoices()?;
+    invoices.reverse();
+    for i in invoices.iter().filter(|i| q.year.is_none_or(|y| i.date.starts_with(&y.to_string()))) {
+        out += &[
+            csv_field(&i.number),
+            crate::invoice::date_de(&i.date),
+            crate::invoice::date_de(&i.service_date),
+            csv_field(&i.customer_name),
+            i.order_id.map(|o| format!("A-{o}")).unwrap_or_default(),
+            amount(i.total),
+            i.status.clone(),
+            crate::invoice::date_de(&i.due_date),
+            i.paid_date.as_deref().map(crate::invoice::date_de).unwrap_or_default(),
+        ]
+        .join(";");
+        out += "\r\n";
+    }
+    let file = match q.year {
+        Some(y) => format!("Rechnungen-{y}.csv"),
+        None => "Rechnungen.csv".into(),
+    };
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_string()),
+            (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{file}\"")),
+        ],
+        out,
+    )
+        .into_response())
 }
 
 async fn update_item(State(st): State<AppState>, Path(id): Path<i64>, Json(i): Json<ItemInput>) -> ApiResult<Value> {
@@ -615,15 +765,7 @@ async fn update_invoice(State(st): State<AppState>, Path(id): Path<i64>, Json(u)
 async fn invoice_pdf(State(st): State<AppState>, Path(id): Path<i64>) -> Result<Response, ApiError> {
     let inv = st.db.invoice(id)?.ok_or_else(|| "Rechnung nicht gefunden".to_string())?;
     let pdf = crate::invoice::render(&inv, &st.db.company(), st.db.logo().as_deref())?;
-    let name: String = inv.number.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
-    Ok((
-        [
-            (header::CONTENT_TYPE, "application/pdf".to_string()),
-            (header::CONTENT_DISPOSITION, format!("inline; filename=\"Rechnung-{name}.pdf\"")),
-        ],
-        pdf,
-    )
-        .into_response())
+    Ok(pdf_response(pdf, &format!("Rechnung-{}", inv.number)))
 }
 
 async fn get_company(State(st): State<AppState>) -> ApiResult<Value> {

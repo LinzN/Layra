@@ -84,6 +84,15 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-sp
 .head-card.active { border-color: var(--accent); background: #f5f8ff; box-shadow: inset 3px 0 0 var(--accent); }
 .head-card select { width: 100%; font-size: 13px; }
 .empty { text-align: center; padding: 48px 20px; color: var(--muted); }
+.md { max-width: 860px; line-height: 1.6; }
+.md h1 { font-size: 26px; margin: 0 0 8px; } .md h2 { font-size: 19px; margin: 28px 0 8px; padding-top: 14px; border-top: 1px solid var(--line); }
+.md h3 { font-size: 15px; margin: 18px 0 6px; } .md p, .md ul, .md ol { margin: 6px 0 10px; } .md li { margin: 3px 0; }
+.md code { background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; font-size: 13px; }
+.md pre { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; overflow-x: auto; }
+.md pre code { border: 0; padding: 0; background: none; }
+.md table { margin: 8px 0 14px; } .md blockquote { margin: 10px 0; padding: 8px 14px; border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 0 6px 6px 0; }
+.md .toc { columns: 2; font-size: 14px; } .md .toc a { text-decoration: none; }
+button.icon { padding: 2px 7px; }
 dialog { border: 1px solid var(--line); border-radius: 10px; padding: 0; background: var(--panel); color: var(--text); width: min(720px, calc(100vw - 24px)); box-shadow: 0 24px 48px rgba(15,23,42,.18); }
 dialog::backdrop { background: rgba(15,23,42,.4); }
 dialog .dh { padding: 16px 22px; border-bottom: 1px solid var(--line); font-weight: 650; font-size: 16px; }
@@ -116,8 +125,10 @@ dialog .df { padding: 14px 22px; border-top: 1px solid var(--line); background: 
       <a href="#jobs" data-v="jobs">Drucke</a>
       <a href="#orders" data-v="orders">Aufträge</a>
       <a href="#invoices" data-v="invoices">Rechnungen</a>
+      <a href="#products" data-v="products">Artikel</a>
       <a href="#calc" data-v="calc">Kalkulator</a>
       <a href="#settings" data-v="settings">Einstellungen</a>
+      <a href="#help" data-v="help">Hilfe</a>
     </nav>
   </div>
 </header>
@@ -443,7 +454,7 @@ views.jobs = async () => {
   const [r] = await Promise.all([api("/jobs?limit=300"), loadSpools()]);
   const s = r.summary;
   view.innerHTML = `
-    <div class="head"><h2>Drucke</h2><span class="muted small">Werden automatisch über snapmaker2mqtt erfasst</span></div>
+    <div class="head"><div><h2>Drucke</h2><span class="muted small">Werden automatisch über MQTT erfasst. Drucke von anderen Druckern trägst du von Hand ein.</span></div><button class="primary" id="manualjob">+ Manueller Druck</button></div>
     <div class="tiles">
       <div class="tile"><div class="k">Drucke</div><div class="v">${r.jobs.length}</div></div>
       <div class="tile"><div class="k">Filament</div><div class="v">${grams(s.grams)}</div></div>
@@ -456,7 +467,7 @@ views.jobs = async () => {
       <tbody>${r.jobs.map((j) => `<tr>
         <td class="small">${dt(j.started)}</td>
         <td>${esc(j.printer_name)}</td>
-        <td style="max-width:260px"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(j.filename)}">${esc(j.filename) || "–"}</div>${j.note ? `<div class="small muted">${esc(j.note)}</div>` : ""}</td>
+        <td style="max-width:260px"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(j.filename)}">${j.manual ? `<span class="badge" title="von Hand eingetragen">manuell</span> ` : ""}${esc(j.filename) || "–"}</div>${j.note ? `<div class="small muted">${esc(j.note)}</div>` : ""}</td>
         <td>${badge(statusBadge, j.status)}</td>
         <td class="num">${dur(j.print_duration)}</td>
         <td>${j.usages.map((u) => `<div class="usage">
@@ -495,6 +506,7 @@ views.jobs = async () => {
     }}]);
   }));
   view.querySelectorAll("[data-toorder]").forEach((b) => (b.onclick = () => addJobToOrder(byId(b.dataset.toorder))));
+  $("#manualjob").onclick = () => manualJobDialog(null);
   view.querySelectorAll("[data-del]").forEach((b) => (b.onclick = async () => {
     const j = byId(b.dataset.del);
     if (!(await confirmDlg("Druck löschen?", `„${esc(j.filename)}“ wird aus der Historie entfernt. Das verbrauchte Filament (${grams(j.grams)}) wird den Spulen wieder gutgeschrieben.`))) return;
@@ -532,6 +544,78 @@ async function addJobToOrder(job) {
   return p;
 }
 
+// Manual print: from a printer without MQTT, or from before Layra. With orderId it goes straight into that order.
+async function manualJobDialog(orderId) {
+  const [{ settings, printers }, { orders }] = await Promise.all([api("/settings"), api("/orders"), loadSpools()]);
+  const open = orders.filter((o) => !["abgerechnet", "storniert"].includes(o.order.status));
+  const fil = [{ spool_id: "", grams: "", price_per_kg: 20 }];
+  const body = `<div class="form">
+      <label class="f wide">Name des Drucks *<input name="name" required placeholder="z. B. Vase groß, Halterung V2"></label>
+      <label class="f">Drucker<input name="printer" list="printerlist" placeholder="z. B. Bambu A1"><datalist id="printerlist">${printers.map((p) => `<option value="${esc(p.name)}">${esc(p.display_name || p.name)}</option>`).join("")}</datalist></label>
+      <label class="f">Datum<input type="date" name="date" value="${today()}"></label>
+      <label class="f">Druckzeit Stunden<input type="number" name="h" min="0" step="1" value="0"></label>
+      <label class="f">Minuten<input type="number" name="m" min="0" max="59" step="1" value="0"></label>
+    </div>
+    <h3 style="margin:16px 0 6px">Filament</h3>
+    <div id="mfil"></div><button type="button" id="mfadd" style="margin-top:6px">+ Filament</button>
+    <div class="small muted" style="margin-top:6px">Mit Spule wird die Menge im Lager abgebucht und mit dem Spulenpreis gerechnet. Ohne Spule gibst du den Preis pro kg an.</div>
+    <div class="form" style="margin-top:14px">
+      ${orderId ? `<label class="f">Menge im Auftrag<input type="number" name="qty" min="0.01" step="any" value="1"></label>
+        <label class="f">Einzelpreis (€)<input type="number" name="price" step="0.01" placeholder="leer = Preisvorschlag"></label>`
+      : `<label class="f wide">Auftrag (optional)<select name="order"><option value="">— keinem Auftrag zuordnen —</option><option value="new">+ Neuer Auftrag</option>${open.map((o) => `<option value="${o.order.id}">A-${o.order.id} · ${esc(o.order.title || o.order.customer_name || "ohne Titel")}</option>`).join("")}</select></label>`}
+      <label class="f wide">Notiz<input name="note" placeholder="optional"></label>
+    </div>
+    <div class="small muted" style="margin-top:8px">Strom und Verschleiß werden wie bei erfassten Drucken mit der Leistung des Druckers (sonst Ø ${settings.default_power_w} W) berechnet.</div>`;
+  const p = dialog("Manueller Druck", body, [{ label: "Abbrechen" }, { label: "Speichern", cls: "primary", submit: true, action: async () => {
+    const f = $("#dlgForm").elements;
+    const req = {
+      name: f.name.value, printer: f.printer.value, date: f.date.value, note: f.note.value,
+      hours: (+f.h.value || 0) + (+f.m.value || 0) / 60,
+      filaments: fil.filter((x) => +x.grams > 0).map((x) => ({ spool_id: x.spool_id ? +x.spool_id : null, grams: +x.grams, price_per_kg: +x.price_per_kg || 0 })),
+    };
+    let target = orderId;
+    if (!orderId && f.order.value === "new") target = (await api("/orders", { method: "POST", body: { title: f.name.value } })).id;
+    else if (!orderId && f.order.value) target = +f.order.value;
+    if (target) { req.order_id = +target; if (orderId) { req.quantity = +f.qty.value || 1; if (f.price.value !== "") req.unit_price = +f.price.value; } }
+    await api("/jobs/manual", { method: "POST", body: req });
+    toast(target ? `Druck gespeichert und zu A-${target} hinzugefügt` : "Druck gespeichert"); route();
+  }}]);
+  const draw = () => {
+    $("#mfil").innerHTML = `<table><thead><tr><th>Spule</th><th class="num">Menge (g)</th><th class="num">€/kg</th><th></th></tr></thead><tbody>${fil.map((x, i) => `<tr>
+      <td><select data-mi="${i}" data-mk="spool_id" style="width:100%;max-width:300px">${spoolOptions(x.spool_id ? +x.spool_id : null).replace("— keine Spule —", "ohne Spule (Preis eingeben)")}</select></td>
+      <td class="num"><input type="number" min="0" step="0.1" style="width:90px" data-mi="${i}" data-mk="grams" value="${x.grams}"></td>
+      <td class="num"><input type="number" min="0" step="0.1" style="width:80px" data-mi="${i}" data-mk="price_per_kg" value="${x.price_per_kg}" ${x.spool_id ? "disabled" : ""}></td>
+      <td>${fil.length > 1 ? `<button type="button" class="ghost icon" data-mrm="${i}">✕</button>` : ""}</td></tr>`).join("")}</tbody></table>`;
+    $("#mfil").querySelectorAll("[data-mi]").forEach((el) => (el.onchange = el.oninput = () => {
+      const x = fil[+el.dataset.mi]; x[el.dataset.mk] = el.value;
+      if (el.dataset.mk === "spool_id") { const sp = spoolCache.find((s) => String(s.id) === el.value); if (sp) x.price_per_kg = +sp.price_per_kg.toFixed(2); draw(); }
+    }));
+    $("#mfil").querySelectorAll("[data-mrm]").forEach((b) => (b.onclick = () => { fil.splice(+b.dataset.mrm, 1); draw(); }));
+  };
+  draw();
+  $("#mfadd").onclick = () => { fil.push({ spool_id: "", grams: "", price_per_kg: 20 }); draw(); };
+  return p;
+}
+
+// Pick an open order (or create one) and run fn(orderId).
+async function pickOrder(title, info, fn, newTitle = "") {
+  const { orders } = await api("/orders");
+  const open = orders.filter((o) => !["abgerechnet", "storniert"].includes(o.order.status));
+  const p = dialog(title, `${info}<div class="form">
+      <label class="f wide">Auftrag<select name="order"><option value="new">+ Neuer Auftrag</option>${open.map((o) => `<option value="${o.order.id}">A-${o.order.id} · ${esc(o.order.title || o.order.customer_name || "ohne Titel")}</option>`).join("")}</select></label>
+      <label class="f wide" id="newtitle">Titel des neuen Auftrags<input name="title" value="${esc(newTitle)}" placeholder="z. B. Kundenname oder Projekt"></label>
+    </div>`, [{ label: "Abbrechen" }, { label: "Hinzufügen", cls: "primary", action: async () => {
+    const f = $("#dlgForm");
+    let id = f.elements.order.value;
+    if (id === "new") id = (await api("/orders", { method: "POST", body: { title: f.elements.title.value } })).id;
+    await fn(+id);
+    toast(`Zu Auftrag A-${id} hinzugefügt`); location.hash = `#order-${id}`;
+  }}]);
+  const f = $("#dlgForm");
+  f.elements.order.onchange = () => ($("#newtitle").style.display = f.elements.order.value === "new" ? "" : "none");
+  return p;
+}
+
 views.orders = async () => {
   const view = $("#view");
   const { orders } = await api("/orders");
@@ -557,31 +641,33 @@ views.orders = async () => {
 };
 
 function itemDialog(orderId, it) {
-  const v = it || { description: "", quantity: 1, unit_price: 0 };
-  return dialog(it ? "Position bearbeiten" : "Neue Position", `<div class="form">
+  const v = it || { description: "", quantity: 1, unit_price: 0, cost: 0 };
+  return dialog(it && it.id ? "Position bearbeiten" : "Neue Position", `<div class="form">
       <label class="f wide">Beschreibung *<textarea name="d" rows="3" required placeholder="Erste Zeile: Artikel. Weitere Zeilen: Details (Farbe, Material …)">${esc(v.description)}</textarea></label>
       <label class="f">Menge<input type="number" name="q" min="0.01" step="0.01" value="${v.quantity}"></label>
-      <label class="f">Einzelpreis (€)<input type="number" name="p" step="0.01" value="${v.unit_price}"></label>
+      <label class="f">Einzelpreis (€)<input type="number" name="p" step="0.01" value="${v.unit_price}" title="Negativ für Rabatt oder Gutschrift"></label>
+      <label class="f">Kosten je Stück (€)<input type="number" name="c" min="0" step="0.01" value="${+(v.cost || 0).toFixed(2)}" title="Nur für deine Gewinnübersicht, steht nicht auf der Rechnung"></label>
     </div>`, [{ label: "Abbrechen" }, { label: "Speichern", cls: "primary", submit: true, action: async () => {
       const f = $("#dlgForm").elements;
-      const body = { description: f.d.value, quantity: +f.q.value || 1, unit_price: +f.p.value || 0 };
-      if (it) await api(`/items/${it.id}`, { method: "PUT", body }); else await api(`/orders/${orderId}/items`, { method: "POST", body });
+      const body = { description: f.d.value, quantity: +f.q.value || 1, unit_price: +f.p.value || 0, cost: +f.c.value || 0 };
+      if (it && it.id) await api(`/items/${it.id}`, { method: "PUT", body }); else await api(`/orders/${orderId}/items`, { method: "POST", body });
       route();
     }}]);
 }
 
 views.order = async (id) => {
   const view = $("#view");
-  const [o, jobs] = await Promise.all([api(`/orders/${id}`), api("/jobs?limit=300")]);
+  const [o, jobs, { customers }, { products }] = await Promise.all([api(`/orders/${id}`), api("/jobs?limit=300"), api("/customers"), api("/products")]);
   const ord = o.order;
   const free = jobs.jobs.filter((j) => !j.order_id && j.status !== "running");
   view.innerHTML = `
     <div class="head"><div class="row"><a href="#orders" class="small" style="text-decoration:none">← Aufträge</a><h2 style="margin-left:8px">Auftrag ${o.number}</h2>${badge(orderStatus, ord.status)}</div>
-      <div class="row"><button class="danger" id="odel">Löschen</button><button class="primary" id="oinv">Rechnung erstellen</button></div></div>
+      <div class="row"><button class="danger" id="odel">Löschen</button><button id="ocopy" title="Neuer Auftrag mit denselben Positionen">Kopieren</button><button id="oquote" title="Angebot als PDF, wird nicht gespeichert">Angebot (PDF)</button><button class="primary" id="oinv">Rechnung erstellen</button></div></div>
     <div class="grid" style="grid-template-columns:minmax(300px,1fr) 2fr;align-items:start">
       <form class="card" id="of"><h3>Kunde & Auftrag</h3><div class="form" style="grid-template-columns:1fr">
         <label class="f">Titel<input name="title" value="${esc(ord.title)}" placeholder="z. B. 20 Schlüsselanhänger"></label>
-        <label class="f">Kunde (Name / Firma)<input name="customer_name" value="${esc(ord.customer_name)}"></label>
+        <label class="f">Kunde (Name / Firma)<input name="customer_name" list="custlist" autocomplete="off" value="${esc(ord.customer_name)}" placeholder="Name eintippen oder früheren Kunden wählen">
+          <datalist id="custlist">${customers.map((c) => `<option value="${esc(c.name)}">${esc(c.address.split("\n").join(", "))}</option>`).join("")}</datalist></label>
         <label class="f">Anschrift<textarea name="customer_address" rows="3" placeholder="Straße Nr.&#10;PLZ Ort">${esc(ord.customer_address)}</textarea></label>
         <label class="f">E-Mail<input type="email" name="customer_email" value="${esc(ord.customer_email)}"></label>
         <label class="f">Status<select name="status">${Object.entries(orderStatus).map(([k, [t]]) => `<option value="${k}" ${k === ord.status ? "selected" : ""}>${t}</option>`).join("")}</select></label>
@@ -591,8 +677,15 @@ views.order = async (id) => {
         <div class="card"><div class="row" style="margin-bottom:10px"><h3 style="margin:0">Positionen</h3><span class="spacer"></span>
           <select id="jobpick" style="max-width:340px"><option value="">+ Druck hinzufügen …</option>${free.map((j) => `<option value="${j.id}">${esc(jobName(j))} · ${eur(j.cost.suggested_price)}</option>`).join("")}</select>
           <button id="additem">+ Position</button></div>
+          <div class="row" style="margin:-2px 0 10px;gap:6px;flex-wrap:wrap">
+            <button class="ghost" id="addmanual">+ Manueller Druck</button>
+            ${products.some((p) => !p.archived) ? `<select id="prodpick" style="max-width:260px"><option value="">+ Artikel …</option>${products.filter((p) => !p.archived).map((p) => `<option value="${p.id}">${esc(p.name)} · ${eur(p.price)}</option>`).join("")}</select>` : `<a class="small" href="#products">Artikel anlegen</a>`}
+            <button class="ghost" id="adddisc">+ Rabatt</button>
+            <button class="ghost" id="addship">+ Versand</button>
+          </div>
           ${o.positions.length ? `<table><thead><tr><th>Pos.</th><th>Beschreibung</th><th class="num">Menge</th><th class="num">Einzelpreis</th><th class="num">Gesamt</th><th class="num">Kosten</th><th></th></tr></thead><tbody>
-          ${o.positions.map((p, i) => `<tr><td>${i + 1}</td><td><div style="white-space:pre-line">${esc(p.item.description)}</div>${p.item.job_id ? `<div class="small muted">Druck #${p.item.job_id}</div>` : ""}</td>
+          ${o.positions.map((p, i) => `<tr><td style="white-space:nowrap">${i + 1}
+              <button class="ghost icon" data-up="${p.item.id}" title="nach oben" ${i ? "" : "disabled"}>↑</button><button class="ghost icon" data-down="${p.item.id}" title="nach unten" ${i < o.positions.length - 1 ? "" : "disabled"}>↓</button></td><td><div>${esc(p.item.description.split("\n")[0])}</div>${p.item.description.includes("\n") ? `<div class="small muted" style="white-space:pre-line">${esc(p.item.description.split("\n").slice(1).join("\n"))}</div>` : ""}${p.item.job_id ? `<div class="small muted">Druck #${p.item.job_id}</div>` : ""}</td>
             <td class="num">${num(p.item.quantity, p.item.quantity % 1 ? 2 : 0)}</td><td class="num">${eur(p.item.unit_price)}</td><td class="num"><strong>${eur(p.total)}</strong></td>
             <td class="num muted">${p.item.cost ? eur(p.item.cost * p.item.quantity) : "–"}</td>
             <td class="num"><button class="ghost" data-edit="${p.item.id}">Bearbeiten</button><button class="ghost danger" data-rm="${p.item.id}">Entfernen</button></td></tr>`).join("")}
@@ -621,6 +714,40 @@ views.order = async (id) => {
     await api(`/orders/${id}/items`, { method: "POST", body: { job_id: +e.target.value } }); toast("Druck hinzugefügt"); route();
   };
   $("#additem").onclick = () => itemDialog(id, null);
+  $("#addmanual").onclick = () => manualJobDialog(id);
+  if ($("#prodpick")) $("#prodpick").onchange = async (e) => {
+    if (!e.target.value) return;
+    await api(`/orders/${id}/products`, { method: "POST", body: { product_id: +e.target.value } }); toast("Artikel hinzugefügt"); route();
+  };
+  $("#adddisc").onclick = () => {
+    const sub = o.positions.filter((p) => p.total > 0).reduce((a, p) => a + p.total, 0);
+    dialog("Rabatt", `<p class="muted">Wird als eigene Position mit negativem Betrag eingetragen. Zwischensumme ${eur(sub)}.</p><div class="form">
+      <label class="f">Rabatt in %<input type="number" name="pct" min="0" max="100" step="0.5" placeholder="z. B. 10"></label>
+      <label class="f">oder Betrag (€)<input type="number" name="amt" min="0" step="0.01" placeholder="z. B. 5"></label>
+      <label class="f wide">Text<input name="t" value="Rabatt"></label></div>`, [{ label: "Abbrechen" }, { label: "Hinzufügen", cls: "primary", action: async () => {
+        const f = $("#dlgForm").elements;
+        const pct = +f.pct.value || 0, amt = +f.amt.value || 0;
+        const value = pct ? Math.round(sub * pct) / 100 : amt;
+        if (!value) { toast("Bitte Prozent oder Betrag angeben", true); return false; }
+        await api(`/orders/${id}/items`, { method: "POST", body: { description: f.t.value + (pct ? ` ${num(pct, pct % 1 ? 1 : 0)} %` : ""), unit_price: -value } }); route();
+      }}]);
+  };
+  $("#addship").onclick = () => itemDialog(id, { description: "Versand\nDHL Paket", quantity: 1, unit_price: 0, cost: 0, id: null });
+  view.querySelectorAll("[data-up],[data-down]").forEach((b) => (b.onclick = async () => {
+    await api(`/items/${b.dataset.up || b.dataset.down}/move`, { method: "POST", body: { dir: b.dataset.up ? -1 : 1 } }); route();
+  }));
+  const cn = $("#of").querySelector("[name=customer_name]");
+  cn.onchange = () => {
+    const c = customers.find((x) => x.name.toLowerCase() === cn.value.trim().toLowerCase());
+    const f = $("#of").elements;
+    if (c && !f.customer_address.value.trim()) f.customer_address.value = c.address;
+    if (c && !f.customer_email.value.trim()) f.customer_email.value = c.email;
+  };
+  $("#ocopy").onclick = async () => { const r = await api(`/orders/${id}/copy`, { method: "POST" }); toast(`Kopie A-${r.id} angelegt`); location.hash = `#order-${r.id}`; };
+  $("#oquote").onclick = () => {
+    if (!o.positions.length) { toast("Der Auftrag hat keine Positionen", true); return; }
+    window.open(`/api/orders/${id}/quote`, "_blank");
+  };
   view.querySelectorAll("[data-edit]").forEach((b) => (b.onclick = () => itemDialog(id, o.positions.find((p) => p.item.id === +b.dataset.edit).item)));
   view.querySelectorAll("[data-rm]").forEach((b) => (b.onclick = async () => { await api(`/items/${b.dataset.rm}`, { method: "DELETE" }); route(); }));
   $("#odel").onclick = async () => {
@@ -644,24 +771,34 @@ views.order = async (id) => {
 views.invoices = async () => {
   const view = $("#view");
   const r = await api("/invoices");
+  const years = [...new Set(r.invoices.map((i) => i.date.slice(0, 4)))].sort().reverse();
+  const yr = views.invoices.year && years.includes(views.invoices.year) ? views.invoices.year : "";
+  const shown = r.invoices.filter((i) => !yr || i.date.startsWith(yr));
+  const sum = (f) => shown.filter(f).reduce((a, i) => a + i.total, 0);
+  const overdue = (i) => i.status === "offen" && i.due_date < today();
+  const odCount = shown.filter(overdue).length;
   view.innerHTML = `
-    <div class="head"><h2>Rechnungen</h2><span class="muted small">Rechnungen entstehen aus einem Auftrag. Sie werden nicht gelöscht, nur storniert.</span></div>
+    <div class="head"><div><h2>Rechnungen</h2><span class="muted small">Rechnungen entstehen aus einem Auftrag. Sie werden nicht gelöscht, nur storniert.</span></div>
+      <div class="row"><select id="invyear"><option value="">Alle Jahre</option>${years.map((y) => `<option ${y === yr ? "selected" : ""}>${y}</option>`).join("")}</select>
+      <a class="btn" href="/api/invoices/export.csv${yr ? "?year=" + yr : ""}" title="Für Excel und die Steuer (EÜR)">CSV-Export</a></div></div>
     <div class="tiles">
-      <div class="tile"><div class="k">Offen</div><div class="v" style="color:${r.summary.open > 0 ? "var(--warn)" : "inherit"}">${eur(r.summary.open)}</div></div>
-      <div class="tile"><div class="k">Bezahlt</div><div class="v">${eur(r.summary.paid)}</div></div>
-      <div class="tile"><div class="k">Rechnungen</div><div class="v">${r.invoices.length}</div></div>
+      <div class="tile"><div class="k">Offen</div><div class="v" style="color:${sum((i) => i.status === "offen") > 0 ? "var(--warn)" : "inherit"}">${eur(sum((i) => i.status === "offen"))}</div></div>
+      <div class="tile"><div class="k">Überfällig</div><div class="v" style="color:${odCount ? "var(--bad)" : "inherit"}">${odCount ? `${odCount} · ${eur(sum(overdue))}` : "–"}</div></div>
+      <div class="tile"><div class="k">Bezahlt${yr ? " " + yr : ""}</div><div class="v">${eur(sum((i) => i.status === "bezahlt"))}</div></div>
+      <div class="tile"><div class="k">Rechnungen</div><div class="v">${shown.length}</div></div>
     </div>
     <div class="card tablewrap">
-    ${r.invoices.length ? `<table><thead><tr><th>Nr.</th><th>Datum</th><th>Kunde</th><th>Auftrag</th><th class="num">Betrag</th><th>Fällig</th><th>Status</th><th></th></tr></thead><tbody>
-      ${r.invoices.map((i) => `<tr><td><strong>${esc(i.number)}</strong></td><td>${dateDe(i.date)}</td><td>${esc(i.customer_name)}</td>
+    ${shown.length ? `<table><thead><tr><th>Nr.</th><th>Datum</th><th>Kunde</th><th>Auftrag</th><th class="num">Betrag</th><th>Fällig</th><th>Status</th><th></th></tr></thead><tbody>
+      ${shown.map((i) => `<tr><td><strong>${esc(i.number)}</strong></td><td>${dateDe(i.date)}</td><td>${esc(i.customer_name)}</td>
         <td>${i.order_id ? `<a href="#order-${i.order_id}">A-${i.order_id}</a>` : "–"}</td><td class="num">${eur(i.total)}</td>
         <td class="small" style="color:${i.status === "offen" && i.due_date < today() ? "var(--bad)" : "inherit"}">${dateDe(i.due_date)}</td>
-        <td>${badge(invoiceStatus, i.status)}${i.paid_date ? `<div class="small muted">am ${dateDe(i.paid_date)}</div>` : ""}</td>
+        <td>${overdue(i) ? `<span class="badge b-bad">überfällig</span>` : badge(invoiceStatus, i.status)}${i.paid_date ? `<div class="small muted">am ${dateDe(i.paid_date)}</div>` : ""}</td>
         <td class="num"><a class="btn" href="/api/invoices/${i.id}/pdf" target="_blank">PDF</a>
           ${i.status === "offen" ? `<button class="ghost" data-paid="${i.id}">Bezahlt</button><button class="ghost danger" data-storno="${i.id}">Stornieren</button>` : ""}
           ${i.status === "bezahlt" ? `<button class="ghost" data-unpaid="${i.id}">Offen</button>` : ""}</td></tr>`).join("")}</tbody></table>`
       : `<div class="empty">Noch keine Rechnungen. Erstelle eine aus einem Auftrag.</div>`}
     </div>`;
+  $("#invyear").onchange = (e) => { views.invoices.year = e.target.value; views.invoices(); };
   view.querySelectorAll("[data-paid]").forEach((b) => (b.onclick = () => dialog("Als bezahlt markieren", `<label class="f">Zahlungseingang<input type="date" name="d" value="${today()}"></label>`,
     [{ label: "Abbrechen" }, { label: "Bezahlt", cls: "primary", action: async () => {
       await api(`/invoices/${b.dataset.paid}`, { method: "PUT", body: { status: "bezahlt", paid_date: $("#dlgForm").elements.d.value } }); route();
@@ -673,8 +810,100 @@ views.invoices = async () => {
   }));
 };
 
+// ---------- products ----------
+function productDialog(pr, preset) {
+  const v = pr || preset || { name: "", description: "", price: 0, cost: 0, archived: false };
+  return dialog(pr ? "Artikel bearbeiten" : "Neuer Artikel", `<div class="form">
+      <label class="f wide">Name *<input name="n" required value="${esc(v.name)}" placeholder="z. B. Schlüsselanhänger Wunschname"></label>
+      <label class="f wide">Details (stehen klein unter dem Namen)<textarea name="d" rows="2" placeholder="z. B. PLA, Farbe nach Wahl">${esc(v.description)}</textarea></label>
+      <label class="f">Verkaufspreis (€)<input type="number" name="p" step="0.01" value="${+(+v.price).toFixed(2)}"></label>
+      <label class="f">Kosten (€)<input type="number" name="c" min="0" step="0.01" value="${+(+v.cost).toFixed(2)}" title="Für die Gewinnübersicht"></label>
+      ${pr ? `<label class="small wide"><input type="checkbox" name="a" ${v.archived ? "checked" : ""}> archiviert (nicht mehr auswählbar)</label>` : ""}
+    </div>`, [{ label: "Abbrechen" }, { label: "Speichern", cls: "primary", submit: true, action: async () => {
+      const f = $("#dlgForm").elements;
+      const body = { name: f.n.value, description: f.d.value, price: +f.p.value || 0, cost: +f.c.value || 0, archived: f.a ? f.a.checked : false };
+      if (pr) await api(`/products/${pr.id}`, { method: "PUT", body }); else await api("/products", { method: "POST", body });
+      toast("Artikel gespeichert"); if (location.hash === "#products") views.products();
+    }}]);
+}
+
+views.products = async () => {
+  const view = $("#view");
+  const { products } = await api("/products");
+  view.innerHTML = `
+    <div class="head"><div><h2>Artikel</h2><span class="muted small">Feste Produkte und Leistungen (Shop-Artikel, Versand, Design), die du schnell in Aufträge übernimmst</span></div><button class="primary" id="newprod">+ Neuer Artikel</button></div>
+    <div class="card tablewrap">
+    ${products.length ? `<table><thead><tr><th>Name</th><th>Details</th><th class="num">Preis</th><th class="num">Kosten</th><th class="num">Gewinn</th><th></th></tr></thead><tbody>
+      ${products.map((p) => `<tr style="${p.archived ? "opacity:.55" : ""}"><td><strong>${esc(p.name)}</strong>${p.archived ? ` <span class="badge">archiviert</span>` : ""}</td>
+        <td class="small muted" style="white-space:pre-line">${esc(p.description)}</td><td class="num">${eur(p.price)}</td><td class="num muted">${eur(p.cost)}</td>
+        <td class="num">${eur(p.price - p.cost)}</td>
+        <td class="num"><button class="ghost" data-toord="${p.id}">+ Auftrag</button><button class="ghost" data-pedit="${p.id}">Bearbeiten</button><button class="ghost danger" data-pdel="${p.id}">Löschen</button></td></tr>`).join("")}
+      </tbody></table>` : `<div class="empty">Noch keine Artikel. Lege Produkte aus deinem Shop oder feste Leistungen wie Versand an. Im Kalkulator kannst du ein Ergebnis direkt als Artikel speichern.</div>`}
+    </div>`;
+  const byId = (id) => products.find((p) => p.id === +id);
+  $("#newprod").onclick = () => productDialog(null);
+  view.querySelectorAll("[data-pedit]").forEach((b) => (b.onclick = () => productDialog(byId(b.dataset.pedit))));
+  view.querySelectorAll("[data-pdel]").forEach((b) => (b.onclick = async () => {
+    if (!(await confirmDlg("Artikel löschen?", `„${esc(byId(b.dataset.pdel).name)}“ wird gelöscht. Aufträge und Rechnungen, die ihn enthalten, bleiben unverändert.`))) return;
+    await api(`/products/${b.dataset.pdel}`, { method: "DELETE" }); views.products();
+  }));
+  view.querySelectorAll("[data-toord]").forEach((b) => (b.onclick = () => {
+    const p = byId(b.dataset.toord);
+    pickOrder("Artikel zu Auftrag hinzufügen", `<p class="muted">${esc(p.name)} · ${eur(p.price)}</p>`, (oid) => api(`/orders/${oid}/products`, { method: "POST", body: { product_id: p.id } }));
+  }));
+};
+
+// ---------- help ----------
+function markdown(src) {
+  const inline = (t) => esc(t)
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, "$1<em>$2</em>")
+    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (m, txt, href) => `<a href="${href}"${href.startsWith("http") ? ' target="_blank" rel="noopener"' : ""}>${txt}</a>`);
+  const slug = (t) => t.toLowerCase().replace(/[^a-z0-9äöüß]+/g, "-").replace(/^-|-$/g, "");
+  const lines = src.replace(/\r/g, "").split("\n");
+  const out = []; const toc = [];
+  for (let i = 0; i < lines.length;) {
+    const l = lines[i];
+    if (/^```/.test(l)) { const buf = []; i++; while (i < lines.length && !/^```/.test(lines[i])) buf.push(lines[i++]); i++; out.push(`<pre><code>${esc(buf.join("\n"))}</code></pre>`); continue; }
+    const h = l.match(/^(#{1,4})\s+(.*)$/);
+    if (h) { const id = slug(h[2]); if (h[1].length === 2) toc.push([id, h[2]]); out.push(`<h${h[1].length} id="h-${id}">${inline(h[2])}</h${h[1].length}>`); i++; continue; }
+    if (/^\|/.test(l)) {
+      const rows = []; while (i < lines.length && /^\|/.test(lines[i])) rows.push(lines[i++]);
+      const cells = (r) => r.replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+      const body = rows.filter((r, k) => k !== 1 || !/^[|\s:-]+$/.test(r));
+      out.push(`<table><thead><tr>${cells(body[0]).map((c) => `<th>${inline(c)}</th>`).join("")}</tr></thead><tbody>${body.slice(1).map((r) => `<tr>${cells(r).map((c) => `<td>${inline(c)}</td>`).join("")}</tr>`).join("")}</tbody></table>`);
+      continue;
+    }
+    if (/^\s*([-*]|\d+\.)\s+/.test(l)) {
+      const ordered = /^\s*\d+\./.test(l); const items = [];
+      while (i < lines.length && /^\s*([-*]|\d+\.)\s+/.test(lines[i])) {
+        let t = lines[i++].replace(/^\s*([-*]|\d+\.)\s+/, "");
+        while (i < lines.length && /^\s{2,}\S/.test(lines[i]) && !/^\s*([-*]|\d+\.)\s+/.test(lines[i])) t += " " + lines[i++].trim();
+        items.push(`<li>${inline(t)}</li>`);
+      }
+      out.push(ordered ? `<ol>${items.join("")}</ol>` : `<ul>${items.join("")}</ul>`); continue;
+    }
+    if (/^>\s?/.test(l)) { const buf = []; while (i < lines.length && /^>\s?/.test(lines[i])) buf.push(lines[i++].replace(/^>\s?/, "")); out.push(`<blockquote>${inline(buf.join(" "))}</blockquote>`); continue; }
+    if (!l.trim()) { i++; continue; }
+    if (/^---+$/.test(l.trim())) { i++; continue; }
+    const buf = []; while (i < lines.length && lines[i].trim() && !/^(#|```|\||>|\s*([-*]|\d+\.)\s)/.test(lines[i])) buf.push(lines[i++]);
+    out.push(`<p>${inline(buf.join(" "))}</p>`);
+  }
+  return { html: out.join("\n"), toc };
+}
+
+views.help = async () => {
+  const view = $("#view");
+  const src = await fetch("/api/handbook").then((r) => r.text());
+  const { html, toc } = markdown(src);
+  view.innerHTML = `<div class="card md">${html.replace(/(<\/h1>)/, `$1<div class="toc"><ol>${toc.map(([id, t]) => `<li><a href="#help" data-goto="h-${id}">${esc(t)}</a></li>`).join("")}</ol></div>`)}</div>`;
+  view.querySelectorAll("[data-goto]").forEach((a) => (a.onclick = (e) => { e.preventDefault(); document.getElementById(a.dataset.goto)?.scrollIntoView({ behavior: "smooth" }); }));
+  // links to other views (#orders …) work as normal hash links
+};
+
 // ---------- calculator ----------
-let calcState = { hours: 2, minutes: 0, filaments: [{ spool_id: "", grams: 50, price_per_kg: 20 }], labor_minutes: 10, extras: 0, quantity: 1, heater_w: 0 };
+let calcState = { name: "", hours: 2, minutes: 0, filaments: [{ spool_id: "", grams: 50, price_per_kg: 20 }], labor_minutes: 10, extras: 0, quantity: 1, heater_w: 0 };
 views.calc = async () => {
   await loadSpools();
   const view = $("#view");
@@ -684,6 +913,7 @@ views.calc = async () => {
     <div class="calc">
       <div class="grid">
         <div class="card"><h3>Druck</h3><div class="form">
+          <label class="f wide">Bezeichnung (für Auftrag oder Artikel)<input data-t="name" value="${esc(c.name)}" placeholder="z. B. Halterung für Kamera"></label>
           <label class="f">Druckdauer Stunden<input type="number" min="0" step="1" data-k="hours" value="${c.hours}"></label>
           <label class="f">Minuten<input type="number" min="0" max="59" step="1" data-k="minutes" value="${c.minutes}"></label>
           <label class="f">Stück pro Druck<input type="number" min="1" step="1" data-k="quantity" value="${c.quantity}"></label>
@@ -718,9 +948,15 @@ views.calc = async () => {
       ${row("Marge", eur(r.margin))}
       <div class="price"><div class="small muted">Verkaufspreis</div><div class="v">${eur(r.price)}</div>
         ${c.quantity > 1 ? `<div class="small">${eur(r.price_per_piece)} / Stück · Selbstkosten ${eur(r.cost_per_piece)} / Stück</div>` : ""}</div>
+      <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap"><button class="primary" id="c2order">Zu Auftrag hinzufügen</button><button id="c2prod">Als Artikel speichern</button></div>
       <div class="small muted" style="margin-top:10px">Strompreis, Leistung, Verschleiß, Stundensatz und Marge kommen aus den Einstellungen. Kleinunternehmer gem. § 19 UStG – ohne USt.</div>`;
+    const desc = () => (c.name.trim() || "3D-Druck") + "\n" + c.filaments.map((f) => { const sp = spoolCache.find((x) => String(x.id) === String(f.spool_id)); return sp ? sp.label : ""; }).filter(Boolean).join(", ");
+    $("#c2order").onclick = () => pickOrder("Kalkulation zu Auftrag hinzufügen", `<p class="muted">${esc(c.name || "3D-Druck")} · ${c.quantity} × ${eur(r.price_per_piece)}</p>`,
+      (oid) => api(`/orders/${oid}/items`, { method: "POST", body: { description: desc().trim(), quantity: c.quantity, unit_price: Math.round(r.price_per_piece * 100) / 100, cost: r.cost_per_piece } }), c.name);
+    $("#c2prod").onclick = () => productDialog(null, { name: c.name || "3D-Druck", description: desc().split("\n").slice(1).join("\n"), price: Math.round(r.price_per_piece * 100) / 100, cost: r.cost_per_piece });
   };
   view.querySelectorAll("[data-k]").forEach((el) => (el.oninput = () => { c[el.dataset.k] = +el.value; recalc(); }));
+  view.querySelectorAll("[data-t]").forEach((el) => (el.oninput = () => { c[el.dataset.t] = el.value; }));
   view.querySelectorAll("[data-fi]").forEach((el) => (el.oninput = el.onchange = () => {
     const f = c.filaments[+el.dataset.fi];
     if (el.dataset.fk === "spool_id") {
@@ -791,6 +1027,9 @@ views.settings = async () => {
           ${cf("greeting", "Überschrift", "", true)}
           ${cf("intro", "Einleitung ({name} = Firmenname)", "", true)}
           <label class="f" style="grid-column:1/-1">Schlusstext<textarea name="closing_text" rows="2">${esc(c.closing_text ?? "")}</textarea></label>
+          ${cf("quote_greeting", "Angebot: Überschrift", "", true)}
+          ${cf("quote_intro", "Angebot: Einleitung", "", true)}
+          <label class="f">Angebot gültig (Tage)<input type="number" min="1" step="1" name="quote_days" value="${c.quote_days}"></label>
         </div>
         <div class="row" style="margin-top:14px"><label class="small"><input type="checkbox" name="small_business" ${c.small_business ? "checked" : ""}> Kleinunternehmer gem. § 19 UStG (keine Umsatzsteuer)</label><span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
         <div class="small muted" style="margin-top:6px">Präfix: <code>{YYYY}</code> wird zum Jahr, z. B. <code>PL-{YYYY}-</code> → PL-2026-0001.</div>
