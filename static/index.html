@@ -298,7 +298,7 @@ function printerCard(p) {
       <span class="dot ${p.online ? "on" : ""}" title="${p.online ? "online" : "offline"}"></span>
       <h3 style="margin:0">${esc(p.display_name)}</h3>
       ${p.display_name !== p.name ? `<span class="muted small">${esc(p.name)}</span>` : ""}
-      ${p.source === "ankermake" ? `<span class="badge" title="über eufymake2mqtt">AnkerMake</span>` : ""}
+      ${p.source === "ankermake" ? `<span class="badge" title="über eufymake2mqtt">AnkerMake</span>` : p.source === "snapmaker" ? `<span class="badge" title="über snapmaker2mqtt">Snapmaker</span>` : ""}
       ${!p.online && p.source === "ankermake" ? `<span class="small muted">ausgeschaltet${p.seconds_since_update != null ? " · zuletzt vor " + dur(p.seconds_since_update) : ""}</span>` : ""}
       <span class="spacer"></span>${badge(printStateBadge, s.printState)}
     </div>
