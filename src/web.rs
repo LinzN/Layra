@@ -76,6 +76,7 @@ pub fn router(state: AppState) -> Router {
         .route("/materials", get(list_materials).put(put_material))
         .route("/materials/{name}", axum::routing::delete(delete_material))
         .route("/printers/{name}", put(update_printer).delete(delete_printer))
+        .route("/printer-order", put(order_printers))
         .route("/calculate", post(calculate))
         .route("/orders", get(list_orders).post(create_order))
         .route("/orders/{id}", get(get_order).put(update_order).delete(delete_order))
@@ -489,14 +490,16 @@ async fn overview(State(st): State<AppState>) -> ApiResult<Value> {
     let spools: BTreeMap<i64, Spool> = st.db.spools(true)?.into_iter().map(|s| (s.id, s)).collect();
     let live = st.live.read().unwrap_or_else(|p| p.into_inner()).clone();
 
-    let mut all: Vec<String> = names.keys().cloned().collect();
-    for (k, l) in &live {
+    // stored printers in the order the user chose, then printers only seen live
+    let mut all: Vec<String> = st.db.printers()?.into_iter().map(|p| p.name).collect();
+    let mut fresh: Vec<String> = live
+        .iter()
         // only printers: an availability message alone (e.g. of a chamber heater) is not enough
-        if !all.contains(k) && l.state.get("printState").is_some() {
-            all.push(k.clone());
-        }
-    }
-    all.sort();
+        .filter(|(k, l)| !all.contains(k) && l.state.get("printState").is_some())
+        .map(|(k, _)| k.clone())
+        .collect();
+    fresh.sort();
+    all.extend(fresh);
 
     let mut printers = Vec::new();
     for name in all {
@@ -727,6 +730,16 @@ async fn update_printer(State(st): State<AppState>, Path(name): Path<String>, Js
         &p.meter,
     )?;
     st.meters_changed.notify_one();
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct PrinterOrder {
+    names: Vec<String>,
+}
+
+async fn order_printers(State(st): State<AppState>, Json(o): Json<PrinterOrder>) -> ApiResult<Value> {
+    st.db.set_printer_order(&o.names)?;
     Ok(Json(json!({ "ok": true })))
 }
 

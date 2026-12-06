@@ -371,6 +371,8 @@ Der Kunde kann den Stand seiner Anfrage im Shop mit Auftragsnummer und E-Mail-Ad
 
 Drucker erscheinen automatisch, sobald sie Daten senden. Du kannst ihnen einen **Anzeigenamen**, eine eigene **Leistung** und die **Nennleistung einer Bauraumheizung** geben. Ein Drucker, den es nicht mehr gibt, lässt sich entfernen (die Drucke bleiben).
 
+Mit den Pfeilen **↑** und **↓** in der Spalte **Reihenfolge** legst du fest, in welcher Reihenfolge die Drucker in der Übersicht erscheinen. Die Änderung gilt sofort. Neue Drucker kommen ans Ende.
+
 ### Strommessgeräte
 
 Statt die Leistung zu schätzen, kann Layra den echten Verbrauch einer smarten Steckdose nehmen (Tasmota, Shelly, Zigbee2MQTT). Wähle pro Drucker eine **Vorlage**, ersetze im Topic den Gerätenamen und speichere. Gezählt wird nur, solange ein Druck läuft. Hängt die Bauraumheizung an derselben Steckdose, setze den Haken **inkl. Heizung**.
