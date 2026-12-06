@@ -339,8 +339,6 @@ Kunden können im Shop unter „Eigenes Modell drucken“ eine 3D-Datei hochlade
 3. **Anfrage**: Schickt der Kunde die Anfrage ab, legt Layra einen Auftrag mit Status **Anfrage** an, mit Kunde, Nachricht, einer Position zum Richtpreis und der 3D-Datei.
 4. **Mails**: Ist ein E-Mail-Konto eingerichtet, bekommt der Kunde sofort eine Eingangsbestätigung mit Auftragsnummer und unverbindlichem Preis (auf Deutsch oder Englisch, je nach Shop-Sprache), und du eine Benachrichtigung mit der 3D-Datei im Anhang. „Antworten“ auf die Benachrichtigung geht direkt an den Kunden.
 
-Die Eingangsbestätigung und die vorausgefüllten Texte für Angebot und Rechnung enthalten den Satz „Wir versenden immer mit DHL.“ (englisch: „We always ship with DHL.“). Bei Angebot und Rechnung kannst du ihn vor dem Senden ändern.
-
 Neue Anfragen erkennst du an der roten Zahl bei **Aufträge** und unter dem Filter **Anfragen**.
 
 ### Eine Anfrage bearbeiten
