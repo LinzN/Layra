@@ -724,6 +724,7 @@ views.orders = async () => {
     anfrage: ["Anfragen", (o) => ["anfrage", "angebot"].includes(o.order.status)],
     aktiv: ["In Bearbeitung", (o) => ["offen", "in_arbeit", "fertig"].includes(o.order.status)],
     erledigt: ["Erledigt", (o) => ["abgerechnet", "storniert"].includes(o.order.status)],
+    ebay: ["eBay", (o) => o.order.source === "ebay"],
   };
   const g = groups[views.orders.filter] ? views.orders.filter : "alle";
   const orders = all.filter(groups[g][1]);
@@ -741,7 +742,7 @@ views.orders = async () => {
     <div class="card tablewrap">
     ${orders.length ? `<table><thead><tr><th>Nr.</th><th>Titel</th><th>Kunde</th><th>Status</th><th class="num">Positionen</th><th class="num">Summe</th><th class="num">Kosten</th><th class="num">Gewinn</th><th>Angelegt</th></tr></thead>
       <tbody>${orders.map((o) => `<tr data-order="${o.order.id}" style="cursor:pointer">
-        <td><strong>${o.number}</strong></td><td>${o.order.source === "shop" ? `<span class="badge" title="aus dem Shop">Shop</span> ` : ""}${esc(o.order.title) || `<span class="muted">–</span>`}</td>
+        <td><strong>${o.number}</strong></td><td>${o.order.source === "shop" ? `<span class="badge" title="aus dem Shop">Shop</span> ` : o.order.source === "ebay" ? `<span class="badge b-run" title="eBay-Bestellung">eBay</span> ` : ""}${esc(o.order.title) || `<span class="muted">–</span>`}</td>
         <td>${esc(o.order.customer_name) || `<span class="muted">–</span>`}</td><td>${badge(orderStatus, o.order.status)}</td>
         <td class="num">${o.items}</td><td class="num">${eur(o.total)}</td><td class="num muted">${eur(o.cost)}</td>
         <td class="num" style="color:${o.total - o.cost < 0 ? "var(--bad)" : "inherit"}">${eur(o.total - o.cost)}</td><td class="small">${dt(o.order.created)}</td></tr>`).join("")}</tbody></table>`
@@ -751,6 +752,22 @@ views.orders = async () => {
   view.querySelectorAll("tr[data-order]").forEach((tr) => (tr.onclick = () => (location.hash = `#order-${tr.dataset.order}`)));
   view.querySelectorAll("[data-filter]").forEach((b) => (b.onclick = () => { views.orders.filter = b.dataset.filter; views.orders(); }));
 };
+
+function ebayOrderCard(e, carriers) {
+  const pay = { PAID: ["b-ok", "bezahlt"], PENDING: ["b-warn", "Zahlung offen"], FULLY_REFUNDED: ["b-bad", "erstattet"], PARTIALLY_REFUNDED: ["b-warn", "teilweise erstattet"] }[e.payment] || ["", e.payment];
+  const shipped = e.fulfillment === "FULFILLED";
+  const cname = (c) => (carriers.find((x) => x.code === c) || { name: c }).name;
+  return `<div class="card"><div class="row" style="margin-bottom:8px"><h3 style="margin:0">eBay-Bestellung</h3>
+      <span class="badge ${pay[0]}">${esc(pay[1])}</span>${e.cancelled ? `<span class="badge b-bad">storniert</span>` : shipped ? `<span class="badge b-ok">versendet</span>` : `<span class="badge b-warn">nicht versendet</span>`}</div>
+    <div class="small muted">Bestellung ${esc(e.ebay_order_id)} · Käufer ${esc(e.buyer)} · ${eur(e.total)} inkl. Versand · ${dt(e.created)}</div>
+    ${shipped ? `<div style="margin-top:8px">${e.carrier ? `Versand mit ${esc(cname(e.carrier))}` : "Als versendet gemeldet"}${e.tracking ? `, Sendungsnummer <code>${esc(e.tracking)}</code>` : ""}${e.shipped ? ` <span class="small muted">(${dt(e.shipped)})</span>` : ""}</div>`
+      : e.cancelled ? "" : `<div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
+        <select id="shipcar">${carriers.map((c) => `<option value="${c.code}">${esc(c.name)}</option>`).join("")}</select>
+        <input id="shiptrk" placeholder="Sendungsnummer (optional)" style="flex:1;min-width:180px">
+        <button class="primary" id="shipgo">Versand an eBay melden</button></div>
+        <div class="small muted" style="margin-top:4px">eBay zeigt dem Käufer dann die Sendungsverfolgung, der Auftrag geht auf „fertig“.</div>`}
+  </div>`;
+}
 
 function ebayCard(l, ready, ord, price) {
   const st = { aktiv: ["b-ok", "online"], verkauft: ["b-run", "verkauft"], beendet: ["", "beendet"], fehler: ["b-bad", "fehlgeschlagen"] };
@@ -871,7 +888,8 @@ views.order = async (id) => {
           ${ord.message ? `<div class="msg">${esc(ord.message)}</div>` : `<div class="muted small">Keine Nachricht.</div>`}
           ${ord.status === "anfrage" ? `<div class="small muted" style="margin-top:10px">Der Preis der Position ist der automatische Richtpreis. Prüfe und slice das Modell, passe den Preis an (oder füge den echten Druck hinzu) und schicke dann das Angebot.</div>` : ""}
         </div>` : ""}
-        ${o.ebay || (o.ebay_ready && ord.status !== "storniert") ? ebayCard(o.ebay, o.ebay_ready, ord, o.ebay_price) : ""}
+        ${o.ebay_order ? ebayOrderCard(o.ebay_order, o.carriers) : ""}
+        ${!o.ebay_order && (o.ebay || (o.ebay_ready && ord.status !== "storniert")) ? ebayCard(o.ebay, o.ebay_ready, ord, o.ebay_price) : ""}
         <div class="card"><div class="row" style="margin-bottom:8px"><h3 style="margin:0">Dateien</h3><span class="spacer"></span>
             <label class="btn" style="cursor:pointer">Datei hinzufügen<input type="file" id="fileup" multiple style="display:none"></label></div>
           ${o.files.length ? `<table><tbody>${o.files.map((f) => `<tr><td><a href="/api/files/${f.id}">${esc(f.name)}</a></td><td class="num small muted">${f.size >= 1048576 ? num(f.size / 1048576, 1) + " MB" : num(f.size / 1024, 0) + " KB"}</td><td class="small muted">${dt(f.created)}</td>
@@ -948,6 +966,11 @@ views.order = async (id) => {
   if ($("#ebend")) $("#ebend").onclick = async (e) => {
     if (!(await confirmDlg("eBay-Angebot beenden?", "Das Angebot wird bei eBay beendet und kann nicht mehr gekauft werden.", "Beenden"))) return;
     ebayGo(e.target, `/orders/${id}/ebay/end`, "eBay-Angebot beendet");
+  };
+  if ($("#shipgo")) $("#shipgo").onclick = async (e) => {
+    e.target.disabled = true;
+    try { await api(`/orders/${id}/ebay/ship`, { method: "POST", body: { carrier: $("#shipcar").value, tracking: $("#shiptrk").value } }); toast("Versand an eBay gemeldet"); } catch { e.target.disabled = false; return; }
+    route();
   };
   if ($("#ebcopy")) $("#ebcopy").onclick = async () => { try { await navigator.clipboard.writeText(o.ebay.url); toast("Link kopiert"); } catch { toast(o.ebay.url); } };
   if (o.ebay && o.ebay.status === "aktiv") api(`/orders/${id}/ebay?refresh=1`).then((l) => { if (l && l.status !== "aktiv" && location.hash === `#order-${id}`) { toast(l.status === "verkauft" ? "Das eBay-Angebot wurde gekauft" : "Das eBay-Angebot ist beendet"); route(); } }).catch(() => {});
@@ -1038,38 +1061,91 @@ views.invoices = async () => {
 };
 
 // ---------- products ----------
-function productDialog(pr, preset) {
+function productDialog(pr, preset, ebayOn = true) {
   const v = pr || preset || { name: "", description: "", price: 0, cost: 0, archived: false };
-  return dialog(pr ? "Artikel bearbeiten" : "Neuer Artikel", `<div class="form">
+  const e = (pr && pr.ebay) || { enabled: false, quantity: 1, title: "", description: "", category_id: "", aspects: "" };
+  const imgs = (pr && pr.images) || [];
+  const ebayBox = ebayOn ? `
+      <div class="wide" style="border-top:1px solid var(--line);margin-top:6px;padding-top:12px"><label class="small"><input type="checkbox" name="eb" ${e.enabled ? "checked" : ""}> <strong>Bei eBay anbieten</strong> – Layra stellt den Artikel ein und hält Preis, Texte, Bilder und Bestand aktuell</label></div>
+      <div class="wide form" id="ebfields" style="${e.enabled ? "" : "display:none"};padding:0">
+        <label class="f">Bestand (Stück)<input type="number" name="eq" min="0" step="1" value="${e.quantity}" title="Verkäufe auf eBay ziehen Layra automatisch ab"></label>
+        <label class="f">Kategorie-Nr.<input name="ec" value="${esc(e.category_id)}" placeholder="leer = aus Einstellungen"></label>
+        <label class="f wide">eBay-Titel<input name="et" maxlength="80" value="${esc(e.title)}" placeholder="leer = Name (max. 80 Zeichen)"></label>
+        <label class="f wide">eBay-Beschreibung<textarea name="ed" rows="4" placeholder="leer = Details. Leerzeile = neuer Absatz">${esc(e.description)}</textarea></label>
+        <label class="f wide">Zusätzliche Artikelmerkmale<textarea name="ea" rows="2" placeholder="z. B. Farbe: Rot&#10;Material: PLA">${esc(e.aspects)}</textarea></label>
+        <div class="f wide">Bilder (höchstens 12, das erste ist das Titelbild)
+          <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:4px">${imgs.map((im) => `<span style="position:relative;display:inline-block"><img src="/api/product-images/${im.id}" style="width:64px;height:64px;object-fit:cover;border-radius:6px;border:1px solid var(--line)"><button type="button" class="ghost danger icon" data-imgdel="${im.id}" title="Bild löschen" style="position:absolute;top:-8px;right:-8px;background:#fff;border-radius:50%;padding:0 6px">×</button></span>`).join("")}
+          <label class="btn" style="cursor:pointer">Bilder wählen …<input type="file" name="imgs" multiple accept="image/*" style="display:none"></label><span class="small muted" id="imgsel"></span></div>
+          ${imgs.length ? "" : `<span class="small muted">Ohne Bild nimmt Layra dein Logo.</span>`}</div>
+        ${e.status ? `<div class="wide small">${ebayBadge(e)} ${e.url ? `<a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(e.url)}</a>` : ""}${e.sold ? ` · ${e.sold} verkauft` : ""}${e.error ? `<div style="color:var(--bad)">${esc(e.error)}</div>` : ""}</div>` : ""}
+      </div>` : "";
+  const p = dialog(pr ? "Artikel bearbeiten" : "Neuer Artikel", `<div class="form">
       <label class="f wide">Name *<input name="n" required value="${esc(v.name)}" placeholder="z. B. Schlüsselanhänger Wunschname"></label>
       <label class="f wide">Details (stehen klein unter dem Namen)<textarea name="d" rows="2" placeholder="z. B. PLA, Farbe nach Wahl">${esc(v.description)}</textarea></label>
       <label class="f">Verkaufspreis (€)<input type="number" name="p" step="0.01" value="${+(+v.price).toFixed(2)}"></label>
       <label class="f">Kosten (€)<input type="number" name="c" min="0" step="0.01" value="${+(+v.cost).toFixed(2)}" title="Für die Gewinnübersicht"></label>
-      ${pr ? `<label class="small wide"><input type="checkbox" name="a" ${v.archived ? "checked" : ""}> archiviert (nicht mehr auswählbar)</label>` : ""}
+      ${pr ? `<label class="small wide"><input type="checkbox" name="a" ${v.archived ? "checked" : ""}> archiviert (nicht mehr auswählbar${e.enabled ? ", eBay-Angebot wird beendet" : ""})</label>` : ""}
+      ${ebayBox}
     </div>`, [{ label: "Abbrechen" }, { label: "Speichern", cls: "primary", submit: true, action: async () => {
       const f = $("#dlgForm").elements;
       const body = { name: f.n.value, description: f.d.value, price: +f.p.value || 0, cost: +f.c.value || 0, archived: f.a ? f.a.checked : false };
-      if (pr) await api(`/products/${pr.id}`, { method: "PUT", body }); else await api("/products", { method: "POST", body });
-      toast("Artikel gespeichert"); if (location.hash === "#products") views.products();
+      let id = pr && pr.id, errs = [];
+      if (pr) { const r = await api(`/products/${pr.id}`, { method: "PUT", body }); if (r.ebay_error) errs.push(r.ebay_error); }
+      else id = (await api("/products", { method: "POST", body })).id;
+      if (f.eb && (f.eb.checked || (pr && pr.ebay))) {
+        if (f.imgs.files.length) {
+          const fd = new FormData(); for (const x of f.imgs.files) fd.append("image", x, x.name);
+          const r = await fetch(`/api/products/${id}/images`, { method: "POST", body: fd }); const j = await r.json().catch(() => ({}));
+          if (!r.ok) { toast(j.error || "Upload fehlgeschlagen", true); }
+        }
+        const r = await api(`/products/${id}/ebay`, { method: "PUT", body: { enabled: f.eb.checked, quantity: +f.eq.value || 0, title: f.et.value, description: f.ed.value, category_id: f.ec.value, aspects: f.ea.value } });
+        errs = r.ebay_error ? [r.ebay_error] : [];
+        if (!errs.length && r.ebay && f.eb.checked) toast(r.ebay.status === "aktiv" ? "Artikel gespeichert und bei eBay aktuell" : "Artikel gespeichert");
+      }
+      if (errs.length) toast("Gespeichert, aber eBay: " + errs[0], true); else if (!(f.eb && f.eb.checked)) toast("Artikel gespeichert");
+      if (location.hash === "#products") views.products();
     }}]);
+  const f = $("#dlgForm");
+  if (f.elements.eb) {
+    f.elements.eb.onchange = () => ($("#ebfields").style.display = f.elements.eb.checked ? "" : "none");
+    f.elements.imgs.onchange = () => ($("#imgsel").textContent = f.elements.imgs.files.length ? `${f.elements.imgs.files.length} neu` : "");
+    f.querySelectorAll("[data-imgdel]").forEach((b) => (b.onclick = async () => {
+      const r = await api(`/product-images/${b.dataset.imgdel}`, { method: "DELETE" });
+      b.parentElement.remove(); toast(r.ebay_error ? "Bild gelöscht, aber eBay: " + r.ebay_error : "Bild gelöscht", !!r.ebay_error);
+    }));
+  }
+  return p;
+}
+
+function ebayBadge(e) {
+  const m = { aktiv: ["b-ok", "eBay online"], beendet: ["", "eBay beendet"], ausverkauft: ["b-warn", "eBay ausverkauft"], fehler: ["b-bad", "eBay Fehler"] };
+  const [c, t] = m[e.status] || ["", ""];
+  return t ? `<span class="badge ${c}" ${e.error ? `title="${esc(e.error)}"` : ""}>${t}</span>` : "";
 }
 
 views.products = async () => {
   const view = $("#view");
-  const { products } = await api("/products");
+  const r0 = await api("/products");
+  const { products } = r0;
+  const ebayOn = r0.ebay_connected;
   view.innerHTML = `
     <div class="head"><div><h2>Artikel</h2><span class="muted small">Feste Produkte und Leistungen (Shop-Artikel, Versand, Design), die du schnell in Aufträge übernimmst</span></div><button class="primary" id="newprod">+ Neuer Artikel</button></div>
     <div class="card tablewrap">
-    ${products.length ? `<table><thead><tr><th>Name</th><th>Details</th><th class="num">Preis</th><th class="num">Kosten</th><th class="num">Gewinn</th><th></th></tr></thead><tbody>
+    ${products.length ? `<table><thead><tr><th>Name</th><th>Details</th><th class="num">Preis</th><th class="num">Kosten</th><th class="num">Gewinn</th>${ebayOn ? "<th>eBay</th>" : ""}<th></th></tr></thead><tbody>
       ${products.map((p) => `<tr style="${p.archived ? "opacity:.55" : ""}"><td><strong>${esc(p.name)}</strong>${p.archived ? ` <span class="badge">archiviert</span>` : ""}</td>
         <td class="small muted" style="white-space:pre-line">${esc(p.description)}</td><td class="num">${eur(p.price)}</td><td class="num muted">${eur(p.cost)}</td>
         <td class="num">${eur(p.price - p.cost)}</td>
+        ${ebayOn ? `<td>${p.ebay && (p.ebay.enabled || p.ebay.status) ? `${p.ebay.url && p.ebay.status === "aktiv" ? `<a href="${esc(p.ebay.url)}" target="_blank" rel="noopener">${ebayBadge(p.ebay)}</a>` : ebayBadge(p.ebay) || `<span class="badge">nicht eingestellt</span>`}<div class="small muted">${p.ebay.quantity} auf Lager${p.ebay.sold ? ` · ${p.ebay.sold} verkauft` : ""}</div>` : ""}</td>` : ""}
         <td class="num"><button class="ghost" data-toord="${p.id}">+ Auftrag</button><button class="ghost" data-pedit="${p.id}">Bearbeiten</button><button class="ghost danger" data-pdel="${p.id}">Löschen</button></td></tr>`).join("")}
       </tbody></table>` : `<div class="empty">Noch keine Artikel. Lege Produkte aus deinem Shop oder feste Leistungen wie Versand an. Im Kalkulator kannst du ein Ergebnis direkt als Artikel speichern.</div>`}
     </div>`;
   const byId = (id) => products.find((p) => p.id === +id);
-  $("#newprod").onclick = () => productDialog(null);
-  view.querySelectorAll("[data-pedit]").forEach((b) => (b.onclick = () => productDialog(byId(b.dataset.pedit))));
+  $("#newprod").onclick = () => productDialog(null, null, ebayOn);
+  view.querySelectorAll("[data-pedit]").forEach((b) => (b.onclick = () => productDialog(byId(b.dataset.pedit), null, ebayOn)));
+  if (ebayOn && products.some((p) => p.ebay && p.ebay.status === "aktiv") && !views.products.refreshed) {
+    views.products.refreshed = true;
+    api("/products/ebay/refresh", { method: "POST" }).then((r) => { if (r.changed && location.hash === "#products") { toast("eBay-Verkäufe übernommen"); views.products(); } }).catch(() => {}).finally(() => setTimeout(() => (views.products.refreshed = false), 60000));
+  }
   view.querySelectorAll("[data-pdel]").forEach((b) => (b.onclick = async () => {
     if (!(await confirmDlg("Artikel löschen?", `„${esc(byId(b.dataset.pdel).name)}“ wird gelöscht. Aufträge und Rechnungen, die ihn enthalten, bleiben unverändert.`))) return;
     await api(`/products/${b.dataset.pdel}`, { method: "DELETE" }); views.products();
@@ -1180,7 +1256,7 @@ views.calc = async () => {
     const desc = () => (c.name.trim() || "3D-Druck") + "\n" + c.filaments.map((f) => { const sp = spoolCache.find((x) => String(x.id) === String(f.spool_id)); return sp ? sp.label : ""; }).filter(Boolean).join(", ");
     $("#c2order").onclick = () => pickOrder("Kalkulation zu Auftrag hinzufügen", `<p class="muted">${esc(c.name || "3D-Druck")} · ${c.quantity} × ${eur(r.price_per_piece)}</p>`,
       (oid) => api(`/orders/${oid}/items`, { method: "POST", body: { description: desc().trim(), quantity: c.quantity, unit_price: Math.round(r.price_per_piece * 100) / 100, cost: r.cost_per_piece } }), c.name);
-    $("#c2prod").onclick = () => productDialog(null, { name: c.name || "3D-Druck", description: desc().split("\n").slice(1).join("\n"), price: Math.round(r.price_per_piece * 100) / 100, cost: r.cost_per_piece });
+    $("#c2prod").onclick = () => productDialog(null, { name: c.name || "3D-Druck", description: desc().split("\n").slice(1).join("\n"), price: Math.round(r.price_per_piece * 100) / 100, cost: r.cost_per_piece }, false);
   };
   view.querySelectorAll("[data-k]").forEach((el) => (el.oninput = () => { c[el.dataset.k] = +el.value; recalc(); }));
   view.querySelectorAll("[data-t]").forEach((el) => (el.oninput = () => { c[el.dataset.t] = el.value; }));
@@ -1330,7 +1406,8 @@ views.settings = async () => {
           <label class="f wide">Automatisch einstellen<select name="auto">${[["aus", "nie, nur mit dem Knopf im Auftrag"], ["angebot", "beim Senden des Angebots per Mail (Link in der Mail)"], ["anfrage", "sofort bei neuer Shop-Anfrage zum Richtpreis (Link in der Eingangsbestätigung)"]].map(([k, t]) => `<option value="${k}" ${eb.auto === k ? "selected" : ""}>${t}</option>`).join("")}</select></label>
         </div>
         <div style="margin-top:10px"><label class="small"><input type="checkbox" name="exclude_shipping" ${eb.exclude_shipping ? "checked" : ""}> Versand-Positionen nicht in den eBay-Preis (der Versand kommt aus der Versandrichtlinie)</label></div>
-        <div class="row" style="margin-top:14px"><button type="button" id="ebpol" ${eb.connected ? "" : "disabled"}>Richtlinien laden</button><span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
+        ${eb.connected ? `<div class="small muted" style="margin-top:10px">Bestellungen und Verkäufe holt Layra alle 10 Minuten von eBay${eb.orders_checked ? `, zuletzt ${dt(eb.orders_checked)}` : ""}.</div>` : ""}
+        <div class="row" style="margin-top:14px"><button type="button" id="ebpol" ${eb.connected ? "" : "disabled"}>Richtlinien laden</button>${eb.connected ? `<button type="button" id="ebsync">Bestellungen jetzt abrufen</button>` : ""}<span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
       </form>
       <div class="card"><h3>Drucker</h3>
         ${printers.length ? `<table><thead><tr><th>Topic-Name</th><th>Anzeigename</th><th class="num">Leistung (W)</th><th class="num" title="Nennleistung, falls die Heizung keine Watt meldet">Bauraumheizung (W)</th><th>Zuletzt gesehen</th><th></th></tr></thead><tbody>
@@ -1425,6 +1502,10 @@ views.settings = async () => {
   if ($("#ebdisc")) $("#ebdisc").onclick = async () => {
     if (!(await confirmDlg("eBay trennen?", "Layra kann dann keine Angebote mehr einstellen. Bestehende Angebote bleiben bei eBay.", "Trennen"))) return;
     await api("/ebay/disconnect", { method: "POST" }); views.settings();
+  };
+  if ($("#ebsync")) $("#ebsync").onclick = async (e) => {
+    e.target.disabled = true;
+    try { const r = await api("/ebay/orders/sync", { method: "POST" }); toast(r.changed ? `${r.changed} eBay-Bestellung(en) übernommen` : "Keine neuen eBay-Bestellungen"); } finally { views.settings(); }
   };
   $("#ebpol").onclick = async () => {
     const pol = await api("/ebay/policies");

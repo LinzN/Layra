@@ -24,6 +24,10 @@ Snapmaker U1 ──► snapmaker2mqtt ──► MQTT broker ──► Layra ─�
   listing with quantity 1 via the Sell Inventory API (OAuth authorization code grant, business policies, Media API
   for pictures) and the link goes to the customer by mail. Automatically when the quote is mailed or right when a
   shop request arrives; ended when the order is cancelled; a purchase moves the order to "offen".
+- **eBay articles and orders** – catalog articles marked "bei eBay anbieten" are listed and kept in sync (price, texts,
+  pictures, stock; archive/delete ends the listing); sales lower the stock. Paid eBay orders become Layra orders
+  (buyer address, positions, shipping), a bought custom listing is linked to its order, and shipping with carrier and
+  tracking number is reported back (Fulfillment API). Polled every 10 minutes.
 - **Filament types** – templates such as "Elegoo PLA+ Schwarz" (vendor, material, color, weight, price); new spools
   are created from a type with one click, and the type shows how much of it is in stock.
 - **Automatic spool detection** – when a spool is loaded, Layra compares the RFID data of the U1 (type, color,
@@ -265,6 +269,11 @@ All data is available as JSON under `/api` (same login as the web UI):
 | `GET /api/ebay/policies`           | business policies of the connected seller            |
 | `GET/POST /api/orders/{id}/ebay`   | listing of an order (`?refresh=1` asks eBay) / list it |
 | `POST /api/orders/{id}/ebay/end`   | end the listing                                      |
+| `PUT/POST /api/products/{id}/ebay` | eBay settings of an article and sync / sync now      |
+| `POST /api/products/{id}/images`, `GET/DELETE /api/product-images/{id}` | article pictures for eBay |
+| `POST /api/products/ebay/refresh`  | read sales / stock back from eBay                    |
+| `POST /api/ebay/orders/sync`       | fetch eBay orders now                                |
+| `POST /api/orders/{id}/ebay/ship`  | `{"carrier":"DHL","tracking":"…"}` report shipping to eBay |
 | `GET/POST /api/filament-types`     | filament types (templates) with stock / add one      |
 | `PUT/DELETE /api/filament-types/{id}` | edit / delete a filament type (spools stay)       |
 | `POST /api/assign`                 | `{"printer":"u1","toolhead":0,"spool_id":3}`         |
@@ -324,7 +333,9 @@ src/
 ├── orders.rs    # orders, positions, invoices, company data
 ├── invoice.rs   # invoice layout
 ├── pdf/         # minimal PDF writer (core fonts, PNG images)
-├── ebay.rs      # eBay listings for custom orders (Sell Inventory API)
+├── ebay.rs      # eBay connection and custom-order listings (Sell Inventory API)
+├── ebay_products.rs # catalog articles on eBay
+├── ebay_orders.rs   # eBay orders (Fulfillment API)
 ├── filament_types.rs # filament types (spool templates)
 ├── shop.rs      # shop API: options, price estimate
 ├── mail.rs      # SMTP mails (request confirmation, quote, invoice)

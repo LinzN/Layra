@@ -77,6 +77,10 @@ pub fn router(state: AppState) -> Router {
         .route("/customers", get(list_customers))
         .route("/products", get(list_products).post(create_product))
         .route("/products/{id}", put(update_product).delete(delete_product))
+        .route("/products/{id}/ebay", put(put_product_ebay).post(sync_product_ebay))
+        .route("/products/{id}/images", post(upload_product_images).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
+        .route("/product-images/{id}", get(get_product_image).delete(delete_product_image))
+        .route("/products/ebay/refresh", post(refresh_product_ebay))
         .route("/shop/options", get(shop_options))
         .route("/shop/estimate", post(shop_estimate))
         .route("/shop/requests", post(shop_request).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
@@ -91,6 +95,8 @@ pub fn router(state: AppState) -> Router {
         .route("/ebay/policies", get(ebay_policies))
         .route("/orders/{id}/ebay", get(get_order_ebay).post(create_order_ebay))
         .route("/orders/{id}/ebay/end", post(end_order_ebay))
+        .route("/orders/{id}/ebay/ship", post(ship_order_ebay))
+        .route("/ebay/orders/sync", post(sync_ebay_orders))
         .route("/orders/{id}/files", post(upload_file).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
         .route("/files/{id}", get(download_file).delete(delete_file))
         .route("/orders/{id}/mail-quote", post(mail_quote))
@@ -616,6 +622,8 @@ async fn get_order(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult
     v["ebay"] = json!(st.db.ebay_listing(id));
     v["ebay_ready"] = json!(ebay.ready());
     v["ebay_auto"] = json!(ebay.auto);
+    v["ebay_order"] = json!(st.db.ebay_order_for(id));
+    v["carriers"] = json!(crate::ebay_orders::CARRIERS.iter().map(|(k, n)| json!({ "code": k, "name": n })).collect::<Vec<_>>());
     v["ebay_price"] = json!(crate::ebay::texts(&ebay, &st.db, &o).ok().map(|t| t.2));
     Ok(Json(v))
 }
@@ -734,7 +742,65 @@ async fn list_customers(State(st): State<AppState>) -> ApiResult<Value> {
 }
 
 async fn list_products(State(st): State<AppState>) -> ApiResult<Value> {
-    Ok(Json(json!({ "products": st.db.products()? })))
+    let ebay = st.db.ebay_products()?;
+    let mut products = Vec::new();
+    for p in st.db.products()? {
+        let mut v = json!(p);
+        v["ebay"] = json!(ebay.iter().find(|e| e.product_id == p.id));
+        v["images"] = json!(st.db.product_images(p.id)?);
+        products.push(v);
+    }
+    let s = st.db.ebay_settings();
+    Ok(Json(json!({ "products": products, "ebay_connected": s.connected(), "ebay_missing": s.missing() })))
+}
+
+/// Pushes an article to eBay if it is (or was) listed there. Returns the error, if any:
+/// saving the article itself has worked.
+async fn sync_if_listed(db: &Db, id: i64) -> Option<String> {
+    let e = db.ebay_product(id).ok().flatten()?;
+    if !e.enabled && e.status != "aktiv" {
+        return None;
+    }
+    crate::ebay_products::sync(db, id).await.err()
+}
+
+async fn put_product_ebay(State(st): State<AppState>, Path(id): Path<i64>, Json(e): Json<crate::ebay_products::EbayProductInput>) -> ApiResult<Value> {
+    st.db.set_ebay_product(id, &e)?;
+    let error = sync_if_listed(&st.db, id).await;
+    Ok(Json(json!({ "ebay": st.db.ebay_product(id)?, "ebay_error": error })))
+}
+
+async fn sync_product_ebay(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    Ok(Json(json!(crate::ebay_products::sync(&st.db, id).await?)))
+}
+
+async fn refresh_product_ebay(State(st): State<AppState>) -> ApiResult<Value> {
+    Ok(Json(json!({ "changed": crate::ebay_products::refresh_all(&st.db).await? })))
+}
+
+async fn upload_product_images(State(st): State<AppState>, Path(id): Path<i64>, mut mp: Multipart) -> ApiResult<Value> {
+    let mut ids = Vec::new();
+    while let Some(field) = mp.next_field().await.map_err(|e| bad(format!("Upload: {e}")))? {
+        let name = field.file_name().unwrap_or("bild.jpg").to_string();
+        let ct = field.content_type().unwrap_or("").to_string();
+        let bytes = field.bytes().await.map_err(|e| bad(format!("Upload: {e}")))?;
+        ids.push(st.db.add_product_image(id, &name, &ct, &bytes)?);
+    }
+    let error = sync_if_listed(&st.db, id).await;
+    Ok(Json(json!({ "ids": ids, "ebay_error": error })))
+}
+
+async fn get_product_image(State(st): State<AppState>, Path(id): Path<i64>) -> Result<Response, ApiError> {
+    let (img, data, _) = st.db.product_image(id)?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Bild nicht gefunden".into()))?;
+    Ok(([(header::CONTENT_TYPE, img.content_type)], data).into_response())
+}
+
+async fn delete_product_image(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    let error = match st.db.delete_product_image(id)? {
+        Some(pid) => sync_if_listed(&st.db, pid).await,
+        None => None,
+    };
+    Ok(Json(json!({ "ok": true, "ebay_error": error })))
 }
 
 async fn list_filament_types(State(st): State<AppState>) -> ApiResult<Vec<FilamentType>> {
@@ -761,10 +827,21 @@ async fn create_product(State(st): State<AppState>, Json(p): Json<ProductInput>)
 
 async fn update_product(State(st): State<AppState>, Path(id): Path<i64>, Json(p): Json<ProductInput>) -> ApiResult<Value> {
     st.db.update_product(id, &p)?;
-    Ok(Json(json!({ "ok": true })))
+    // price, text or archiving go to eBay right away
+    let error = sync_if_listed(&st.db, id).await;
+    Ok(Json(json!({ "ok": true, "ebay_error": error })))
 }
 
 async fn delete_product(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    if let Some(e) = st.db.ebay_product(id)? {
+        if e.status == "aktiv" {
+            st.db.set_ebay_product(id, &crate::ebay_products::EbayProductInput { enabled: false, ..Default::default() })?;
+            crate::ebay_products::sync(&st.db, id)
+                .await
+                .map_err(|err| format!("Das eBay-Angebot ließ sich nicht beenden, der Artikel bleibt: {err}"))?;
+        }
+        st.db.delete_ebay_product(id)?;
+    }
     st.db.delete_product(id)?;
     Ok(Json(json!({ "ok": true })))
 }
@@ -1220,7 +1297,9 @@ const EBAY_PLACEHOLDER: &str = "{eBay-Link}";
 // ---------- eBay ----------
 
 async fn get_ebay_settings(State(st): State<AppState>) -> ApiResult<Value> {
-    Ok(Json(st.db.ebay_settings().public()))
+    let mut v = st.db.ebay_settings().public();
+    v["orders_checked"] = json!(st.db.setting("ebay_orders_checked"));
+    Ok(Json(v))
 }
 
 async fn put_ebay_settings(State(st): State<AppState>, Json(s): Json<crate::ebay::EbaySettings>) -> ApiResult<Value> {
@@ -1280,6 +1359,16 @@ async fn get_order_ebay(State(st): State<AppState>, Path(id): Path<i64>, Query(q
 
 async fn create_order_ebay(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
     Ok(Json(json!(crate::ebay::create_listing(&st.db, id).await?)))
+}
+
+async fn ship_order_ebay(State(st): State<AppState>, Path(id): Path<i64>, Json(s): Json<crate::ebay_orders::ShipInput>) -> ApiResult<Value> {
+    Ok(Json(json!(crate::ebay_orders::ship(&st.db, id, &s).await?)))
+}
+
+async fn sync_ebay_orders(State(st): State<AppState>) -> ApiResult<Value> {
+    let changed = crate::ebay_orders::sync(&st.db).await?;
+    let products = crate::ebay_products::refresh_all(&st.db).await.unwrap_or(0);
+    Ok(Json(json!({ "changed": changed, "products": products })))
 }
 
 async fn end_order_ebay(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {

@@ -35,8 +35,8 @@ CREATE TABLE IF NOT EXISTS ebay_listings (
 );
 "#;
 
-const SCOPES: &str = "https://api.ebay.com/oauth/api_scope https://api.ebay.com/oauth/api_scope/sell.inventory https://api.ebay.com/oauth/api_scope/sell.account.readonly";
-const LOCATION_KEY: &str = "layra";
+const SCOPES: &str = "https://api.ebay.com/oauth/api_scope https://api.ebay.com/oauth/api_scope/sell.inventory https://api.ebay.com/oauth/api_scope/sell.account.readonly https://api.ebay.com/oauth/api_scope/sell.fulfillment";
+pub(crate) const LOCATION_KEY: &str = "layra";
 
 /// When Layra lists a custom order on eBay by itself.
 pub const AUTO_OFF: &str = "aus";
@@ -429,19 +429,19 @@ async fn access_token(s: &EbaySettings) -> DbResult<String> {
     Ok(tok)
 }
 
-struct Api {
-    s: EbaySettings,
+pub(crate) struct Api {
+    pub(crate) s: EbaySettings,
     token: String,
     http: reqwest::Client,
 }
 
 impl Api {
-    async fn new(db: &Db) -> DbResult<Api> {
+    pub(crate) async fn new(db: &Db) -> DbResult<Api> {
         let s = db.ebay_settings();
         let token = access_token(&s).await?;
         Ok(Api { s, token, http: client() })
     }
-    fn req(&self, m: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+    pub(crate) fn req(&self, m: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
         self.http
             .request(m, format!("{}{path}", self.s.api()))
             .bearer_auth(&self.token)
@@ -449,14 +449,14 @@ impl Api {
             .header("Accept-Language", "de-DE")
             .header("X-EBAY-C-MARKETPLACE-ID", self.s.marketplace.as_str())
     }
-    async fn get(&self, path: &str) -> DbResult<Value> {
+    pub(crate) async fn get(&self, path: &str) -> DbResult<Value> {
         Ok(read(self.req(reqwest::Method::GET, path).send().await).await?.1)
     }
-    async fn send(&self, m: reqwest::Method, path: &str, body: &Value) -> DbResult<Value> {
+    pub(crate) async fn send(&self, m: reqwest::Method, path: &str, body: &Value) -> DbResult<Value> {
         Ok(read(self.req(m, path).json(body).send().await).await?.1)
     }
 
-    async fn ensure_location(&self) -> DbResult<()> {
+    pub(crate) async fn ensure_location(&self) -> DbResult<()> {
         let path = format!("/sell/inventory/v1/location/{LOCATION_KEY}");
         let r = self.req(reqwest::Method::GET, &path).send().await.map_err(|e| format!("eBay nicht erreichbar: {e}"))?;
         if r.status().is_success() {
@@ -475,7 +475,7 @@ impl Api {
         Ok(())
     }
 
-    async fn upload_image(&self, name: &str, content_type: &str, data: Vec<u8>) -> DbResult<String> {
+    pub(crate) async fn upload_image(&self, name: &str, content_type: &str, data: Vec<u8>) -> DbResult<String> {
         let part = reqwest::multipart::Part::bytes(data).file_name(name.to_string()).mime_str(content_type).map_err(err)?;
         let form = reqwest::multipart::Form::new().part("image", part);
         let r = self
@@ -508,7 +508,7 @@ pub async fn policies(db: &Db) -> DbResult<Value> {
     Ok(out)
 }
 
-fn html(s: &str) -> String {
+pub(crate) fn html(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
@@ -517,12 +517,12 @@ fn is_shipping(desc: &str) -> bool {
     first.starts_with("versand") || first.starts_with("shipping")
 }
 
-fn is_image(name: &str, ct: &str) -> bool {
+pub(crate) fn is_image(name: &str, ct: &str) -> bool {
     let n = name.to_lowercase();
     ct.starts_with("image/") || [".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic", ".avif"].iter().any(|e| n.ends_with(e))
 }
 
-fn image_type(name: &str, ct: &str) -> String {
+pub(crate) fn image_type(name: &str, ct: &str) -> String {
     if ct.starts_with("image/") {
         return ct.to_string();
     }
@@ -585,8 +585,13 @@ pub fn texts(s: &EbaySettings, db: &Db, o: &Order) -> DbResult<(String, String, 
 }
 
 fn aspects(s: &EbaySettings) -> Value {
+    aspects_from(&s.aspects)
+}
+
+/// Item specifics from "Name: Wert" lines (several values with |).
+pub(crate) fn aspects_from(text: &str) -> Value {
     let mut m = serde_json::Map::new();
-    for line in s.aspects.lines() {
+    for line in text.lines() {
         if let Some((k, v)) = line.split_once(':') {
             let (k, v) = (k.trim(), v.trim());
             if !k.is_empty() && !v.is_empty() {
