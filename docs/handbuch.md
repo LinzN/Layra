@@ -11,11 +11,11 @@ Die Oberfläche hat diese Bereiche (oben in der Leiste):
 | Übersicht | Drucker live, geladene Spulen, Kennzahlen des Monats |
 | Lager | Spulen anlegen, Restmengen sehen, nachwiegen |
 | Drucke | alle erfassten und von Hand eingetragenen Drucke mit Kosten |
-| Aufträge | Kundenaufträge mit Positionen, Angebot und Rechnung |
+| Aufträge | Kundenaufträge und Shop-Anfragen mit Positionen, Dateien, Angebot und Rechnung |
 | Rechnungen | alle Rechnungen, Zahlungseingang, Storno, CSV-Export |
 | Artikel | feste Produkte und Leistungen mit Preis (Shop, Versand …) |
 | Kalkulator | Preis für einen geplanten Druck ausrechnen |
-| Einstellungen | Kosten, Drucker, Strommessgeräte, Materialien, Firma & Rechnung |
+| Einstellungen | Kosten, Firma & Rechnung, E-Mail, Shop-Anbindung, Drucker, Strommessgeräte, Materialien |
 | Hilfe | dieses Handbuch |
 
 Der typische Weg ist: Spulen ins **Lager**, Drucker drucken (Layra bucht automatisch ab), Drucke in einen **Auftrag** übernehmen, **Rechnung** erstellen, Zahlungseingang markieren.
@@ -46,8 +46,9 @@ Die Oberfläche erreichst du unter `http://<server>:8090`. Wenn du in der config
 
 1. **Einstellungen → Kosten**: Strompreis, Anschaffungspreis und Lebensdauer des Druckers, Wartung, Gewinnmarge.
 2. **Einstellungen → Firma & Rechnung**: deine Firmendaten, Bankverbindung und Logo (siehe unten).
-3. **Lager**: deine Spulen mit Kaufpreis anlegen.
-4. Drucker einschalten. Sobald sie Daten senden, erscheinen sie in der **Übersicht** und in den Einstellungen.
+3. **Einstellungen → E-Mail**: dein Mail-Konto, damit Layra Bestätigungen, Angebote und Rechnungen verschicken kann (optional).
+4. **Lager**: deine Spulen mit Kaufpreis anlegen.
+5. Drucker einschalten. Sobald sie Daten senden, erscheinen sie in der **Übersicht** und in den Einstellungen.
 
 ## Übersicht
 
@@ -172,7 +173,9 @@ Unten siehst du **Kosten**, **Gewinn** und **Summe** des Auftrags. Kosten stehen
 
 | Status | Bedeutung |
 | --- | --- |
-| offen | angelegt, noch nicht begonnen |
+| Anfrage | neue Anfrage aus dem Shop, noch nicht geprüft |
+| Angebot gesendet | Angebot per Mail verschickt, Antwort des Kunden steht aus |
+| offen | angelegt bzw. angenommen, noch nicht begonnen |
 | in Arbeit | wird gedruckt |
 | fertig | fertig, noch nicht abgerechnet |
 | abgerechnet | Rechnung erstellt (setzt Layra automatisch) |
@@ -181,6 +184,16 @@ Unten siehst du **Kosten**, **Gewinn** und **Summe** des Auftrags. Kosten stehen
 ### Angebot
 
 **Angebot (PDF)** erzeugt ein Angebot im gleichen Layout wie die Rechnung, mit Angebotsdatum und „Gültig bis“ (Standard 30 Tage, einstellbar unter Firma & Rechnung). Das Angebot wird nicht gespeichert und bekommt keine eigene Nummer, es trägt die Auftragsnummer (A-…). Ändern sich die Positionen, erzeugst du es einfach neu.
+
+Mit **Angebot per Mail** (erscheint, sobald ein E-Mail-Konto eingerichtet ist) schickst du das Angebot als PDF direkt an die E-Mail-Adresse des Auftrags. Betreff und Text sind vorausgefüllt (bei englischsprachigen Shop-Kunden auf Englisch) und lassen sich vorher ändern. Eine Anfrage wechselt dabei auf „Angebot gesendet“.
+
+### Dateien
+
+Jeder Auftrag hat einen Bereich **Dateien**. Dort liegen die STL-Dateien aus Shop-Anfragen, und du kannst mit **Datei hinzufügen** eigene Dateien ablegen (z. B. das Slicer-Projekt oder Fotos). Ein Klick auf den Namen lädt die Datei herunter. Die Dateien liegen in der Layra-Datenbank und sind damit in der Datensicherung enthalten.
+
+### E-Mails
+
+Unter **E-Mails** siehst du jede Mail, die Layra zu diesem Auftrag verschickt hat (Eingangsbestätigung, Benachrichtigung, Angebot, Rechnung), mit Empfänger und ob der Versand geklappt hat. Fährst du über „fehlgeschlagen“, steht dort der Grund.
 
 ### Kopieren und Löschen
 
@@ -223,9 +236,35 @@ In **Rechnungen**:
 - **Stornieren**: Die Rechnung bleibt mit ihrer Nummer erhalten (Rechnungen werden nie gelöscht, damit keine Nummer fehlt) und wird als storniert gekennzeichnet. Für den Auftrag kannst du danach eine neue Rechnung erstellen.
 - **Überfällig**: offene Rechnungen nach dem Fälligkeitsdatum sind rot markiert und oben gezählt.
 
+### Rechnung per Mail
+
+Mit **Per Mail** (in der Rechnungsliste und im Auftrag) schickst du die Rechnung als PDF an den Kunden. Der Text enthält Betrag und Zahlungsziel bzw. den Dank für die Zahlung und lässt sich vorher ändern.
+
 ### Jahresfilter und CSV-Export
 
 Oben rechts wählst du ein Jahr. Die Kacheln zeigen dann offene, überfällige und bezahlte Beträge dieses Jahres. **CSV-Export** lädt die Rechnungen (des gewählten Jahres) als CSV-Datei für Excel oder deine Steuer (EÜR): Nummer, Datum, Leistungsdatum, Kunde, Auftrag, Betrag, Status, Fälligkeit und Zahlungsdatum.
+
+## Shop-Anfragen
+
+Kunden können im Shop unter „Eigene STL drucken“ ein Modell hochladen. Layra übernimmt dabei:
+
+1. **Auswahl**: Der Shop zeigt nur Materialien und Farben, die im Lager sind (mindestens eine Spule mit genug Rest, einstellbar), und die Qualitäten aus Layra.
+2. **Unverbindlicher Preis**: Aus Volumen, Oberfläche und Größe des Modells schätzt Layra Gewicht und Druckzeit und rechnet mit deinem Kalkulator (Spulenpreis, Strom, Verschleiß, Fehldruckquote, Arbeitszeit, Marge) einen Richtpreis. Der Kunde sieht eine Preisspanne (z. B. 7,50 – 10,50 €) und den Hinweis, dass sie unverbindlich ist. Passt das Modell nicht in den Bauraum, sagt der Shop das gleich.
+3. **Anfrage**: Schickt der Kunde die Anfrage ab, legt Layra einen Auftrag mit Status **Anfrage** an, mit Kunde, Nachricht, einer Position zum Richtpreis und der STL-Datei.
+4. **Mails**: Ist ein E-Mail-Konto eingerichtet, bekommt der Kunde sofort eine Eingangsbestätigung mit Auftragsnummer und unverbindlichem Preis (auf Deutsch oder Englisch, je nach Shop-Sprache), und du eine Benachrichtigung mit der STL im Anhang. „Antworten“ auf die Benachrichtigung geht direkt an den Kunden.
+
+Neue Anfragen erkennst du an der roten Zahl bei **Aufträge** und unter dem Filter **Anfragen**.
+
+### Eine Anfrage bearbeiten
+
+1. Auftrag öffnen, Nachricht lesen, STL unter **Dateien** herunterladen und slicen.
+2. Den Preis der Position an das Slicer-Ergebnis anpassen (**Bearbeiten**), oder nach dem Druck den echten Druck hinzufügen und die Richtpreis-Position entfernen. Versand oder Rabatt nach Bedarf ergänzen.
+3. **Angebot per Mail** schicken (Status „Angebot gesendet“) oder, wenn der Kunde schon zugesagt hat, gleich **Annehmen** (Status „offen“).
+4. Drucken, **Rechnung erstellen**, **Per Mail** schicken.
+
+**Ablehnen** setzt die Anfrage auf „storniert“, ohne dem Kunden zu schreiben.
+
+Der Kunde kann den Stand seiner Anfrage im Shop mit Auftragsnummer und E-Mail-Adresse abfragen (z. B. „Anfrage eingegangen, wird geprüft“, „Angebot verschickt“, „Wird gedruckt“).
 
 ## Einstellungen
 
@@ -265,6 +304,33 @@ Dichten für die Umrechnung von Millimetern in Gramm (PLA 1,24 g/cm³ …). Neue
 - **Angebot**: eigene Überschrift, Einleitung und Gültigkeit in Tagen.
 - **Kleinunternehmer gem. § 19 UStG**: druckt den Hinweis, dass keine Umsatzsteuer berechnet wird.
 
+### E-Mail
+
+Die Daten bekommst du von deinem Mail-Anbieter (SMTP-Server, Port, Benutzername, Passwort).
+
+| Feld | Bedeutung |
+| --- | --- |
+| SMTP-Server, Port, Verschlüsselung | z. B. Port 587 mit STARTTLS oder Port 465 mit SSL/TLS |
+| Benutzername, Passwort | Zugang zum Postfach. Das gespeicherte Passwort wird nicht angezeigt, ein leeres Feld behält es |
+| Absendername, Absenderadresse | so erscheinen die Mails beim Kunden |
+| Benachrichtigungen an | wohin Hinweise auf neue Anfragen gehen (leer = Absenderadresse) |
+| Shop-Anfragen automatisch bestätigen | Eingangsbestätigung mit unverbindlichem Preis an den Kunden |
+| Über neue Anfragen benachrichtigen | Mail an dich, mit der STL im Anhang (bis 20 MB) |
+| Kopie (BCC) an mich | jede Mail an Kunden auch an dich |
+
+Mit **Testmail senden** prüfst du die Einstellungen. Solange kein Konto eingerichtet ist, verschickt Layra nichts und die Knöpfe „per Mail“ fehlen.
+
+### Shop-Anbindung
+
+- **Token**: Mit **Token erzeugen** bekommt der Shop seinen Zugang. Kopiere ihn in die `config.php` des Shops. **Neuer Token** macht den alten ungültig, **Ausschalten** sperrt die Shop-Schnittstelle ganz.
+- **Farbe anbieten ab (g Rest)**: Eine Farbe erscheint im Shop nur, wenn eine Spule mindestens so viel Rest hat.
+- **Arbeitszeit je Anfrage**: Zeit für Prüfen, Slicen und Verpacken, wird mit dem Stundensatz berechnet.
+- **Mindestpreis** und **Preisspanne ±**: Der Kunde sieht den Richtpreis als Spanne, nie unter dem Mindestpreis.
+- **Max. Größe**: größtes Teil, das deine Drucker schaffen (in beliebiger Lage).
+- **Wandstärke**: Wände, Boden und Deckel werden voll gerechnet, das Innere mit der Füllung der Qualität.
+- **Preis ohne Spule**: Preis pro kg, wenn für ein Material keine Spule mit Preis im Lager ist.
+- **Qualitäten**: Name (deutsch und englisch), Schichthöhe, Füllung und **Durchsatz** in Gramm pro Stunde. Aus dem Durchsatz ergibt sich die geschätzte Druckzeit. Vergleiche ein paar Slicer-Ergebnisse mit der Schätzung und passe ihn an, dann werden die Richtpreise genauer.
+
 ## Typische Abläufe
 
 ### Shop-Bestellung
@@ -282,6 +348,10 @@ Dichten für die Umrechnung von Millimetern in Gramm (PLA 1,24 g/cm³ …). Neue
 3. Nimmt der Kunde an: Status **in Arbeit**, drucken.
 4. Optional die Kalkulationsposition durch den echten Druck ersetzen (**+ Druck hinzufügen**, alte Position entfernen) und den Preis anpassen.
 5. **Rechnung erstellen**.
+
+### Anfrage aus dem Shop
+
+Siehe Abschnitt „Shop-Anfragen“: Anfrage öffnen, slicen, Preis anpassen, Angebot per Mail, annehmen, drucken, Rechnung per Mail.
 
 ### Druck auf einem anderen Drucker
 
@@ -326,5 +396,9 @@ Wenn deine eufymake2mqtt-Installation unter einem anderen Topic sendet (z. B. `a
 **Ich habe mich auf einer Rechnung vertan.** Rechnung stornieren, Auftrag korrigieren, neue Rechnung erstellen. Die stornierte Rechnung bleibt der Vollständigkeit halber in der Liste.
 
 **Kann ich eine Rechnungsnummer selbst festlegen?** Die Nummern laufen automatisch weiter. Das Präfix stellst du unter Firma & Rechnung ein.
+
+**Die Testmail kommt nicht an.** Prüfe Server, Port und Verschlüsselung (587 mit STARTTLS oder 465 mit SSL/TLS) und ob die Absenderadresse zu deinem Postfach gehört. Die Fehlermeldung des Servers steht im Hinweis. Fehlgeschlagene Mails zu einem Auftrag siehst du dort unter **E-Mails**.
+
+**Der Shop zeigt „Layra nicht erreichbar“ oder keine Farben.** Prüfe, ob der Token in der config.php des Shops mit dem in Layra übereinstimmt und ob eine Spule der Farbe genug Rest hat.
 
 **Mein Logo sieht im Ausdruck grau aus.** Lade es mit dem Haken „Schwarz-Weiß“ hoch, oder nimm eine Version mit klaren schwarzen Flächen.

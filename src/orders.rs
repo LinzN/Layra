@@ -52,6 +52,16 @@ CREATE TABLE IF NOT EXISTS invoices (
     paid_date        TEXT,
     created          TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS order_files (
+    id           INTEGER PRIMARY KEY,
+    order_id     INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+    name         TEXT NOT NULL,
+    content_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+    size         INTEGER NOT NULL DEFAULT 0,
+    data         BLOB NOT NULL,
+    created      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS order_files_order ON order_files(order_id);
 CREATE TABLE IF NOT EXISTS products (
     id          INTEGER PRIMARY KEY,
     name        TEXT NOT NULL,
@@ -62,7 +72,15 @@ CREATE TABLE IF NOT EXISTS products (
 );
 "#;
 
-pub const ORDER_STATUS: &[&str] = &["offen", "in_arbeit", "fertig", "abgerechnet", "storniert"];
+pub const ORDER_STATUS: &[&str] = &["anfrage", "angebot", "offen", "in_arbeit", "fertig", "abgerechnet", "storniert"];
+
+/// Columns added after 2.4 (table, column, definition).
+pub const MIGRATIONS: &[(&str, &str, &str)] = &[
+    ("orders", "source", "TEXT NOT NULL DEFAULT ''"),
+    ("orders", "reference", "TEXT NOT NULL DEFAULT ''"),
+    ("orders", "message", "TEXT NOT NULL DEFAULT ''"),
+    ("orders", "language", "TEXT NOT NULL DEFAULT 'de'"),
+];
 pub const INVOICE_STATUS: &[&str] = &["offen", "bezahlt", "storniert"];
 
 /// Company data printed on invoices (Einstellungen → Firma & Rechnung).
@@ -137,6 +155,25 @@ pub struct Order {
     pub customer_email: String,
     pub status: String,
     pub note: String,
+    pub created: String,
+    /// "shop" for requests from the shop, else empty.
+    pub source: String,
+    /// Reference of the source, e.g. the shop's request id.
+    pub reference: String,
+    /// Message of the customer.
+    pub message: String,
+    /// "de" or "en", for mails to the customer.
+    pub language: String,
+}
+
+/// A file attached to an order (e.g. the customer's STL).
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct OrderFile {
+    pub id: i64,
+    pub order_id: i64,
+    pub name: String,
+    pub content_type: String,
+    pub size: i64,
     pub created: String,
 }
 
@@ -272,9 +309,14 @@ fn row_order(r: &rusqlite::Row) -> rusqlite::Result<Order> {
         status: r.get(5)?,
         note: r.get(6)?,
         created: r.get(7)?,
+        source: r.get(8)?,
+        reference: r.get(9)?,
+        message: r.get(10)?,
+        language: r.get(11)?,
     })
 }
-const ORDER_COLS: &str = "id, title, customer_name, customer_address, customer_email, status, note, created";
+const ORDER_COLS: &str =
+    "id, title, customer_name, customer_address, customer_email, status, note, created, source, reference, message, language";
 
 fn row_item(r: &rusqlite::Row) -> rusqlite::Result<Item> {
     Ok(Item {
@@ -360,7 +402,7 @@ impl Db {
         }
     }
 
-    fn setting(&self, key: &str) -> Option<String> {
+    pub(crate) fn setting(&self, key: &str) -> Option<String> {
         self.c()
             .query_row("SELECT value FROM settings WHERE key = ?1", params![key], |r| r.get(0))
             .optional()
@@ -368,11 +410,11 @@ impl Db {
             .flatten()
     }
 
-    fn setting_json<T: serde::de::DeserializeOwned>(&self, key: &str) -> Option<T> {
+    pub(crate) fn setting_json<T: serde::de::DeserializeOwned>(&self, key: &str) -> Option<T> {
         self.setting(key).and_then(|v| serde_json::from_str(&v).ok())
     }
 
-    fn set_setting(&self, key: &str, value: &str) -> DbResult<()> {
+    pub(crate) fn set_setting(&self, key: &str, value: &str) -> DbResult<()> {
         self.c()
             .execute(
                 "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -388,7 +430,7 @@ impl Db {
         let c = self.c();
         let mut st = c
             .prepare(&format!(
-                "SELECT {ORDER_COLS} FROM orders ORDER BY CASE status WHEN 'storniert' THEN 2 WHEN 'abgerechnet' THEN 1 ELSE 0 END, id DESC"
+                "SELECT {ORDER_COLS} FROM orders ORDER BY CASE status WHEN 'anfrage' THEN 0 WHEN 'storniert' THEN 3 WHEN 'abgerechnet' THEN 2 ELSE 1 END, id DESC"
             ))
             .map_err(err)?;
         let rows = st.query_map([], row_order).map_err(err)?;
@@ -403,14 +445,97 @@ impl Db {
     }
 
     pub fn create_order(&self, o: &OrderInput) -> DbResult<i64> {
+        let status = o.status.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "offen".into());
+        if !ORDER_STATUS.contains(&status.as_str()) {
+            return Err("Ungültiger Status".into());
+        }
         let c = self.c();
         c.execute(
-            "INSERT INTO orders (title, customer_name, customer_address, customer_email, note, created)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![o.title.trim(), o.customer_name.trim(), o.customer_address.trim(), o.customer_email.trim(), o.note, crate::db::now()],
+            "INSERT INTO orders (title, customer_name, customer_address, customer_email, note, status, created)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![o.title.trim(), o.customer_name.trim(), o.customer_address.trim(), o.customer_email.trim(), o.note, status, crate::db::now()],
         )
         .map_err(err)?;
         Ok(c.last_insert_rowid())
+    }
+
+    /// A request from the shop: an order with the status "anfrage".
+    pub fn create_request(&self, o: &OrderInput, source: &str, reference: &str, message: &str, language: &str) -> DbResult<i64> {
+        let id = self.create_order(&OrderInput { status: Some("anfrage".into()), ..o.clone() })?;
+        let lang = if language.eq_ignore_ascii_case("en") { "en" } else { "de" };
+        self.c()
+            .execute(
+                "UPDATE orders SET source = ?1, reference = ?2, message = ?3, language = ?4 WHERE id = ?5",
+                params![source, reference.trim(), message.trim(), lang, id],
+            )
+            .map_err(err)?;
+        Ok(id)
+    }
+
+    pub fn set_order_status(&self, id: i64, status: &str) -> DbResult<()> {
+        if !ORDER_STATUS.contains(&status) {
+            return Err("Ungültiger Status".into());
+        }
+        self.c().execute("UPDATE orders SET status = ?1 WHERE id = ?2", params![status, id]).map_err(err)?;
+        Ok(())
+    }
+
+    // ---------- files ----------
+
+    pub fn add_file(&self, order_id: i64, name: &str, content_type: &str, data: &[u8]) -> DbResult<i64> {
+        if self.order(order_id)?.is_none() {
+            return Err("Auftrag nicht gefunden".into());
+        }
+        let name: String = name
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or("datei")
+            .chars()
+            .filter(|c| !c.is_control() && *c != '"')
+            .collect();
+        let name = if name.trim().is_empty() { "datei".to_string() } else { name.trim().to_string() };
+        let c = self.c();
+        c.execute(
+            "INSERT INTO order_files (order_id, name, content_type, size, data, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![order_id, name, content_type, data.len() as i64, data, crate::db::now()],
+        )
+        .map_err(err)?;
+        Ok(c.last_insert_rowid())
+    }
+
+    pub fn files(&self, order_id: i64) -> DbResult<Vec<OrderFile>> {
+        let c = self.c();
+        let mut st = c
+            .prepare("SELECT id, order_id, name, content_type, size, created FROM order_files WHERE order_id = ?1 ORDER BY id")
+            .map_err(err)?;
+        let rows = st
+            .query_map(params![order_id], |r| {
+                Ok(OrderFile { id: r.get(0)?, order_id: r.get(1)?, name: r.get(2)?, content_type: r.get(3)?, size: r.get(4)?, created: r.get(5)? })
+            })
+            .map_err(err)?;
+        rows.collect::<Result<_, _>>().map_err(err)
+    }
+
+    /// File with its content.
+    pub fn file(&self, id: i64) -> DbResult<Option<(OrderFile, Vec<u8>)>> {
+        self.c()
+            .query_row(
+                "SELECT id, order_id, name, content_type, size, created, data FROM order_files WHERE id = ?1",
+                params![id],
+                |r| {
+                    Ok((
+                        OrderFile { id: r.get(0)?, order_id: r.get(1)?, name: r.get(2)?, content_type: r.get(3)?, size: r.get(4)?, created: r.get(5)? },
+                        r.get(6)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(err)
+    }
+
+    pub fn delete_file(&self, id: i64) -> DbResult<()> {
+        self.c().execute("DELETE FROM order_files WHERE id = ?1", params![id]).map_err(err)?;
+        Ok(())
     }
 
     pub fn update_order(&self, id: i64, o: &OrderInput) -> DbResult<()> {
@@ -890,5 +1015,29 @@ mod tests {
         let customers = db.customers().unwrap();
         assert_eq!(customers.len(), 1);
         assert_eq!(customers[0].orders, 2);
+    }
+
+    #[test]
+    fn requests_and_files() {
+        let db = Db::open_memory();
+        let o = db
+            .create_request(&OrderInput { customer_name: "Erika".into(), customer_email: "e@x.de".into(), ..OrderInput::default() }, "shop", "PL-1", "Bitte rot", "EN")
+            .unwrap();
+        let ord = db.order(o).unwrap().unwrap();
+        assert_eq!((ord.status.as_str(), ord.source.as_str(), ord.reference.as_str(), ord.language.as_str()), ("anfrage", "shop", "PL-1", "en"));
+        assert_eq!(ord.message, "Bitte rot");
+        // a later edit in the UI keeps the request fields
+        db.update_order(o, &OrderInput { customer_name: "Erika M.".into(), status: Some("angebot".into()), ..OrderInput::default() }).unwrap();
+        assert_eq!(db.order(o).unwrap().unwrap().message, "Bitte rot");
+        assert!(db.create_order(&OrderInput { status: Some("weg".into()), ..OrderInput::default() }).is_err());
+        assert_eq!(db.orders().unwrap()[0].id, o);
+
+        let f = db.add_file(o, "../../etc/teil\".stl", "model/stl", b"solid x").unwrap();
+        let (meta, data) = db.file(f).unwrap().unwrap();
+        assert_eq!(meta.name, "teil.stl");
+        assert_eq!(data, b"solid x");
+        assert_eq!(db.files(o).unwrap().len(), 1);
+        db.delete_order(o).unwrap();
+        assert!(db.file(f).unwrap().is_none(), "files go with the order");
     }
 }

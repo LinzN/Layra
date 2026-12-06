@@ -8,8 +8,10 @@ mod calc;
 mod config;
 mod db;
 mod invoice;
+mod mail;
 mod orders;
 mod pdf;
+mod shop;
 mod tracker;
 mod web;
 

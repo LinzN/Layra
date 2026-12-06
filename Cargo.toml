@@ -1,6 +1,6 @@
 [package]
 name = "layra"
-version = "2.4.0"
+version = "2.5.0"
 edition = "2021"
 rust-version = "1.85"
 description = "Layra - filament inventory and print cost tracking server for Snapmaker U1 (via snapmaker2mqtt)"
@@ -8,7 +8,7 @@ authors = ["LinzN <niklas.linz@mirranet.de>"]
 repository = "https://github.com/LinzN/Layra"
 
 [dependencies]
-axum = "0.8"
+axum = { version = "0.8", features = ["multipart"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal"] }
 rumqttc = { version = "0.25", default-features = false }
 rusqlite = { version = "0.43", features = ["bundled"] }
@@ -21,6 +21,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 base64 = "0.23"
 png = "0.18"
 miniz_oxide = "0.9"
+lettre = { version = "0.11.25", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls", "ring", "webpki-roots", "hostname"] }
 
 [profile.release]
 opt-level = 3

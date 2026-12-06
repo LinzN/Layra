@@ -1,0 +1,280 @@
+//! E-mail over SMTP: confirmation of shop requests, quotes and invoices as PDF.
+
+use crate::db::Db;
+use crate::invoice::money;
+use crate::orders::{Company, Order};
+use crate::shop::Estimate;
+use lettre::message::header::ContentType;
+use lettre::message::{Attachment as MailAttachment, Mailbox, MultiPart, SinglePart};
+use lettre::transport::smtp::authentication::Credentials;
+use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
+use rusqlite::params;
+use serde::{Deserialize, Serialize};
+use std::time::Duration;
+
+/// SMTP account and what is sent automatically (Einstellungen → E-Mail).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct MailSettings {
+    pub host: String,
+    pub port: u16,
+    /// "starttls" (port 587), "tls" (port 465) or "none".
+    pub security: String,
+    pub username: String,
+    pub password: String,
+    pub from_name: String,
+    pub from_email: String,
+    /// Where notifications about new requests go (default: from_email).
+    pub owner_email: String,
+    /// Send yourself a copy (BCC) of every mail to a customer.
+    pub bcc_self: bool,
+    /// Confirm shop requests to the customer with the non-binding price.
+    pub confirm_requests: bool,
+    /// Tell the owner about new shop requests (with the STL attached).
+    pub notify_owner: bool,
+}
+
+impl Default for MailSettings {
+    fn default() -> Self {
+        Self {
+            host: String::new(),
+            port: 587,
+            security: "starttls".into(),
+            username: String::new(),
+            password: String::new(),
+            from_name: String::new(),
+            from_email: String::new(),
+            owner_email: String::new(),
+            bcc_self: false,
+            confirm_requests: true,
+            notify_owner: true,
+        }
+    }
+}
+
+impl MailSettings {
+    pub fn configured(&self) -> bool {
+        !self.host.trim().is_empty() && !self.from_email.trim().is_empty()
+    }
+
+    pub fn owner_email_or_from(&self) -> String {
+        if self.owner_email.trim().is_empty() { self.from_email.trim() } else { self.owner_email.trim() }.to_string()
+    }
+}
+
+pub struct Attachment {
+    pub name: String,
+    pub content_type: String,
+    pub data: Vec<u8>,
+}
+
+pub struct Mail {
+    pub to: String,
+    pub subject: String,
+    pub body: String,
+    pub reply_to: Option<String>,
+    pub attachments: Vec<Attachment>,
+    /// Copy to the sender if bcc_self is set (mails to customers).
+    pub to_customer: bool,
+}
+
+fn mailbox(name: &str, email: &str) -> Result<Mailbox, String> {
+    let addr = email.trim().parse().map_err(|_| format!("Ungültige E-Mail-Adresse: {email}"))?;
+    Ok(Mailbox::new((!name.trim().is_empty()).then(|| name.trim().to_string()), addr))
+}
+
+pub async fn send(s: &MailSettings, m: Mail) -> Result<(), String> {
+    if !s.configured() {
+        return Err("Kein E-Mail-Konto eingerichtet (Einstellungen → E-Mail)".into());
+    }
+    let from = mailbox(&s.from_name, &s.from_email)?;
+    let mut b = Message::builder().from(from.clone()).to(mailbox("", &m.to)?).subject(m.subject);
+    if let Some(r) = m.reply_to.as_deref().filter(|r| !r.trim().is_empty()) {
+        b = b.reply_to(mailbox("", r)?);
+    }
+    if m.to_customer && s.bcc_self {
+        b = b.bcc(from);
+    }
+    let mut parts = MultiPart::mixed().singlepart(SinglePart::plain(m.body));
+    for a in m.attachments {
+        let ct = ContentType::parse(&a.content_type).unwrap_or(ContentType::parse("application/octet-stream").unwrap());
+        parts = parts.singlepart(MailAttachment::new(a.name).body(a.data, ct));
+    }
+    let msg = b.multipart(parts).map_err(|e| format!("E-Mail konnte nicht erstellt werden: {e}"))?;
+
+    let host = s.host.trim();
+    let builder = match s.security.as_str() {
+        "tls" => AsyncSmtpTransport::<Tokio1Executor>::relay(host),
+        "none" => Ok(AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(host)),
+        _ => AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(host),
+    }
+    .map_err(|e| format!("SMTP-Server: {e}"))?;
+    let mut builder = builder.port(s.port).timeout(Some(Duration::from_secs(30)));
+    if !s.username.is_empty() {
+        builder = builder.credentials(Credentials::new(s.username.clone(), s.password.clone()));
+    }
+    builder.build().send(msg).await.map_err(|e| format!("Versand fehlgeschlagen: {e}"))?;
+    Ok(())
+}
+
+/// A sent (or failed) mail, shown with the order.
+#[derive(Clone, Debug, Serialize)]
+pub struct MailLog {
+    pub id: i64,
+    pub order_id: Option<i64>,
+    pub kind: String,
+    pub recipient: String,
+    pub subject: String,
+    pub error: Option<String>,
+    pub created: String,
+}
+
+pub const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS mail_log (
+    id        INTEGER PRIMARY KEY,
+    order_id  INTEGER,
+    kind      TEXT NOT NULL,
+    recipient TEXT NOT NULL,
+    subject   TEXT NOT NULL,
+    error     TEXT,
+    created   TEXT NOT NULL
+);
+"#;
+
+impl Db {
+    pub fn mail_settings(&self) -> MailSettings {
+        self.setting_json("mail").unwrap_or_default()
+    }
+
+    pub fn save_mail_settings(&self, s: &MailSettings) -> Result<(), String> {
+        self.set_setting("mail", &serde_json::to_string(s).map_err(|e| e.to_string())?)
+    }
+
+    pub fn log_mail(&self, order_id: Option<i64>, kind: &str, to: &str, subject: &str, error: Option<&str>) {
+        let _ = self.c().execute(
+            "INSERT INTO mail_log (order_id, kind, recipient, subject, error, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![order_id, kind, to, subject, error, crate::db::now()],
+        );
+    }
+
+    pub fn mail_log(&self, order_id: i64) -> Result<Vec<MailLog>, String> {
+        let c = self.c();
+        let mut st = c
+            .prepare("SELECT id, order_id, kind, recipient, subject, error, created FROM mail_log WHERE order_id = ?1 ORDER BY id DESC")
+            .map_err(|e| e.to_string())?;
+        let rows = st
+            .query_map(params![order_id], |r| {
+                Ok(MailLog {
+                    id: r.get(0)?,
+                    order_id: r.get(1)?,
+                    kind: r.get(2)?,
+                    recipient: r.get(3)?,
+                    subject: r.get(4)?,
+                    error: r.get(5)?,
+                    created: r.get(6)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+    }
+}
+
+/// Send and record the result.
+pub async fn send_logged(db: &Db, order_id: Option<i64>, kind: &str, m: Mail) -> Result<(), String> {
+    let (to, subject) = (m.to.clone(), m.subject.clone());
+    let r = send(&db.mail_settings(), m).await;
+    db.log_mail(order_id, kind, &to, &subject, r.as_ref().err().map(String::as_str));
+    if let Err(e) = &r {
+        tracing::warn!("Mail an {to} ({kind}): {e}");
+    }
+    r
+}
+
+fn signature(c: &Company) -> String {
+    [c.owner.trim(), c.name.trim(), c.website.trim()].iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join("\n")
+}
+
+fn number(v: f64, digits: usize) -> String {
+    format!("{v:.digits$}").replace('.', ",")
+}
+
+/// What the customer asked for, for the mails.
+pub struct RequestInfo<'a> {
+    pub file_name: &'a str,
+    pub material: &'a str,
+    pub color: &'a str,
+    pub quality: &'a str,
+    pub quantity: u32,
+    pub estimate: &'a Estimate,
+}
+
+/// Confirmation to the customer with the non-binding price.
+pub fn request_confirmation(c: &Company, o: &Order, r: &RequestInfo) -> (String, String) {
+    let name = if c.name.is_empty() { "uns" } else { &c.name };
+    let e = r.estimate;
+    let range = if (e.high - e.low).abs() < 0.01 { money(e.low) } else { format!("{} – {}", money(e.low), money(e.high)) };
+    if o.language == "en" {
+        let en_money = |v: f64| format!("€{v:.2}");
+        let range = if (e.high - e.low).abs() < 0.01 { en_money(e.low) } else { format!("{} – {}", en_money(e.low), en_money(e.high)) };
+        let subject = format!("Your request A-{} at {}", o.id, if c.name.is_empty() { "our shop" } else { &c.name });
+        let mut body = format!(
+            "Hello {},\n\nthank you for your request! We received it as number A-{}.\n\nFile: {}\nMaterial: {}, colour: {}, quality: {}, quantity: {}\nEstimate: about {:.0} g and {:.1} h printing time per piece\n\nNon-binding guide price: {} (total, plus shipping)\n",
+            o.customer_name, o.id, r.file_name, r.material, r.color, r.quality, r.quantity, e.grams, e.hours, range
+        );
+        if c.small_business {
+            body += "No VAT is charged (small business, § 19 UStG).\n";
+        }
+        if !e.fits {
+            body += "\nNote: the model is larger than our build volume. We will contact you about options.\n";
+        }
+        body += &format!(
+            "\nThe price is an automatic estimate. We will check your model and send you a binding quote.\n\nBest regards\n{}\n",
+            signature(c)
+        );
+        return (subject, body);
+    }
+    let subject = format!("Deine Anfrage A-{} bei {}", o.id, name);
+    let mut body = format!(
+        "Hallo {},\n\nvielen Dank für deine Anfrage! Wir haben sie unter der Nummer A-{} erhalten.\n\nDatei: {}\nMaterial: {}, Farbe: {}, Qualität: {}, Stückzahl: {}\nGeschätzt: ca. {} g und {} h Druckzeit pro Stück\n\nUnverbindlicher Richtpreis: {} (gesamt, zzgl. Versand)\n",
+        o.customer_name, o.id, r.file_name, r.material, r.color, r.quality, r.quantity, number(e.grams, 0), number(e.hours, 1), range
+    );
+    if c.small_business {
+        body += "Gemäß § 19 UStG wird keine Umsatzsteuer berechnet.\n";
+    }
+    if !e.fits {
+        body += "\nHinweis: Das Modell ist größer als unser Bauraum. Wir melden uns mit Möglichkeiten bei dir.\n";
+    }
+    body += &format!(
+        "\nDer Preis ist eine automatische Schätzung. Wir prüfen dein Modell und schicken dir ein verbindliches Angebot.\n\nViele Grüße\n{}\n",
+        signature(c)
+    );
+    (subject, body)
+}
+
+/// Notification to the owner about a new request.
+pub fn request_notification(o: &Order, r: &RequestInfo) -> (String, String) {
+    let e = r.estimate;
+    let subject = format!("Neue Anfrage A-{}: {} ({})", o.id, r.file_name, o.customer_name);
+    let body = format!(
+        "Neue Anfrage aus dem Shop\n\nAuftrag: A-{}\nKunde: {} <{}>\n{}\n\nDatei: {}\nMaterial: {}, Farbe: {}, Qualität: {}, Stückzahl: {}\nSchätzung: {} g, {} h pro Stück, Richtpreis {} ({} – {}){}{}\n\nNachricht:\n{}\n\nIn Layra unter Aufträge › A-{} prüfen, slicen, Preis anpassen und das Angebot schicken.\n",
+        o.id,
+        o.customer_name,
+        o.customer_email,
+        o.customer_address,
+        r.file_name,
+        r.material,
+        r.color,
+        r.quality,
+        r.quantity,
+        number(e.grams, 0),
+        number(e.hours, 1),
+        money(e.price),
+        money(e.low),
+        money(e.high),
+        if e.fits { "" } else { "\nACHTUNG: passt nicht in den Bauraum" },
+        if e.available { "" } else { "\nACHTUNG: Filament nicht ausreichend auf Lager" },
+        if o.message.trim().is_empty() { "–" } else { o.message.trim() },
+        o.id
+    );
+    (subject, body)
+}
