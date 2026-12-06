@@ -76,6 +76,8 @@ pub struct EbaySettings {
     /// Shipping positions ("Versand …") are left out of the price, because the
     /// fulfillment policy charges shipping on eBay.
     pub exclude_shipping: bool,
+    /// Write an invoice for every eBay order (paid or open, as eBay reports it).
+    pub auto_invoice: bool,
 }
 
 impl Default for EbaySettings {
@@ -99,6 +101,7 @@ impl Default for EbaySettings {
             title: "Reserviert für {kunde}: {titel}".into(),
             auto: AUTO_MAIL.into(),
             exclude_shipping: true,
+            auto_invoice: true,
         }
     }
 }

@@ -20,7 +20,8 @@ pub struct Config {
 pub struct WebConfig {
     pub bind: String,
     pub port: u16,
-    /// HTTP basic auth; leave the password empty to disable login.
+    /// Only read once: becomes the first Layra user if there is none yet (users are managed
+    /// in the web interface since 2.9).
     pub username: String,
     pub password: String,
 }

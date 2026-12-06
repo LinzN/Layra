@@ -3,6 +3,7 @@
 use crate::filament_types::{FilamentType, FilamentTypeInput};
 use crate::calc::{self, CalcRequest, Settings};
 use crate::db::{Assignment, Db, Job, ManualJob, Material, MeterConfig, Spool, SpoolInput};
+use crate::auth::{self, Caller};
 use crate::tracker::Live;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -17,6 +18,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 const INDEX_HTML: &str = include_str!("../static/index.html");
+const LOGIN_HTML: &str = include_str!("../static/login.html");
 const HANDBOOK: &str = include_str!("../docs/handbuch.md");
 /// Largest upload (STL files).
 const UPLOAD_LIMIT: usize = 64 * 1024 * 1024;
@@ -25,8 +27,6 @@ const UPLOAD_LIMIT: usize = 64 * 1024 * 1024;
 pub struct AppState {
     pub db: Arc<Db>,
     pub live: Live,
-    /// (username, password) for basic auth, `None` = no login.
-    pub auth: Option<(String, String)>,
     /// Tells the MQTT tracker to (re)subscribe power meter topics.
     pub meters_changed: Arc<tokio::sync::Notify>,
 }
@@ -49,6 +49,16 @@ impl From<String> for ApiError {
 
 pub fn router(state: AppState) -> Router {
     let api = Router::new()
+        .route("/auth/state", get(auth_state))
+        .route("/auth/login", post(auth_login))
+        .route("/auth/setup", post(auth_setup))
+        .route("/auth/logout", post(auth_logout))
+        .route("/auth/me", get(auth_me))
+        .route("/users", get(list_users).post(create_user))
+        .route("/users/{id}/password", put(set_user_password))
+        .route("/users/{id}", axum::routing::delete(delete_user))
+        .route("/tokens", get(list_tokens).post(create_token))
+        .route("/tokens/{id}", axum::routing::delete(revoke_token))
         .route("/overview", get(overview))
         .route("/spools", get(list_spools).post(create_spools))
         .route("/spools/{id}", put(update_spool).delete(delete_spool))
@@ -111,41 +121,173 @@ pub fn router(state: AppState) -> Router {
 
     Router::new()
         .route("/", get(|| async { Html(INDEX_HTML) }))
+        .route("/login", get(|| async { Html(LOGIN_HTML) }))
         .nest("/api", api)
-        .layer(middleware::from_fn_with_state(state.clone(), basic_auth))
+        .layer(middleware::from_fn_with_state(state.clone(), require_login))
         .with_state(state)
 }
 
-async fn basic_auth(State(st): State<AppState>, headers: HeaderMap, req: Request, next: Next) -> Response {
-    // the shop uses its own token instead of the login
-    if req.uri().path().starts_with("/api/shop/") {
-        let token = st.db.shop_settings().token;
-        let ok = !token.trim().is_empty()
-            && headers
-                .get(header::AUTHORIZATION)
-                .and_then(|h| h.to_str().ok())
-                .and_then(|h| h.strip_prefix("Bearer "))
-                .is_some_and(|t| t.trim() == token.trim());
-        return if ok {
-            next.run(req).await
-        } else {
-            ApiError(StatusCode::UNAUTHORIZED, "Ungültiger oder fehlender Shop-Token".into()).into_response()
-        };
+fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers.get_all(header::COOKIE).iter().filter_map(|h| h.to_str().ok()).flat_map(|h| h.split(';')).find_map(|kv| {
+        let (k, v) = kv.trim().split_once('=')?;
+        (k == name).then(|| v.to_string())
+    })
+}
+
+fn bearer(headers: &HeaderMap) -> Option<String> {
+    headers.get(header::AUTHORIZATION)?.to_str().ok()?.strip_prefix("Bearer ").map(|t| t.trim().to_string())
+}
+
+/// Who is calling: session cookie, Bearer token or basic auth with a Layra user.
+fn caller(db: &Db, headers: &HeaderMap) -> Result<Option<Caller>, String> {
+    if let Some(uid) = cookie(headers, auth::COOKIE).and_then(|t| db.session_user(&t)) {
+        return Ok(Some(Caller::User(uid)));
     }
-    let Some((user, pass)) = &st.auth else { return next.run(req).await };
-    let ok = headers
+    if let Some(t) = bearer(headers) {
+        return Ok(db.check_api_token(&t).map(|(id, scope)| Caller::Token { id, scope }));
+    }
+    let basic = headers
         .get(header::AUTHORIZATION)
         .and_then(|h| h.to_str().ok())
         .and_then(|h| h.strip_prefix("Basic "))
         .and_then(|b| base64::engine::general_purpose::STANDARD.decode(b.trim()).ok())
-        .and_then(|b| String::from_utf8(b).ok())
-        .is_some_and(|cred| cred == format!("{user}:{pass}"));
-    if ok {
-        next.run(req).await
-    } else {
-        (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, "Basic realm=\"Layra\"")], "Login erforderlich")
-            .into_response()
+        .and_then(|b| String::from_utf8(b).ok());
+    if let Some((user, pass)) = basic.as_deref().and_then(|c| c.split_once(':')) {
+        return Ok(db.check_login(user, pass)?.map(Caller::User));
     }
+    Ok(None)
+}
+
+const PUBLIC: &[&str] = &["/login", "/api/auth/state", "/api/auth/login", "/api/auth/setup"];
+
+async fn require_login(State(st): State<AppState>, headers: HeaderMap, mut req: Request, next: Next) -> Response {
+    let path = req.uri().path().to_string();
+    if PUBLIC.contains(&path.as_str()) {
+        return next.run(req).await;
+    }
+    let who = match caller(&st.db, &headers) {
+        Ok(w) => w,
+        Err(e) => return ApiError(StatusCode::TOO_MANY_REQUESTS, e).into_response(),
+    };
+    let allowed = match &who {
+        Some(Caller::User(_)) => true,
+        Some(Caller::Token { scope, .. }) => scope == "admin" || (scope == "shop" && path.starts_with("/api/shop/")),
+        None => false,
+    };
+    if allowed {
+        req.extensions_mut().insert(who.clone().expect("allowed caller"));
+        return next.run(req).await;
+    }
+    if path.starts_with("/api/shop/") {
+        return ApiError(StatusCode::UNAUTHORIZED, "Ungültiger oder fehlender Shop-Token".into()).into_response();
+    }
+    if path.starts_with("/api/") {
+        let msg = if who.is_some() { "Dieser Token darf das nicht" } else { "Bitte anmelden" };
+        return ApiError(if who.is_some() { StatusCode::FORBIDDEN } else { StatusCode::UNAUTHORIZED }, msg.into()).into_response();
+    }
+    axum::response::Redirect::to("/login").into_response()
+}
+
+// ---------- login, users, tokens ----------
+
+fn session_cookie(headers: &HeaderMap, value: &str, max_age: i64) -> String {
+    let secure = headers.get("x-forwarded-proto").and_then(|h| h.to_str().ok()) == Some("https");
+    format!("{}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{}", auth::COOKIE, if secure { "; Secure" } else { "" })
+}
+
+async fn auth_state(State(st): State<AppState>) -> ApiResult<Value> {
+    Ok(Json(json!({ "setup": !st.db.has_users() })))
+}
+
+#[derive(Deserialize)]
+struct LoginInput {
+    username: String,
+    password: String,
+}
+
+fn login_response(st: &AppState, headers: &HeaderMap, uid: i64) -> Result<Response, ApiError> {
+    let agent = headers.get(header::USER_AGENT).and_then(|h| h.to_str().ok()).unwrap_or("");
+    let token = st.db.create_session(uid, agent)?;
+    Ok(([(header::SET_COOKIE, session_cookie(headers, &token, auth::SESSION_DAYS * 86400))], Json(json!({ "ok": true }))).into_response())
+}
+
+async fn auth_login(State(st): State<AppState>, headers: HeaderMap, Json(l): Json<LoginInput>) -> Result<Response, ApiError> {
+    match st.db.check_login(&l.username, &l.password) {
+        Ok(Some(uid)) => login_response(&st, &headers, uid),
+        Ok(None) => Err(ApiError(StatusCode::UNAUTHORIZED, "Benutzername oder Passwort falsch".into())),
+        Err(e) => Err(ApiError(StatusCode::TOO_MANY_REQUESTS, e)),
+    }
+}
+
+/// The first account, only while there is none.
+async fn auth_setup(State(st): State<AppState>, headers: HeaderMap, Json(l): Json<LoginInput>) -> Result<Response, ApiError> {
+    if st.db.has_users() {
+        return Err(ApiError(StatusCode::FORBIDDEN, "Es gibt schon ein Konto. Bitte anmelden.".into()));
+    }
+    let uid = st.db.create_user(&l.username, &l.password)?;
+    login_response(&st, &headers, uid)
+}
+
+async fn auth_logout(State(st): State<AppState>, headers: HeaderMap) -> Response {
+    if let Some(t) = cookie(&headers, auth::COOKIE) {
+        st.db.delete_session(&t);
+    }
+    ([(header::SET_COOKIE, session_cookie(&headers, "", 0))], Json(json!({ "ok": true }))).into_response()
+}
+
+async fn auth_me(State(st): State<AppState>, axum::Extension(who): axum::Extension<Caller>) -> ApiResult<Value> {
+    Ok(Json(match who {
+        Caller::User(id) => json!({ "user": st.db.user(id), "token": null }),
+        Caller::Token { id, scope } => json!({ "user": null, "token": { "id": id, "scope": scope } }),
+    }))
+}
+
+async fn list_users(State(st): State<AppState>) -> ApiResult<Value> {
+    Ok(Json(json!({ "users": st.db.users()? })))
+}
+
+async fn create_user(State(st): State<AppState>, Json(l): Json<LoginInput>) -> ApiResult<Value> {
+    Ok(Json(json!({ "id": st.db.create_user(&l.username, &l.password)? })))
+}
+
+#[derive(Deserialize)]
+struct PasswordInput {
+    password: String,
+}
+
+async fn set_user_password(State(st): State<AppState>, headers: HeaderMap, Path(id): Path<i64>, Json(p): Json<PasswordInput>) -> ApiResult<Value> {
+    st.db.set_password(id, &p.password)?;
+    // everywhere else logged out, this browser stays logged in
+    st.db.delete_sessions(id, cookie(&headers, auth::COOKIE).as_deref());
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn delete_user(State(st): State<AppState>, axum::Extension(who): axum::Extension<Caller>, Path(id): Path<i64>) -> ApiResult<Value> {
+    if who == Caller::User(id) {
+        return Err(bad("Du kannst dich nicht selbst löschen"));
+    }
+    st.db.delete_user(id)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn list_tokens(State(st): State<AppState>) -> ApiResult<Value> {
+    Ok(Json(json!({ "tokens": st.db.api_tokens()? })))
+}
+
+#[derive(Deserialize)]
+struct TokenInput {
+    name: String,
+    scope: String,
+}
+
+async fn create_token(State(st): State<AppState>, Json(t): Json<TokenInput>) -> ApiResult<Value> {
+    let (id, token) = st.db.create_api_token(&t.name, &t.scope)?;
+    Ok(Json(json!({ "id": id, "token": token })))
+}
+
+async fn revoke_token(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    st.db.revoke_api_token(id)?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 // ---------- views ----------

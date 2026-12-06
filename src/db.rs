@@ -491,6 +491,7 @@ impl Db {
         conn.execute_batch(crate::ebay::SCHEMA).map_err(err)?;
         conn.execute_batch(crate::ebay_products::SCHEMA).map_err(err)?;
         conn.execute_batch(crate::ebay_orders::SCHEMA).map_err(err)?;
+        conn.execute_batch(crate::auth::SCHEMA).map_err(err)?;
         // Migrations for databases created by older versions.
         for (table, column, def) in [
             ("printers", "heater_w", "REAL"),
@@ -505,6 +506,8 @@ impl Db {
             ("jobs", "manual", "INTEGER NOT NULL DEFAULT 0"),
             ("printers", "toolheads", "INTEGER"),
             ("printers", "source", "TEXT NOT NULL DEFAULT ''"),
+            ("ebay_orders", "payment_method", "TEXT NOT NULL DEFAULT ''"),
+            ("ebay_orders", "invoice_id", "INTEGER"),
         ]
         .into_iter()
         .chain(crate::orders::MIGRATIONS.iter().copied())

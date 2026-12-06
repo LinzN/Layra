@@ -54,6 +54,9 @@ pub struct EbayOrder {
     pub payment: String,
     /// NOT_STARTED, IN_PROGRESS, FULFILLED
     pub fulfillment: String,
+    /// Readable, e.g. "PayPal".
+    pub payment_method: String,
+    pub invoice_id: Option<i64>,
     pub cancelled: bool,
     pub carrier: String,
     pub tracking: String,
@@ -65,7 +68,8 @@ impl Db {
     pub fn ebay_order_for(&self, order_id: i64) -> Option<EbayOrder> {
         self.c()
             .query_row(
-                "SELECT ebay_order_id, order_id, buyer, total, payment, fulfillment, cancelled, carrier, tracking, shipped, created
+                "SELECT ebay_order_id, order_id, buyer, total, payment, fulfillment, cancelled, carrier, tracking, shipped, created,
+                        payment_method, invoice_id
                  FROM ebay_orders WHERE order_id = ?1 ORDER BY created DESC LIMIT 1",
                 params![order_id],
                 |r| {
@@ -81,6 +85,8 @@ impl Db {
                         tracking: r.get(8)?,
                         shipped: r.get(9)?,
                         created: r.get(10)?,
+                        payment_method: r.get(11)?,
+                        invoice_id: r.get(12)?,
                     })
                 },
             )
@@ -89,10 +95,12 @@ impl Db {
             .flatten()
     }
 
-    fn ebay_order_known(&self, id: &str) -> DbResult<Option<(i64, String, bool)>> {
+    /// (Layra order, fulfillment, cancelled, payment, invoice)
+    #[allow(clippy::type_complexity)]
+    fn ebay_order_known(&self, id: &str) -> DbResult<Option<(i64, String, bool, String, Option<i64>)>> {
         self.c()
-            .query_row("SELECT order_id, fulfillment, cancelled FROM ebay_orders WHERE ebay_order_id = ?1", params![id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0))
+            .query_row("SELECT order_id, fulfillment, cancelled, payment, invoice_id FROM ebay_orders WHERE ebay_order_id = ?1", params![id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0, r.get(3)?, r.get(4)?))
             })
             .optional()
             .map_err(err)
@@ -105,6 +113,75 @@ fn s<'a>(v: &'a Value, ptr: &str) -> &'a str {
 
 fn amount(v: &Value, ptr: &str) -> f64 {
     v.pointer(ptr).and_then(|a| a.get("value")).and_then(|x| x.as_str().and_then(|t| t.parse().ok()).or(x.as_f64())).unwrap_or(0.0)
+}
+
+/// Readable payment method of an order.
+fn payment_method(o: &Value) -> String {
+    let m = s(o, "/paymentSummary/payments/0/paymentMethod");
+    match m {
+        "" => String::new(),
+        "PAYPAL" => "PayPal".into(),
+        "CREDIT_CARD" | "INTEGRATED_MERCHANT_CREDIT_CARD" => "Kreditkarte".into(),
+        "EBAY" => "eBay-Zahlungsabwicklung".into(),
+        "APPLE_PAY" => "Apple Pay".into(),
+        "GOOGLE_PAY" => "Google Pay".into(),
+        "BANK_TRANSFER" | "ESCROW" | "MONEY_ORDER" => "Überweisung".into(),
+        "DIRECT_DEBIT" => "Lastschrift".into(),
+        "CASH_ON_PICKUP" | "CASH_IN_PERSON" => "Barzahlung bei Abholung".into(),
+        "CASH_ON_DELIVERY" => "Nachnahme".into(),
+        "KLARNA" | "PAY_LATER" | "PAY_UPON_INVOICE" => "Rechnungskauf (Klarna)".into(),
+        other => other.replace('_', " ").to_lowercase(),
+    }
+}
+
+/// When eBay says the money arrived (YYYY-MM-DD).
+fn paid_date(o: &Value) -> Option<String> {
+    let d = s(o, "/paymentSummary/payments/0/paymentDate");
+    let d = if d.is_empty() { s(o, "/creationDate") } else { d };
+    (d.len() >= 10).then(|| d[..10].to_string())
+}
+
+fn invoice_note(id: &str, method: &str, paid: bool) -> String {
+    let how = if method.is_empty() { "über eBay".to_string() } else { format!("{method} (über eBay)") };
+    if paid {
+        format!("Zahlungsart: {how}. eBay-Bestellung {id}.")
+    } else {
+        format!("Zahlungsart: {how}. Die Zahlung ist noch offen. eBay-Bestellung {id}.")
+    }
+}
+
+/// Writes the invoice for an eBay order, paid or open as eBay says.
+fn write_invoice(db: &Db, order_id: i64, ebay_id: &str, method: &str, paid: bool, date: Option<&str>) -> Option<i64> {
+    let input = crate::orders::InvoiceInput { date: None, service_date: None, note: invoice_note(ebay_id, method, paid) };
+    let before = db.order(order_id).ok().flatten().map(|o| o.status);
+    match db.create_invoice(order_id, &input) {
+        Ok(inv) => {
+            // still to be printed and shipped: the order stays in the work list until shipped
+            if let Some(st) = before.filter(|s| s != "abgerechnet") {
+                let _ = db.set_order_status(order_id, &st);
+            }
+            if paid {
+                if let Err(e) = db.set_invoice_status(inv, "bezahlt", date) {
+                    tracing::warn!("eBay: Rechnung {inv} nicht auf bezahlt gesetzt: {e}");
+                }
+            }
+            Some(inv)
+        }
+        Err(e) => {
+            tracing::warn!("eBay: keine Rechnung für Bestellung {ebay_id}: {e}");
+            None
+        }
+    }
+}
+
+/// Status of a shipped order: "abgerechnet" once it has an invoice, else "fertig".
+fn shipped_status(db: &Db, order_id: i64) -> &'static str {
+    let invoiced = db.invoices().map(|l| l.iter().any(|i| i.order_id == Some(order_id) && i.status != "storniert")).unwrap_or(false);
+    if invoiced {
+        "abgerechnet"
+    } else {
+        "fertig"
+    }
 }
 
 /// Name and address block of the buyer.
@@ -155,27 +232,44 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
     let items = o.get("lineItems").and_then(Value::as_array).cloned().unwrap_or_default();
     let line_items: Vec<Value> = items.iter().map(|l| json!({ "lineItemId": l.get("lineItemId"), "quantity": l.get("quantity") })).collect();
 
-    if let Some((order_id, old_ful, old_cancel)) = db.ebay_order_known(&id)? {
-        if old_ful == fulfillment && old_cancel == cancelled {
+    let method = payment_method(o);
+    let paid = payment == "PAID";
+    let auto_invoice = db.ebay_settings().auto_invoice;
+
+    if let Some((order_id, old_ful, old_cancel, old_pay, invoice)) = db.ebay_order_known(&id)? {
+        if old_ful == fulfillment && old_cancel == cancelled && old_pay == payment {
             return Ok(None);
         }
         db.c()
             .execute(
-                "UPDATE ebay_orders SET payment = ?2, fulfillment = ?3, cancelled = ?4, updated = ?5 WHERE ebay_order_id = ?1",
-                params![id, payment, fulfillment, cancelled as i64, now()],
+                "UPDATE ebay_orders SET payment = ?2, fulfillment = ?3, cancelled = ?4, updated = ?5,
+                   payment_method = CASE WHEN ?6 = '' THEN payment_method ELSE ?6 END WHERE ebay_order_id = ?1",
+                params![id, payment, fulfillment, cancelled as i64, now(), method],
             )
             .map_err(err)?;
         if let Some(ord) = db.order(order_id)? {
             if cancelled && !old_cancel && ord.status != "abgerechnet" {
                 db.set_order_status(order_id, "storniert")?;
             } else if fulfillment == "FULFILLED" && (ord.status == "offen" || ord.status == "in_arbeit") {
-                db.set_order_status(order_id, "fertig")?;
+                db.set_order_status(order_id, shipped_status(db, order_id))?;
+            }
+        }
+        // the invoice follows eBay: paid when the money arrived, cancelled with the order
+        if let Some(inv) = invoice.and_then(|i| db.invoice(i).ok().flatten()) {
+            if cancelled && !old_cancel && inv.status != "storniert" {
+                let _ = db.set_invoice_status(inv.id, "storniert", None);
+            } else if paid && old_pay != "PAID" && inv.status == "offen" {
+                let _ = db.set_invoice_status(inv.id, "bezahlt", paid_date(o).as_deref());
+            }
+        } else if auto_invoice && !cancelled && invoice.is_none() && (paid || payment == "PENDING") && old_pay != payment {
+            if let Some(inv) = write_invoice(db, order_id, &id, &method, paid, paid_date(o).as_deref()) {
+                let _ = db.c().execute("UPDATE ebay_orders SET invoice_id = ?2 WHERE ebay_order_id = ?1", params![id, inv]);
             }
         }
         return Ok(Some(order_id));
     }
-    // checkout not completed, nothing to do yet
-    if payment != "PAID" && !cancelled {
+    // checkout not completed (or payment failed), nothing to do yet
+    if payment != "PAID" && payment != "PENDING" && !cancelled {
         return Ok(None);
     }
     let (name, address, email) = ship_to(o);
@@ -239,12 +333,14 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
         db.set_order_status(oid, if cancelled { "storniert" } else { "offen" })?;
         oid
     };
+    let invoice = if auto_invoice && !cancelled { write_invoice(db, order_id, &id, &method, paid, paid_date(o).as_deref()) } else { None };
     let t = now();
     db.c()
         .execute(
-            "INSERT INTO ebay_orders (ebay_order_id, order_id, buyer, total, payment, fulfillment, cancelled, line_items, created, updated)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
-            params![id, order_id, buyer, total, payment, fulfillment, cancelled as i64, Value::Array(line_items).to_string(), t],
+            "INSERT INTO ebay_orders (ebay_order_id, order_id, buyer, total, payment, fulfillment, cancelled, line_items, created, updated,
+                                      payment_method, invoice_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11)",
+            params![id, order_id, buyer, total, payment, fulfillment, cancelled as i64, Value::Array(line_items).to_string(), t, method, invoice],
         )
         .map_err(err)?;
     tracing::info!("eBay: Bestellung {id} von {buyer} → Auftrag A-{order_id}");
@@ -317,7 +413,7 @@ pub async fn ship(db: &Db, order_id: i64, s_in: &ShipInput) -> DbResult<EbayOrde
         .map_err(err)?;
     if let Some(o) = db.order(order_id)? {
         if o.status == "offen" || o.status == "in_arbeit" {
-            db.set_order_status(order_id, "fertig")?;
+            db.set_order_status(order_id, shipped_status(db, order_id))?;
         }
     }
     db.ebay_order_for(order_id).ok_or_else(|| "eBay-Bestellung nicht gefunden".into())
@@ -362,8 +458,20 @@ mod tests {
     fn imports_new_orders_and_links_custom_listings() {
         let db = Db::open_memory();
         let pid = db.create_product(&ProductInput { name: "Kabelhalter 5er".into(), price: 6.9, cost: 1.2, ..Default::default() }).unwrap();
-        assert_eq!(import(&db, &order("1-1", "x", "PENDING")).unwrap(), None, "unpaid orders wait");
-        let oid = import(&db, &order("1-1", &format!("LAYRA-P{pid}"), "PAID")).unwrap().unwrap();
+        assert_eq!(import(&db, &order("0-0", "x", "FAILED")).unwrap(), None, "failed payments are skipped");
+        let mut o1 = order("1-1", &format!("LAYRA-P{pid}"), "PENDING");
+        o1["paymentSummary"] = json!({ "payments": [{ "paymentMethod": "BANK_TRANSFER", "paymentStatus": "PENDING" }] });
+        let oid = import(&db, &o1).unwrap().unwrap();
+        let inv = db.invoices().unwrap().into_iter().find(|i| i.order_id == Some(oid)).unwrap();
+        assert_eq!(inv.status, "offen");
+        assert!(inv.note.contains("Überweisung") && inv.note.contains("noch offen"));
+        assert_eq!(db.ebay_order_for(oid).unwrap().payment_method, "Überweisung");
+        // the money arrives
+        o1["orderPaymentStatus"] = json!("PAID");
+        o1["paymentSummary"]["payments"][0]["paymentDate"] = json!("2026-12-08T10:00:00.000Z");
+        assert_eq!(import(&db, &o1).unwrap(), Some(oid));
+        let inv = db.invoice(inv.id).unwrap().unwrap();
+        assert_eq!((inv.status.as_str(), inv.paid_date.as_deref()), ("bezahlt", Some("2026-12-08")));
         let o = db.order(oid).unwrap().unwrap();
         assert_eq!((o.source.as_str(), o.status.as_str(), o.customer_name.as_str()), ("ebay", "offen", "Max Muster"));
         assert_eq!(o.customer_address, "Weg 1\n10115 Berlin");
@@ -371,11 +479,11 @@ mod tests {
         assert_eq!(items.len(), 2);
         assert_eq!((items[0].description.as_str(), items[0].unit_price, items[0].cost), ("Kabelhalter 5er", 6.9, 1.2));
         assert_eq!(items[1].unit_price, 3.49);
-        assert_eq!(import(&db, &order("1-1", "x", "PAID")).unwrap(), None, "known and unchanged");
-        let mut shipped = order("1-1", "x", "PAID");
+        assert_eq!(import(&db, &o1).unwrap(), None, "known and unchanged");
+        let mut shipped = o1.clone();
         shipped["orderFulfillmentStatus"] = json!("FULFILLED");
         assert_eq!(import(&db, &shipped).unwrap(), Some(oid));
-        assert_eq!(db.order(oid).unwrap().unwrap().status, "fertig");
+        assert_eq!(db.order(oid).unwrap().unwrap().status, "abgerechnet", "shipped and invoiced");
 
         // custom listing of a request
         let req = db.create_request(&OrderInput { title: "Anfrage: Halter".into(), customer_name: "Erika".into(), ..Default::default() }, "shop", "r", "", "de").unwrap();
@@ -384,5 +492,17 @@ mod tests {
         let r = db.order(req).unwrap().unwrap();
         assert_eq!((r.status.as_str(), r.customer_address.as_str()), ("offen", "Weg 1\n10115 Berlin"));
         assert_eq!(db.ebay_order_for(req).unwrap().ebay_order_id, "2-2");
+        // PayPal, paid right away
+        let mut o3 = order("3-3", "x", "PAID");
+        o3["paymentSummary"] = json!({ "payments": [{ "paymentMethod": "PAYPAL", "paymentDate": "2026-12-06T09:00:00.000Z" }] });
+        let id3 = import(&db, &o3).unwrap().unwrap();
+        let inv3 = db.invoices().unwrap().into_iter().find(|i| i.order_id == Some(id3)).unwrap();
+        assert_eq!((inv3.status.as_str(), inv3.paid_date.as_deref()), ("bezahlt", Some("2026-12-06")));
+        assert!(inv3.note.starts_with("Zahlungsart: PayPal (über eBay)."));
+        assert_eq!(db.order(id3).unwrap().unwrap().status, "offen", "invoiced but not shipped yet");
+        // cancelled later: the invoice is cancelled too
+        o3["cancelStatus"] = json!({ "cancelState": "CANCELED" });
+        import(&db, &o3).unwrap();
+        assert_eq!(db.invoice(inv3.id).unwrap().unwrap().status, "storniert");
     }
 }

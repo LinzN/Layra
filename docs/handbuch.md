@@ -40,7 +40,16 @@ sudo nano /etc/layra/config.yml
 sudo systemctl restart layra
 ```
 
-Die Oberfläche erreichst du unter `http://<server>:8090`. Wenn du in der config.yml unter `web` ein Passwort setzt, fragt der Browser nach Benutzername und Passwort.
+Die Oberfläche erreichst du unter `http://<server>:8090`. Beim ersten Aufruf legst du dein **Admin-Konto** an (Benutzername und Passwort, mindestens 8 Zeichen). Danach meldest du dich damit an.
+
+### Anmeldung
+
+- Layra hat eine eigene Anmeldeseite. Die Anmeldung bleibt 30 Tage gespeichert, solange du Layra benutzt. Rechts oben steht, wer angemeldet ist, daneben **Abmelden**.
+- Weitere Benutzer legst du unter **Einstellungen → Benutzer** an. Dort ändert auch jeder sein Passwort. Nach einer Passwortänderung ist der Benutzer auf allen anderen Geräten abgemeldet.
+- Nach 5 falschen Passwörtern ist der Name für 15 Minuten gesperrt.
+- **Passwort vergessen?** Auf dem Server: `echo 'neues-passwort' | sudo -u layra layra --config /etc/layra/config.yml --set-password niklas`. Gibt es den Namen nicht, wird der Benutzer angelegt.
+- Hattest du früher in der config.yml unter `web` ein Passwort gesetzt, wurde daraus beim Update automatisch dein erster Benutzer. Das Passwort in der config.yml wird danach nicht mehr gebraucht.
+- Läuft Layra hinter einem Reverse-Proxy mit HTTPS, gib `X-Forwarded-Proto` weiter, dann ist das Anmelde-Cookie nur über HTTPS gültig.
 
 ### Was du zuerst einrichtest
 
@@ -255,7 +264,8 @@ Layra holt alle 10 Minuten neue eBay-Bestellungen (sofort: Einstellungen → eBa
 - Kauft ein Kunde sein **Custom-Angebot** („Reserviert für …“), legt Layra keinen neuen Auftrag an, sondern setzt den bestehenden auf **offen** und übernimmt die Lieferanschrift.
 - In der Karte **eBay-Bestellung** meldest du den Versand: Versanddienst wählen, Sendungsnummer eintragen, **Versand an eBay melden**. Der Käufer sieht die Sendungsverfolgung bei eBay, der Auftrag geht auf **fertig**.
 - Wird die Bestellung auf eBay storniert, setzt Layra den Auftrag auf **storniert** (außer er ist schon abgerechnet).
-- Die Bezahlung läuft über eBay. Eine Rechnung kannst du wie gewohnt erstellen und gleich auf **bezahlt** setzen.
+- **Rechnung**: Layra schreibt zu jeder eBay-Bestellung automatisch eine Rechnung mit der Zahlungsart aus eBay (z. B. „Zahlungsart: PayPal (über eBay)“). Ist die Zahlung schon da (PayPal, Kreditkarte …), steht die Rechnung gleich auf **bezahlt**, mit dem Zahlungsdatum von eBay. Bei Überweisung bleibt sie **offen** („Die Zahlung ist noch offen“), bis eBay den Zahlungseingang meldet, dann setzt Layra sie auf bezahlt. Wird die Bestellung storniert, wird auch die Rechnung storniert. Die Karte zeigt einen Link zur Rechnung. Abschalten kannst du das unter Einstellungen → eBay.
+- Der Auftrag bleibt bis zum Versand in **offen**, damit du siehst, was noch zu drucken und zu verschicken ist. Meldest du den Versand, geht er auf **abgerechnet** (ohne Rechnung auf **fertig**).
 
 ### Kopieren und Löschen
 
@@ -384,7 +394,7 @@ Mit **Testmail senden** prüfst du die Einstellungen. Solange kein Konto eingeri
 
 ### Shop-Anbindung
 
-- **Token**: Mit **Token erzeugen** bekommt der Shop seinen Zugang. Kopiere ihn in die `config.php` des Shops. **Neuer Token** macht den alten ungültig, **Ausschalten** sperrt die Shop-Schnittstelle ganz.
+- **Zugang**: Der Shop meldet sich mit einem **API-Token** mit Berechtigung **Shop** an (siehe API-Tokens). Ein früher hier erzeugter Token wurde beim Update als „Shop (bisheriger Token)“ übernommen und gilt weiter.
 - **Farbe anbieten ab (g Rest)**: Eine Farbe erscheint im Shop nur, wenn eine Spule mindestens so viel Rest hat.
 - **Arbeitszeit je Anfrage**: Zeit für Prüfen, Slicen und Verpacken, wird mit dem Stundensatz berechnet.
 - **Mindestpreis** und **Preisspanne ±**: Der Kunde sieht den Richtpreis als Spanne, nie unter dem Mindestpreis.
@@ -392,6 +402,19 @@ Mit **Testmail senden** prüfst du die Einstellungen. Solange kein Konto eingeri
 - **Wandstärke**: Wände, Boden und Deckel werden voll gerechnet, das Innere mit der Füllung der Qualität.
 - **Preis ohne Spule**: Preis pro kg, wenn für ein Material keine Spule mit Preis im Lager ist.
 - **Qualitäten**: Name (deutsch und englisch), Schichthöhe, Füllung und **Durchsatz** in Gramm pro Stunde. Aus dem Durchsatz ergibt sich die geschätzte Druckzeit. Vergleiche ein paar Slicer-Ergebnisse mit der Schätzung und passe ihn an, dann werden die Richtpreise genauer.
+
+### Benutzer
+
+Alle Konten, die sich an Layra anmelden dürfen, mit der letzten Anmeldung. **+ Benutzer** legt ein Konto an, **Passwort ändern** setzt ein neues Passwort, **Löschen** entfernt ein Konto (dich selbst und den letzten Benutzer nicht).
+
+### API-Tokens
+
+Zugänge für andere Programme, zum Beispiel den Shop:
+
+- **Shop**: darf nur die Shop-Schnittstelle nutzen (Materialien, Richtpreis, Anfragen anlegen, Anfragestatus).
+- **Admin**: darf die ganze Layra-API, wie ein angemeldeter Benutzer. Nur für Programme, denen du voll vertraust.
+
+**+ Token erzeugen**: Name und Berechtigung wählen. Der Token wird **nur einmal** angezeigt, kopiere ihn sofort (Layra speichert nur einen Fingerabdruck). In der Liste siehst du den Anfang des Tokens und wann er zuletzt benutzt wurde. **Widerrufen** sperrt ihn sofort. Programme schicken den Token als `Authorization: Bearer …`.
 
 ### eBay
 
@@ -417,6 +440,7 @@ In Layra unter **Einstellungen → eBay**:
   - *beim Senden des Angebots per Mail* (Standard): Der Haken im Mail-Fenster ist schon gesetzt.
   - *sofort bei neuer Shop-Anfrage*: Layra stellt jede passende Anfrage direkt zum Richtpreis ein. Der Kunde bekommt den Link in der Eingangsbestätigung („Wenn du gleich zum Richtpreis bestellen möchtest …“). Das ist bequem, aber ungeprüft: Der Preis ist nur geschätzt. Anfragen, die nicht in den Bauraum passen, werden nicht eingestellt.
 - **Versand-Positionen nicht in den eBay-Preis**: an lassen, wenn deine Versandrichtlinie den Versand berechnet.
+- **Für jede eBay-Bestellung automatisch eine Rechnung schreiben**: siehe Aufträge → eBay-Bestellungen.
 
 Unter der Karte steht, wann Layra zuletzt Bestellungen und Verkäufe abgerufen hat (alle 10 Minuten). **Bestellungen jetzt abrufen** holt sie sofort.
 
@@ -496,6 +520,6 @@ Wenn deine eufymake2mqtt-Installation unter einem anderen Topic sendet (z. B. `a
 
 **Die Testmail kommt nicht an.** Prüfe Server, Port und Verschlüsselung (587 mit STARTTLS oder 465 mit SSL/TLS) und ob die Absenderadresse zu deinem Postfach gehört. Die Fehlermeldung des Servers steht im Hinweis. Fehlgeschlagene Mails zu einem Auftrag siehst du dort unter **E-Mails**.
 
-**Der Shop zeigt „Layra nicht erreichbar“ oder keine Farben.** Prüfe, ob der Token in der config.php des Shops mit dem in Layra übereinstimmt und ob eine Spule der Farbe genug Rest hat.
+**Der Shop zeigt „Layra nicht erreichbar“ oder keine Farben.** Prüfe, ob der Token in der config.php des Shops ein gültiger (nicht widerrufener) API-Token mit Berechtigung Shop oder Admin ist und ob eine Spule der Farbe genug Rest hat.
 
 **Mein Logo sieht im Ausdruck grau aus.** Lade es mit dem Haken „Schwarz-Weiß“ hoch, oder nimm eine Version mit klaren schwarzen Flächen.
