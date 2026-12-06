@@ -1026,6 +1026,9 @@ struct StockChange {
     #[serde(default)]
     note: String,
     job_id: Option<i64>,
+    /// Several prints that together make the object (e.g. body and base).
+    #[serde(default)]
+    job_ids: Vec<i64>,
     order_id: Option<i64>,
 }
 
@@ -1064,7 +1067,8 @@ async fn adjust_stock(State(st): State<AppState>, Path(id): Path<i64>, Json(c): 
         "druck" | "auftrag" => c.reason.as_str(),
         _ => "manuell",
     };
-    let m = crate::inventory::Move { reason, note: &c.note, job_id: c.job_id, order_id: c.order_id };
+    let job_id = c.job_id.or(c.job_ids.first().copied());
+    let m = crate::inventory::Move { reason, note: &c.note, job_id, order_id: c.order_id, more_jobs: &c.job_ids };
     let stock = st.db.adjust_product_stock(id, c.delta, &m)?;
     let error = sync_if_listed(&st.db, id).await;
     Ok(Json(json!({ "stock": stock, "ebay": st.db.ebay_product(id)?, "ebay_error": error })))

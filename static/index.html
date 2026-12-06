@@ -576,10 +576,12 @@ views.jobs = async () => {
       <div class="tile"><div class="k">Druckzeit</div><div class="v">${dur(s.seconds)}</div></div>
       <div class="tile"><div class="k">Kosten gesamt</div><div class="v">${eur(s.cost)}</div></div>
     </div>
+    <div id="jselbar" class="card row" style="display:none;gap:12px;align-items:center;padding:10px 16px;margin-bottom:12px"></div>
     <div class="card tablewrap">
     ${r.jobs.length ? `<table>
-      <thead><tr><th>Start</th><th>Drucker</th><th>Datei</th><th>Status</th><th class="num">Dauer</th><th>Filament</th><th class="num">Kosten</th><th class="num">VK-Vorschlag</th><th>Auftrag</th><th></th></tr></thead>
+      <thead><tr><th title="Mehrere Drucke auswählen, die zusammen ein Objekt ergeben"></th><th>Start</th><th>Drucker</th><th>Datei</th><th>Status</th><th class="num">Dauer</th><th>Filament</th><th class="num">Kosten</th><th class="num">VK-Vorschlag</th><th>Auftrag</th><th></th></tr></thead>
       <tbody>${r.jobs.map((j) => `<tr>
+        <td><input type="checkbox" data-jsel="${j.id}" ${jobSel.has(j.id) ? "checked" : ""} title="Auswählen"></td>
         <td class="small">${dt(j.started)}</td>
         <td>${esc(j.printer_name)}</td>
         <td style="max-width:260px"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(j.filename)}">${j.manual ? `<span class="badge" title="von Hand eingetragen">manuell</span> ` : ""}${esc(j.filename) || "–"}</div>${j.note ? `<div class="small muted">${esc(j.note)}</div>` : ""}</td>
@@ -621,7 +623,19 @@ views.jobs = async () => {
     }}]);
   }));
   view.querySelectorAll("[data-toorder]").forEach((b) => (b.onclick = () => addJobToOrder(byId(b.dataset.toorder))));
-  view.querySelectorAll("[data-stockjob]").forEach((b) => (b.onclick = () => stockJobDialog(byId(b.dataset.stockjob))));
+  view.querySelectorAll("[data-stockjob]").forEach((b) => (b.onclick = () => stockJobDialog([byId(b.dataset.stockjob)])));
+  for (const id of [...jobSel]) if (!byId(id)) jobSel.delete(id);
+  const selBar = () => {
+    const bar = $("#jselbar"), sel = r.jobs.filter((j) => jobSel.has(j.id));
+    bar.style.display = sel.length ? "" : "none";
+    if (!sel.length) return;
+    bar.innerHTML = `<strong>${sel.length} ${sel.length === 1 ? "Druck" : "Drucke"} ausgewählt</strong><span class="muted small">Kosten zusammen ${eur(sel.reduce((a, j) => a + j.cost.total, 0))}</span>
+      <span style="flex:1"></span><button class="primary" id="jselinv">Zusammen ins Inventar</button><button class="ghost" id="jselclear">Auswahl aufheben</button>`;
+    $("#jselinv").onclick = () => stockJobDialog(sel);
+    $("#jselclear").onclick = () => { jobSel.clear(); views.jobs(); };
+  };
+  view.querySelectorAll("[data-jsel]").forEach((c) => (c.onchange = () => { if (c.checked) jobSel.add(+c.dataset.jsel); else jobSel.delete(+c.dataset.jsel); selBar(); }));
+  selBar();
   $("#manualjob").onclick = () => manualJobDialog(null);
   view.querySelectorAll("[data-del]").forEach((b) => (b.onclick = async () => {
     const j = byId(b.dataset.del);
@@ -1148,6 +1162,7 @@ function ebayBadge(e) {
 }
 
 // ---------- inventory (finished prints) ----------
+const jobSel = new Set();
 const moveReason = { druck: "Druck eingelagert", manuell: "von Hand", auftrag: "für Auftrag", ebay: "eBay-Verkauf", korrektur: "Bestand geändert" };
 const signed = (n) => (n > 0 ? "+" : "−") + Math.abs(n);
 function movesTable(moves, withName = true) {
@@ -1155,7 +1170,7 @@ function movesTable(moves, withName = true) {
   return `<table><thead><tr><th>Wann</th>${withName ? "<th>Artikel</th>" : ""}<th class="num">Änderung</th><th class="num">Bestand</th><th>Grund</th><th>Notiz</th></tr></thead><tbody>
     ${moves.map((m) => `<tr><td class="small">${dt(m.ts)}</td>${withName ? `<td>${esc(m.product_name || "(gelöscht)")}</td>` : ""}
       <td class="num" style="color:${m.delta > 0 ? "var(--ok)" : "var(--bad)"}"><strong>${signed(m.delta)}</strong></td><td class="num">${m.stock_after}</td>
-      <td class="small">${esc(moveReason[m.reason] || m.reason)}${m.order_id ? ` <a href="#order-${m.order_id}">A-${m.order_id}</a>` : ""}${m.job_id ? ` <a href="#jobs">Druck #${m.job_id}</a>` : ""}</td>
+      <td class="small">${esc(moveReason[m.reason] || m.reason)}${m.order_id ? ` <a href="#order-${m.order_id}">A-${m.order_id}</a>` : ""}${(m.job_ids || []).length ? ` <a href="#jobs">${m.job_ids.length > 1 ? "Drucke" : "Druck"} ${m.job_ids.map((x) => "#" + x).join(", ")}</a>` : ""}</td>
       <td class="small muted">${esc(m.note)}</td></tr>`).join("")}</tbody></table>`;
 }
 
@@ -1173,19 +1188,23 @@ function stockDialog(p, sign) {
 }
 
 // Book finished pieces of a print into the inventory: existing article or a new one.
-async function stockJobDialog(j) {
+async function stockJobDialog(jobs) {
   const { products } = await api("/products");
   const act = products.filter((p) => !p.archived);
+  const j = jobs[0], multi = jobs.length > 1;
+  const total = jobs.reduce((a, x) => a + x.cost.total, 0), suggested = jobs.reduce((a, x) => a + x.cost.suggested_price, 0);
   const base = (j.filename || "").replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim();
   const done = dialog("Ins Inventar buchen", `<div class="form">
-      <p class="wide muted small" style="margin:0">${esc(j.filename || "Druck")} · ${dt(j.started)} · Kosten ${eur(j.cost.total)}${j.stocked ? ` · schon ${j.stocked} Stück eingelagert` : ""}</p>
+      ${multi ? `<div class="wide small" style="margin:0"><span class="muted">Diese Drucke ergeben zusammen das Objekt (Kosten zusammen ${eur(total)}):</span>
+        <ul style="margin:4px 0 0 18px;padding:0">${jobs.map((x) => `<li>${esc(x.filename || "Druck")} · ${dt(x.started)} · ${eur(x.cost.total)}${x.stocked ? ` <span class="badge b-warn">schon ${x.stocked}× eingelagert</span>` : ""}</li>`).join("")}</ul></div>`
+        : `<p class="wide muted small" style="margin:0">${esc(j.filename || "Druck")} · ${dt(j.started)} · Kosten ${eur(j.cost.total)}${j.stocked ? ` · schon ${j.stocked} Stück eingelagert` : ""}</p>`}
       <label class="f wide">Artikel<select name="pid">${act.map((p) => `<option value="${p.id}">${esc(p.name)} (${p.stock} auf Lager)</option>`).join("")}<option value="new" ${act.length ? "" : "selected"}>+ Neuer Artikel …</option></select></label>
       <div class="wide form" id="newart" style="padding:0;${act.length ? "display:none" : ""}">
         <label class="f wide">Name<input name="name" value="${esc(base)}"></label>
-        <label class="f">Verkaufspreis (€)<input type="number" name="price" step="0.01" value="${+(+j.cost.suggested_price).toFixed(2)}"></label>
+        <label class="f">Verkaufspreis (€)<input type="number" name="price" step="0.01" value="${+(+suggested).toFixed(2)}"></label>
         <label class="f">Lagerort<input name="loc" placeholder="z. B. Regal 2"></label>
       </div>
-      <label class="f">Stück aus diesem Druck<input type="number" name="n" min="1" step="1" value="1" required></label>
+      <label class="f">${multi ? "Fertige Objekte" : "Stück aus diesem Druck"}<input type="number" name="n" min="1" step="1" value="1" required></label>
       <label class="f">Notiz<input name="note" placeholder="optional"></label>
     </div>`, [{ label: "Abbrechen" }, { label: "Einlagern", cls: "primary", submit: true, action: async () => {
       const f = $("#dlgForm").elements;
@@ -1193,9 +1212,10 @@ async function stockJobDialog(j) {
       let pid = f.pid.value;
       if (pid === "new") {
         if (!f.name.value.trim()) { toast("Der Artikel braucht einen Namen", true); return false; }
-        pid = (await api("/products", { method: "POST", body: { name: f.name.value, price: +f.price.value || 0, cost: Math.round(j.cost.total / n * 100) / 100, location: f.loc.value } })).id;
+        pid = (await api("/products", { method: "POST", body: { name: f.name.value, price: +f.price.value || 0, cost: Math.round(total / n * 100) / 100, location: f.loc.value } })).id;
       }
-      const r = await api(`/products/${pid}/stock`, { method: "POST", body: { delta: n, reason: "druck", job_id: j.id, note: f.note.value } });
+      const r = await api(`/products/${pid}/stock`, { method: "POST", body: { delta: n, reason: "druck", job_ids: jobs.map((x) => x.id), note: f.note.value } });
+      jobSel.clear();
       toast(r.ebay_error ? "Eingelagert, aber eBay: " + r.ebay_error : `Eingelagert, jetzt ${r.stock} auf Lager`, !!r.ebay_error);
       route();
     }}]);
