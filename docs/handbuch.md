@@ -172,23 +172,30 @@ Artikel sind feste Produkte oder Leistungen mit Preis: Shop-Artikel, Versand, De
 - **Name**: steht fett auf der Rechnung.
 - **Details**: stehen klein darunter (z. B. „PLA, Farbe nach Wahl“).
 - **Verkaufspreis** und **Kosten** (nur für deine Gewinnübersicht).
+- **Auf Lager**: wie viele fertig gedruckte Stück du davon hast.
 - **Archiviert**: der Artikel bleibt erhalten, wird aber nicht mehr zur Auswahl angeboten.
 
 Mit **+ Auftrag** in der Artikelliste fügst du ihn direkt einem Auftrag hinzu. Ändern oder Löschen eines Artikels ändert keine bestehenden Aufträge oder Rechnungen.
+
+### Lagerbestand fertiger Teile
+
+Hast du Teile schon gedruckt, trägst du sie beim Artikel unter **Auf Lager** ein. In der Artikelliste buchst du mit **+** ein Stück ein (z. B. wenn ein Druck fertig ist) und mit **−** eines aus. Ist der Artikel bei eBay eingestellt, bietet eBay genau diesen Bestand an, und jede Änderung geht sofort zu eBay.
+
+Fügst du einen Artikel mit Bestand einem Auftrag hinzu, fragt Layra, ob ein Stück aus dem Lager ausgebucht werden soll. Verkäufe auf eBay zieht Layra automatisch ab.
 
 ### Artikel bei eBay anbieten
 
 Ist eBay verbunden (Einstellungen → eBay), hat jeder Artikel unten den Haken **Bei eBay anbieten**. Damit verwaltest du deine eBay-Angebote komplett in Layra:
 
-- **Bestand**: wie viele Stück eBay verkaufen darf.
+- **Bestand**: eBay bietet so viele Stück an, wie unter **Auf Lager** stehen.
 - **eBay-Titel** (leer = Name, höchstens 80 Zeichen) und **eBay-Beschreibung** (leer = Details, eine Leerzeile macht einen neuen Absatz).
 - **Kategorie-Nr.**: leer = die Kategorie aus den Einstellungen.
 - **Zusätzliche Artikelmerkmale**: zum Beispiel `Farbe: Schwarz`, kommen zu den allgemeinen Merkmalen aus den Einstellungen dazu.
 - **Bilder**: bis zu 12, das erste ist das Titelbild. Ohne Bild nimmt Layra dein Logo.
 
-Beim **Speichern** stellt Layra den Artikel ein oder aktualisiert das laufende Angebot sofort: Preis, Titel, Beschreibung, Bilder und Bestand. In der Liste zeigt die Spalte **eBay**, ob das Angebot online ist (Klick öffnet es), den Bestand und wie oft verkauft wurde.
+Beim **Speichern** stellt Layra den Artikel ein oder aktualisiert das laufende Angebot sofort: Preis, Titel, Beschreibung, Bilder und Bestand. In der Liste zeigt die Spalte **eBay**, ob das Angebot online ist (Klick öffnet es) und wie oft verkauft wurde.
 
-- **Verkäufe**: Layra fragt alle 10 Minuten bei eBay nach (und wenn du die Artikel öffnest) und zieht verkaufte Stück vom Bestand ab. Bei Bestand 0 steht der Artikel auf **ausverkauft**. Trag neuen Bestand ein, dann ist er wieder online.
+- **Verkäufe**: Layra fragt alle 10 Minuten bei eBay nach (und wenn du die Artikel öffnest) und zieht verkaufte Stück vom Bestand ab. Bei Bestand 0 steht der Artikel auf **ausverkauft**. Buchst du neue Stück ein, ist er wieder online.
 - **Beenden**: Haken **Bei eBay anbieten** weg, Artikel **archivieren** oder **löschen** beendet das Angebot.
 - Klappt etwas nicht, steht die eBay-Meldung beim Artikel (rotes „eBay Fehler“, Text im Bearbeiten-Fenster). Der Artikel selbst ist trotzdem gespeichert.
 

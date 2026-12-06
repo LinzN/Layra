@@ -510,6 +510,7 @@ impl Db {
             ("printers", "toolheads", "INTEGER"),
             ("printers", "source", "TEXT NOT NULL DEFAULT ''"),
             ("printers", "position", "INTEGER NOT NULL DEFAULT 0"),
+            ("products", "stock", "INTEGER NOT NULL DEFAULT 0"),
             ("ebay_orders", "payment_method", "TEXT NOT NULL DEFAULT ''"),
             ("ebay_orders", "invoice_id", "INTEGER"),
         ]
@@ -522,6 +523,13 @@ impl Db {
                 .map_err(err)?;
             if !exists {
                 conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {def}")).map_err(err)?;
+                if (table, column) == ("products", "stock") {
+                    // until 2.11 the stock only lived in the eBay settings of an article
+                    conn.execute_batch(
+                        "UPDATE products SET stock = COALESCE((SELECT quantity FROM ebay_products e WHERE e.product_id = products.id), 0)",
+                    )
+                    .map_err(err)?;
+                }
             }
         }
         for (name, density) in DEFAULT_MATERIALS {
