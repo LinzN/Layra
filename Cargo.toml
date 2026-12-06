@@ -1,6 +1,6 @@
 [package]
 name = "layra"
-version = "2.5.2"
+version = "2.6.0"
 edition = "2021"
 rust-version = "1.85"
 description = "Layra - filament inventory and print cost tracking server for Snapmaker U1 (via snapmaker2mqtt)"

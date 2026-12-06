@@ -20,6 +20,8 @@ Snapmaker U1 ──► snapmaker2mqtt ──► MQTT broker ──► Layra ─�
   per toolhead. Works for multi-color prints and cancelled prints, and survives a restart of Layra.
 - **Spool inventory** – add spools with material, variant, vendor, color, net weight and purchase price (several
   identical spools at once). Remaining weight, remaining value and a "low stock" warning are always up to date.
+- **Filament types** – templates such as "Elegoo PLA+ Schwarz" (vendor, material, color, weight, price); new spools
+  are created from a type with one click, and the type shows how much of it is in stock.
 - **Automatic spool detection** – when a spool is loaded, Layra compares the RFID data of the U1 (type, color,
   vendor) with the inventory and assigns the matching spool to the toolhead. Colors match fuzzily (closest color within
   a tolerance), subtype and vendor narrow it down, the spool last used on that toolhead and opened spools are preferred.
@@ -254,6 +256,8 @@ All data is available as JSON under `/api` (same login as the web UI):
 | `GET/POST /api/spools`             | inventory incl. summary / add spools (`count`)       |
 | `PUT/DELETE /api/spools/{id}`      | edit / delete a spool                                |
 | `POST /api/spools/{id}/remaining`  | `{"remaining_g": 420}` or `{"gross_g": 580}`         |
+| `GET/POST /api/filament-types`     | filament types (templates) with stock / add one      |
+| `PUT/DELETE /api/filament-types/{id}` | edit / delete a filament type (spools stay)       |
 | `POST /api/assign`                 | `{"printer":"u1","toolhead":0,"spool_id":3}`         |
 | `GET /api/jobs?limit=200`          | prints with usage and costs                          |
 | `POST /api/jobs/manual`            | enter a print by hand (`name`, `printer`, `date`, `hours`, `filaments`, optional `order_id`) |
@@ -311,6 +315,7 @@ src/
 ├── orders.rs    # orders, positions, invoices, company data
 ├── invoice.rs   # invoice layout
 ├── pdf/         # minimal PDF writer (core fonts, PNG images)
+├── filament_types.rs # filament types (spool templates)
 ├── shop.rs      # shop API: options, price estimate
 ├── mail.rs      # SMTP mails (request confirmation, quote, invoice)
 └── web.rs       # HTTP API and embedded UI

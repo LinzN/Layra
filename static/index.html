@@ -73,7 +73,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-sp
 .b-warn { background: #fffbeb; color: #92400e; border-color: #fde68a; } .b-bad { background: #fef2f2; color: #991b1b; border-color: #fecaca; }
 .meter { height: 6px; background: #e8edf3; border-radius: 99px; overflow: hidden; min-width: 80px; }
 .meter > div { height: 100%; background: var(--ok); border-radius: 99px; }
-.meter.low > div { background: #d97706; } .meter.empty > div { background: var(--bad); }
+.meter.low > div { background: #d97706; } .meter.zero > div { background: var(--bad); }
 .printers { display: grid; grid-template-columns: repeat(auto-fit, minmax(480px, 1fr)); gap: 16px; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: #94a3b8; display: inline-block; box-shadow: 0 0 0 3px #f1f5f9; }
 .dot.on { background: #16a34a; box-shadow: 0 0 0 3px #dcfce7; }
@@ -82,6 +82,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-sp
 .heads { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-top: 16px; }
 .head-card { border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; background: var(--panel2); }
 .head-card.active { border-color: var(--accent); background: #f5f8ff; box-shadow: inset 3px 0 0 var(--accent); }
+button.active { border-color: var(--accent); color: var(--accent); background: #f5f8ff; }
 .head-card select { width: 100%; font-size: 13px; }
 .empty { text-align: center; padding: 48px 20px; color: var(--muted); }
 .md { max-width: 860px; line-height: 1.6; }
@@ -166,7 +167,7 @@ async function api(path, opts = {}) {
   return j;
 }
 function meter(pct, low) {
-  const cls = pct <= 0.5 ? "empty" : low ? "low" : "";
+  const cls = pct <= 0.5 ? "zero" : low ? "low" : "";
   return `<div class="meter ${cls}"><div style="width:${Math.max(0, Math.min(100, pct))}%"></div></div>`;
 }
 const statusBadge = {
@@ -350,10 +351,10 @@ function headCard(p, t, activeTh) {
 }
 
 // ---------- stock ----------
-let showArchived = false, stockFilter = "";
+let showArchived = false, stockFilter = "", showTypes = false;
 views.stock = async () => {
   const view = $("#view");
-  const r = await loadSpools(showArchived);
+  const [r, types] = await Promise.all([loadSpools(showArchived), api("/filament-types")]);
   const s = r.summary;
   const f = stockFilter.toLowerCase();
   const list = r.spools.filter((x) => !f || [x.label, x.location, x.note, x.color_name].join(" ").toLowerCase().includes(f));
@@ -362,9 +363,11 @@ views.stock = async () => {
       <div class="row">
         <input id="q" placeholder="Suchen …" value="${esc(stockFilter)}" style="width:200px">
         <label class="row small muted"><input type="checkbox" id="arch" ${showArchived ? "checked" : ""}> Archivierte</label>
+        <button id="types" class="${showTypes ? "active" : ""}">Filamenttypen (${types.length})</button>
         <button class="primary" id="add">+ Spule einpflegen</button>
       </div>
     </div>
+    ${showTypes ? typesCard(types) : ""}
     <div class="chips">
       <span class="chip"><strong>${s.count}</strong> Spulen · <strong>${grams(s.remaining_g)}</strong> · <strong>${eur(s.value)}</strong></span>
       ${s.by_material.map((m) => `<span class="chip">${esc(m.material)}: ${grams(m.remaining_g)} (${m.count})</span>`).join("")}
@@ -391,15 +394,88 @@ views.stock = async () => {
   const q = $("#q");
   q.addEventListener("input", () => { stockFilter = q.value; clearTimeout(q._t); q._t = setTimeout(async () => { await views.stock(); const n = $("#q"); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 250); });
   $("#arch").onchange = (e) => { showArchived = e.target.checked; views.stock(); };
-  $("#add").onclick = () => spoolDialog(null);
+  $("#add").onclick = () => spoolDialog(null, null, types);
+  $("#types").onclick = () => { showTypes = !showTypes; views.stock(); };
+  if ($("#addType")) $("#addType").onclick = () => typeDialog(null);
+  view.querySelectorAll("[data-tedit]").forEach((b) => (b.onclick = () => typeDialog(types.find((t) => t.id === +b.dataset.tedit))));
+  view.querySelectorAll("[data-tspool]").forEach((b) => (b.onclick = () => spoolDialog(null, types.find((t) => t.id === +b.dataset.tspool), types)));
   view.querySelectorAll("[data-edit]").forEach((b) => (b.onclick = () => spoolDialog(r.spools.find((x) => x.id === +b.dataset.edit))));
   view.querySelectorAll("[data-weigh]").forEach((b) => (b.onclick = () => weighDialog(r.spools.find((x) => x.id === +b.dataset.weigh))));
 };
 
-async function spoolDialog(sp) {
+function typesCard(types) {
+  return `<div class="card tablewrap" style="margin-bottom:14px">
+    <div class="head" style="margin:0;padding:14px 20px 4px"><h3 style="margin:0">Filamenttypen</h3><button id="addType">+ Typ anlegen</button></div>
+    <p class="small muted" style="margin:0;padding:0 20px 10px">Vorlagen wie „Elegoo PLA+ Schwarz“. Mit „+ Spule“ legst du eine neue Spule dieses Typs mit einem Klick an.</p>
+    ${types.length ? `<table>
+      <thead><tr><th></th><th>Typ</th><th class="num">Spule</th><th class="num">Preis</th><th class="num">€/kg</th><th class="num">Im Lager</th><th></th></tr></thead>
+      <tbody>${types.map((t) => `<tr>
+        <td><span class="sw" style="background:${esc(t.color_hex)}"></span></td>
+        <td><strong>${esc(t.label)}</strong>${t.note ? `<div class="small muted">${esc(t.note)}</div>` : ""}</td>
+        <td class="num">${grams(t.initial_g)}<div class="small muted">Ø ${String(t.diameter).replace(".", ",")} mm</div></td>
+        <td class="num">${eur(t.price)}</td>
+        <td class="num">${eur(t.initial_g > 0 ? t.price / t.initial_g * 1000 : 0)}</td>
+        <td class="num">${t.spools ? `${t.spools} × · ${grams(t.remaining_g)}` : `<span class="muted">keine</span>`}</td>
+        <td class="num"><button class="ghost" data-tspool="${t.id}">+ Spule</button> <button class="ghost" data-tedit="${t.id}">Bearbeiten</button></td>
+      </tr>`).join("")}</tbody></table>`
+    : `<div class="empty">Noch keine Filamenttypen. Lege mit „+ Typ anlegen“ z. B. „Elegoo PLA+ Schwarz“ an, oder speichere beim Einpflegen einer Spule ihre Daten als Typ.</div>`}
+  </div>`;
+}
+
+const typeFields = (v, mats) => `
+    <label class="f">Hersteller<input name="vendor" placeholder="z. B. Elegoo" value="${esc(v.vendor)}"></label>
+    <label class="f">Material *<input name="material" list="mats" required value="${esc(v.material)}"></label>
+    <datalist id="mats">${mats.map((m) => `<option value="${esc(m.name)}">`).join("")}</datalist>
+    <label class="f">Typ / Variante<input name="subtype" placeholder="Basic, Plus, Matte, Silk …" value="${esc(v.subtype)}"></label>
+    <label class="f">Farbname<input name="color_name" placeholder="z. B. Schwarz" value="${esc(v.color_name)}"></label>
+    <label class="f">Farbe<span class="row"><input type="color" name="color_hex" value="${esc(v.color_hex)}"><input name="color_hex_txt" value="${esc(v.color_hex)}" style="width:100px" pattern="#?[0-9a-fA-F]{6}"></span></label>
+    <label class="f">Filament netto (g) *<input type="number" name="initial_g" min="1" step="1" required value="${v.initial_g}"></label>
+    <label class="f">Kaufpreis (€) *<input type="number" name="price" min="0" step="0.01" required value="${v.price}"></label>
+    <label class="f">Leerspule (g)<input type="number" name="empty_spool_g" min="0" step="1" value="${v.empty_spool_g}" title="Für das Nachwiegen"></label>
+    <label class="f">Durchmesser (mm)<input type="number" name="diameter" min="0.5" step="0.05" value="${v.diameter}"></label>`;
+
+function bindColor(f) {
+  f.elements.color_hex.oninput = () => (f.elements.color_hex_txt.value = f.elements.color_hex.value);
+  f.elements.color_hex_txt.oninput = () => { const t = f.elements.color_hex_txt.value; if (/^#?[0-9a-f]{6}$/i.test(t)) f.elements.color_hex.value = t.startsWith("#") ? t : "#" + t; };
+}
+
+function readType(f) {
+  const g = (n) => f.elements[n] && f.elements[n].value;
+  let hex = g("color_hex_txt") || g("color_hex"); if (!hex.startsWith("#")) hex = "#" + hex;
+  return { material: g("material").trim(), subtype: g("subtype"), vendor: g("vendor"), color_name: g("color_name"), color_hex: hex,
+    initial_g: +g("initial_g"), price: +g("price"), empty_spool_g: +g("empty_spool_g") || 0, diameter: +g("diameter") || 1.75 };
+}
+
+async function typeDialog(t) {
   const mats = await api("/materials");
-  const v = sp || { material: "PLA", subtype: "", vendor: "", color_name: "", color_hex: "#ffffff", diameter: 1.75, initial_g: 1000, price: 20, empty_spool_g: 0, purchased: new Date().toISOString().slice(0, 10), location: "", note: "" };
+  const v = t || { material: "PLA", subtype: "", vendor: "", color_name: "", color_hex: "#000000", diameter: 1.75, initial_g: 1000, price: 20, empty_spool_g: 0, note: "" };
+  const body = `<div class="form">${typeFields(v, mats)}
+    <label class="f wide">Notiz<input name="note" placeholder="z. B. Bezugsquelle" value="${esc(v.note)}"></label></div>`;
+  const read = () => ({ ...readType($("#dlgForm")), note: $("#dlgForm").elements.note.value });
+  const buttons = [{ label: "Abbrechen" }];
+  if (t) buttons.unshift({ label: "Löschen", cls: "danger", action: async () => {
+    if (!(await confirmDlg("Filamenttyp löschen?", `${esc(t.label)} wird gelöscht. Die Spulen dieses Typs bleiben im Lager.`))) return false;
+    await api(`/filament-types/${t.id}`, { method: "DELETE" }); toast("Filamenttyp gelöscht"); route();
+  }});
+  buttons.push({ label: "Speichern", cls: "primary", submit: true, action: async () => {
+    if (t) await api(`/filament-types/${t.id}`, { method: "PUT", body: read() });
+    else await api("/filament-types", { method: "POST", body: read() });
+    toast("Filamenttyp gespeichert"); route();
+  }});
+  const p = dialog(t ? `${t.label} bearbeiten` : "Neuer Filamenttyp", body, buttons);
+  bindColor($("#dlgForm"));
+  return p;
+}
+
+async function spoolDialog(sp, preset = null, types = null) {
+  const mats = await api("/materials");
+  if (!sp && !types) types = await api("/filament-types");
+  const today = new Date().toISOString().slice(0, 10);
+  const base = { material: "PLA", subtype: "", vendor: "", color_name: "", color_hex: "#ffffff", diameter: 1.75, initial_g: 1000, price: 20, empty_spool_g: 0, purchased: today, location: "", note: "" };
+  const fromType = (t) => ({ ...base, material: t.material, subtype: t.subtype, vendor: t.vendor, color_name: t.color_name, color_hex: t.color_hex, diameter: t.diameter, initial_g: t.initial_g, price: t.price, empty_spool_g: t.empty_spool_g });
+  const v = sp || (preset ? fromType(preset) : base);
   const body = `<div class="form">
+    ${!sp && types.length ? `<label class="f wide">Filamenttyp<select name="ftype"><option value="">— ohne Vorlage —</option>${types.map((t) => `<option value="${t.id}" ${preset && preset.id === t.id ? "selected" : ""}>${esc(t.label)} · ${grams(t.initial_g)} · ${eur(t.price)}</option>`).join("")}</select></label>` : ""}
     <label class="f">Material *<input name="material" list="mats" required value="${esc(v.material)}"></label>
     <datalist id="mats">${mats.map((m) => `<option value="${esc(m.name)}">`).join("")}</datalist>
     <label class="f">Typ / Variante<input name="subtype" placeholder="Basic, Matte, Silk …" value="${esc(v.subtype)}"></label>
@@ -415,6 +491,7 @@ async function spoolDialog(sp) {
     ${sp ? `<label class="f">Status<select name="archived"><option value="0">aktiv</option><option value="1" ${sp.archived ? "selected" : ""}>archiviert (aufgebraucht)</option></select></label>`
          : `<label class="f">Anzahl Spulen<input type="number" name="count" min="1" max="100" value="1"></label>`}
     <label class="f wide">Notiz<input name="note" value="${esc(v.note)}"></label>
+    ${!sp ? `<label class="wide row small" id="saveTypeRow" ${preset ? 'style="display:none"' : ""}><input type="checkbox" name="save_type"> Auch als Filamenttyp speichern (für die nächste Spule dieser Sorte)</label>` : ""}
     <div class="wide small muted">Die Farbe wird mit der RFID-Farbe des Druckers verglichen, damit Layra die Spule beim Einlegen automatisch erkennt.</div>
   </div>`;
   const read = () => {
@@ -436,13 +513,24 @@ async function spoolDialog(sp) {
   }});
   buttons.push({ label: sp ? "Speichern" : "Einpflegen", cls: "primary", submit: true, action: async () => {
     if (sp) { await api(`/spools/${sp.id}`, { method: "PUT", body: read() }); toast("Gespeichert"); }
-    else { const r = await api("/spools", { method: "POST", body: read() }); toast(r.ids.length > 1 ? `${r.ids.length} Spulen eingepflegt` : "Spule eingepflegt"); }
+    else {
+      const f = $("#dlgForm");
+      if (f.elements.save_type && f.elements.save_type.checked && !(f.elements.ftype && f.elements.ftype.value)) await api("/filament-types", { method: "POST", body: readType(f) });
+      const r = await api("/spools", { method: "POST", body: read() }); toast(r.ids.length > 1 ? `${r.ids.length} Spulen eingepflegt` : "Spule eingepflegt");
+    }
     route();
   }});
   const p = dialog(sp ? `Spule #${sp.id} bearbeiten` : "Neue Spule einpflegen", body, buttons);
   const f = $("#dlgForm");
-  f.elements.color_hex.oninput = () => (f.elements.color_hex_txt.value = f.elements.color_hex.value);
-  f.elements.color_hex_txt.oninput = () => { const t = f.elements.color_hex_txt.value; if (/^#?[0-9a-f]{6}$/i.test(t)) f.elements.color_hex.value = t.startsWith("#") ? t : "#" + t; };
+  bindColor(f);
+  if (f.elements.ftype) f.elements.ftype.onchange = () => {
+    const t = types.find((x) => x.id === +f.elements.ftype.value);
+    $("#saveTypeRow").style.display = t ? "none" : "";
+    if (!t) return;
+    const w = fromType(t);
+    for (const k of ["material", "subtype", "vendor", "color_name", "initial_g", "price", "empty_spool_g", "diameter"]) f.elements[k].value = w[k];
+    f.elements.color_hex.value = w.color_hex; f.elements.color_hex_txt.value = w.color_hex;
+  };
   return p;
 }
 

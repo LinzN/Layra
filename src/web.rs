@@ -1,5 +1,6 @@
 //! HTTP server: JSON API under `/api` and the embedded single-page web UI.
 
+use crate::filament_types::{FilamentType, FilamentTypeInput};
 use crate::calc::{self, CalcRequest, Settings};
 use crate::db::{Assignment, Db, Job, ManualJob, Material, MeterConfig, Spool, SpoolInput};
 use crate::tracker::Live;
@@ -53,6 +54,8 @@ pub fn router(state: AppState) -> Router {
         .route("/spools/{id}", put(update_spool).delete(delete_spool))
         .route("/spools/{id}/remaining", post(set_remaining))
         .route("/assign", post(assign))
+        .route("/filament-types", get(list_filament_types).post(create_filament_type))
+        .route("/filament-types/{id}", put(update_filament_type).delete(delete_filament_type))
         .route("/jobs", get(list_jobs))
         .route("/jobs/manual", post(create_manual_job))
         .route("/jobs/{id}", put(update_job).delete(delete_job))
@@ -712,6 +715,24 @@ async fn list_customers(State(st): State<AppState>) -> ApiResult<Value> {
 
 async fn list_products(State(st): State<AppState>) -> ApiResult<Value> {
     Ok(Json(json!({ "products": st.db.products()? })))
+}
+
+async fn list_filament_types(State(st): State<AppState>) -> ApiResult<Vec<FilamentType>> {
+    Ok(Json(st.db.filament_types()?))
+}
+
+async fn create_filament_type(State(st): State<AppState>, Json(t): Json<FilamentTypeInput>) -> ApiResult<Value> {
+    Ok(Json(json!({ "id": st.db.create_filament_type(&t)? })))
+}
+
+async fn update_filament_type(State(st): State<AppState>, Path(id): Path<i64>, Json(t): Json<FilamentTypeInput>) -> ApiResult<Value> {
+    st.db.update_filament_type(id, &t)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn delete_filament_type(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    st.db.delete_filament_type(id)?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn create_product(State(st): State<AppState>, Json(p): Json<ProductInput>) -> ApiResult<Value> {
