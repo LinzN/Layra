@@ -84,6 +84,18 @@ Klicke auf **+ Spule einpflegen** und fülle aus:
 - Durchmesser, Kaufdatum, Lagerort
 - **Anzahl Spulen**: legt mehrere gleiche Spulen auf einmal an
 
+Hast du Filamenttypen angelegt, wählst du oben im Feld **Filamenttyp** eine Vorlage, und alle Felder sind ausgefüllt. Mit dem Haken **Auch als Filamenttyp speichern** wird aus einer neuen Spule gleich eine Vorlage für die nächste.
+
+### Filamenttypen
+
+Filamenttypen sind Vorlagen für Sorten, die du immer wieder kaufst, zum Beispiel „Elegoo PLA+ Schwarz“. Du öffnest sie im Lager mit dem Knopf **Filamenttypen**.
+
+- **+ Typ anlegen**: Hersteller, Material, Variante, Farbname und Farbe, Gewicht, Preis, Leerspule und Durchmesser einmal eintragen.
+- **+ Spule**: legt eine neue Spule dieses Typs an. Das Formular ist schon ausgefüllt, du änderst nur noch Kaufdatum, Lagerort oder Anzahl.
+- **Im Lager** zeigt, wie viele aktive Spulen des Typs du hast und wie viel Filament noch drauf ist. Dazu zählen alle Spulen mit gleichem Hersteller, Material, Variante, Farbname und Farbe, auch ältere.
+- Ändert sich der Preis, passt du ihn beim Typ an. Bestehende Spulen behalten ihren Kaufpreis.
+- Löschst du einen Typ, bleiben seine Spulen im Lager.
+
 ### Restmenge und Nachwiegen
 
 Jede Spule zeigt Füllstand, Restgewicht und Restwert. Spulen unter der Warngrenze (Einstellungen → „Warnung fast leer“) werden markiert.
