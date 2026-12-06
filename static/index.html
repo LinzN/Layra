@@ -807,14 +807,14 @@ async function mailDialog(kind, ctx) {
   if (kind === "quote") {
     subject = en ? `Your quote A-${ctx.id} from ${firm}` : `Dein Angebot A-${ctx.id} von ${firm}`;
     body = en
-      ? `Hello ${ctx.name},\n\nthank you for your request. Please find our quote of ${eur(ctx.total)} attached.\n\nIf you would like to accept it, simply reply to this email.\n\nBest regards\n${sig}`
-      : `Hallo ${ctx.name},\n\nvielen Dank für deine Anfrage. Im Anhang findest du unser Angebot über ${eur(ctx.total)}.\n\nWenn du es annehmen möchtest, antworte einfach auf diese Mail.\n\nViele Grüße\n${sig}`;
+      ? `Hello ${ctx.name},\n\nthank you for your request. Please find our quote of ${eur(ctx.total)} attached. We always ship with DHL.\n\nIf you would like to accept it, simply reply to this email.\n\nBest regards\n${sig}`
+      : `Hallo ${ctx.name},\n\nvielen Dank für deine Anfrage. Im Anhang findest du unser Angebot über ${eur(ctx.total)}. Wir versenden immer mit DHL.\n\nWenn du es annehmen möchtest, antworte einfach auf diese Mail.\n\nViele Grüße\n${sig}`;
   } else {
     const pay = ctx.paid ? (en ? "The amount has already been paid, thank you!" : "Der Betrag ist bereits bezahlt, vielen Dank!")
       : (en ? `Please transfer the amount by ${dateDe(ctx.due)}.` : `Bitte überweise den Betrag bis zum ${dateDe(ctx.due)}.`);
     subject = en ? `Your invoice ${ctx.number} from ${firm}` : `Deine Rechnung ${ctx.number} von ${firm}`;
-    body = en ? `Hello ${ctx.name},\n\nplease find invoice ${ctx.number} of ${eur(ctx.total)} attached. ${pay}\n\nBest regards\n${sig}`
-      : `Hallo ${ctx.name},\n\nim Anhang findest du die Rechnung ${ctx.number} über ${eur(ctx.total)}. ${pay}\n\nViele Grüße\n${sig}`;
+    body = en ? `Hello ${ctx.name},\n\nplease find invoice ${ctx.number} of ${eur(ctx.total)} attached. ${pay} We always ship with DHL.\n\nBest regards\n${sig}`
+      : `Hallo ${ctx.name},\n\nim Anhang findest du die Rechnung ${ctx.number} über ${eur(ctx.total)}. ${pay} Wir versenden immer mit DHL.\n\nViele Grüße\n${sig}`;
   }
   const ebayLine = en ? "You can also buy it directly on eBay (reserved for you): {eBay-Link}" : "Du kannst es auch direkt auf eBay kaufen (für dich reserviert): {eBay-Link}";
   const greet = en ? "\n\nBest regards" : "\n\nViele Grüße";

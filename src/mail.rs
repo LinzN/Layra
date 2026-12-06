@@ -234,7 +234,7 @@ pub fn request_confirmation(c: &Company, o: &Order, r: &RequestInfo) -> (String,
         let range = if (e.high - e.low).abs() < 0.01 { en_money(e.low) } else { format!("{} – {}", en_money(e.low), en_money(e.high)) };
         let subject = format!("Your request A-{} at {}", o.id, if c.name.is_empty() { "our shop" } else { &c.name });
         let mut body = format!(
-            "Hello {},\n\nthank you for your request! We received it as number A-{}.\n\nFile: {}\nMaterial: {}, colour: {}, quality: {}, quantity: {}\nEstimate: about {:.0} g and {:.1} h printing time per piece\n\nNon-binding guide price: {} (total, plus shipping)\n",
+            "Hello {},\n\nthank you for your request! We received it as number A-{}.\n\nFile: {}\nMaterial: {}, colour: {}, quality: {}, quantity: {}\nEstimate: about {:.0} g and {:.1} h printing time per piece\n\nNon-binding guide price: {} (total, plus shipping)\nWe always ship with DHL.\n",
             o.customer_name, o.id, r.file_name, r.material, r.color, r.quality, r.quantity, e.grams, e.hours, range
         );
         if c.small_business {
@@ -251,7 +251,7 @@ pub fn request_confirmation(c: &Company, o: &Order, r: &RequestInfo) -> (String,
     }
     let subject = format!("Deine Anfrage A-{} bei {}", o.id, name);
     let mut body = format!(
-        "Hallo {},\n\nvielen Dank für deine Anfrage! Wir haben sie unter der Nummer A-{} erhalten.\n\nDatei: {}\nMaterial: {}, Farbe: {}, Qualität: {}, Stückzahl: {}\nGeschätzt: ca. {} g und {} h Druckzeit pro Stück\n\nUnverbindlicher Richtpreis: {} (gesamt, zzgl. Versand)\n",
+        "Hallo {},\n\nvielen Dank für deine Anfrage! Wir haben sie unter der Nummer A-{} erhalten.\n\nDatei: {}\nMaterial: {}, Farbe: {}, Qualität: {}, Stückzahl: {}\nGeschätzt: ca. {} g und {} h Druckzeit pro Stück\n\nUnverbindlicher Richtpreis: {} (gesamt, zzgl. Versand)\nWir versenden immer mit DHL.\n",
         o.customer_name, o.id, r.file_name, r.material, r.color, r.quality, r.quantity, number(e.grams, 0), number(e.hours, 1), range
     );
     if c.small_business {
