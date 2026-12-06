@@ -29,7 +29,7 @@ Snapmaker U1 ──► snapmaker2mqtt ──► MQTT broker ──► Layra ─�
   with scope `shop` (only `/api/shop/`) or `admin` (whole API), shown once and stored as hash, revocable. API
   clients may also use basic auth with a Layra user.
 - **Inventory of finished prints** – each article has a stock and a storage place; book pieces in straight from a print
-  (*Ins Inventar*), take them out for an order, see every change with its reason. eBay always offers exactly this stock.
+  (*Ins Inventar*, also several prints as one object), take them out for an order, see every change with its reason. eBay always offers exactly this stock.
 - **eBay articles and orders** – catalog articles marked "bei eBay anbieten" are listed and kept in sync (price, texts,
   pictures, stock; archive/delete ends the listing); sales lower the stock. Paid eBay orders become Layra orders
   (buyer address, positions, shipping), a bought custom listing is linked to its order, and shipping with carrier and
@@ -279,7 +279,7 @@ All data is available as JSON under `/api` (same login as the web UI):
 | `GET/POST /api/orders/{id}/ebay`   | listing of an order (`?refresh=1` asks eBay) / list it |
 | `POST /api/orders/{id}/ebay/end`   | end the listing                                      |
 | `GET /api/inventory`               | articles with stock/location/value, totals and the latest stock changes (`?product=` one article) |
-| `POST /api/products/{id}/stock`    | change the stock: `{delta, reason: druck/auftrag/manuell, note, job_id, order_id}`; eBay follows |
+| `POST /api/products/{id}/stock`    | change the stock: `{delta, reason: druck/auftrag/manuell, note, job_id or job_ids, order_id}`; eBay follows |
 | `PUT/POST /api/products/{id}/ebay` | eBay settings of an article and sync / sync now      |
 | `POST /api/products/{id}/images`, `GET/DELETE /api/product-images/{id}` | article pictures for eBay |
 | `POST /api/products/ebay/refresh`  | read sales / stock back from eBay                    |

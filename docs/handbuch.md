@@ -170,6 +170,7 @@ Rechts siehst du Filament, Strom, Verschleiß, einen Fehldruck-Puffer, Arbeitsze
 Unter **Inventar** siehst du alle fertig gedruckten Teile, die gerade auf Lager liegen: Artikel, Lagerort, Stückzahl, Kosten und Preis pro Stück und den Wert. Oben stehen die Summen: Teile auf Lager, Warenwert (zu Kosten) und Verkaufswert.
 
 - **Einbuchen aus einem Druck**: Unter **Drucke** hat jeder Druck den Knopf **Ins Inventar**. Wähle den Artikel (oder lege mit „+ Neuer Artikel …“ gleich einen an: Name aus dem Dateinamen, Preis aus dem VK-Vorschlag, Kosten = Druckkosten ÷ Stückzahl) und wie viele Stück der Druck ergeben hat. Danach steht beim Druck „Inventar 3×“.
+- **Objekt aus mehreren Drucken** (z. B. Körper und Sockel getrennt gedruckt): Hake unter **Drucke** links alle Teildrucke an und klicke oben auf **Zusammen ins Inventar**. Du gibst an, wie viele fertige Objekte es sind. Bei einem neuen Artikel sind die Kosten die Summe aller Teildrucke ÷ Anzahl. Jeder Teildruck zeigt danach „Inventar 1×“, das Objekt zählt aber nur einmal.
 - **+** und **−** öffnen ein Fenster, in dem du Stück und eine Notiz eingibst (z. B. „Messe“, „Ausschuss“).
 - **Verlauf** zeigt jede Änderung des Artikels: wann, wie viel, Bestand danach und warum (Druck eingelagert, von Hand, für Auftrag, eBay-Verkauf, Bestand geändert). Die letzten Bewegungen aller Artikel stehen unten auf der Seite.
 - **auch ohne Bestand** zeigt auch Artikel, von denen gerade nichts da ist.

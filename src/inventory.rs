@@ -24,6 +24,12 @@ CREATE TABLE IF NOT EXISTS stock_moves (
 );
 CREATE INDEX IF NOT EXISTS stock_moves_product ON stock_moves(product_id);
 CREATE INDEX IF NOT EXISTS stock_moves_job ON stock_moves(job_id);
+-- further prints of an object made of several prints (the first one is stock_moves.job_id)
+CREATE TABLE IF NOT EXISTS stock_move_jobs (
+    move_id INTEGER NOT NULL,
+    job_id  INTEGER NOT NULL,
+    PRIMARY KEY (move_id, job_id)
+);
 "#;
 
 /// Why the stock changed: "druck" (booked in from a print), "manuell", "auftrag",
@@ -34,6 +40,8 @@ pub struct Move<'a> {
     pub note: &'a str,
     pub job_id: Option<i64>,
     pub order_id: Option<i64>,
+    /// Further prints that belong to the same object.
+    pub more_jobs: &'a [i64],
 }
 
 impl<'a> Move<'a> {
@@ -54,6 +62,8 @@ pub struct StockMove {
     pub note: String,
     pub job_id: Option<i64>,
     pub order_id: Option<i64>,
+    /// All prints of this booking (job_id first).
+    pub job_ids: Vec<i64>,
 }
 
 impl Db {
@@ -78,6 +88,11 @@ impl Db {
                 params![id, now(), stock - before, stock, m.reason, m.note.trim(), m.job_id, m.order_id],
             )
             .map_err(err)?;
+            let move_id = tx.last_insert_rowid();
+            for j in m.more_jobs.iter().filter(|j| Some(**j) != m.job_id) {
+                tx.execute("INSERT OR IGNORE INTO stock_move_jobs (move_id, job_id) VALUES (?1, ?2)", params![move_id, j])
+                    .map_err(err)?;
+            }
         }
         tx.commit().map_err(err)?;
         Ok(stock)
@@ -117,17 +132,33 @@ impl Db {
                     note: r.get(7)?,
                     job_id: r.get(8)?,
                     order_id: r.get(9)?,
+                    job_ids: Vec::new(),
                 })
             })
             .map_err(err)?;
-        rows.collect::<Result<_, _>>().map_err(err)
+        let mut moves: Vec<StockMove> = rows.collect::<Result<_, _>>().map_err(err)?;
+        let mut more = c.prepare("SELECT job_id FROM stock_move_jobs WHERE move_id = ?1 ORDER BY job_id").map_err(err)?;
+        for m in &mut moves {
+            m.job_ids.extend(m.job_id);
+            let extra = more.query_map(params![m.id], |r| r.get::<_, i64>(0)).map_err(err)?;
+            for j in extra {
+                m.job_ids.push(j.map_err(err)?);
+            }
+        }
+        Ok(moves)
     }
 
     /// Pieces booked into stock per print job (job id → pieces).
     pub fn stocked_jobs(&self) -> DbResult<Vec<(i64, i64)>> {
         let c = self.c();
         let mut st = c
-            .prepare("SELECT job_id, SUM(delta) FROM stock_moves WHERE job_id IS NOT NULL AND reason = 'druck' GROUP BY job_id")
+            .prepare(
+                "SELECT job, SUM(delta) FROM (
+                   SELECT job_id AS job, delta FROM stock_moves WHERE job_id IS NOT NULL AND reason = 'druck'
+                   UNION ALL
+                   SELECT j.job_id, m.delta FROM stock_move_jobs j JOIN stock_moves m ON m.id = j.move_id WHERE m.reason = 'druck'
+                 ) GROUP BY job ORDER BY job",
+            )
             .map_err(err)?;
         let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
         rows.collect::<Result<_, _>>().map_err(err)
@@ -154,5 +185,9 @@ mod tests {
         assert_eq!(db.stocked_jobs().unwrap(), vec![(7, 3)]);
         assert_eq!(db.products().unwrap()[0].location, "Regal 1");
         assert!(db.stock_moves(Some(id + 1), 10).unwrap().is_empty());
+        // an object made of two prints: both prints count, once
+        db.adjust_product_stock(id, 2, &Move { job_id: Some(8), more_jobs: &[8, 9], ..Move::new("druck") }).unwrap();
+        assert_eq!(db.stock_moves(Some(id), 1).unwrap()[0].job_ids, vec![8, 9]);
+        assert_eq!(db.stocked_jobs().unwrap(), vec![(7, 3), (8, 2), (9, 2)]);
     }
 }
