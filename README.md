@@ -31,9 +31,12 @@ Snapmaker U1 ──► snapmaker2mqtt ──► MQTT broker ──► Layra ─�
   filament is credited back).
 - **Quote calculator** – price a planned print from slicer values, incl. labor, extras, failure surcharge and
   per-piece price.
-- **Orders & invoices** – create orders for a customer, add tracked prints (price and costs are filled in from the
-  print) or free positions such as shipping, see costs and profit per order, and turn an order into a PDF invoice
-  with your logo (see below).
+- **Orders, quotes & invoices** – orders for a customer with tracked prints, manually entered prints, catalog articles,
+  free positions, shipping and discounts; costs and profit per order; quote and invoice as PDF with your logo; paid /
+  overdue / cancelled invoices and a CSV export per year (see below).
+- **Manual prints** – prints from printers without MQTT (or from before Layra) are entered by hand and deducted from
+  the inventory.
+- **User manual** in German under *Hilfe* in the web UI ([docs/handbuch.md](docs/handbuch.md)).
 - Prices without VAT (small business rule, § 19 UStG).
 
 ---
@@ -135,6 +138,14 @@ of a description is the title, further lines are printed smaller below it.
 e.g. `PL-{YYYY}-` → `PL-2026-0001`) and opens the PDF. Invoices are never deleted: under **Rechnungen** they are
 marked as paid (with date) or cancelled. The PDF is A4 with a DIN 5008 address window, fold marks and the § 19 UStG
 note, and is designed for black-and-white printers.
+
+Positions can also come from a **manual print** (printer without MQTT; the filament is deducted from the chosen
+spools), a catalog **article** (*Artikel*), the quote calculator (*Zu Auftrag hinzufügen*), a discount (negative
+position) or shipping. Positions can be reordered. **Angebot (PDF)** renders a quote in the same layout (not stored,
+valid for a configurable number of days), **Kopieren** duplicates an order. Customers of earlier orders are suggested
+when typing the name. **Rechnungen** has a year filter, overdue marking and a CSV export (semicolon, decimal comma).
+
+The full user manual (German) is in [docs/handbuch.md](docs/handbuch.md) and under *Hilfe* in the web UI.
 
 Company data, bank details, texts and the logo are set under **Einstellungen → Firma & Rechnung**. The logo can be a
 PNG, JPG or SVG; the browser converts it to PNG (optionally grayscale). An icon without the company name works best,
@@ -238,6 +249,7 @@ All data is available as JSON under `/api` (same login as the web UI):
 | `POST /api/spools/{id}/remaining`  | `{"remaining_g": 420}` or `{"gross_g": 580}`         |
 | `POST /api/assign`                 | `{"printer":"u1","toolhead":0,"spool_id":3}`         |
 | `GET /api/jobs?limit=200`          | prints with usage and costs                          |
+| `POST /api/jobs/manual`            | enter a print by hand (`name`, `printer`, `date`, `hours`, `filaments`, optional `order_id`) |
 | `PUT/DELETE /api/jobs/{id}`        | note / delete (credits the filament back)            |
 | `PUT /api/usages/{id}`             | `{"spool_id": 3}` – move usage to another spool      |
 | `GET/PUT /api/settings`            | cost settings                                        |
@@ -248,6 +260,14 @@ All data is available as JSON under `/api` (same login as the web UI):
 | `GET/PUT/DELETE /api/orders/{id}`  | order with positions and invoices                    |
 | `POST /api/orders/{id}/items`      | `{"job_id": 7}` or `{"description":…,"unit_price":…}` |
 | `PUT/DELETE /api/items/{id}`       | edit / remove a position                             |
+| `POST /api/items/{id}/move`        | `{"dir": -1}` / `{"dir": 1}` – reorder               |
+| `POST /api/orders/{id}/products`   | `{"product_id": 3, "quantity": 2}`                   |
+| `POST /api/orders/{id}/copy`       | copy an order                                        |
+| `GET /api/orders/{id}/quote`       | quote as PDF                                         |
+| `GET /api/customers`               | customers of earlier orders                          |
+| `GET/POST /api/products`, `PUT/DELETE /api/products/{id}` | catalog articles              |
+| `GET /api/invoices/export.csv?year=2026` | invoices as CSV                                |
+| `GET /api/handbook`                | user manual (Markdown)                               |
 | `POST /api/orders/{id}/invoice`    | create an invoice `{"date","service_date","note"}`   |
 | `GET /api/invoices`                | all invoices                                         |
 | `PUT /api/invoices/{id}`           | `{"status":"bezahlt","paid_date":"2026-12-05"}`      |

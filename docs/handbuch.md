@@ -1,0 +1,330 @@
+# Layra Handbuch
+
+Layra erfasst deine 3D-Drucke automatisch, führt dein Filamentlager, rechnet die Kosten jedes Drucks aus und schreibt aus Aufträgen fertige Angebote und Rechnungen als PDF. Dieses Handbuch erklärt alle Bereiche der Oberfläche der Reihe nach. Du findest es in Layra auch jederzeit unter **Hilfe**.
+
+## Überblick
+
+Die Oberfläche hat diese Bereiche (oben in der Leiste):
+
+| Bereich | Wofür |
+| --- | --- |
+| Übersicht | Drucker live, geladene Spulen, Kennzahlen des Monats |
+| Lager | Spulen anlegen, Restmengen sehen, nachwiegen |
+| Drucke | alle erfassten und von Hand eingetragenen Drucke mit Kosten |
+| Aufträge | Kundenaufträge mit Positionen, Angebot und Rechnung |
+| Rechnungen | alle Rechnungen, Zahlungseingang, Storno, CSV-Export |
+| Artikel | feste Produkte und Leistungen mit Preis (Shop, Versand …) |
+| Kalkulator | Preis für einen geplanten Druck ausrechnen |
+| Einstellungen | Kosten, Drucker, Strommessgeräte, Materialien, Firma & Rechnung |
+| Hilfe | dieses Handbuch |
+
+Der typische Weg ist: Spulen ins **Lager**, Drucker drucken (Layra bucht automatisch ab), Drucke in einen **Auftrag** übernehmen, **Rechnung** erstellen, Zahlungseingang markieren.
+
+## Erste Schritte
+
+### Installation
+
+Auf einem Debian- oder Ubuntu-Server installierst du Layra aus dem MirraNET-APT-Repository:
+
+```
+sudo install -d /etc/apt/keyrings
+sudo curl -fsSL https://apt.mirranet.de/mirranet.gpg -o /etc/apt/keyrings/mirranet.gpg
+echo "deb [signed-by=/etc/apt/keyrings/mirranet.gpg] https://apt.mirranet.de stable main" | sudo tee /etc/apt/sources.list.d/mirranet.list
+sudo apt update && sudo apt install layra
+```
+
+Danach trägst du in `/etc/layra/config.yml` deinen MQTT-Broker ein (dort, wo snapmaker2mqtt und eufymake2mqtt hinsenden) und startest den Dienst neu:
+
+```
+sudo nano /etc/layra/config.yml
+sudo systemctl restart layra
+```
+
+Die Oberfläche erreichst du unter `http://<server>:8090`. Wenn du in der config.yml unter `web` ein Passwort setzt, fragt der Browser nach Benutzername und Passwort.
+
+### Was du zuerst einrichtest
+
+1. **Einstellungen → Kosten**: Strompreis, Anschaffungspreis und Lebensdauer des Druckers, Wartung, Gewinnmarge.
+2. **Einstellungen → Firma & Rechnung**: deine Firmendaten, Bankverbindung und Logo (siehe unten).
+3. **Lager**: deine Spulen mit Kaufpreis anlegen.
+4. Drucker einschalten. Sobald sie Daten senden, erscheinen sie in der **Übersicht** und in den Einstellungen.
+
+## Übersicht
+
+Oben siehst du Kennzahlen: Spulen im Lager, verfügbares Filament, Lagerwert, fast leere Spulen sowie Drucke und Kosten des laufenden Monats.
+
+Darunter hat jeder Drucker eine Karte mit Status (druckt, pausiert, bereit, aus), Fortschritt, Temperaturen und den Druckköpfen. Bei jedem Druckkopf steht die geladene Spule.
+
+- **Snapmaker U1** erkennt Snapmaker-Spulen über RFID. Layra sucht dann im Lager die passende Spule (Material, Farbe, Hersteller) und ordnet sie automatisch zu. Angebrochene Spulen werden bevorzugt.
+- **Fremdspulen** und **AnkerMake-Drucker** (kein RFID) ordnest du von Hand zu: einfach im Auswahlfeld beim Druckkopf die Spule wählen. Eine Zuordnung von Hand bleibt bestehen, bis das Filament entladen wird.
+
+Ist eine Bauraumheizung (Panda Breath) oder ein Strommessgerät eingerichtet, zeigt die Karte deren Werte mit an.
+
+## Lager
+
+Hier verwaltest du deine Spulen.
+
+### Spule anlegen
+
+Klicke auf **+ Spule einpflegen** und fülle aus:
+
+- **Material** (PLA, PETG …), **Typ / Variante** (Basic, Matte, Silk), **Hersteller**, **Farbname** und Farbe
+- **Filament netto (g)**: z. B. 1000 für eine 1-kg-Spule
+- **Kaufpreis (€)**: daraus rechnet Layra den Preis pro Gramm
+- **Leerspule (g)**: Gewicht der leeren Spule, nötig fürs Nachwiegen
+- Durchmesser, Kaufdatum, Lagerort
+- **Anzahl Spulen**: legt mehrere gleiche Spulen auf einmal an
+
+### Restmenge und Nachwiegen
+
+Jede Spule zeigt Füllstand, Restgewicht und Restwert. Spulen unter der Warngrenze (Einstellungen → „Warnung fast leer“) werden markiert.
+
+Weicht der Bestand von der Wirklichkeit ab, klicke bei der Spule auf **Wiegen** und gib entweder das Gewicht **inklusive Spule** ein (das Leerspulengewicht wird abgezogen) oder direkt das Restgewicht.
+
+Leere Spulen setzt du über **Bearbeiten → Status** auf **archiviert (aufgebraucht)**. Sie verschwinden aus den Auswahllisten, die Drucke behalten aber ihre Zuordnung. Mit dem Haken **Archivierte** blendest du sie wieder ein.
+
+## Drucke
+
+Jeder Druck wird automatisch erfasst, sobald ein Drucker über MQTT meldet, dass er druckt. Die Liste zeigt Start, Drucker, Datei, Status, Dauer, das verbrauchte Filament je Druckkopf, die Kosten und den Verkaufspreis-Vorschlag (Kosten plus Marge).
+
+Fährst du mit der Maus über die Kosten, siehst du die Aufteilung: **F** Filament, **S** Strom, **V** Verschleiß. Ein ⚡ bedeutet, dass der Strom von einem Strommessgerät gemessen und nicht geschätzt wurde.
+
+### Was du hier tun kannst
+
+- **Spule nachträglich zuordnen**: War beim Druck keine Spule zugeordnet, wählst du sie im Auswahlfeld. Der Verbrauch wird dann abgebucht.
+- **ändern**: Verbrauch auf eine andere Spule umbuchen (die alte bekommt ihn zurück).
+- **Notiz**: z. B. Kundenname oder Zweck.
+- **+ Auftrag**: Druck in einen bestehenden oder neuen Auftrag übernehmen. Ein Druck kann nur in einem Auftrag stehen. Ist er schon zugeordnet, steht hier die Auftragsnummer als Link.
+- **Löschen**: entfernt den Druck. Das Filament wird den Spulen wieder gutgeschrieben.
+
+### Manueller Druck
+
+Drucke von einem Drucker ohne MQTT-Anbindung (z. B. ein Bambu-Drucker oder ein geliehener Drucker) oder Drucke von vor der Layra-Einführung trägst du mit **+ Manueller Druck** ein:
+
+1. **Name des Drucks**, z. B. „Vase groß“.
+2. **Drucker**: einen bekannten Drucker wählen oder einen beliebigen Namen eintippen. Leer bleibt „manuell“.
+3. **Datum** und **Druckzeit** (Stunden und Minuten, aus dem Slicer).
+4. **Filament**: pro Zeile eine Spule und die Menge in Gramm. Mit Spule wird die Menge im Lager abgebucht und mit dem Spulenpreis gerechnet. Ohne Spule gibst du den Preis pro kg an, dann wird nichts abgebucht. Mehrfarbige Drucke bekommen mehrere Zeilen.
+5. Optional gleich einem **Auftrag** zuordnen (oder einen neuen anlegen).
+
+Strom und Verschleiß rechnet Layra wie bei erfassten Drucken: mit der Leistung des Druckers aus den Einstellungen, sonst mit dem Durchschnittswert. Manuelle Drucke sind in der Liste mit **manuell** gekennzeichnet. Löschen bucht das Filament zurück.
+
+## Kalkulator
+
+Mit dem Kalkulator rechnest du einen Preis für einen Druck aus, **bevor** du druckst, z. B. für eine Kundenanfrage.
+
+1. **Bezeichnung**, Druckdauer aus dem Slicer, **Stück pro Druck**, Arbeitszeit (Nacharbeit, Verpacken), Extras (Magnete, Schrauben …) und optional die mittlere Leistung der Bauraumheizung.
+2. **Filament**: Spule wählen (dann gilt ihr Preis) oder frei mit Preis pro kg, dazu die Grammzahl aus dem Slicer.
+
+Rechts siehst du Filament, Strom, Verschleiß, einen Fehldruck-Puffer, Arbeitszeit, Extras, die Selbstkosten, die Marge und den **Verkaufspreis** (bei mehreren Stück auch pro Stück).
+
+- **Zu Auftrag hinzufügen** legt das Ergebnis als Position in einen Auftrag (Menge = Stückzahl, Preis = Preis pro Stück, Kosten werden für die Gewinnübersicht mitgenommen).
+- **Als Artikel speichern** legt daraus einen Artikel an, den du immer wieder verkaufen kannst.
+
+## Artikel
+
+Artikel sind feste Produkte oder Leistungen mit Preis: Shop-Artikel, Versand, Designarbeit, Montage. Du legst sie einmal an und übernimmst sie mit einem Klick in Aufträge.
+
+- **Name**: steht fett auf der Rechnung.
+- **Details**: stehen klein darunter (z. B. „PLA, Farbe nach Wahl“).
+- **Verkaufspreis** und **Kosten** (nur für deine Gewinnübersicht).
+- **Archiviert**: der Artikel bleibt erhalten, wird aber nicht mehr zur Auswahl angeboten.
+
+Mit **+ Auftrag** in der Artikelliste fügst du ihn direkt einem Auftrag hinzu. Ändern oder Löschen eines Artikels ändert keine bestehenden Aufträge oder Rechnungen.
+
+## Aufträge
+
+Ein Auftrag sammelt alles, was ein Kunde bekommt, und wird am Ende zur Rechnung.
+
+### Auftrag anlegen
+
+**+ Neuer Auftrag** öffnet einen leeren Auftrag. Alternativ entsteht einer, wenn du bei einem Druck, Artikel oder im Kalkulator „Neuer Auftrag“ wählst.
+
+Links trägst du ein:
+
+- **Titel** (nur intern, z. B. „20 Schlüsselanhänger“)
+- **Kunde** (Name oder Firma). Beim Tippen schlägt Layra frühere Kunden vor. Wählst du einen, werden Anschrift und E-Mail übernommen, wenn die Felder noch leer sind.
+- **Anschrift** (mehrzeilig, steht im Adressfenster der Rechnung)
+- **E-Mail**, **Status**, **interne Notiz**
+
+Vergiss nicht **Speichern**.
+
+### Positionen
+
+Rechts stehen die Positionen. Du kannst hinzufügen:
+
+| Knopf | Was passiert |
+| --- | --- |
+| + Druck hinzufügen … | erfassten Druck wählen. Beschreibung „3D-Druck: Dateiname“, Preis = Preisvorschlag, Kosten = echte Druckkosten |
+| + Position | freie Position mit Beschreibung, Menge, Einzelpreis und Kosten |
+| + Manueller Druck | einen Druck von Hand eintragen (siehe oben) und direkt als Position übernehmen. Leerer Preis = Preisvorschlag |
+| + Artikel … | einen Artikel aus der Artikelliste übernehmen |
+| + Rabatt | Rabatt in Prozent der Zwischensumme oder als fester Betrag, wird als Position mit negativem Betrag eingetragen |
+| + Versand | freie Position mit „Versand“ vorausgefüllt |
+
+**Beschreibung**: Die erste Zeile ist der Artikel und steht fett auf der Rechnung. Weitere Zeilen stehen klein darunter (Farbe, Material, Maße).
+
+Mit **↑** und **↓** änderst du die Reihenfolge, **Bearbeiten** ändert Text, Menge, Preis und Kosten, **Entfernen** nimmt die Position heraus (der Druck selbst bleibt erhalten und ist wieder frei).
+
+Unten siehst du **Kosten**, **Gewinn** und **Summe** des Auftrags. Kosten stehen nie auf Angebot oder Rechnung.
+
+### Status
+
+| Status | Bedeutung |
+| --- | --- |
+| offen | angelegt, noch nicht begonnen |
+| in Arbeit | wird gedruckt |
+| fertig | fertig, noch nicht abgerechnet |
+| abgerechnet | Rechnung erstellt (setzt Layra automatisch) |
+| storniert | abgesagt |
+
+### Angebot
+
+**Angebot (PDF)** erzeugt ein Angebot im gleichen Layout wie die Rechnung, mit Angebotsdatum und „Gültig bis“ (Standard 30 Tage, einstellbar unter Firma & Rechnung). Das Angebot wird nicht gespeichert und bekommt keine eigene Nummer, es trägt die Auftragsnummer (A-…). Ändern sich die Positionen, erzeugst du es einfach neu.
+
+### Kopieren und Löschen
+
+**Kopieren** legt einen neuen offenen Auftrag mit denselben Kundendaten und Positionen an (ohne Verknüpfung zu den Drucken). Praktisch für Stammkunden und Nachbestellungen.
+
+**Löschen** entfernt den Auftrag und seine Positionen. Drucke und bereits erstellte Rechnungen bleiben erhalten.
+
+## Rechnungen
+
+### Rechnung erstellen
+
+Im Auftrag auf **Rechnung erstellen** klicken, Rechnungsdatum und Liefer-/Leistungsdatum prüfen, optional einen Hinweis eintragen (z. B. „Abholung am 12.12.“). Layra
+
+- vergibt die nächste fortlaufende Nummer (z. B. PL-2026-0001, pro Jahr neu ab 0001),
+- übernimmt Kunde und Positionen **eingefroren**: spätere Änderungen am Auftrag ändern die Rechnung nicht,
+- setzt das Fälligkeitsdatum (Rechnungsdatum + Zahlungsziel),
+- setzt den Auftrag auf „abgerechnet“
+- und öffnet das PDF in einem neuen Tab zum Drucken oder Speichern.
+
+Für eine Rechnung braucht der Auftrag einen Kundennamen und mindestens eine Position.
+
+### Das PDF
+
+Die Rechnung ist ein A4-Brief nach DIN 5008 für Fensterumschläge (Falz- und Lochmarken am Rand) und für Schwarz-Weiß-Drucker gestaltet:
+
+- oben Logo, Firmenname, Zeile darunter sowie „Rechnung“ und die Nummer
+- Absenderzeile und Kundenanschrift im Adressfenster, rechts Datum, Leistungsdatum, Auftragsnummer und Fälligkeit
+- Überschrift, Einleitung, Positionstabelle, Gesamtbetrag
+- Hinweis zur Kleinunternehmerregelung (§ 19 UStG), wenn eingestellt
+- Zahlungshinweis: mit IBAN die Bitte um Überweisung mit Rechnungsnummer, bei bezahlten Rechnungen das Zahlungsdatum
+- Fußzeile mit Anschrift, Kontakt, Steuernummer und Bankverbindung
+
+Lange Rechnungen laufen automatisch auf weitere Seiten, mit Seitenzahlen.
+
+### Zahlungseingang, Storno, Überfällig
+
+In **Rechnungen**:
+
+- **Bezahlt**: Datum des Zahlungseingangs eintragen. Das PDF zeigt danach „Der Betrag wurde am … beglichen“ statt der Zahlungsaufforderung. **Offen** nimmt das zurück.
+- **Stornieren**: Die Rechnung bleibt mit ihrer Nummer erhalten (Rechnungen werden nie gelöscht, damit keine Nummer fehlt) und wird als storniert gekennzeichnet. Für den Auftrag kannst du danach eine neue Rechnung erstellen.
+- **Überfällig**: offene Rechnungen nach dem Fälligkeitsdatum sind rot markiert und oben gezählt.
+
+### Jahresfilter und CSV-Export
+
+Oben rechts wählst du ein Jahr. Die Kacheln zeigen dann offene, überfällige und bezahlte Beträge dieses Jahres. **CSV-Export** lädt die Rechnungen (des gewählten Jahres) als CSV-Datei für Excel oder deine Steuer (EÜR): Nummer, Datum, Leistungsdatum, Kunde, Auftrag, Betrag, Status, Fälligkeit und Zahlungsdatum.
+
+## Einstellungen
+
+### Kosten
+
+| Feld | Bedeutung |
+| --- | --- |
+| Strompreis (€/kWh) | dein Arbeitspreis |
+| Ø Leistung Drucker (W) | gilt für Drucker ohne eigene Leistung und ohne Messgerät |
+| Anschaffungspreis / Lebensdauer | ergibt die Abschreibung pro Druckstunde |
+| Wartung / Verschleißteile (€/h) | Düsen, Riemen, PEI-Platten … pro Druckstunde |
+| Gewinnmarge (%) | Aufschlag für den Preisvorschlag |
+| Stundensatz Arbeit (€/h) | für die Arbeitszeit im Kalkulator |
+| Fehldruckquote (%) | Puffer im Kalkulator |
+| Warnung „fast leer“ (g) | Grenze für die Markierung im Lager |
+
+### Drucker
+
+Drucker erscheinen automatisch, sobald sie Daten senden. Du kannst ihnen einen **Anzeigenamen**, eine eigene **Leistung** und die **Nennleistung einer Bauraumheizung** geben. Ein Drucker, den es nicht mehr gibt, lässt sich entfernen (die Drucke bleiben).
+
+### Strommessgeräte
+
+Statt die Leistung zu schätzen, kann Layra den echten Verbrauch einer smarten Steckdose nehmen (Tasmota, Shelly, Zigbee2MQTT). Wähle pro Drucker eine **Vorlage**, ersetze im Topic den Gerätenamen und speichere. Gezählt wird nur, solange ein Druck läuft. Hängt die Bauraumheizung an derselben Steckdose, setze den Haken **inkl. Heizung**.
+
+### Materialien
+
+Dichten für die Umrechnung von Millimetern in Gramm (PLA 1,24 g/cm³ …). Neue Materialien kannst du hinzufügen.
+
+### Firma & Rechnung
+
+- **Logo**: PNG, JPG oder SVG. Am besten nur das Symbol, der Firmenname steht daneben. Mit dem Haken wird es beim Hochladen in Schwarz-Weiß umgewandelt.
+- **Firmenname** (das erste Wort wird fett gedruckt), **Zeile unter dem Namen**, Inhaber, Anschrift, Kontakt.
+- **Steuernummer**, **Bank**, **IBAN**, **BIC**: stehen in der Fußzeile. Ohne IBAN fehlt die Überweisungsbitte.
+- **Rechnungsnummer-Präfix**: `{YYYY}` wird zum Jahr, `{YY}` zur zweistelligen Jahreszahl. `PL-{YYYY}-` ergibt PL-2026-0001.
+- **Zahlungsziel** in Tagen.
+- **Überschrift**, **Einleitung** (`{name}` wird zum Firmennamen) und **Schlusstext** der Rechnung.
+- **Angebot**: eigene Überschrift, Einleitung und Gültigkeit in Tagen.
+- **Kleinunternehmer gem. § 19 UStG**: druckt den Hinweis, dass keine Umsatzsteuer berechnet wird.
+
+## Typische Abläufe
+
+### Shop-Bestellung
+
+1. **Aufträge → + Neuer Auftrag**, Kunde eintragen (oder früheren Kunden wählen), speichern.
+2. **+ Artikel …** für jedes Produkt, Menge über **Bearbeiten** anpassen, **+ Versand**.
+3. Drucken. Die Drucke kannst du zusätzlich über **+ Druck hinzufügen** verknüpfen, wenn du die echten Kosten sehen willst, oder den Artikelpreis stehen lassen.
+4. **Rechnung erstellen**, PDF drucken und beilegen.
+5. Bei Zahlungseingang unter **Rechnungen → Bezahlt**.
+
+### Kundenauftrag mit Angebot
+
+1. Im **Kalkulator** Druckzeit und Filament aus dem Slicer eintragen, **Zu Auftrag hinzufügen → Neuer Auftrag**.
+2. Im Auftrag Kunde eintragen, **Angebot (PDF)** schicken.
+3. Nimmt der Kunde an: Status **in Arbeit**, drucken.
+4. Optional die Kalkulationsposition durch den echten Druck ersetzen (**+ Druck hinzufügen**, alte Position entfernen) und den Preis anpassen.
+5. **Rechnung erstellen**.
+
+### Druck auf einem anderen Drucker
+
+Im Auftrag **+ Manueller Druck**, Drucker eintippen, Zeit und Gramm eintragen, Spule wählen. Das Filament wird abgebucht, der Druck steht in der Druckliste und als Position im Auftrag.
+
+## So rechnet Layra
+
+**Filament**: verbrauchte Gramm × Preis pro Gramm der Spule (Kaufpreis ÷ Nettogewicht). Snapmaker melden den Verbrauch in Millimetern, Layra rechnet mit Durchmesser und Materialdichte in Gramm um.
+
+**Strom**: Leistung des Druckers × Druckzeit × Strompreis, plus Bauraumheizung. Mit Strommessgerät der gemessene Verbrauch.
+
+**Verschleiß**: (Anschaffungspreis ÷ Lebensdauer + Wartung pro Stunde) × Druckzeit.
+
+**Preisvorschlag**: (Filament + Strom + Verschleiß) × (1 + Marge).
+
+**Kalkulator** zusätzlich: Fehldruck-Puffer (Prozent auf Filament, Strom und Verschleiß), Arbeitszeit × Stundensatz und Extras, danach die Marge.
+
+Alle Preise sind ohne Umsatzsteuer (Kleinunternehmerregelung).
+
+## Drucker-Anbindung
+
+- **Snapmaker U1** über snapmaker2mqtt. Verbrauch pro Druckkopf, RFID-Erkennung der Spulen, optional Panda-Breath-Werte.
+- **AnkerMake M5 / M5C** über eufymake2mqtt. Ein Druckkopf, kein RFID, also Spule in der Übersicht von Hand wählen. Ausgeschaltete Drucker senden nichts. Sie gelten nach 10 Minuten ohne Nachricht als aus, ein laufender Druck wird nach 20 Minuten Funkstille abgeschlossen.
+- **Alle anderen Drucker**: als **manueller Druck** eintragen.
+
+Wenn deine eufymake2mqtt-Installation unter einem anderen Topic sendet (z. B. `ankermake2mqtt/…`), trage es in der config.yml unter `eufymake.topic` ein.
+
+## Updates und Datensicherung
+
+- **Update**: `sudo apt update && sudo apt upgrade`. Einstellungen, Lager, Aufträge und Rechnungen bleiben erhalten.
+- **Datensicherung**: Alles liegt in einer Datei, `/var/lib/layra/layra.db`. Sichere sie regelmäßig, am besten bei gestopptem Dienst (`sudo systemctl stop layra`, kopieren, `sudo systemctl start layra`).
+- **Log** bei Problemen: `journalctl -u layra -f`.
+
+## Häufige Fragen
+
+**Ein Drucker erscheint nicht.** Prüfe, ob er Daten an denselben MQTT-Broker sendet, den Layra in der config.yml nutzt, und ob `baseTopic` bzw. `eufymake.topic` stimmen. Im Log steht, worauf Layra hört.
+
+**Ein Druck hat 0 g Filament.** Es war keine Spule zugeordnet oder der Drucker meldet keinen Verbrauch. Ordne die Spule in der Druckliste nachträglich zu, oder trage den Druck manuell ein und lösche den leeren.
+
+**Der Lagerbestand stimmt nicht.** Spule nachwiegen. Fehldrucke, die nie erfasst wurden, kannst du als manuellen Druck eintragen.
+
+**Ich habe mich auf einer Rechnung vertan.** Rechnung stornieren, Auftrag korrigieren, neue Rechnung erstellen. Die stornierte Rechnung bleibt der Vollständigkeit halber in der Liste.
+
+**Kann ich eine Rechnungsnummer selbst festlegen?** Die Nummern laufen automatisch weiter. Das Präfix stellst du unter Firma & Rechnung ein.
+
+**Mein Logo sieht im Ausdruck grau aus.** Lade es mit dem Haken „Schwarz-Weiß“ hoch, oder nimm eine Version mit klaren schwarzen Flächen.

@@ -51,12 +51,30 @@ fn non_empty(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).map(String::from).collect()
 }
 
+/// What the document is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Invoice,
+    /// Angebot: `number` is the order number, `due_date` the date it is valid until.
+    Quote,
+}
+
+impl Kind {
+    fn title(self) -> &'static str {
+        match self {
+            Kind::Invoice => "Rechnung",
+            Kind::Quote => "Angebot",
+        }
+    }
+}
+
 struct Writer<'a> {
     pdf: Pdf,
     page: Page,
     y: f64,
     inv: &'a Invoice,
     company: &'a Company,
+    kind: Kind,
 }
 
 impl Writer<'_> {
@@ -64,9 +82,9 @@ impl Writer<'_> {
         let done = std::mem::take(&mut self.page);
         self.pdf.pages.push(done);
         // short header on follow-up pages
-        let name = if self.company.name.is_empty() { "Rechnung" } else { &self.company.name };
+        let name = if self.company.name.is_empty() { self.kind.title() } else { &self.company.name };
         self.page.text(LEFT, 18.0, 10.0, Font::Bold, name);
-        self.page.text_right(RIGHT, 18.0, 9.0, Font::Mono, &format!("Rechnung {}", self.inv.number));
+        self.page.text_right(RIGHT, 18.0, 9.0, Font::Mono, &format!("{} {}", self.kind.title(), self.inv.number));
         self.page.line(LEFT, 22.0, RIGHT, 22.0, 0.5);
         self.y = 32.0;
     }
@@ -113,7 +131,20 @@ impl Writer<'_> {
 
 /// Render the invoice. `logo` is PNG data.
 pub fn render(inv: &Invoice, company: &Company, logo: Option<&[u8]>) -> Result<Vec<u8>, String> {
-    let mut w = Writer { pdf: Pdf::new(&format!("Rechnung {}", inv.number)), page: Page::default(), y: 0.0, inv, company };
+    render_doc(inv, company, logo, Kind::Invoice)
+}
+
+/// Render an invoice or a quote.
+pub fn render_doc(inv: &Invoice, company: &Company, logo: Option<&[u8]>, kind: Kind) -> Result<Vec<u8>, String> {
+    let quote = kind == Kind::Quote;
+    let mut w = Writer {
+        pdf: Pdf::new(&format!("{} {}", kind.title(), inv.number)),
+        page: Page::default(),
+        y: 0.0,
+        inv,
+        company,
+        kind,
+    };
 
     // ---- letterhead: logo, name and tagline left; "Rechnung" and number right
     let mut x = LEFT;
@@ -141,7 +172,7 @@ pub fn render(inv: &Invoice, company: &Company, logo: Option<&[u8]>) -> Result<V
             w.page.text_spaced(x + 0.3, ny + 5.5, 6.5, Font::Mono, &company.tagline.trim().to_uppercase(), 0.55);
         }
     }
-    w.page.text_right(RIGHT, 21.0, 21.0, Font::Bold, "Rechnung");
+    w.page.text_right(RIGHT, 21.0, 21.0, Font::Bold, kind.title());
     w.page.text_right(RIGHT, 27.0, 9.0, Font::Mono, &format!("Nr. {}", inv.number));
     w.page.line(LEFT, 33.0, RIGHT, 33.0, 0.7);
 
@@ -164,12 +195,15 @@ pub fn render(inv: &Invoice, company: &Company, logo: Option<&[u8]>) -> Result<V
     }
 
     // ---- info block
-    let mut info: Vec<(&str, String)> =
-        vec![("Rechnungsdatum", date_de(&inv.date)), ("Liefer-/Leistungsdatum", date_de(&inv.service_date))];
-    if let Some(o) = inv.order_id {
+    let mut info: Vec<(&str, String)> = if quote {
+        vec![("Angebotsdatum", date_de(&inv.date)), ("Gültig bis", date_de(&inv.due_date))]
+    } else {
+        vec![("Rechnungsdatum", date_de(&inv.date)), ("Liefer-/Leistungsdatum", date_de(&inv.service_date))]
+    };
+    if let Some(o) = inv.order_id.filter(|_| !quote) {
         info.push(("Auftragsnummer", format!("A-{o}")));
     }
-    if inv.status != "bezahlt" {
+    if !quote && inv.status != "bezahlt" {
         info.push(("Zahlbar bis", date_de(&inv.due_date)));
     }
     let mut iy = 47.0;
@@ -184,13 +218,17 @@ pub fn render(inv: &Invoice, company: &Company, logo: Option<&[u8]>) -> Result<V
     if inv.status == "storniert" {
         w.page.text(LEFT, w.y, 13.0, Font::Bold, "Diese Rechnung wurde storniert.");
         w.y += 7.0;
-    } else if !company.greeting.trim().is_empty() {
-        w.page.text(LEFT, w.y, 13.0, Font::Bold, company.greeting.trim());
-        w.y += 7.0;
+    } else {
+        let greeting = if quote { &company.quote_greeting } else { &company.greeting };
+        if !greeting.trim().is_empty() {
+            w.page.text(LEFT, w.y, 13.0, Font::Bold, greeting.trim());
+            w.y += 7.0;
+        }
     }
-    if !company.intro.trim().is_empty() {
+    let intro = if quote { &company.quote_intro } else { &company.intro };
+    if !intro.trim().is_empty() {
         let name = if company.name.is_empty() { "uns" } else { &company.name };
-        w.paragraph("", &company.intro.replace("{name}", name), BODY);
+        w.paragraph("", &intro.replace("{name}", name), BODY);
     }
     w.y += 8.0;
     w.table_header();
@@ -262,14 +300,20 @@ pub fn render(inv: &Invoice, company: &Company, logo: Option<&[u8]>) -> Result<V
     } else {
         format!("Bitte begleiche den Betrag bis zum {}.", date_de(&inv.due_date))
     };
-    if inv.status != "storniert" {
+    if quote {
+        w.paragraph(
+            "Gültigkeit: ",
+            &format!("Dieses Angebot gilt bis zum {}. Melde dich einfach, wenn du es annehmen möchtest.", date_de(&inv.due_date)),
+            BODY,
+        );
+    } else if inv.status != "storniert" {
         w.paragraph("Zahlung: ", &payment, BODY);
     }
     if !inv.note.trim().is_empty() {
         w.y += 3.0;
         w.paragraph("", inv.note.trim(), BODY);
     }
-    if !company.closing_text.trim().is_empty() {
+    if !quote && !company.closing_text.trim().is_empty() {
         w.y += 3.0;
         w.paragraph("", company.closing_text.trim(), BODY);
     }

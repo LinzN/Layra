@@ -295,6 +295,34 @@ pub struct Job {
     pub last_sample: Option<f64>,
     /// Energy measured by the printer's power meter in Wh (`None` = no meter data).
     pub meter_wh: Option<f64>,
+    /// Entered by hand (not tracked over MQTT).
+    pub manual: bool,
+}
+
+/// A print entered by hand, e.g. from a printer without MQTT or from before Layra.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ManualJob {
+    /// Printer name (a known printer or free text, empty = "manuell").
+    pub printer: String,
+    /// Name of the print (file or object).
+    pub name: String,
+    /// YYYY-MM-DD, default today.
+    pub date: Option<String>,
+    /// Print time in hours (fractional).
+    pub hours: f64,
+    pub filaments: Vec<ManualFilament>,
+    pub note: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ManualFilament {
+    /// Spool to deduct from (its price is used), or none.
+    pub spool_id: Option<i64>,
+    pub grams: f64,
+    /// Price per kg when no spool is given.
+    pub price_per_kg: f64,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -351,11 +379,12 @@ fn row_job(r: &rusqlite::Row) -> rusqlite::Result<Job> {
         heater_wh: r.get(10)?,
         last_sample: r.get(11)?,
         meter_wh: r.get(12)?,
+        manual: r.get::<_, i64>(13)? != 0,
     })
 }
 
 const JOB_COLS: &str =
-    "id, printer, filename, status, started, ended, print_duration, last_used_mm, active_toolhead, note, heater_wh, last_sample, meter_wh";
+    "id, printer, filename, status, started, ended, print_duration, last_used_mm, active_toolhead, note, heater_wh, last_sample, meter_wh, manual";
 
 const PRINTER_COLS: &str = "name, display_name, power_w, last_seen, heater_w, meter_topic, meter_power_key, \
      meter_energy_key, meter_energy_unit, meter_includes_heater";
@@ -430,6 +459,7 @@ impl Db {
             ("printers", "meter_energy_unit", "TEXT NOT NULL DEFAULT 'kWh'"),
             ("printers", "meter_includes_heater", "INTEGER NOT NULL DEFAULT 0"),
             ("jobs", "meter_wh", "REAL"),
+            ("jobs", "manual", "INTEGER NOT NULL DEFAULT 0"),
         ] {
             let exists: bool = conn
                 .prepare(&format!("SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?1"))
@@ -1027,6 +1057,84 @@ impl Db {
         )
         .map_err(err)?;
         tx.commit().map_err(err)
+    }
+
+    /// Record a print entered by hand. The filament is deducted from the given spools.
+    pub fn create_manual_job(&self, m: &ManualJob) -> DbResult<i64> {
+        if m.name.trim().is_empty() {
+            return Err("Bitte einen Namen für den Druck angeben".into());
+        }
+        if !m.hours.is_finite() || m.hours < 0.0 {
+            return Err("Ungültige Druckzeit".into());
+        }
+        let date = match m.date.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+            Some(d) => chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").map_err(|_| format!("Ungültiges Datum: {d}"))?,
+            None => chrono::Local::now().date_naive(),
+        };
+        for f in &m.filaments {
+            if !f.grams.is_finite() || f.grams < 0.0 || !f.price_per_kg.is_finite() || f.price_per_kg < 0.0 {
+                return Err("Ungültige Filamentmenge oder ungültiger Preis".into());
+            }
+            if let Some(id) = f.spool_id {
+                if self.spool(id)?.is_none() {
+                    return Err(format!("Spule #{id} nicht gefunden"));
+                }
+            }
+        }
+        let secs = m.hours * 3600.0;
+        let start = date.and_hms_opt(12, 0, 0).unwrap_or_default();
+        let fmt = |t: chrono::NaiveDateTime| {
+            let utc = t.and_local_timezone(chrono::Local).earliest().map_or(t, |l| l.naive_utc());
+            utc.format("%Y-%m-%dT%H:%M:%SZ").to_string()
+        };
+        let printer = if m.printer.trim().is_empty() { "manuell" } else { m.printer.trim() };
+        let mut c = self.c();
+        let tx = c.transaction().map_err(err)?;
+        tx.execute(
+            "INSERT INTO jobs (printer, filename, status, started, ended, print_duration, note, manual)
+             VALUES (?1, ?2, 'finished', ?3, ?4, ?5, ?6, 1)",
+            params![
+                printer,
+                m.name.trim(),
+                fmt(start),
+                fmt(start + chrono::Duration::seconds(secs as i64)),
+                secs,
+                m.note.trim()
+            ],
+        )
+        .map_err(err)?;
+        let job = tx.last_insert_rowid();
+        for (n, f) in m.filaments.iter().enumerate().filter(|(_, f)| f.grams > 0.0) {
+            let spool = match f.spool_id {
+                Some(id) => Self::spool_c(&tx, id)?,
+                None => None,
+            };
+            let (spool_id, mm, cost) = match &spool {
+                Some(s) => {
+                    let mm = f.grams / mm_to_grams(1.0, s.diameter, Self::density_of(&tx, &s.material));
+                    (Some(s.id), mm, f.grams * s.price_per_g())
+                }
+                None => (None, f.grams / mm_to_grams(1.0, DEFAULT_DIAMETER, DEFAULT_DENSITY), f.grams * f.price_per_kg / 1000.0),
+            };
+            tx.execute(
+                "INSERT INTO job_usage (job_id, toolhead, spool_id, mm, grams, cost) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![job, n as i64, spool_id, mm, f.grams, cost],
+            )
+            .map_err(err)?;
+            if let Some(id) = spool_id {
+                tx.execute("UPDATE spools SET used_g = used_g + ?1 WHERE id = ?2", params![f.grams, id])
+                    .map_err(err)?;
+            }
+        }
+        tx.commit().map_err(err)?;
+        Ok(job)
+    }
+
+    pub fn job(&self, id: i64) -> DbResult<Option<Job>> {
+        self.c()
+            .query_row(&format!("SELECT {JOB_COLS} FROM jobs WHERE id = ?1"), params![id], row_job)
+            .optional()
+            .map_err(err)
     }
 
     /// Delete a job; the filament it used is credited back to the spools.
