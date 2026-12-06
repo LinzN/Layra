@@ -1,78 +1,68 @@
-# Manual release: Actions -> Release -> "Run workflow", enter the version number.
-# Builds the Debian package, a Linux binary and a Windows binary and publishes them.
 name: Release
 
+# One click in GitHub (Actions › Release › Run workflow): sets the version,
+# commits and tags it, then starts the build that publishes the GitHub
+# release with the packages.
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version number (e.g. 2.0.0)"
-        required: true
+        description: "Version X.Y.Z (empty: current version if not released yet, else next patch version)"
+        required: false
+        type: string
 
 permissions:
   contents: write
+  actions: write
+
+concurrency: release
 
 jobs:
-  linux:
-    runs-on: ubuntu-22.04
+  tag:
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
-
-      - name: Set version
-        run: sed -i -E '0,/^version = ".*"/s//version = "${{ inputs.version }}"/' Cargo.toml
-
-      - name: Test
-        run: cargo test --release
-
-      - name: Build .deb
+      - name: Choose version
+        id: version
         run: |
-          cargo install cargo-deb --locked
-          cargo deb
-          mkdir dist
-          cp target/debian/*.deb dist/layra_${{ inputs.version }}_amd64.deb
-          tar -czf dist/layra-${{ inputs.version }}-linux-x86_64.tar.gz -C target/release layra -C ../../packaging config.yml
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: linux
-          path: dist/*
-
-  windows:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-
-      - name: Set version
-        shell: bash
-        run: sed -i -E '0,/^version = ".*"/s//version = "${{ inputs.version }}"/' Cargo.toml
-
-      - name: Build
-        run: cargo build --release
-
-      - name: Package
-        shell: bash
+          current=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          version="${{ inputs.version }}"
+          if [ -z "$version" ]; then
+            if git rev-parse -q --verify "refs/tags/v$current" >/dev/null; then
+              IFS=. read -r major minor patch <<<"$current"
+              version="$major.$minor.$((patch + 1))"
+            else
+              version="$current"
+            fi
+          fi
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Version must be X.Y.Z, got '$version'"; exit 1; }
+          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then echo "::error::v$version already exists"; exit 1; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "current=$current" >> "$GITHUB_OUTPUT"
+      - name: Set version, commit and tag
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          CURRENT: ${{ steps.version.outputs.current }}
         run: |
-          mkdir dist
-          cp target/release/layra.exe dist/layra-${{ inputs.version }}-windows-x86_64.exe
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: windows
-          path: dist/*
-
-  release:
-    needs: [linux, windows]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
-
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v${{ inputs.version }}
-          name: Layra ${{ inputs.version }}
-          files: dist/*
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ "$VERSION" = "$CURRENT" ]; then
+            git tag -a "v$VERSION" -m "Layra $VERSION"
+            git push origin "v$VERSION"
+          else
+            scripts/release.sh "$VERSION"
+            git push origin HEAD:main "v$VERSION"
+          fi
+      - name: Build and publish
+        # Tags pushed with the workflow token don't trigger workflows, so the
+        # build is started explicitly for the tag.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run build.yml --ref "v${{ steps.version.outputs.version }}"
+          echo "### Layra ${{ steps.version.outputs.version }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Tagged v${{ steps.version.outputs.version }}; the *Build* workflow builds and publishes the release." >> "$GITHUB_STEP_SUMMARY"

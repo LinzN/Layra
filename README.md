@@ -142,13 +142,22 @@ since the name is printed next to it.
 
 ## Installation (Debian / Ubuntu)
 
-Download `layra_<version>_amd64.deb` from the [releases](https://github.com/LinzN/Layra/releases) and install it:
+Install from the MirraNET APT repository (`apt.mirranet.de`, Debian 12+, Ubuntu 22.04+, x86_64 and ARM64). Import the
+signing key, add the repository, then install; later releases arrive with `sudo apt upgrade`:
 
 ```bash
-sudo apt install ./layra_2.0.0_amd64.deb
+sudo install -d /etc/apt/keyrings
+sudo curl -fsSL https://apt.mirranet.de/mirranet.gpg -o /etc/apt/keyrings/mirranet.gpg
+echo "deb [signed-by=/etc/apt/keyrings/mirranet.gpg] https://apt.mirranet.de stable main" \
+    | sudo tee /etc/apt/sources.list.d/mirranet.list
+sudo apt update && sudo apt install layra
 sudo nano /etc/layra/config.yml      # MQTT broker, optional password
 sudo systemctl restart layra
 ```
+
+The `.deb` packages are also attached to every [release](https://github.com/LinzN/Layra/releases)
+(`sudo apt install ./layra_<version>-1_amd64.deb`). Development builds of `main` are in the `dev` suite, see
+[packaging/apt/README.md](packaging/apt/README.md).
 
 Open `http://<server>:8090`.
 
@@ -206,8 +215,14 @@ The web UI is a single file (`static/index.html`) compiled into the binary.
 
 ## Release
 
-Actions → **Release** → *Run workflow* → enter the version number. The workflow builds the `.deb`, a Linux binary and
-a Windows binary and publishes them as release `v<version>`.
+Actions › **Release** › *Run workflow*. Leave the version empty to release the version in `Cargo.toml` (or the next
+patch version if it is already tagged), or enter `X.Y.Z`. The workflow sets the version, commits and tags it, and
+starts the **Build** workflow for the tag, which publishes the GitHub release (`.deb` for amd64 and arm64, Linux
+tarballs, Windows `.exe`) and the packages to the APT repository (`stable` suite). Every push to `main` is published
+to the `dev` suite. Locally: `scripts/release.sh X.Y.Z`.
+
+The APT job needs these repository secrets: `APT_HOST` (user@host), `APT_SSH_KEY`, `APT_KNOWN_HOSTS`, `APT_REPO`
+(reprepro directory) and optionally `APT_PORT`. Without them the job is skipped.
 
 ---
 

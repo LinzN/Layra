@@ -1,0 +1,180 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+
+  package:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            arch: x86_64
+          - target: aarch64-unknown-linux-gnu
+            arch: aarch64
+    # Ubuntu 22.04 keeps the glibc requirement low (Debian 12, Ubuntu 22.04+).
+    runs-on: ubuntu-22.04
+    env:
+      CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Cross compiler (ARM64)
+        if: matrix.arch == 'aarch64'
+        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
+      - name: cargo-deb
+        run: cargo install --locked cargo-deb
+      - name: Build
+        run: |
+          cargo build --release --locked --target ${{ matrix.target }}
+          cargo deb --no-build --target ${{ matrix.target }}
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          mkdir -p dist
+          cp target/${{ matrix.target }}/debian/*.deb dist/
+          tar -czf "dist/layra-${version}-${{ matrix.arch }}-linux.tar.gz" \
+            -C target/${{ matrix.target }}/release layra \
+            -C "$GITHUB_WORKSPACE" README.md packaging
+      - uses: actions/upload-artifact@v4
+        with:
+          name: layra-${{ matrix.arch }}
+          path: dist/*
+
+  windows:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        shell: bash
+        run: |
+          cargo build --release --locked
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          mkdir -p dist
+          cp target/release/layra.exe "dist/layra-${version}-windows-x86_64.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: layra-windows
+          path: dist/*
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [package, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          cat > notes.md <<NOTES
+          Layra ${version}
+
+          | System | File |
+          | --- | --- |
+          | Debian 12+, Ubuntu 22.04+ (x86_64) | \`layra_${version}-1_amd64.deb\` |
+          | Debian 12+, Ubuntu 22.04+ (ARM64) | \`layra_${version}-1_arm64.deb\` |
+          | Other Linux distributions | \`layra-${version}-<arch>-linux.tar.gz\` |
+          | Windows (x86_64) | \`layra-${version}-windows-x86_64.exe\` |
+
+          Installation and update: see README.md (APT repository apt.mirranet.de).
+          NOTES
+          sed -i 's/^          //' notes.md
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --title "Layra ${version}" --notes-file notes.md
+
+  apt:
+    # Publish the release packages to the MirraNET APT repository (apt.mirranet.de). The reprepro
+    # repository and the signing key live on the server; the deploy user reaches it over SSH and
+    # reprepro signs the index there. Release tags go to the "stable" suite; builds of main go to
+    # the "dev" suite with a development version (packaging/apt/dev-version.sh). Pull requests
+    # never publish. Skipped when the deploy secrets are not configured, and for dev when the
+    # server has no "dev" suite yet.
+    if: github.event_name != 'pull_request' && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main')
+    # One publish at a time: reprepro locks the repository while it writes.
+    concurrency:
+      group: apt-${{ startsWith(github.ref, 'refs/tags/v') && github.ref || 'dev' }}
+      cancel-in-progress: false
+    needs: package
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish to APT repository
+        env:
+          APT_HOST: ${{ secrets.APT_HOST }}
+          APT_SSH_KEY: ${{ secrets.APT_SSH_KEY }}
+          APT_KNOWN_HOSTS: ${{ secrets.APT_KNOWN_HOSTS }}
+          APT_REPO: ${{ secrets.APT_REPO }}
+          APT_PORT: ${{ secrets.APT_PORT }}
+          APT_SUITE: ${{ startsWith(github.ref, 'refs/tags/v') && 'stable' || 'dev' }}
+        run: |
+          if [ -z "${APT_HOST:-}" ]; then
+            echo "::notice::APT deploy secrets not set; skipping APT publish."
+            exit 0
+          fi
+          if [ "$APT_SUITE" = dev ]; then
+            bash packaging/apt/dev-version.sh "$GITHUB_RUN_NUMBER" "$GITHUB_SHA" dist/*.deb
+          fi
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$APT_SSH_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "$APT_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          opt="-o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts -o Port=${APT_PORT:-22} -i $HOME/.ssh/id_deploy"
+          # Copy the script and the .deb packages to a temp dir on the server and run reprepro
+          # there, with the server's signing key.
+          tmp=$(ssh $opt "$APT_HOST" mktemp -d)
+          scp $opt -q packaging/apt/publish.sh dist/*.deb "$APT_HOST:$tmp/"
+          ssh $opt "$APT_HOST" bash -s -- "$tmp" "$APT_REPO" "$APT_SUITE" <<'EOF'
+          if [ "$3" != stable ] && ! grep -qE "^(Codename|Suite):[[:space:]]*$3[[:space:]]*$" "$2/conf/distributions"; then
+            echo "::warning::The APT repository has no '$3' suite yet; skipping (see packaging/apt/README.md)."
+            rm -rf "$1"
+            exit 0
+          fi
+          # Another repository may be publishing right now: retry while reprepro's lock is held.
+          for attempt in 1 2 3 4 5 6; do
+            rc=0
+            out=$(bash "$1/publish.sh" "$2" "$3" "$1"/*.deb 2>&1) || rc=$?
+            echo "$out"
+            if [ "$rc" -eq 0 ] || ! grep -qi "lock" <<<"$out"; then break; fi
+            sleep 20
+          done
+          rm -rf "$1"
+          exit $rc
+          EOF
