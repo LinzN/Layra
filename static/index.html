@@ -234,13 +234,13 @@ async function loadSpools(archived = false) {
   if (!archived) spoolCache = r.spools;
   return r;
 }
-function spoolOptions(selected, filterType) {
+function spoolOptions(selected, filterType, forSlot = false) {
   const list = spoolCache.filter((s) => !s.archived);
   const sorted = filterType
     ? [...list].sort((a, b) => (b.material.toLowerCase() === filterType.toLowerCase()) - (a.material.toLowerCase() === filterType.toLowerCase()))
     : list;
   return `<option value="">— keine Spule —</option>` + sorted.map((s) =>
-    `<option value="${s.id}" ${s.id === selected ? "selected" : ""}>${esc(s.label)} · ${grams(s.remaining_g)}${s.assigned && s.id !== selected ? " · im Drucker" : ""}</option>`).join("");
+    `<option value="${s.id}" ${s.id === selected ? "selected" : ""}${forSlot && s.assigned && s.id !== selected ? " disabled" : ""}>${esc(s.label)} · ${grams(s.remaining_g)}${s.assigned && s.id !== selected ? ` · in ${esc(s.assigned.printer_name)} T${s.assigned.toolhead + 1}` : ""}</option>`).join("");
 }
 
 views.overview = async () => {
@@ -345,7 +345,7 @@ function headCard(p, t, activeTh) {
       </div>
     </div>
     ${sp ? `<div class="row small"><div style="flex:1">${meter(sp.remaining_pct, sp.low)}</div><span>${grams(sp.remaining_g)}</span>${t.manual ? `<span class="badge" title="manuell zugeordnet">manuell</span>` : `<span class="badge" title="automatisch über RFID">auto</span>`}</div>` : ""}
-    <select data-assign="${esc(p.name)}|${t.index}">${spoolOptions(sp ? sp.id : null, t.type)}</select>
+    <select data-assign="${esc(p.name)}|${t.index}">${spoolOptions(sp ? sp.id : null, t.type, true)}</select>
   </div>`;
 }
 
