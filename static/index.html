@@ -138,6 +138,7 @@ dialog .df { padding: 14px 22px; border-top: 1px solid var(--line); background: 
     <nav id="nav">
       <a href="#overview" data-v="overview">Übersicht</a>
       <a href="#stock" data-v="stock">Lager</a>
+      <a href="#inventory" data-v="inventory">Inventar</a>
       <a href="#jobs" data-v="jobs">Drucke</a>
       <a href="#orders" data-v="orders">Aufträge</a>
       <a href="#invoices" data-v="invoices">Rechnungen</a>
@@ -594,7 +595,7 @@ views.jobs = async () => {
           <div class="small muted">F ${eur(j.cost.filament)} · S ${eur(j.cost.electricity)}${j.cost.measured ? " ⚡" : ""} · V ${eur(j.cost.wear)}</div>${j.cost.heater_kwh > 0 ? `<div class="small muted">inkl. Heizung ${num(j.cost.heater_kwh, 2)} kWh</div>` : ""}</td>
         <td class="num">${eur(j.cost.suggested_price)}</td>
         <td>${j.order_id ? `<a class="badge b-run" href="#order-${j.order_id}" style="text-decoration:none">A-${j.order_id}</a>` : `<button class="ghost" data-toorder="${j.id}">+ Auftrag</button>`}</td>
-        <td class="num"><button class="ghost" data-note="${j.id}">Notiz</button><button class="ghost danger" data-del="${j.id}">Löschen</button></td>
+        <td class="num">${j.stocked ? `<a class="badge b-ok" href="#inventory" style="text-decoration:none" title="Ins Inventar gebucht">Inventar ${j.stocked}×</a>` : ""}<button class="ghost" data-stockjob="${j.id}" title="Fertige Teile aus diesem Druck ins Inventar buchen">Ins Inventar</button><button class="ghost" data-note="${j.id}">Notiz</button><button class="ghost danger" data-del="${j.id}">Löschen</button></td>
       </tr>`).join("")}</tbody></table>`
       : `<div class="empty">Noch keine Drucke erfasst.</div>`}
     </div>`;
@@ -620,6 +621,7 @@ views.jobs = async () => {
     }}]);
   }));
   view.querySelectorAll("[data-toorder]").forEach((b) => (b.onclick = () => addJobToOrder(byId(b.dataset.toorder))));
+  view.querySelectorAll("[data-stockjob]").forEach((b) => (b.onclick = () => stockJobDialog(byId(b.dataset.stockjob))));
   $("#manualjob").onclick = () => manualJobDialog(null);
   view.querySelectorAll("[data-del]").forEach((b) => (b.onclick = async () => {
     const j = byId(b.dataset.del);
@@ -938,7 +940,7 @@ views.order = async (id) => {
     const pr = products.find((p) => p.id === +e.target.value);
     await api(`/orders/${id}/products`, { method: "POST", body: { product_id: pr.id } }); toast("Artikel hinzugefügt");
     if (pr.stock > 0 && (await confirmDlg("Aus dem Lager nehmen?", `${esc(pr.name)}: ${pr.stock} Stück auf Lager. Soll 1 Stück für diesen Auftrag ausgebucht werden?${pr.ebay && pr.ebay.status === "aktiv" ? " Das eBay-Angebot wird angepasst." : ""}`, "Ausbuchen"))) {
-      const r = await api(`/products/${pr.id}/stock`, { method: "POST", body: { delta: -1 } });
+      const r = await api(`/products/${pr.id}/stock`, { method: "POST", body: { delta: -1, reason: "auftrag", order_id: id } });
       toast(r.ebay_error ? "Ausgebucht, aber eBay: " + r.ebay_error : `Ausgebucht, noch ${r.stock} auf Lager`, !!r.ebay_error);
     }
     route();
@@ -1105,11 +1107,12 @@ function productDialog(pr, preset, ebayOn = true) {
       <label class="f">Verkaufspreis (€)<input type="number" name="p" step="0.01" value="${+(+v.price).toFixed(2)}"></label>
       <label class="f">Kosten (€)<input type="number" name="c" min="0" step="0.01" value="${+(+v.cost).toFixed(2)}" title="Für die Gewinnübersicht"></label>
       <label class="f">Auf Lager (Stück)<input type="number" name="s" min="0" step="1" value="${v.stock || 0}" title="Fertig gedruckte Teile. Bei eBay wird genau diese Menge angeboten, Verkäufe ziehen sie ab."></label>
+      <label class="f">Lagerort<input name="l" value="${esc(v.location || "")}" placeholder="z. B. Regal 2, Kiste A"></label>
       ${pr ? `<label class="small wide"><input type="checkbox" name="a" ${v.archived ? "checked" : ""}> archiviert (nicht mehr auswählbar${e.enabled ? ", eBay-Angebot wird beendet" : ""})</label>` : ""}
       ${ebayBox}
     </div>`, [{ label: "Abbrechen" }, { label: "Speichern", cls: "primary", submit: true, action: async () => {
       const f = $("#dlgForm").elements;
-      const body = { name: f.n.value, description: f.d.value, price: +f.p.value || 0, cost: +f.c.value || 0, archived: f.a ? f.a.checked : false, stock: Math.max(0, Math.round(+f.s.value || 0)) };
+      const body = { name: f.n.value, description: f.d.value, price: +f.p.value || 0, cost: +f.c.value || 0, archived: f.a ? f.a.checked : false, stock: Math.max(0, Math.round(+f.s.value || 0)), location: f.l.value };
       let id = pr && pr.id, errs = [];
       if (pr) { const r = await api(`/products/${pr.id}`, { method: "PUT", body }); if (r.ebay_error) errs.push(r.ebay_error); }
       else id = (await api("/products", { method: "POST", body })).id;
@@ -1124,7 +1127,7 @@ function productDialog(pr, preset, ebayOn = true) {
         if (!errs.length && r.ebay && f.eb.checked) toast(r.ebay.status === "aktiv" ? "Artikel gespeichert und bei eBay aktuell" : "Artikel gespeichert");
       }
       if (errs.length) toast("Gespeichert, aber eBay: " + errs[0], true); else if (!(f.eb && f.eb.checked)) toast("Artikel gespeichert");
-      if (location.hash === "#products") views.products();
+      if (location.hash === "#products") views.products(); else if (location.hash === "#inventory") views.inventory();
     }}]);
   const f = $("#dlgForm");
   if (f.elements.eb) {
@@ -1143,6 +1146,109 @@ function ebayBadge(e) {
   const [c, t] = m[e.status] || ["", ""];
   return t ? `<span class="badge ${c}" ${e.error ? `title="${esc(e.error)}"` : ""}>${t}</span>` : "";
 }
+
+// ---------- inventory (finished prints) ----------
+const moveReason = { druck: "Druck eingelagert", manuell: "von Hand", auftrag: "für Auftrag", ebay: "eBay-Verkauf", korrektur: "Bestand geändert" };
+const signed = (n) => (n > 0 ? "+" : "−") + Math.abs(n);
+function movesTable(moves, withName = true) {
+  if (!moves.length) return `<div class="empty">Noch keine Bewegungen.</div>`;
+  return `<table><thead><tr><th>Wann</th>${withName ? "<th>Artikel</th>" : ""}<th class="num">Änderung</th><th class="num">Bestand</th><th>Grund</th><th>Notiz</th></tr></thead><tbody>
+    ${moves.map((m) => `<tr><td class="small">${dt(m.ts)}</td>${withName ? `<td>${esc(m.product_name || "(gelöscht)")}</td>` : ""}
+      <td class="num" style="color:${m.delta > 0 ? "var(--ok)" : "var(--bad)"}"><strong>${signed(m.delta)}</strong></td><td class="num">${m.stock_after}</td>
+      <td class="small">${esc(moveReason[m.reason] || m.reason)}${m.order_id ? ` <a href="#order-${m.order_id}">A-${m.order_id}</a>` : ""}${m.job_id ? ` <a href="#jobs">Druck #${m.job_id}</a>` : ""}</td>
+      <td class="small muted">${esc(m.note)}</td></tr>`).join("")}</tbody></table>`;
+}
+
+function stockDialog(p, sign) {
+  return dialog(sign > 0 ? `Einlagern: ${p.name}` : `Ausbuchen: ${p.name}`, `<div class="form">
+      <label class="f">Stück<input type="number" name="n" min="1" step="1" value="1" required></label>
+      <label class="f wide">Notiz<input name="note" placeholder="${sign > 0 ? "z. B. Druck vom Wochenende" : "z. B. Messe, Geschenk, Ausschuss"}"></label>
+      <div class="wide small muted">Auf Lager: ${p.stock}${p.ebay && p.ebay.status === "aktiv" ? " · das eBay-Angebot wird angepasst" : ""}</div>
+    </div>`, [{ label: "Abbrechen" }, { label: sign > 0 ? "Einlagern" : "Ausbuchen", cls: "primary", submit: true, action: async () => {
+      const f = $("#dlgForm").elements;
+      const r = await api(`/products/${p.id}/stock`, { method: "POST", body: { delta: sign * Math.max(1, Math.round(+f.n.value || 1)), note: f.note.value } });
+      toast(r.ebay_error ? "Gespeichert, aber eBay: " + r.ebay_error : `Jetzt ${r.stock} auf Lager`, !!r.ebay_error);
+      route();
+    }}]);
+}
+
+// Book finished pieces of a print into the inventory: existing article or a new one.
+async function stockJobDialog(j) {
+  const { products } = await api("/products");
+  const act = products.filter((p) => !p.archived);
+  const base = (j.filename || "").replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim();
+  const done = dialog("Ins Inventar buchen", `<div class="form">
+      <p class="wide muted small" style="margin:0">${esc(j.filename || "Druck")} · ${dt(j.started)} · Kosten ${eur(j.cost.total)}${j.stocked ? ` · schon ${j.stocked} Stück eingelagert` : ""}</p>
+      <label class="f wide">Artikel<select name="pid">${act.map((p) => `<option value="${p.id}">${esc(p.name)} (${p.stock} auf Lager)</option>`).join("")}<option value="new" ${act.length ? "" : "selected"}>+ Neuer Artikel …</option></select></label>
+      <div class="wide form" id="newart" style="padding:0;${act.length ? "display:none" : ""}">
+        <label class="f wide">Name<input name="name" value="${esc(base)}"></label>
+        <label class="f">Verkaufspreis (€)<input type="number" name="price" step="0.01" value="${+(+j.cost.suggested_price).toFixed(2)}"></label>
+        <label class="f">Lagerort<input name="loc" placeholder="z. B. Regal 2"></label>
+      </div>
+      <label class="f">Stück aus diesem Druck<input type="number" name="n" min="1" step="1" value="1" required></label>
+      <label class="f">Notiz<input name="note" placeholder="optional"></label>
+    </div>`, [{ label: "Abbrechen" }, { label: "Einlagern", cls: "primary", submit: true, action: async () => {
+      const f = $("#dlgForm").elements;
+      const n = Math.max(1, Math.round(+f.n.value || 1));
+      let pid = f.pid.value;
+      if (pid === "new") {
+        if (!f.name.value.trim()) { toast("Der Artikel braucht einen Namen", true); return false; }
+        pid = (await api("/products", { method: "POST", body: { name: f.name.value, price: +f.price.value || 0, cost: Math.round(j.cost.total / n * 100) / 100, location: f.loc.value } })).id;
+      }
+      const r = await api(`/products/${pid}/stock`, { method: "POST", body: { delta: n, reason: "druck", job_id: j.id, note: f.note.value } });
+      toast(r.ebay_error ? "Eingelagert, aber eBay: " + r.ebay_error : `Eingelagert, jetzt ${r.stock} auf Lager`, !!r.ebay_error);
+      route();
+    }}]);
+  const f = $("#dlgForm").elements;
+  f.pid.onchange = () => { $("#newart").style.display = f.pid.value === "new" ? "" : "none"; };
+  return done;
+}
+
+let invAll = false, invFilter = "";
+views.inventory = async () => {
+  const view = $("#view");
+  const r = await api("/inventory");
+  const f = invFilter.toLowerCase();
+  const items = r.items.filter((p) => (invAll ? !p.archived || p.stock > 0 : p.stock > 0) && (!f || (p.name + " " + p.description + " " + p.location).toLowerCase().includes(f)));
+  view.innerHTML = `
+    <div class="head"><div><h2>Inventar</h2><span class="muted small">Fertig gedruckte Teile auf Lager. Bei eBay eingestellte Artikel bieten genau diesen Bestand an.</span></div>
+      <div class="row" style="gap:8px;align-items:center"><input id="iq" placeholder="Suchen …" value="${esc(invFilter)}" style="width:180px">
+      <label class="small"><input type="checkbox" id="iall" ${invAll ? "checked" : ""}> auch ohne Bestand</label>
+      <button class="primary" id="inew">+ Neuer Artikel</button></div></div>
+    <div class="tiles">
+      <div class="tile"><div class="k">Teile auf Lager</div><div class="v">${r.pieces}</div></div>
+      <div class="tile"><div class="k">Artikel mit Bestand</div><div class="v">${r.items.filter((p) => p.stock > 0).length}</div></div>
+      <div class="tile"><div class="k">Warenwert (Kosten)</div><div class="v">${eur(r.cost)}</div></div>
+      <div class="tile"><div class="k">Verkaufswert</div><div class="v">${eur(r.value)}</div></div>
+    </div>
+    <div class="card tablewrap">
+    ${items.length ? `<table><thead><tr><th>Artikel</th><th>Lagerort</th><th class="num">Auf Lager</th><th class="num">Kosten/Stk.</th><th class="num">Preis/Stk.</th><th class="num">Wert</th><th>eBay</th><th></th></tr></thead><tbody>
+      ${items.map((p) => `<tr style="${p.archived ? "opacity:.55" : ""}"><td><strong>${esc(p.name)}</strong>${p.archived ? ` <span class="badge">archiviert</span>` : ""}${p.description ? `<div class="small muted" style="white-space:pre-line">${esc(p.description)}</div>` : ""}</td>
+        <td class="small">${esc(p.location) || `<span class="muted">–</span>`}</td>
+        <td class="num" style="white-space:nowrap"><button class="ghost icon" data-iout="${p.id}" title="Ausbuchen" ${p.stock ? "" : "disabled"}>−</button><strong style="display:inline-block;min-width:2.2em;text-align:center">${p.stock}</strong><button class="ghost icon" data-iin="${p.id}" title="Einlagern">+</button></td>
+        <td class="num muted">${eur(p.cost)}</td><td class="num">${eur(p.price)}</td><td class="num">${eur(p.price * p.stock)}</td>
+        <td>${p.ebay && (p.ebay.enabled || p.ebay.status) ? (p.ebay.url && p.ebay.status === "aktiv" ? `<a href="${esc(p.ebay.url)}" target="_blank" rel="noopener">${ebayBadge(p.ebay)}</a>` : ebayBadge(p.ebay)) : `<span class="muted small">–</span>`}</td>
+        <td class="num"><button class="ghost" data-ihist="${p.id}">Verlauf</button><button class="ghost" data-iedit="${p.id}">Bearbeiten</button></td></tr>`).join("")}
+      </tbody></table>` : `<div class="empty">${r.items.length ? "Gerade liegt nichts auf Lager." : "Noch keine Artikel."} Buche fertige Teile unter <a href="#jobs">Drucke</a> mit <strong>Ins Inventar</strong> ein oder lege einen Artikel mit Bestand an.</div>`}
+    </div>
+    <div class="card tablewrap" style="margin-top:16px"><h3 style="margin:0;padding:14px 16px 6px">Letzte Bewegungen</h3>${movesTable(r.moves)}</div>`;
+  const byId = (id) => r.items.find((p) => p.id === +id);
+  const iq = $("#iq");
+  iq.addEventListener("input", () => { invFilter = iq.value; clearTimeout(iq._t); iq._t = setTimeout(async () => { await views.inventory(); const n = $("#iq"); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 250); });
+  $("#iall").onchange = (e) => { invAll = e.target.checked; views.inventory(); };
+  $("#inew").onclick = async () => { const r0 = await api("/products"); productDialog(null, null, r0.ebay_connected); };
+  view.querySelectorAll("[data-iin]").forEach((b) => (b.onclick = () => stockDialog(byId(b.dataset.iin), 1)));
+  view.querySelectorAll("[data-iout]").forEach((b) => (b.onclick = () => stockDialog(byId(b.dataset.iout), -1)));
+  view.querySelectorAll("[data-iedit]").forEach((b) => (b.onclick = async () => {
+    const r0 = await api("/products");
+    productDialog(r0.products.find((p) => p.id === +b.dataset.iedit), null, r0.ebay_connected);
+  }));
+  view.querySelectorAll("[data-ihist]").forEach((b) => (b.onclick = async () => {
+    const p = byId(b.dataset.ihist);
+    const h = await api(`/inventory?product=${p.id}`);
+    dialog(`Verlauf: ${p.name}`, `<div class="tablewrap" style="max-height:60vh;overflow:auto">${movesTable(h.moves, false)}</div>`, [{ label: "Schließen", cls: "primary" }]);
+  }));
+};
 
 views.products = async () => {
   const view = $("#view");

@@ -12,6 +12,7 @@ mod ebay;
 mod ebay_orders;
 mod ebay_products;
 mod filament_types;
+mod inventory;
 mod invoice;
 mod mail;
 mod orders;
