@@ -227,6 +227,10 @@ pub struct Printer {
     pub heater_w: Option<f64>,
     /// Optional power meter (smart plug) of this printer.
     pub meter: MeterConfig,
+    /// Number of toolheads, as last reported (known also while the printer is off).
+    pub toolheads: Option<i64>,
+    /// Bridge the printer comes from ("snapmaker", "ankermake").
+    pub source: String,
 }
 
 /// Power meter of a printer, read from any MQTT topic (Tasmota, Shelly, Zigbee2MQTT, …).
@@ -387,7 +391,7 @@ const JOB_COLS: &str =
     "id, printer, filename, status, started, ended, print_duration, last_used_mm, active_toolhead, note, heater_wh, last_sample, meter_wh, manual";
 
 const PRINTER_COLS: &str = "name, display_name, power_w, last_seen, heater_w, meter_topic, meter_power_key, \
-     meter_energy_key, meter_energy_unit, meter_includes_heater";
+     meter_energy_key, meter_energy_unit, meter_includes_heater, toolheads, source";
 
 fn row_printer(r: &rusqlite::Row) -> rusqlite::Result<Printer> {
     Ok(Printer {
@@ -403,6 +407,8 @@ fn row_printer(r: &rusqlite::Row) -> rusqlite::Result<Printer> {
             energy_unit: r.get(8)?,
             includes_heater: r.get::<_, i64>(9)? != 0,
         },
+        toolheads: r.get(10)?,
+        source: r.get(11)?,
     })
 }
 
@@ -419,6 +425,38 @@ fn row_usage(r: &rusqlite::Row) -> rusqlite::Result<Usage> {
 }
 
 /// Normalize a color to "#RRGGBB" (upper case). Accepts "#rgb", "rrggbb", "#RRGGBBAA".
+/// Largest color difference that still counts as the same filament color (redmean RGB
+/// distance, 0 … ~765). Catches touchscreen presets and hand-picked colors, but not e.g.
+/// red vs. orange.
+pub const COLOR_TOLERANCE: f64 = 150.0;
+
+/// Prints that ended up to this many hours ago get filament booked onto a spool that is
+/// assigned afterwards.
+pub const BACKFILL_HOURS: i64 = 6;
+
+/// What a printer reports about the loaded filament.
+#[derive(Default)]
+pub struct SpoolQuery<'a> {
+    pub ftype: &'a str,
+    pub subtype: Option<&'a str>,
+    pub color: Option<&'a str>,
+    pub vendor: Option<&'a str>,
+    /// Spool last used on this toolhead (preferred).
+    pub last_spool: Option<i64>,
+}
+
+/// Perceptual distance of two "#RRGGBB" colors ("redmean" weighted RGB).
+pub fn color_distance(a: &str, b: &str) -> f64 {
+    let rgb = |h: &str| {
+        let v = u32::from_str_radix(h.trim_start_matches('#'), 16).unwrap_or(0);
+        [((v >> 16) & 255) as f64, ((v >> 8) & 255) as f64, (v & 255) as f64]
+    };
+    let (x, y) = (rgb(a), rgb(b));
+    let rm = (x[0] + y[0]) / 2.0;
+    let (dr, dg, db) = (x[0] - y[0], x[1] - y[1], x[2] - y[2]);
+    ((2.0 + rm / 256.0) * dr * dr + 4.0 * dg * dg + (2.0 + (255.0 - rm) / 256.0) * db * db).sqrt()
+}
+
 pub fn normalize_color(c: &str) -> Option<String> {
     let h = c.trim().trim_start_matches('#');
     let h = match h.len() {
@@ -461,6 +499,8 @@ impl Db {
             ("printers", "meter_includes_heater", "INTEGER NOT NULL DEFAULT 0"),
             ("jobs", "meter_wh", "REAL"),
             ("jobs", "manual", "INTEGER NOT NULL DEFAULT 0"),
+            ("printers", "toolheads", "INTEGER"),
+            ("printers", "source", "TEXT NOT NULL DEFAULT ''"),
         ]
         .into_iter()
         .chain(crate::orders::MIGRATIONS.iter().copied())
@@ -676,12 +716,14 @@ impl Db {
 
     // ---------- printers ----------
 
-    pub fn touch_printer(&self, name: &str) -> DbResult<()> {
+    /// Record that a printer sent data, with its number of toolheads and its bridge if known.
+    pub fn touch_printer(&self, name: &str, toolheads: Option<i64>, source: Option<&str>) -> DbResult<()> {
         self.c()
             .execute(
-                "INSERT INTO printers (name, display_name, last_seen) VALUES (?1, ?1, ?2)
-                 ON CONFLICT(name) DO UPDATE SET last_seen = excluded.last_seen",
-                params![name, now()],
+                "INSERT INTO printers (name, display_name, last_seen, toolheads, source) VALUES (?1, ?1, ?2, ?3, COALESCE(?4, ''))
+                 ON CONFLICT(name) DO UPDATE SET last_seen = excluded.last_seen,
+                     toolheads = COALESCE(?3, printers.toolheads), source = COALESCE(?4, printers.source)",
+                params![name, now(), toolheads.map(|t| t.clamp(1, 8)), source],
             )
             .map_err(err)?;
         Ok(())
@@ -840,15 +882,23 @@ impl Db {
         Ok(())
     }
 
-    /// Find the best spool for a loaded filament (from RFID / touchscreen data).
+    /// Best spool in the inventory for the filament a printer reports.
     ///
-    /// Matches material type and color; prefers the given vendor, already opened
-    /// spools, then the oldest. Spools assigned elsewhere are skipped.
+    /// Material must match. The color may differ slightly (colors typed on the touchscreen or
+    /// picked by hand are rarely identical to the RFID value): the closest color within a
+    /// tolerance wins. Then the reported variant (Matte, Silk …) and vendor narrow it down, and
+    /// the spool that was last used on this toolhead, then an opened spool, is preferred.
+    #[cfg(test)]
     pub fn find_matching_spool(&self, ftype: &str, color: Option<&str>, vendor: Option<&str>) -> DbResult<Option<i64>> {
+        self.match_spool(&SpoolQuery { ftype, color, vendor, ..SpoolQuery::default() })
+    }
+
+    pub fn match_spool(&self, q: &SpoolQuery) -> DbResult<Option<i64>> {
+        let (ftype, vendor) = (q.ftype, q.vendor);
         if ftype.trim().is_empty() {
             return Ok(None);
         }
-        let color = color.and_then(normalize_color);
+        let color = q.color.and_then(normalize_color);
         let c = self.c();
         let mut st = c
             .prepare(&format!(
@@ -863,19 +913,100 @@ impl Db {
             .map_err(err)?
             .collect::<Result<_, _>>()
             .map_err(err)?;
+        let last = q.last_spool;
         match &color {
-            Some(col) => candidates.retain(|s| normalize_color(&s.color_hex).as_deref() == Some(col.as_str())),
-            // Without color information only an unambiguous match is safe.
-            None if candidates.len() != 1 => return Ok(None),
-            None => {}
+            Some(col) => {
+                // closest color within the tolerance; all spools with that color stay candidates
+                let dist = |s: &Spool| normalize_color(&s.color_hex).map_or(f64::MAX, |h| color_distance(&h, col));
+                let best = candidates.iter().map(dist).fold(f64::MAX, f64::min);
+                if best > COLOR_TOLERANCE {
+                    return Ok(None);
+                }
+                candidates.retain(|s| dist(s) <= best + 1.0);
+            }
+            // Without color information only an unambiguous match (or the spool that was last on
+            // this toolhead) is safe.
+            None => {
+                if let Some(l) = last.filter(|l| candidates.iter().any(|s| s.id == *l)) {
+                    return Ok(Some(l));
+                }
+                if candidates.len() != 1 {
+                    return Ok(None);
+                }
+            }
+        }
+        if let Some(st) = q.subtype.map(str::trim).filter(|v| !v.is_empty()) {
+            if candidates.iter().any(|s| s.subtype.eq_ignore_ascii_case(st)) {
+                candidates.retain(|s| s.subtype.eq_ignore_ascii_case(st));
+            }
         }
         if let Some(v) = vendor.filter(|v| !v.trim().is_empty()) {
             if candidates.iter().any(|s| s.vendor.eq_ignore_ascii_case(v.trim())) {
                 candidates.retain(|s| s.vendor.eq_ignore_ascii_case(v.trim()));
             }
         }
-        candidates.sort_by(|a, b| (a.used_g <= 0.0).cmp(&(b.used_g <= 0.0)).then(a.id.cmp(&b.id)));
+        candidates.sort_by(|a, b| {
+            (Some(b.id) == last)
+                .cmp(&(Some(a.id) == last))
+                .then((a.used_g <= 0.0).cmp(&(b.used_g <= 0.0)))
+                .then(a.id.cmp(&b.id))
+        });
         Ok(candidates.first().map(|s| s.id))
+    }
+
+    /// Spool that was last used on this printer's toolhead (from the print history).
+    /// Toolheads a printer has used so far (highest toolhead in its prints or assignments + 1).
+    /// Fallback for printers seen before Layra stored the toolhead count.
+    pub fn toolheads_used(&self, printer: &str) -> Option<i64> {
+        self.c()
+            .query_row(
+                "SELECT MAX(t) + 1 FROM (
+                   SELECT u.toolhead AS t FROM job_usage u JOIN jobs j ON j.id = u.job_id WHERE j.printer = ?1
+                   UNION ALL SELECT toolhead FROM assignments WHERE printer = ?1)",
+                params![printer],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .ok()
+            .flatten()
+    }
+
+    pub fn last_spool_on(&self, printer: &str, toolhead: i64) -> Option<i64> {
+        self.c()
+            .query_row(
+                "SELECT u.spool_id FROM job_usage u JOIN jobs j ON j.id = u.job_id
+                 WHERE j.printer = ?1 AND u.toolhead = ?2 AND u.spool_id IS NOT NULL
+                 ORDER BY u.id DESC LIMIT 1",
+                params![printer, toolhead],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    /// Book filament that was used without a spool on this toolhead onto the spool that is
+    /// assigned now: in the running print and in prints that ended in the last hours.
+    /// Returns the grams moved.
+    pub fn backfill_usage(&self, printer: &str, toolhead: i64, spool_id: i64) -> DbResult<f64> {
+        let since = (chrono::Utc::now() - chrono::Duration::hours(BACKFILL_HOURS)).format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let ids: Vec<(i64, f64)> = {
+            let c = self.c();
+            let mut st = c
+                .prepare(
+                    "SELECT u.id, u.grams FROM job_usage u JOIN jobs j ON j.id = u.job_id
+                     WHERE j.printer = ?1 AND u.toolhead = ?2 AND u.spool_id IS NULL AND j.manual = 0
+                       AND (j.status = 'running' OR j.ended >= ?3)",
+                )
+                .map_err(err)?;
+            let rows = st.query_map(params![printer, toolhead, since], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
+            rows.collect::<Result<_, _>>().map_err(err)?
+        };
+        let mut grams = 0.0;
+        for (id, g) in ids {
+            self.reassign_usage(id, Some(spool_id))?;
+            grams += g;
+        }
+        Ok(grams)
     }
 
     // ---------- jobs ----------
@@ -1224,6 +1355,37 @@ mod tests {
         assert_eq!(db.find_matching_spool("PLA", Some("#00ff00"), None).unwrap(), None);
         // ambiguous without color
         assert_eq!(db.find_matching_spool("PLA", None, None).unwrap(), None);
+    }
+
+    #[test]
+    fn matching_tolerates_close_colors_and_prefers_last_spool() {
+        let db = Db::open_memory();
+        let red = db.create_spools(&SpoolInput { color_hex: "#D32F2F".into(), ..pla_red() }).unwrap()[0];
+        let orange = db.create_spools(&SpoolInput { color_hex: "#FF8C00".into(), color_name: "Orange".into(), ..pla_red() }).unwrap()[0];
+        let matte = db.create_spools(&SpoolInput { color_hex: "#F02020".into(), subtype: "Matte".into(), ..pla_red() }).unwrap()[0];
+        // touchscreen red is close to both reds, never to orange
+        assert!(color_distance("#FF0000", "#D32F2F") < COLOR_TOLERANCE);
+        assert!(color_distance("#FF0000", "#FF8C00") > COLOR_TOLERANCE);
+        let q = |sub: Option<&'static str>, last: Option<i64>| SpoolQuery { ftype: "PLA", subtype: sub, color: Some("#FF0000"), vendor: None, last_spool: last };
+        assert_eq!(db.match_spool(&q(Some("Matte"), None)).unwrap(), Some(matte));
+        assert_eq!(db.match_spool(&q(None, None)).unwrap(), Some(matte), "closest color wins");
+        assert_eq!(db.match_spool(&SpoolQuery { color: Some("#FF8800"), ..q(None, None) }).unwrap(), Some(orange));
+        assert_eq!(db.match_spool(&SpoolQuery { color: Some("#0000FF"), ..q(None, None) }).unwrap(), None);
+        // without color the spool last used on this toolhead is taken
+        assert_eq!(db.match_spool(&SpoolQuery { color: None, ..q(None, Some(red)) }).unwrap(), Some(red));
+
+        // backfill: a print ran without spool, then the spool is assigned
+        let job = db.create_job("u1", "a.gcode", Some(1)).unwrap();
+        db.add_usage(job, 1, None, 1000.0).unwrap();
+        db.assign("u1", 1, Some(red), true).unwrap();
+        let g = db.backfill_usage("u1", 1, red).unwrap();
+        assert!(g > 2.0);
+        assert_eq!(db.usages(job).unwrap()[0].spool_id, Some(red));
+        assert!((db.spool(red).unwrap().unwrap().used_g - g).abs() < 1e-6);
+        assert_eq!(db.last_spool_on("u1", 1), Some(red));
+        assert_eq!(db.toolheads_used("u1"), Some(2));
+        assert_eq!(db.toolheads_used("nobody"), None);
+        assert_eq!(db.backfill_usage("u1", 1, red).unwrap(), 0.0);
     }
 
     #[test]

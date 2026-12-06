@@ -56,8 +56,15 @@ Oben siehst du Kennzahlen: Spulen im Lager, verfügbares Filament, Lagerwert, fa
 
 Darunter hat jeder Drucker eine Karte mit Status (druckt, pausiert, bereit, aus), Fortschritt, Temperaturen und den Druckköpfen. Bei jedem Druckkopf steht die geladene Spule.
 
-- **Snapmaker U1** erkennt Snapmaker-Spulen über RFID. Layra sucht dann im Lager die passende Spule (Material, Farbe, Hersteller) und ordnet sie automatisch zu. Angebrochene Spulen werden bevorzugt.
-- **Fremdspulen** und **AnkerMake-Drucker** (kein RFID) ordnest du von Hand zu: einfach im Auswahlfeld beim Druckkopf die Spule wählen. Eine Zuordnung von Hand bleibt bestehen, bis das Filament entladen wird.
+- **Snapmaker U1** meldet, welches Filament geladen ist (über RFID oder was du am Touchscreen eingestellt hast). Layra sucht dann im Lager die passende Spule und ordnet sie automatisch zu:
+  - Das **Material** muss stimmen (PLA, PETG …).
+  - Die **Farbe** muss nicht exakt gleich sein. Layra nimmt die Spule mit der ähnlichsten Farbe, solange sie nah genug dran ist (ein Rot vom Touchscreen findet also auch deine „Rot #D32F2F“-Spule, aber nie die orange).
+  - Meldet der Drucker eine Variante (Matte, Silk …) oder einen Hersteller, werden passende Spulen bevorzugt.
+  - Die Spule, die **zuletzt in diesem Druckkopf** war, gewinnt vor anderen, danach angebrochene Spulen.
+- **AnkerMake-Drucker** (kein RFID) und **Fremdspulen** ordnest du einmal von Hand zu: im Auswahlfeld beim Druckkopf die Spule wählen. Danach merkt sich Layra die Spule: Startet ein Druck auf einem AnkerMake ohne Zuordnung, nimmt Layra automatisch wieder die zuletzt benutzte Spule (wenn sie noch Rest hat und nicht in einem anderen Drucker steckt).
+- **Nachbuchen**: Lief ein Druck ohne zugeordnete Spule, ist der Verbrauch trotzdem erfasst. Ordnest du die Spule danach zu (von Hand oder automatisch), bucht Layra den Verbrauch des laufenden Drucks und der Drucke der letzten 6 Stunden auf diesem Druckkopf auf die Spule nach. Die Meldung zeigt dann, wie viel nachgebucht wurde.
+
+Ein Drucker zeigt immer nur so viele Druckköpfe, wie er hat, auch wenn er ausgeschaltet ist (AnkerMake: einer, Snapmaker U1: vier).
 
 Ist eine Bauraumheizung (Panda Breath) oder ein Strommessgerät eingerichtet, zeigt die Karte deren Werte mit an.
 
@@ -374,7 +381,7 @@ Alle Preise sind ohne Umsatzsteuer (Kleinunternehmerregelung).
 ## Drucker-Anbindung
 
 - **Snapmaker U1** über snapmaker2mqtt. Verbrauch pro Druckkopf, RFID-Erkennung der Spulen, optional Panda-Breath-Werte.
-- **AnkerMake M5 / M5C** über eufymake2mqtt. Ein Druckkopf, kein RFID, also Spule in der Übersicht von Hand wählen. Ausgeschaltete Drucker senden nichts. Sie gelten nach 10 Minuten ohne Nachricht als aus, ein laufender Druck wird nach 20 Minuten Funkstille abgeschlossen.
+- **AnkerMake M5 / M5C** über eufymake2mqtt. Ein Druckkopf, kein RFID: Spule beim ersten Mal in der Übersicht wählen, danach nimmt Layra sie automatisch wieder. Ausgeschaltete Drucker senden nichts. Sie gelten nach 10 Minuten ohne Nachricht als aus, ein laufender Druck wird nach 20 Minuten Funkstille abgeschlossen.
 - **Alle anderen Drucker**: als **manueller Druck** eintragen.
 
 Wenn deine eufymake2mqtt-Installation unter einem anderen Topic sendet (z. B. `ankermake2mqtt/…`), trage es in der config.yml unter `eufymake.topic` ein.

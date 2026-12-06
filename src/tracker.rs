@@ -136,7 +136,7 @@ pub fn handle_message_at(db: &Db, live: &Live, base: &str, topic: &str, payload:
                 due
             };
             if touch {
-                log_err(db.touch_printer(printer));
+                log_err(db.touch_printer(printer, v.get("toolheadCount").and_then(Value::as_i64), Some("snapmaker")));
             }
             process_state_at(db, printer, &v, now);
         }
@@ -222,6 +222,7 @@ fn sync_assignments(db: &Db, printer: &str, v: &Value) {
             continue;
         }
         let ftype = v.get(key("FilamentType")).and_then(Value::as_str).unwrap_or("");
+        let subtype = v.get(key("FilamentSubType")).and_then(Value::as_str);
         let color = v.get(key("FilamentColor")).and_then(Value::as_str);
         let vendor = v.get(key("FilamentVendor")).and_then(Value::as_str);
         if let Some(a) = &current {
@@ -231,10 +232,12 @@ fn sync_assignments(db: &Db, printer: &str, v: &Value) {
             tracing::info!("{printer} T{t}: loaded filament changed, re-matching");
             log_err(db.assign(printer, t, None, false));
         }
-        match db.find_matching_spool(ftype, color, vendor) {
+        let q = crate::db::SpoolQuery { ftype, subtype, color, vendor, last_spool: db.last_spool_on(printer, t) };
+        match db.match_spool(&q) {
             Ok(Some(id)) => {
                 tracing::info!("{printer} T{t}: auto-assigned spool #{id} ({ftype} {})", color.unwrap_or("-"));
                 log_err(db.assign(printer, t, Some(id), false));
+                backfill(db, printer, t, id);
             }
             Ok(None) => {}
             Err(e) => tracing::error!("matching spool: {e}"),
@@ -244,6 +247,31 @@ fn sync_assignments(db: &Db, printer: &str, v: &Value) {
 
 fn spool_for(db: &Db, printer: &str, toolhead: i64) -> Option<i64> {
     db.assignment(printer, toolhead).ok().flatten().map(|a| a.spool_id)
+}
+
+/// Book filament used without a spool onto the spool that was just assigned.
+pub(crate) fn backfill(db: &Db, printer: &str, toolhead: i64, spool: i64) {
+    match db.backfill_usage(printer, toolhead, spool) {
+        Ok(g) if g > 0.0 => tracing::info!("{printer} T{toolhead}: {g:.1} g used without spool booked onto spool #{spool}"),
+        Ok(_) => {}
+        Err(e) => tracing::error!("backfill: {e}"),
+    }
+}
+
+/// Printers that do not report the loaded filament (AnkerMake): when a print runs without a
+/// spool, take the spool that was last used on this toolhead, if it is still in stock and not
+/// loaded elsewhere.
+fn ensure_spool(db: &Db, printer: &str, toolhead: i64, v: &Value) {
+    if v.get(format!("toolhead{toolhead}FilamentLoaded")).is_some() || spool_for(db, printer, toolhead).is_some() {
+        return;
+    }
+    let Some(id) = db.last_spool_on(printer, toolhead) else { return };
+    let usable = db.spool(id).ok().flatten().is_some_and(|s| !s.archived && s.remaining_g() > 0.0);
+    let free = db.assignments().map(|a| a.iter().all(|a| a.spool_id != id)).unwrap_or(false);
+    if usable && free {
+        tracing::info!("{printer} T{toolhead}: no spool assigned, using spool #{id} from the last print");
+        log_err(db.assign(printer, toolhead, Some(id), false));
+    }
 }
 
 /// Current chamber heater power in watts, if the printer reports a heater.
@@ -282,6 +310,7 @@ fn track(db: &Db, printer: &str, v: &Value, now: f64) -> Result<(), String> {
                 None => start_job(db, printer, filename, toolhead)?,
             };
             let mut last = job.last_used_mm;
+            ensure_spool(db, printer, job.active_toolhead.or(toolhead).unwrap_or(0), v);
             if let Some(u) = used {
                 let delta = u - job.last_used_mm;
                 if delta > 0.0 {
