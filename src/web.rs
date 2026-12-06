@@ -267,7 +267,12 @@ struct AssignInput {
 
 async fn assign(State(st): State<AppState>, Json(a): Json<AssignInput>) -> ApiResult<Value> {
     st.db.assign(&a.printer, a.toolhead, a.spool_id, true)?;
-    Ok(Json(json!({ "ok": true })))
+    // filament the running (or a just finished) print used without spool goes onto this spool
+    let backfilled = match a.spool_id {
+        Some(id) => st.db.backfill_usage(&a.printer, a.toolhead, id)?,
+        None => 0.0,
+    };
+    Ok(Json(json!({ "ok": true, "backfilled_g": backfilled })))
 }
 
 // ---------- overview ----------
@@ -303,13 +308,19 @@ async fn overview(State(st): State<AppState>) -> ApiResult<Value> {
         let lp = live.get(&name);
         let state = lp.map(|l| l.state.clone()).unwrap_or(Value::Null);
         let mut toolheads = Vec::new();
-        let heads = state.get("toolheadCount").and_then(Value::as_i64).unwrap_or(8).clamp(1, 8);
+        // number of toolheads: live state, else as stored (also while the printer is off and
+        // after a restart of Layra), else as many as were used so far, else 4 (Snapmaker U1)
+        let stored = st.db.printer(&name).ok().flatten();
+        let heads = state
+            .get("toolheadCount")
+            .and_then(Value::as_i64)
+            .or(stored.as_ref().and_then(|p| p.toolheads))
+            .or_else(|| st.db.toolheads_used(&name))
+            .unwrap_or(4)
+            .clamp(1, 8);
         for t in 0..heads {
             let loaded = state.get(format!("toolhead{t}FilamentLoaded")).and_then(Value::as_bool);
             let assigned = assignments.iter().find(|a| a.printer == name && a.toolhead == t);
-            if loaded.is_none() && assigned.is_none() && t >= 4 {
-                continue;
-            }
             let g = |k: &str| state.get(format!("toolhead{t}{k}")).cloned().unwrap_or(Value::Null);
             let spool = assigned
                 .and_then(|a| spools.get(&a.spool_id))
@@ -347,7 +358,9 @@ async fn overview(State(st): State<AppState>) -> ApiResult<Value> {
             "heater_w": st.db.printer_heater_power(&name),
             "meter_includes_heater": st.db.printer(&name).ok().flatten().is_some_and(|p| p.meter.includes_heater),
             "online": lp.is_some_and(|l| l.online),
-            "source": state.get("source").cloned().unwrap_or(json!("snapmaker")),
+            "source": state.get("source").cloned().unwrap_or_else(|| {
+                json!(stored.as_ref().map(|p| p.source.as_str()).filter(|s| !s.is_empty()).unwrap_or("snapmaker"))
+            }),
             "last_job": state.get("lastJob").cloned(),
             "seconds_since_update": lp.map(|l| l.updated.elapsed().as_secs()),
             "state": pick(&state, &[

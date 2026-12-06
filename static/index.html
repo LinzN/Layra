@@ -265,8 +265,8 @@ views.overview = async () => {
         : `<div class="card empty">Noch kein Drucker gesehen.<br><span class="small">Layra wartet auf Nachrichten von snapmaker2mqtt – prüfe die MQTT-Einstellungen in <code>config.yml</code>.</span></div>`}`;
     view.querySelectorAll("select[data-assign]").forEach((sel) => sel.addEventListener("change", async () => {
       const [printer, th] = sel.dataset.assign.split("|");
-      await api("/assign", { method: "POST", body: { printer, toolhead: +th, spool_id: sel.value ? +sel.value : null } });
-      toast("Zuordnung gespeichert"); render();
+      const r = await api("/assign", { method: "POST", body: { printer, toolhead: +th, spool_id: sel.value ? +sel.value : null } });
+      toast(r && r.backfilled_g > 0 ? `Zuordnung gespeichert · ${grams(r.backfilled_g)} nachgebucht` : "Zuordnung gespeichert"); render();
     }));
   };
   view.innerHTML = `<div class="empty">Lade …</div>`;

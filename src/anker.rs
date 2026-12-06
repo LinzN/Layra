@@ -241,7 +241,7 @@ pub fn handle(db: &Db, live: &Live, serial: &str, payload: &[u8], now: f64) {
         e.updated = Instant::now();
         Value::Object(state)
     };
-    if let Err(e) = db.touch_printer(serial) {
+    if let Err(e) = db.touch_printer(serial, Some(1), Some(SOURCE)) {
         tracing::error!("database: {e}");
     }
     tracker::process_state_at(db, serial, &state, now);

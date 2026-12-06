@@ -21,8 +21,11 @@ Snapmaker U1 ──► snapmaker2mqtt ──► MQTT broker ──► Layra ─�
 - **Spool inventory** – add spools with material, variant, vendor, color, net weight and purchase price (several
   identical spools at once). Remaining weight, remaining value and a "low stock" warning are always up to date.
 - **Automatic spool detection** – when a spool is loaded, Layra compares the RFID data of the U1 (type, color,
-  vendor) with the inventory and assigns the matching spool to the toolhead. Opened spools are preferred. Third-party
-  spools are assigned by hand on the overview page; manual assignments stay until the filament is unloaded.
+  vendor) with the inventory and assigns the matching spool to the toolhead. Colors match fuzzily (closest color within
+  a tolerance), subtype and vendor narrow it down, the spool last used on that toolhead and opened spools are preferred.
+  Third-party spools are assigned by hand on the overview page; manual assignments stay until the filament is unloaded.
+  Usage booked without a spool (running print and prints of the last 6 hours on that toolhead) is moved onto the spool
+  once one is assigned.
 - **Costs per print** – filament (from the spool's purchase price), electricity (power × print time × price per kWh,
   plus an optional chamber heater such as the Panda Breath) and machine wear (depreciation + maintenance per hour), plus a suggested selling price with your margin.
 - **Re-weighing** – correct a spool by entering the scale reading (the empty spool weight is subtracted) or the
@@ -120,7 +123,8 @@ display name and power value in the settings like any other printer.
 | 1003 / 1004 | nozzle / bed temperature                                                |
 | 1052        | layers                                                                  |
 
-- The printers have one toolhead and no RFID: choose the loaded spool on the overview page. It stays assigned.
+- The printers have one toolhead and no RFID: choose the loaded spool on the overview page once. It stays assigned, and
+  when a print starts without an assignment Layra takes the spool last used on that printer again.
 - Filament comes from `filamentUsed` (with `filamentUnit`) of the 1001 message. A value that stays constant during the
   print is treated as the total of the file and booked along the progress; a growing value is booked as it is. If your
   firmware sends no filament value, the print is tracked with time and energy only and the filament stays at 0 g.
