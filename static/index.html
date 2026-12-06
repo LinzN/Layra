@@ -1442,8 +1442,9 @@ views.settings = async () => {
         <div class="row" style="margin-top:12px"><span class="spacer"></span><button type="button" id="tnew">+ Token erzeugen</button></div>
       </div>
       <div class="card"><h3>Drucker</h3>
-        ${printers.length ? `<table><thead><tr><th>Topic-Name</th><th>Anzeigename</th><th class="num">Leistung (W)</th><th class="num" title="Nennleistung, falls die Heizung keine Watt meldet">Bauraumheizung (W)</th><th>Zuletzt gesehen</th><th></th></tr></thead><tbody>
-        ${printers.map((p) => `<tr data-p="${esc(p.name)}">
+        ${printers.length ? `<table><thead><tr><th title="Reihenfolge in der Übersicht">Reihenfolge</th><th>Topic-Name</th><th>Anzeigename</th><th class="num">Leistung (W)</th><th class="num" title="Nennleistung, falls die Heizung keine Watt meldet">Bauraumheizung (W)</th><th>Zuletzt gesehen</th><th></th></tr></thead><tbody>
+        ${printers.map((p, i) => `<tr data-p="${esc(p.name)}">
+          <td style="white-space:nowrap"><button type="button" class="ghost icon" data-pmove="-1" title="weiter nach oben" ${i ? "" : "disabled"}>↑</button><button type="button" class="ghost icon" data-pmove="1" title="weiter nach unten" ${i < printers.length - 1 ? "" : "disabled"}>↓</button></td>
           <td><code>${esc(p.name)}</code></td>
           <td><input name="dn" value="${esc(p.display_name)}" style="width:100%"></td>
           <td class="num"><input type="number" name="pw" min="0" step="1" style="width:100px" placeholder="${s.default_power_w}" value="${p.power_w ?? ""}"></td>
@@ -1547,6 +1548,12 @@ views.settings = async () => {
     const o = {}; for (const el of e.target.elements) if (el.name) o[el.name] = +el.value;
     await api("/settings", { method: "PUT", body: o }); toast("Einstellungen gespeichert");
   };
+  view.querySelectorAll("[data-pmove]").forEach((b) => (b.onclick = async () => {
+    const names = printers.map((p) => p.name), i = names.indexOf(b.closest("tr").dataset.p), j = i + +b.dataset.pmove;
+    if (j < 0 || j >= names.length) return;
+    [names[i], names[j]] = [names[j], names[i]];
+    await api("/printer-order", { method: "PUT", body: { names } }); toast("Reihenfolge gespeichert"); views.settings();
+  }));
   view.querySelectorAll("tr[data-p]").forEach((tr) => {
     const name = tr.dataset.p;
     $("[data-save]", tr).onclick = () => savePrinter(name);

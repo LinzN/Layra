@@ -231,6 +231,8 @@ pub struct Printer {
     pub toolheads: Option<i64>,
     /// Bridge the printer comes from ("snapmaker", "ankermake").
     pub source: String,
+    /// Place in the overview (set by the user), then by name.
+    pub position: i64,
 }
 
 /// Power meter of a printer, read from any MQTT topic (Tasmota, Shelly, Zigbee2MQTT, …).
@@ -391,7 +393,7 @@ const JOB_COLS: &str =
     "id, printer, filename, status, started, ended, print_duration, last_used_mm, active_toolhead, note, heater_wh, last_sample, meter_wh, manual";
 
 const PRINTER_COLS: &str = "name, display_name, power_w, last_seen, heater_w, meter_topic, meter_power_key, \
-     meter_energy_key, meter_energy_unit, meter_includes_heater, toolheads, source";
+     meter_energy_key, meter_energy_unit, meter_includes_heater, toolheads, source, position";
 
 fn row_printer(r: &rusqlite::Row) -> rusqlite::Result<Printer> {
     Ok(Printer {
@@ -409,6 +411,7 @@ fn row_printer(r: &rusqlite::Row) -> rusqlite::Result<Printer> {
         },
         toolheads: r.get(10)?,
         source: r.get(11)?,
+        position: r.get(12)?,
     })
 }
 
@@ -506,6 +509,7 @@ impl Db {
             ("jobs", "manual", "INTEGER NOT NULL DEFAULT 0"),
             ("printers", "toolheads", "INTEGER"),
             ("printers", "source", "TEXT NOT NULL DEFAULT ''"),
+            ("printers", "position", "INTEGER NOT NULL DEFAULT 0"),
             ("ebay_orders", "payment_method", "TEXT NOT NULL DEFAULT ''"),
             ("ebay_orders", "invoice_id", "INTEGER"),
         ]
@@ -727,7 +731,8 @@ impl Db {
     pub fn touch_printer(&self, name: &str, toolheads: Option<i64>, source: Option<&str>) -> DbResult<()> {
         self.c()
             .execute(
-                "INSERT INTO printers (name, display_name, last_seen, toolheads, source) VALUES (?1, ?1, ?2, ?3, COALESCE(?4, ''))
+                "INSERT INTO printers (name, display_name, last_seen, toolheads, source, position)
+                 VALUES (?1, ?1, ?2, ?3, COALESCE(?4, ''), (SELECT COALESCE(MAX(position), 0) + 1 FROM printers))
                  ON CONFLICT(name) DO UPDATE SET last_seen = excluded.last_seen,
                      toolheads = COALESCE(?3, printers.toolheads), source = COALESCE(?4, printers.source)",
                 params![name, now(), toolheads.map(|t| t.clamp(1, 8)), source],
@@ -739,7 +744,7 @@ impl Db {
     pub fn printers(&self) -> DbResult<Vec<Printer>> {
         let c = self.c();
         let mut st = c
-            .prepare(&format!("SELECT {PRINTER_COLS} FROM printers ORDER BY name"))
+            .prepare(&format!("SELECT {PRINTER_COLS} FROM printers ORDER BY position, name COLLATE NOCASE"))
             .map_err(err)?;
         let rows = st.query_map([], row_printer).map_err(err)?;
         rows.collect::<Result<_, _>>().map_err(err)
@@ -779,6 +784,17 @@ impl Db {
             .ok()
             .flatten()
             .flatten()
+    }
+
+    /// Sets the display order: printers in `names` get positions 1, 2, …; others keep theirs.
+    pub fn set_printer_order(&self, names: &[String]) -> DbResult<()> {
+        let mut c = self.c();
+        let tx = c.transaction().map_err(err)?;
+        for (i, n) in names.iter().enumerate() {
+            tx.execute("UPDATE printers SET position = ?2 WHERE name = ?1", params![n, i as i64 + 1]).map_err(err)?;
+        }
+        tx.commit().map_err(err)?;
+        Ok(())
     }
 
     pub fn update_printer(
@@ -1393,6 +1409,20 @@ mod tests {
         assert_eq!(db.toolheads_used("u1"), Some(2));
         assert_eq!(db.toolheads_used("nobody"), None);
         assert_eq!(db.backfill_usage("u1", 1, red).unwrap(), 0.0);
+    }
+
+    #[test]
+    fn printers_follow_the_chosen_order() {
+        let db = Db::open_memory();
+        for n in ["u1", "AK7", "b2"] {
+            db.touch_printer(n, None, None).unwrap();
+        }
+        let names = |db: &Db| db.printers().unwrap().into_iter().map(|p| p.name).collect::<Vec<_>>();
+        assert_eq!(names(&db), ["u1", "AK7", "b2"], "new printers go to the end");
+        db.set_printer_order(&["b2".into(), "u1".into(), "AK7".into()]).unwrap();
+        assert_eq!(names(&db), ["b2", "u1", "AK7"]);
+        db.touch_printer("u1", None, None).unwrap();
+        assert_eq!(names(&db), ["b2", "u1", "AK7"], "seeing a printer again keeps its place");
     }
 
     #[test]
