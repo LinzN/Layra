@@ -10,6 +10,7 @@ Die Oberfläche hat diese Bereiche (oben in der Leiste):
 | --- | --- |
 | Übersicht | Drucker live, geladene Spulen, Kennzahlen des Monats |
 | Lager | Spulen anlegen, Restmengen sehen, nachwiegen |
+| Inventar | fertig gedruckte Teile auf Lager, Wert, Verlauf |
 | Drucke | alle erfassten und von Hand eingetragenen Drucke mit Kosten |
 | Aufträge | Kundenaufträge und Shop-Anfragen mit Positionen, Dateien, Angebot und Rechnung |
 | Rechnungen | alle Rechnungen, Zahlungseingang, Storno, CSV-Export |
@@ -17,6 +18,8 @@ Die Oberfläche hat diese Bereiche (oben in der Leiste):
 | Kalkulator | Preis für einen geplanten Druck ausrechnen |
 | Einstellungen | Kosten, Firma & Rechnung, E-Mail, Shop-Anbindung, Drucker, Strommessgeräte, Materialien |
 | Hilfe | dieses Handbuch |
+
+**Auf Handy und Tablet** sind die Bereiche hinter dem Knopf mit dem Namen der aktuellen Seite und ☰ oben rechts. Tabellen werden auf dem Handy zu Karten: eine Karte pro Zeile, die Spaltennamen stehen links.
 
 ### Systemstatus
 
