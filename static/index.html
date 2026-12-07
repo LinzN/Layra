@@ -1761,6 +1761,40 @@ views.settings = async () => {
     await api("/shop-settings", { method: "PUT", body: o });
   };
   $("#shopf").onsubmit = async (e) => { e.preventDefault(); await saveShop(); toast("Shop-Einstellungen gespeichert"); loadStatus(true); };
+  const ebayBody = () => {
+    const o = {};
+    for (const el of $("#ebayf").elements) { if (!el.name) continue; o[el.name] = el.type === "checkbox" ? el.checked : el.value.trim(); }
+    o.sandbox = o.sandbox === "1"; o.country = (o.country || "DE").toUpperCase();
+    return o;
+  };
+  $("#ebayf").onsubmit = async (e) => { e.preventDefault(); await api("/ebay-settings", { method: "PUT", body: ebayBody() }); toast("eBay-Einstellungen gespeichert"); loadStatus(true); views.settings(); };
+  if ($("#ebconn")) $("#ebconn").onclick = async () => {
+    await api("/ebay-settings", { method: "PUT", body: ebayBody() });
+    const { url } = await api("/ebay/consent");
+    window.open(url, "_blank");
+    dialog("Mit eBay verbinden", `<p>Im neuen Tab meldest du dich bei eBay an und bestätigst den Zugriff. Danach landest du auf der Seite, die bei deinem RuName hinterlegt ist.</p>
+      <p class="muted small">Kopiere die komplette Adresse aus der Adresszeile dieser Seite (sie enthält <code>code=…</code>) und füge sie hier ein. Der Code gilt nur 5 Minuten.</p>
+      <label class="f wide">Adresse oder Code<input name="code" required autocomplete="off"></label>`,
+      [{ label: "Abbrechen" }, { label: "Verbinden", cls: "primary", submit: true, action: async () => {
+        await api("/ebay/connect", { method: "POST", body: { code: $("#dlgForm").elements.code.value } }); toast("Mit eBay verbunden"); views.settings();
+      }}]);
+  };
+  if ($("#ebdisc")) $("#ebdisc").onclick = async () => {
+    if (!(await confirmDlg("eBay trennen?", "Layra kann dann keine Angebote mehr einstellen. Bestehende Angebote bleiben bei eBay.", "Trennen"))) return;
+    await api("/ebay/disconnect", { method: "POST" }); views.settings();
+  };
+  if ($("#ebsync")) $("#ebsync").onclick = async (e) => {
+    e.target.disabled = true;
+    try { const r = await api("/ebay/orders/sync", { method: "POST" }); toast(r.changed ? `${r.changed} eBay-Bestellung(en) übernommen` : "Keine neuen eBay-Bestellungen"); } finally { views.settings(); }
+  };
+  $("#ebpol").onclick = async () => {
+    const pol = await api("/ebay/policies");
+    view.querySelectorAll("select[data-pol]").forEach((sel) => {
+      const list = pol[sel.dataset.pol] || [], cur = sel.value;
+      sel.innerHTML = `<option value="">– wählen –</option>` + list.map((p) => `<option value="${esc(p.id)}" ${p.id === cur || list.length === 1 ? "selected" : ""}>${esc(p.name)}</option>`).join("");
+    });
+    toast(pol.payment.length && pol.return.length && pol.fulfillment.length ? "Richtlinien geladen – auswählen und speichern" : "Es fehlen Richtlinien in deinem eBay-Konto (Verkäufer-Cockpit → Geschäftsrichtlinien)", !(pol.payment.length && pol.return.length && pol.fulfillment.length));
+  };
   $("#unew").onclick = () => dialog("Neuer Benutzer", `<div class="form"><label class="f wide">Benutzername<input name="u" required autocomplete="off"></label>
       <label class="f wide">Passwort (mindestens 8 Zeichen)<input type="password" name="p" required minlength="8" autocomplete="new-password"></label></div>`,
     [{ label: "Abbrechen" }, { label: "Anlegen", cls: "primary", submit: true, action: async () => {
