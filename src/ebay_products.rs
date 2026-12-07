@@ -329,6 +329,10 @@ pub fn texts(db: &Db, p: &Product, e: &EbayProduct) -> (String, String, Value) {
 /// Brings eBay in line with the article: list, update or end the listing.
 /// Errors are stored with the article and returned.
 pub async fn sync(db: &Db, product_id: i64) -> DbResult<EbayProduct> {
+    // one sync at a time: two at once (double click, save + stock change) would both create
+    // an offer, and the slower one would overwrite the state the other stored
+    static SYNC: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = SYNC.lock().await;
     let Some(mut e) = db.ebay_product(product_id)? else { return Err("Der Artikel ist nicht für eBay eingerichtet".into()) };
     let r = sync_inner(db, product_id, &mut e).await;
     e.synced = now();
@@ -421,6 +425,21 @@ async fn sync_inner(db: &Db, product_id: i64, e: &mut EbayProduct) -> DbResult<(
         "pricingSummary": { "price": { "value": format!("{:.2}", p.price), "currency": "EUR" } },
     });
     if e.offer_id.is_empty() {
+        // eBay allows one offer per SKU and marketplace: take over one that is already there
+        // (lost after an error, or left from an earlier attempt) instead of failing with 25002
+        if let Ok(v) = api.get(&format!("/sell/inventory/v1/offer?sku={}&marketplace_id={}", e.sku, s.marketplace)).await {
+            if let Some(found) = existing_offer(&v, &s.marketplace) {
+                tracing::info!("eBay: vorhandenes Angebot {} für {} übernommen", found.offer_id, e.sku);
+                e.offer_id = found.offer_id;
+                if let Some(l) = found.listing_id {
+                    e.listing_id = l;
+                    e.url = s.item_url(&e.listing_id);
+                    e.status = "aktiv".into();
+                }
+            }
+        }
+    }
+    if e.offer_id.is_empty() {
         let v = api.send(reqwest::Method::POST, "/sell/inventory/v1/offer", &offer).await?;
         e.offer_id = v.get("offerId").and_then(Value::as_str).ok_or("eBay hat keine Angebots-ID geliefert")?.to_string();
     } else {
@@ -440,6 +459,25 @@ async fn sync_inner(db: &Db, product_id: i64, e: &mut EbayProduct) -> DbResult<(
         &json!({ "title": title, "description": description, "images": images, "price": p.price, "quantity": e.quantity }),
     )?;
     Ok(())
+}
+
+struct FoundOffer {
+    offer_id: String,
+    /// Set when the offer is published (an active listing).
+    listing_id: Option<String>,
+}
+
+/// The offer for the marketplace from eBay's getOffers answer.
+fn existing_offer(v: &Value, marketplace: &str) -> Option<FoundOffer> {
+    let offers = v.get("offers")?.as_array()?;
+    let o = offers
+        .iter()
+        .find(|o| o.get("marketplaceId").and_then(Value::as_str) == Some(marketplace))
+        .or(offers.first())?;
+    let offer_id = o.get("offerId")?.as_str()?.to_string();
+    let published = o.get("status").and_then(Value::as_str) == Some("PUBLISHED");
+    let listing_id = o.pointer("/listing/listingId").and_then(Value::as_str).filter(|_| published).map(str::to_string);
+    Some(FoundOffer { offer_id, listing_id })
 }
 
 /// eBay HTML description → plain text as Layra keeps it (blank line = new paragraph).
@@ -664,6 +702,19 @@ mod tests {
         db.update_product(id, &ProductInput { name: "Vase".into(), price: 9.5, ..Default::default() }).unwrap();
         assert_eq!(product(&db, id).unwrap().stock, 3);
         assert!(db.set_product_stock(id, -1, &crate::inventory::Move::new("manuell")).is_err());
+    }
+
+    #[test]
+    fn existing_offer_is_taken_over() {
+        let v = json!({ "offers": [
+            { "offerId": "1", "marketplaceId": "EBAY_AT", "status": "UNPUBLISHED" },
+            { "offerId": "2", "marketplaceId": "EBAY_DE", "status": "PUBLISHED", "listing": { "listingId": "110592075514" } },
+        ]});
+        let f = existing_offer(&v, "EBAY_DE").unwrap();
+        assert_eq!((f.offer_id.as_str(), f.listing_id.as_deref()), ("2", Some("110592075514")));
+        let f = existing_offer(&v, "EBAY_AT").unwrap();
+        assert_eq!((f.offer_id.as_str(), f.listing_id), ("1", None));
+        assert!(existing_offer(&json!({ "offers": [] }), "EBAY_DE").is_none());
     }
 
     #[test]
