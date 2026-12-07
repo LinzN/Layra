@@ -141,6 +141,10 @@ header.slim .sys button { padding: 6px 7px; }
 .pimg img { width: 96px; height: 96px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); background: var(--panel2); }
 .pimg-title { position: absolute; top: 4px; left: 4px; font-size: 10px; }
 button:disabled { opacity: .35; cursor: default; }
+button.busy, button.busy:disabled { position: relative; color: transparent !important; opacity: .8; cursor: progress; }
+button.busy::after { content: ""; position: absolute; left: 50%; top: 50%; width: 14px; height: 14px; margin: -9px 0 0 -9px; border: 2px solid var(--accent); border-right-color: transparent; border-radius: 50%; animation: spin .7s linear infinite; }
+button.primary.busy::after { border-color: #fff; border-right-color: transparent; }
+@keyframes spin { to { transform: rotate(360deg); } }
 .pimg-tools { display: flex; gap: 0; } .pimg-tools button { padding: 2px 6px; }
 .thumb { width: 40px; height: 40px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); vertical-align: middle; margin-right: 8px; background: var(--panel2); }
 .progress { height: 6px; background: #e8edf3; border-radius: 99px; overflow: hidden; margin: 10px 0 6px; }
@@ -227,6 +231,23 @@ function toast(msg, err = false) {
   const t = $("#toast"); t.textContent = msg; t.className = "show" + (err ? " err" : "");
   clearTimeout(toast._t); toast._t = setTimeout(() => (t.className = ""), err ? 4500 : 2200);
 }
+// While a button's API calls run, it shows a spinner and cannot be clicked again.
+let clickBtn = null, clickAt = 0, busyBtn = null, busyWas = false, inflight = 0, idleTimer = 0;
+const noteBtn = (b) => { if (b && b.tagName === "BUTTON") { clickBtn = b; clickAt = Date.now(); } };
+document.addEventListener("click", (e) => noteBtn(e.target.closest && e.target.closest("button")), true);
+document.addEventListener("submit", (e) => noteBtn(e.submitter), true);
+const releaseBusy = () => { if (busyBtn && !busyBtn.dataset.hold) { busyBtn.classList.remove("busy"); busyBtn.disabled = busyWas; } busyBtn = null; };
+const rawFetch = window.fetch.bind(window);
+window.fetch = (url, opts) => {
+  if (typeof url !== "string" || !url.startsWith("/api")) return rawFetch(url, opts);
+  if (!busyBtn && clickBtn && Date.now() - clickAt < 1500 && clickBtn.isConnected) {
+    busyBtn = clickBtn; busyWas = busyBtn.disabled; busyBtn.classList.add("busy"); busyBtn.disabled = true;
+  }
+  clickBtn = null;
+  if (!busyBtn) return rawFetch(url, opts);
+  inflight++; clearTimeout(idleTimer);
+  return rawFetch(url, opts).finally(() => { if (--inflight === 0) idleTimer = setTimeout(releaseBusy, 200); });
+};
 async function api(path, opts = {}) {
   const o = { ...opts, headers: { "Content-Type": "application/json" } };
   if (o.body && typeof o.body !== "string") o.body = JSON.stringify(o.body);
@@ -264,7 +285,11 @@ function dialog(title, body, buttons) {
       el.onclick = async (ev) => {
         if (b.submit && !$("#dlgForm").reportValidity()) return;
         ev.preventDefault();
-        if (b.action) { try { if ((await b.action()) === false) return; } catch { return; } }
+        if (el.disabled || el.classList.contains("busy")) return;
+        if (b.action) {
+          el.dataset.hold = "1"; el.classList.add("busy"); el.disabled = true;
+          try { if ((await b.action()) === false) return; } catch { return; } finally { delete el.dataset.hold; el.classList.remove("busy"); el.disabled = false; }
+        }
         d.close(); resolve(b.value);
       };
       foot.appendChild(el);
