@@ -216,7 +216,7 @@ async fn shop_ping() -> Json<Value> {
 }
 
 /// For the shop (shop token): eBay listings Layra keeps online (articles, not the custom
-/// "Reserviert für" offers). The shop loads them by item number, so they show up even when
+/// "Reserviert für" offers; their numbers come separately in `custom` so the shop can hide them). The shop loads them by item number, so they show up even when
 /// eBay's search does not find them (always the case in the sandbox).
 async fn shop_listings(State(st): State<AppState>) -> ApiResult<Value> {
     let items: Vec<Value> = st
@@ -226,7 +226,9 @@ async fn shop_listings(State(st): State<AppState>) -> ApiResult<Value> {
         .filter(|e| e.status == "aktiv" && !e.listing_id.is_empty())
         .map(|e| json!({ "listing_id": e.listing_id, "product_id": e.product_id, "url": e.url }))
         .collect();
-    Ok(Json(json!({ "sandbox": st.db.ebay_settings().sandbox, "items": items })))
+    // Custom offers for single customers: the shop must never show them, even when eBay's search finds them.
+    let custom = st.db.ebay_custom_listing_ids()?;
+    Ok(Json(json!({ "sandbox": st.db.ebay_settings().sandbox, "items": items, "custom": custom })))
 }
 
 /// Status of MQTT broker, shop and eBay connection for the header of the web UI.
