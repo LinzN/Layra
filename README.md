@@ -309,6 +309,8 @@ All data is available as JSON under `/api` (same login as the web UI):
 | `POST /api/orders/{id}/products`   | `{"product_id": 3, "quantity": 2}`                   |
 | `POST /api/orders/{id}/copy`       | copy an order                                        |
 | `GET /api/orders/{id}/quote`       | quote as PDF                                         |
+| `PUT /api/orders/{id}/discount`    | `{"code":"DENNIS10"}` uses a discount code (empty removes it) |
+| `GET/POST /api/discount-codes`, `PUT/DELETE /api/discount-codes/{id}` | discount codes `{code, kind:"prozent"\|"betrag", value, min_total, valid_from, valid_until, max_uses, active, note}`; list adds `uses`, `given`, `revenue` |
 | `GET /api/customers`               | customers of earlier orders                          |
 | `GET/POST /api/products`, `PUT/DELETE /api/products/{id}` | catalog articles              |
 | `GET /api/invoices/export.csv?year=2026` | invoices as CSV                                |
@@ -327,7 +329,8 @@ For the shop, with `Authorization: Bearer <token>` (API token with scope `shop` 
 | `GET /api/shop/ping` | `{status:"ok", app, version}`: Layra reachable and token valid (shop status line) |
 | `GET /api/shop/options` | `{materials:[{name, density, colors:[{name, hex, available_g}]}], qualities:[{key, name, name_en, layer_mm, infill_pct}], max_size_mm, min_price, currency, small_business}` |
 | `POST /api/shop/estimate` | `{volume_mm3, area_mm2, size_mm:[x,y,z], material, color, quality, quantity}` → `{grams, hours, price_per_piece, price, low, high, cost_per_piece, fits, available, binding:false}` (per piece: grams, hours; total: price, low, high) |
-| `POST /api/shop/requests` | multipart: `data` (JSON `{reference, language, customer:{name, email, phone, address}, message, item:{file_name, …estimate fields}}`) and file `stl` (≤ 64 MB) → `{order_id, number, status, estimate, mail:{customer, owner}}` |
+| `POST /api/shop/discount` | `{code, subtotal?}` → `{valid:true, code, kind:"prozent"\|"betrag", value, min_total, label, amount}` or `{valid:false, code, reason:"unknown"\|"inactive"\|"not_yet"\|"expired"\|"used_up"\|"min_total", message, min_total}` |
+| `POST /api/shop/requests` | multipart: `data` (JSON `{reference, language, customer:{name, email, phone, address}, message, discount_code?, item:{file_name, …estimate fields}}`) and file `stl` (≤ 64 MB) → `{order_id, number, status, estimate, mail:{customer, owner}, discount, discount_error}` (a code that does not fit is noted in the order, the request still goes through) |
 | `GET /api/shop/requests/{number}?email=…` | `{number, status, status_text, status_text_en, ebay_url}` (`ebay_url` while a listing is online), 404 for unknown number or e-mail |
 | `POST /api/orders/{id}/invoice`    | create an invoice `{"date","service_date","note"}`   |
 | `GET /api/invoices`                | all invoices                                         |

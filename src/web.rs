@@ -85,6 +85,9 @@ pub fn router(state: AppState) -> Router {
         .route("/orders/{id}/invoice", post(create_invoice))
         .route("/orders/{id}/copy", post(copy_order))
         .route("/orders/{id}/quote", get(quote_pdf))
+        .route("/orders/{id}/discount", put(put_order_discount))
+        .route("/discount-codes", get(list_discount_codes).post(create_discount_code))
+        .route("/discount-codes/{id}", put(update_discount_code).delete(delete_discount_code))
         .route("/items/{id}", put(update_item).delete(delete_item))
         .route("/items/{id}/move", post(move_item))
         .route("/customers", get(list_customers))
@@ -100,6 +103,7 @@ pub fn router(state: AppState) -> Router {
         .route("/shop/ping", get(shop_ping))
         .route("/shop/options", get(shop_options))
         .route("/shop/estimate", post(shop_estimate))
+        .route("/shop/discount", post(shop_discount))
         .route("/shop/requests", post(shop_request).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
         .route("/shop/requests/{number}", get(shop_request_status))
         .route("/shop-settings", get(get_shop_settings).put(put_shop_settings))
@@ -1161,6 +1165,38 @@ async fn export_invoices(State(st): State<AppState>, Query(q): Query<ExportQuery
         .into_response())
 }
 
+// ---------- discount codes ----------
+
+async fn list_discount_codes(State(st): State<AppState>) -> ApiResult<Value> {
+    Ok(Json(json!({ "codes": st.db.discount_codes()? })))
+}
+
+async fn create_discount_code(State(st): State<AppState>, Json(d): Json<crate::discounts::DiscountInput>) -> ApiResult<Value> {
+    Ok(Json(json!({ "id": st.db.create_discount_code(&d)? })))
+}
+
+async fn update_discount_code(State(st): State<AppState>, Path(id): Path<i64>, Json(d): Json<crate::discounts::DiscountInput>) -> ApiResult<Value> {
+    st.db.update_discount_code(id, &d)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn delete_discount_code(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    st.db.delete_discount_code(id)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct CodeBody {
+    code: String,
+}
+
+/// Use a discount code in an order; an empty code removes it.
+async fn put_order_discount(State(st): State<AppState>, Path(id): Path<i64>, Json(b): Json<CodeBody>) -> ApiResult<Value> {
+    let d = st.db.apply_discount(id, &b.code).map_err(bad)?;
+    Ok(Json(json!({ "ok": true, "code": d })))
+}
+
 async fn update_item(State(st): State<AppState>, Path(id): Path<i64>, Json(i): Json<ItemInput>) -> ApiResult<Value> {
     st.db.update_item(id, &i)?;
     Ok(Json(json!({ "ok": true })))
@@ -1255,6 +1291,34 @@ async fn shop_estimate(State(st): State<AppState>, Json(r): Json<crate::shop::Es
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
+struct ShopDiscountQuery {
+    code: String,
+    /// Price of the request without the discount (optional, for a minimum order value).
+    subtotal: Option<f64>,
+}
+
+/// For the shop: is the discount code valid? Answers 200 in both cases.
+async fn shop_discount(State(st): State<AppState>, Json(q): Json<ShopDiscountQuery>) -> ApiResult<Value> {
+    let code = crate::discounts::normalize(&q.code);
+    Ok(Json(match st.db.check_discount(&code, q.subtotal, None) {
+        Ok(d) => json!({
+            "valid": true,
+            "code": d.code,
+            "kind": d.kind,
+            "value": d.value,
+            "min_total": d.min_total,
+            "label": d.short(),
+            "amount": q.subtotal.map(|s| d.amount(s)),
+        }),
+        Err(r) => {
+            let min_total = (r.reason == "min_total").then(|| st.db.discount_code(&code).ok().flatten().map(|d| d.min_total)).flatten();
+            json!({ "valid": false, "code": code, "reason": r.reason, "message": r.message, "min_total": min_total })
+        }
+    }))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
 struct ShopCustomer {
     name: String,
     email: String,
@@ -1278,6 +1342,7 @@ struct ShopRequest {
     customer: ShopCustomer,
     message: String,
     item: ShopItem,
+    discount_code: String,
 }
 
 fn bad(msg: impl Into<String>) -> ApiError {
@@ -1360,6 +1425,31 @@ async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResul
     if let Some((name, ct, bytes)) = &file {
         st.db.add_file(id, name, ct, bytes)?;
     }
+    // discount code: a code that does not fit (any more) does not stop the request
+    let mut discount: Option<crate::discounts::DiscountCode> = None;
+    let mut discount_error: Option<Value> = None;
+    if !r.discount_code.trim().is_empty() {
+        let code = crate::discounts::normalize(&r.discount_code);
+        match st.db.check_discount(&code, Some(st.db.discountable_total(id)?), Some(id)) {
+            Ok(_) => discount = st.db.apply_discount(id, &code).ok().flatten(),
+            Err(rej) => {
+                let o = st.db.order(id)?.ok_or_else(|| "Auftrag nicht gefunden".to_string())?;
+                let note = format!("{}\nRabattcode {code} nicht angewendet: {}", o.note, rej.message);
+                st.db.update_order(
+                    id,
+                    &OrderInput {
+                        title: o.title.clone(),
+                        customer_name: o.customer_name.clone(),
+                        customer_address: o.customer_address.clone(),
+                        customer_email: o.customer_email.clone(),
+                        status: Some(o.status.clone()),
+                        note,
+                    },
+                )?;
+                discount_error = Some(json!({ "code": code, "reason": rej.reason, "message": rej.message }));
+            }
+        }
+    }
 
     // mails in the background, the shop does not wait for the SMTP server
     let mail = st.db.mail_settings();
@@ -1370,6 +1460,7 @@ async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResul
     if send_customer || send_owner || auto_ebay {
         let db = st.db.clone();
         let est = estimate.clone();
+        let disc = discount.clone();
         let (material, quality, file_name) = (material.clone(), quality.clone(), file_name.clone());
         let stl = file.clone();
         tokio::spawn(async move {
@@ -1382,6 +1473,7 @@ async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResul
                 quality: &quality,
                 quantity: qty,
                 estimate: &est,
+                discount: disc.as_ref(),
             };
             // eBay listing at the guide price, so the customer can buy right away
             let ebay_url = if auto_ebay {
@@ -1428,6 +1520,8 @@ async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResul
         "status": "anfrage",
         "estimate": estimate,
         "mail": { "customer": send_customer, "owner": send_owner },
+        "discount": discount.as_ref().map(|d| json!({ "code": d.code, "kind": d.kind, "value": d.value, "label": d.short(), "amount": d.amount(estimate.price) })),
+        "discount_error": discount_error,
     })))
 }
 

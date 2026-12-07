@@ -8,6 +8,7 @@ mod auth;
 mod calc;
 mod config;
 mod db;
+mod discounts;
 mod ebay;
 mod ebay_orders;
 mod ebay_products;

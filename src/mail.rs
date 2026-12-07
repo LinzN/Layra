@@ -206,6 +206,8 @@ pub struct RequestInfo<'a> {
     pub quality: &'a str,
     pub quantity: u32,
     pub estimate: &'a Estimate,
+    /// Discount code used in the request; the price range already has it taken off.
+    pub discount: Option<&'a crate::discounts::DiscountCode>,
 }
 
 /// Adds the eBay link to a mail body, before the greeting at the end.
@@ -227,7 +229,12 @@ pub fn with_ebay_link(body: &str, url: &str, language: &str, price: Option<f64>)
 /// Confirmation to the customer with the non-binding price.
 pub fn request_confirmation(c: &Company, o: &Order, r: &RequestInfo) -> (String, String) {
     let name = if c.name.is_empty() { "uns" } else { &c.name };
-    let e = r.estimate;
+    let mut e = r.estimate.clone();
+    if let Some(d) = r.discount {
+        e.low = crate::orders::round2(e.low - d.amount(e.low));
+        e.high = crate::orders::round2(e.high - d.amount(e.high));
+    }
+    let e = &e;
     let range = if (e.high - e.low).abs() < 0.01 { money(e.low) } else { format!("{} – {}", money(e.low), money(e.high)) };
     if o.language == "en" {
         let en_money = |v: f64| format!("€{v:.2}");
@@ -237,6 +244,9 @@ pub fn request_confirmation(c: &Company, o: &Order, r: &RequestInfo) -> (String,
             "Hello {},\n\nthank you for your request! We received it as number A-{}.\n\nFile: {}\nMaterial: {}, colour: {}, quality: {}, quantity: {}\nEstimate: about {:.0} g and {:.1} h printing time per piece\n\nNon-binding guide price: {} (total, plus shipping)\n",
             o.customer_name, o.id, r.file_name, r.material, r.color, r.quality, r.quantity, e.grams, e.hours, range
         );
+        if let Some(d) = r.discount {
+            body += &format!("Discount code {} ({}) is already deducted.\n", d.code, d.short().replace(',', "."));
+        }
         if c.small_business {
             body += "No VAT is charged (small business, § 19 UStG).\n";
         }
@@ -254,6 +264,9 @@ pub fn request_confirmation(c: &Company, o: &Order, r: &RequestInfo) -> (String,
         "Hallo {},\n\nvielen Dank für deine Anfrage! Wir haben sie unter der Nummer A-{} erhalten.\n\nDatei: {}\nMaterial: {}, Farbe: {}, Qualität: {}, Stückzahl: {}\nGeschätzt: ca. {} g und {} h Druckzeit pro Stück\n\nUnverbindlicher Richtpreis: {} (gesamt, zzgl. Versand)\n",
         o.customer_name, o.id, r.file_name, r.material, r.color, r.quality, r.quantity, number(e.grams, 0), number(e.hours, 1), range
     );
+    if let Some(d) = r.discount {
+        body += &format!("Rabattcode {} ({}) ist bereits abgezogen.\n", d.code, d.short());
+    }
     if c.small_business {
         body += "Gemäß § 19 UStG wird keine Umsatzsteuer berechnet.\n";
     }
@@ -272,7 +285,7 @@ pub fn request_notification(o: &Order, r: &RequestInfo) -> (String, String) {
     let e = r.estimate;
     let subject = format!("Neue Anfrage A-{}: {} ({})", o.id, r.file_name, o.customer_name);
     let body = format!(
-        "Neue Anfrage aus dem Shop\n\nAuftrag: A-{}\nKunde: {} <{}>\n{}\n\nDatei: {}\nMaterial: {}, Farbe: {}, Qualität: {}, Stückzahl: {}\nSchätzung: {} g, {} h pro Stück, Richtpreis {} ({} – {}){}{}\n\nNachricht:\n{}\n\nIn Layra unter Aufträge › A-{} prüfen, slicen, Preis anpassen und das Angebot schicken.\n",
+        "Neue Anfrage aus dem Shop\n\nAuftrag: A-{}\nKunde: {} <{}>\n{}\n\nDatei: {}\nMaterial: {}, Farbe: {}, Qualität: {}, Stückzahl: {}\nSchätzung: {} g, {} h pro Stück, Richtpreis {} ({} – {}){}{}{}\n\nNachricht:\n{}\n\nIn Layra unter Aufträge › A-{} prüfen, slicen, Preis anpassen und das Angebot schicken.\n",
         o.id,
         o.customer_name,
         o.customer_email,
@@ -289,6 +302,7 @@ pub fn request_notification(o: &Order, r: &RequestInfo) -> (String, String) {
         money(e.high),
         if e.fits { "" } else { "\nACHTUNG: passt nicht in den Bauraum" },
         if e.available { "" } else { "\nACHTUNG: Filament nicht ausreichend auf Lager" },
+        r.discount.map(|d| format!("\nRabattcode: {} ({})", d.code, d.short())).unwrap_or_default(),
         if o.message.trim().is_empty() { "–" } else { o.message.trim() },
         o.id
     );
