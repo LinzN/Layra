@@ -325,6 +325,7 @@ For the shop, with `Authorization: Bearer <token>` (API token with scope `shop` 
 | Method & path | Description |
 |---|---|
 | `GET /api/shop/ping` | `{status:"ok", app, version}`: Layra reachable and token valid (shop status line) |
+| `GET /api/shop/listings` | `{sandbox, items:[{listing_id, product_id, url}]}`: eBay listings of articles Layra keeps online; the shop loads them by item number because eBay's search misses them (always in the sandbox) |
 | `GET /api/shop/options` | `{materials:[{name, density, colors:[{name, hex, available_g}]}], qualities:[{key, name, name_en, layer_mm, infill_pct}], max_size_mm, min_price, currency, small_business}` |
 | `POST /api/shop/estimate` | `{volume_mm3, area_mm2, size_mm:[x,y,z], material, color, quality, quantity}` → `{grams, hours, price_per_piece, price, low, high, cost_per_piece, fits, available, binding:false}` (per piece: grams, hours; total: price, low, high) |
 | `POST /api/shop/requests` | multipart: `data` (JSON `{reference, language, customer:{name, email, phone, address}, message, item:{file_name, …estimate fields}}`) and file `stl` (≤ 64 MB) → `{order_id, number, status, estimate, mail:{customer, owner}}` |
