@@ -205,10 +205,21 @@ Fügst du einen Artikel mit Bestand einem Auftrag hinzu, fragt Layra, ob ein St�
 Ist eBay verbunden (Einstellungen → eBay), hat jeder Artikel unten den Haken **Bei eBay anbieten**. Damit verwaltest du deine eBay-Angebote komplett in Layra:
 
 - **Bestand**: eBay bietet so viele Stück an, wie unter **Auf Lager** stehen.
-- **eBay-Titel** (leer = Name, höchstens 80 Zeichen) und **eBay-Beschreibung** (leer = Details, eine Leerzeile macht einen neuen Absatz).
+- **eBay-Titel** (leer = Name, höchstens 80 Zeichen) und **eBay-Beschreibung** (leer = Details). In der Beschreibung macht eine Leerzeile einen neuen Absatz, eine Zeile mit `## ` am Anfang wird eine Zwischenüberschrift und Zeilen mit `- ` am Anfang werden eine Liste.
 - **Kategorie-Nr.**: leer = die Kategorie aus den Einstellungen.
 - **Zusätzliche Artikelmerkmale**: zum Beispiel `Farbe: Schwarz`, kommen zu den allgemeinen Merkmalen aus den Einstellungen dazu.
 - **Bilder** stehen bei jedem Artikel (auch ohne eBay): bis zu 12 Fotos (JPG, PNG, WebP, mindestens 500 px). Das erste ist das Titelbild. Mit **←** und **→** änderst du die Reihenfolge, **★** macht ein Bild zum Titelbild, **×** löscht es. Reihenfolge und Löschen gelten sofort und gehen gleich zu eBay, neue Bilder werden beim Speichern hochgeladen. Ohne Bild nimmt eBay dein Logo.
+
+### Texte mit KI erstellen
+
+Ist unter **Einstellungen → KI-Texte** ein Anbieter eingerichtet, schreibt Layra die Texte auf Knopfdruck:
+
+- **✨ Beschreibung generieren** (über den eBay-Feldern) füllt **eBay-Titel**, **eBay-Beschreibung** und **Zusätzliche Artikelmerkmale**. Grundlage sind Name, Details, die bisherigen eBay-Texte und, wenn eingeschaltet, die ersten vier Bilder des Artikels. Bilder eines neuen Artikels kennt die KI erst nach dem ersten Speichern.
+- Ins Feld **Wünsche** kannst du für diesen einen Text etwas mitgeben, zum Beispiel „kürzer“ oder „für Modellbahner“.
+- **✨ generieren** neben **Details** schreibt nur die kurze Detailzeile.
+- Der Text steht danach nur im Formular. Prüfe ihn, ändere, was nicht stimmt, und klicke erst dann **Speichern**. **Rückgängig** holt den vorherigen Text zurück.
+
+Die KI erfindet keine Maße oder Gewichte, sie lässt fehlende Angaben weg. Trage Maße deshalb in die Details ein, wenn sie in der Beschreibung stehen sollen.
 
 Beim **Speichern** stellt Layra den Artikel ein oder aktualisiert das laufende Angebot sofort: Preis, Titel, Beschreibung, Bilder und Bestand. In der Liste zeigt die Spalte **eBay**, ob das Angebot online ist (Klick öffnet es) und wie oft verkauft wurde.
 
@@ -295,7 +306,7 @@ Ist eBay verbunden, hat jeder Code den Haken **Auch bei eBay einlösbar**. Layra
 - Die Spalte **eBay** zeigt, ob der Gutschein läuft, geplant oder pausiert ist. Bei einem Fehler steht dort eBays Meldung. Layra gleicht alle 10 Minuten ab, sofort mit **eBay abgleichen**.
 - Als Bild nimmt eBay dein Logo (Einstellungen → Firma & Rechnung) auf weißem Hintergrund.
 
-Voraussetzungen bei eBay: Gutscheine gibt es nur mit einem **eBay-Shop-Abo**. Außerdem braucht Layra die Berechtigung für Marketing. Wenn du Layra vor Version 2.18 mit eBay verbunden hast, verbinde es unter Einstellungen → eBay einmal neu.
+Voraussetzungen bei eBay: Gutscheine gibt es nur mit einem **eBay-Shop-Abo**. Außerdem braucht Layra die Berechtigung für Marketing. Wenn du Layra vor Version 2.19 mit eBay verbunden hast, verbinde es unter Einstellungen → eBay einmal neu.
 
 ### Status
 
@@ -532,6 +543,18 @@ In Layra unter **Einstellungen → eBay**:
 Unter der Karte steht, wann Layra zuletzt Bestellungen und Verkäufe abgerufen hat (alle 10 Minuten). **Bestellungen jetzt abrufen** holt sie sofort.
 
 Bedenke: Jedes eingestellte Angebot ist ein normales eBay-Angebot, es können die üblichen eBay-Gebühren anfallen.
+
+### KI-Texte
+
+Hier richtest du die Texterstellung für Artikel ein (siehe Artikel → Texte mit KI erstellen).
+
+- **Anbieter**: *OpenAI* (ChatGPT) oder *Anthropic* (Claude), bei *aus* meldet der Knopf nur, dass noch nichts eingerichtet ist.
+- **API-Schlüssel**: Du brauchst einen API-Zugang, ein ChatGPT- oder Claude-Abo reicht nicht. OpenAI: auf **platform.openai.com** anmelden, Guthaben aufladen, unter **API keys** einen Schlüssel erzeugen. Claude: auf **console.anthropic.com** anmelden, Guthaben aufladen, unter **API Keys** einen Schlüssel erzeugen. Abgerechnet wird pro Text, typisch sind wenige Cent. Layra speichert beide Schlüssel, du kannst also jederzeit wechseln. Gespeicherte Schlüssel werden nie wieder angezeigt; leer lassen behält sie, `-` eintragen und speichern löscht einen.
+- **Modell**: leer = Standard (OpenAI `gpt-6.2-sol`, Claude `claude-opus-5-5`). Günstiger geht es zum Beispiel mit `gpt-6-luna` oder `claude-haiku-5-5`.
+- **Vor-Prompt**: die Anweisungen an die KI. Der Standard schreibt sachlich für eBay.de, mit Du-Ansprache, Eckdaten, Hinweisen zum 3D-Druck und Lieferumfang, ohne Links, Preise, Versandangaben, Emojis und Gedankenstriche. `{firma}` wird durch deinen Firmennamen ersetzt. Den Hinweis nach § 19 UStG und deinen Firmennamen hängt Layra beim Einstellen selbst an. **Standard-Prompt** setzt den mitgelieferten Text wieder ein. Das Antwortformat (Titel höchstens 80 Zeichen, `## ` und `- `) gibt Layra immer selbst vor.
+- **Artikelbilder mitschicken**: bis zu vier Bilder je Text gehen an den Anbieter. Das macht die Texte genauer, kostet aber etwas mehr.
+
+Was du an den Anbieter schickst: Name, Details, eBay-Texte, Merkmale, deine Wünsche, den Firmennamen und (wenn eingeschaltet) die Bilder. Kundendaten gehen nie mit.
 
 ## Typische Abläufe
 
