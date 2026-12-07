@@ -111,6 +111,8 @@ pub fn router(state: AppState) -> Router {
         .route("/mail-settings", get(get_mail_settings).put(put_mail_settings))
         .route("/mail-test", post(mail_test))
         .route("/ebay-settings", get(get_ebay_settings).put(put_ebay_settings))
+        .route("/ai-settings", get(get_ai_settings).put(put_ai_settings))
+        .route("/ai/generate", post(ai_generate))
         .route("/ebay/consent", get(ebay_consent))
         .route("/ebay/connect", post(ebay_connect))
         .route("/ebay/disconnect", post(ebay_disconnect))
@@ -1659,6 +1661,21 @@ struct MailText {
 }
 
 const EBAY_PLACEHOLDER: &str = "{eBay-Link}";
+
+// ---------- AI texts ----------
+
+async fn get_ai_settings(State(st): State<AppState>) -> ApiResult<Value> {
+    Ok(Json(st.db.ai_settings().public()))
+}
+
+async fn put_ai_settings(State(st): State<AppState>, Json(s): Json<crate::ai::AiSettings>) -> ApiResult<Value> {
+    st.db.save_ai_settings(s)?;
+    Ok(Json(st.db.ai_settings().public()))
+}
+
+async fn ai_generate(State(st): State<AppState>, Json(r): Json<crate::ai::GenerateRequest>) -> ApiResult<crate::ai::Generated> {
+    Ok(Json(crate::ai::generate(&st.db, &r).await.map_err(bad)?))
+}
 
 // ---------- eBay ----------
 
