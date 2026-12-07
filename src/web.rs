@@ -101,6 +101,7 @@ pub fn router(state: AppState) -> Router {
         .route("/product-images/{id}", get(get_product_image).delete(delete_product_image))
         .route("/products/ebay/refresh", post(refresh_product_ebay))
         .route("/shop/ping", get(shop_ping))
+        .route("/shop/listings", get(shop_listings))
         .route("/shop/options", get(shop_options))
         .route("/shop/estimate", post(shop_estimate))
         .route("/shop/discount", post(shop_discount))
@@ -210,6 +211,20 @@ async fn health() -> Json<Value> {
 /// For the shop (shop token): Layra is reachable and the token is valid.
 async fn shop_ping() -> Json<Value> {
     Json(json!({ "status": "ok", "app": "layra", "version": env!("CARGO_PKG_VERSION") }))
+}
+
+/// For the shop (shop token): eBay listings Layra keeps online (articles, not the custom
+/// "Reserviert für" offers). The shop loads them by item number, so they show up even when
+/// eBay's search does not find them (always the case in the sandbox).
+async fn shop_listings(State(st): State<AppState>) -> ApiResult<Value> {
+    let items: Vec<Value> = st
+        .db
+        .ebay_products()?
+        .into_iter()
+        .filter(|e| e.status == "aktiv" && !e.listing_id.is_empty())
+        .map(|e| json!({ "listing_id": e.listing_id, "product_id": e.product_id, "url": e.url }))
+        .collect();
+    Ok(Json(json!({ "sandbox": st.db.ebay_settings().sandbox, "items": items })))
 }
 
 /// Status of MQTT broker, shop and eBay connection for the header of the web UI.
