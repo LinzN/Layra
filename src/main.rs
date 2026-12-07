@@ -10,6 +10,7 @@ mod config;
 mod db;
 mod discounts;
 mod ebay;
+mod ebay_coupons;
 mod ebay_orders;
 mod ebay_products;
 mod filament_types;

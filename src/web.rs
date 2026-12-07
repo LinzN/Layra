@@ -88,6 +88,7 @@ pub fn router(state: AppState) -> Router {
         .route("/orders/{id}/discount", put(put_order_discount))
         .route("/discount-codes", get(list_discount_codes).post(create_discount_code))
         .route("/discount-codes/{id}", put(update_discount_code).delete(delete_discount_code))
+        .route("/discount-codes/ebay-sync", post(sync_discount_codes))
         .route("/items/{id}", put(update_item).delete(delete_item))
         .route("/items/{id}/move", post(move_item))
         .route("/customers", get(list_customers))
@@ -1168,21 +1169,42 @@ async fn export_invoices(State(st): State<AppState>, Query(q): Query<ExportQuery
 // ---------- discount codes ----------
 
 async fn list_discount_codes(State(st): State<AppState>) -> ApiResult<Value> {
-    Ok(Json(json!({ "codes": st.db.discount_codes()? })))
+    Ok(Json(json!({ "codes": st.db.discount_codes()?, "ebay_ready": st.db.ebay_settings().connected() })))
+}
+
+/// After saving a code: bring its eBay coupon in line; an eBay error does not undo the save.
+async fn sync_coupon(db: &Db, id: i64) -> Option<String> {
+    let d = db.discount_code_by_id(id).ok().flatten()?;
+    if !d.ebay && d.ebay_promotion_id.is_empty() {
+        return None;
+    }
+    crate::ebay_coupons::sync(db, id).await.err()
 }
 
 async fn create_discount_code(State(st): State<AppState>, Json(d): Json<crate::discounts::DiscountInput>) -> ApiResult<Value> {
-    Ok(Json(json!({ "id": st.db.create_discount_code(&d)? })))
+    let id = st.db.create_discount_code(&d)?;
+    Ok(Json(json!({ "id": id, "ebay_error": sync_coupon(&st.db, id).await })))
 }
 
 async fn update_discount_code(State(st): State<AppState>, Path(id): Path<i64>, Json(d): Json<crate::discounts::DiscountInput>) -> ApiResult<Value> {
     st.db.update_discount_code(id, &d)?;
-    Ok(Json(json!({ "ok": true })))
+    Ok(Json(json!({ "ok": true, "ebay_error": sync_coupon(&st.db, id).await })))
 }
 
 async fn delete_discount_code(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    if let Some(d) = st.db.discount_code_by_id(id)? {
+        crate::ebay_coupons::remove(&st.db, &d)
+            .await
+            .map_err(|e| format!("Der Gutschein ließ sich bei eBay nicht entfernen, der Code bleibt deshalb bestehen: {e}"))?;
+    }
     st.db.delete_discount_code(id)?;
     Ok(Json(json!({ "ok": true })))
+}
+
+/// Check all eBay coupons now (button on the discount code page).
+async fn sync_discount_codes(State(st): State<AppState>) -> ApiResult<Value> {
+    let errors = crate::ebay_coupons::sync_all(&st.db).await?;
+    Ok(Json(json!({ "ok": true, "errors": errors })))
 }
 
 #[derive(Deserialize, Default)]

@@ -26,9 +26,23 @@ CREATE TABLE IF NOT EXISTS discount_codes (
     max_uses    INTEGER NOT NULL DEFAULT 0,
     active      INTEGER NOT NULL DEFAULT 1,
     note        TEXT NOT NULL DEFAULT '',
-    created     TEXT NOT NULL
+    created     TEXT NOT NULL,
+    ebay              INTEGER NOT NULL DEFAULT 0,
+    ebay_promotion_id TEXT NOT NULL DEFAULT '',
+    ebay_status       TEXT NOT NULL DEFAULT '',
+    ebay_error        TEXT NOT NULL DEFAULT '',
+    ebay_pushed       TEXT NOT NULL DEFAULT ''
 );
 "#;
+
+/// Columns added in 2.18 (table, column, definition).
+pub const MIGRATIONS: &[(&str, &str, &str)] = &[
+    ("discount_codes", "ebay", "INTEGER NOT NULL DEFAULT 0"),
+    ("discount_codes", "ebay_promotion_id", "TEXT NOT NULL DEFAULT ''"),
+    ("discount_codes", "ebay_status", "TEXT NOT NULL DEFAULT ''"),
+    ("discount_codes", "ebay_error", "TEXT NOT NULL DEFAULT ''"),
+    ("discount_codes", "ebay_pushed", "TEXT NOT NULL DEFAULT ''"),
+];
 
 pub const KINDS: &[&str] = &["prozent", "betrag"];
 
@@ -56,6 +70,15 @@ pub struct DiscountCode {
     pub given: f64,
     /// Sum of these orders after the discount.
     pub revenue: f64,
+    /// Also offered as an eBay coupon (coded coupon).
+    pub ebay: bool,
+    pub ebay_promotion_id: String,
+    /// eBay's state of the coupon: DRAFT, SCHEDULED, RUNNING, PAUSED, ENDED, or empty.
+    pub ebay_status: String,
+    pub ebay_error: String,
+    /// What was sent to eBay (code, kind, value, minimum, start) – these can't change once it runs.
+    #[serde(skip)]
+    pub ebay_pushed: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -70,6 +93,7 @@ pub struct DiscountInput {
     pub max_uses: i64,
     pub active: Option<bool>,
     pub note: String,
+    pub ebay: Option<bool>,
 }
 
 /// Why a code cannot be used; `reason` is a fixed key for the shop, `message` German text.
@@ -128,9 +152,32 @@ fn row_code(r: &rusqlite::Row) -> rusqlite::Result<DiscountCode> {
         uses: 0,
         given: 0.0,
         revenue: 0.0,
+        ebay: r.get::<_, i64>(11)? != 0,
+        ebay_promotion_id: r.get(12)?,
+        ebay_status: r.get(13)?,
+        ebay_error: r.get(14)?,
+        ebay_pushed: r.get(15)?,
     })
 }
-const COLS: &str = "id, code, kind, value, min_total, valid_from, valid_until, max_uses, active, note, created";
+const COLS: &str =
+    "id, code, kind, value, min_total, valid_from, valid_until, max_uses, active, note, created, ebay, ebay_promotion_id, ebay_status, ebay_error, ebay_pushed";
+
+/// What eBay can't change once a coupon runs.
+pub fn ebay_snapshot(code: &str, kind: &str, value: f64, min_total: f64, valid_from: &str) -> String {
+    format!("{code}|{kind}|{value}|{min_total}|{valid_from}")
+}
+
+/// eBay's rules for coded coupons: 8 to 15 letters and digits with at most two dashes,
+/// percentages as whole numbers from 5 to 80.
+pub fn ebay_problem(code: &str, kind: &str, value: f64) -> Option<String> {
+    if !(8..=15).contains(&code.len()) || !code.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') || code.matches('-').count() > 2 {
+        return Some("Für eBay muss der Code 8 bis 15 Zeichen lang sein (Buchstaben, Ziffern, höchstens zwei -)".into());
+    }
+    if kind == "prozent" && (value.fract() != 0.0 || !(5.0..=80.0).contains(&value)) {
+        return Some("Für eBay muss der Prozentsatz eine ganze Zahl von 5 bis 80 sein".into());
+    }
+    None
+}
 
 /// Codes are letters, digits, "-" and "_", stored in capitals.
 pub fn normalize(code: &str) -> String {
@@ -217,6 +264,11 @@ impl Db {
         if !d.valid_from.trim().is_empty() && !d.valid_until.trim().is_empty() && d.valid_from.trim() > d.valid_until.trim() {
             return Err("„Gültig bis“ liegt vor „Gültig ab“".into());
         }
+        if d.ebay == Some(true) {
+            if let Some(p) = ebay_problem(&code, &d.kind, d.value) {
+                return Err(p);
+            }
+        }
         Ok(code)
     }
 
@@ -227,8 +279,8 @@ impl Db {
         }
         let c = self.c();
         c.execute(
-            "INSERT INTO discount_codes (code, kind, value, min_total, valid_from, valid_until, max_uses, active, note, created)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            "INSERT INTO discount_codes (code, kind, value, min_total, valid_from, valid_until, max_uses, active, note, created, ebay)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 code,
                 d.kind,
@@ -239,7 +291,8 @@ impl Db {
                 d.max_uses,
                 d.active.unwrap_or(true) as i64,
                 d.note.trim(),
-                crate::db::now()
+                crate::db::now(),
+                d.ebay.unwrap_or(false) as i64
             ],
         )
         .map_err(err)?;
@@ -249,12 +302,23 @@ impl Db {
     /// Changing the code itself renames it in the orders that use it.
     pub fn update_discount_code(&self, id: i64, d: &DiscountInput) -> DbResult<()> {
         let code = self.check_input(d)?;
-        let old: String = self
+        let current = self
             .c()
-            .query_row("SELECT code FROM discount_codes WHERE id = ?1", params![id], |r| r.get(0))
+            .query_row(&format!("SELECT {COLS} FROM discount_codes WHERE id = ?1"), params![id], row_code)
             .optional()
             .map_err(err)?
             .ok_or("Rabattcode nicht gefunden")?;
+        let old = current.code.clone();
+        // a running eBay coupon keeps code, discount, minimum and start
+        if current.ebay
+            && !current.ebay_promotion_id.is_empty()
+            && matches!(current.ebay_status.as_str(), "RUNNING" | "PAUSED")
+            && d.ebay != Some(false)
+            && !current.ebay_pushed.is_empty()
+            && current.ebay_pushed != ebay_snapshot(&code, &d.kind, d.value, d.min_total, d.valid_from.trim())
+        {
+            return Err("Der Gutschein läuft schon bei eBay. Dort lassen sich Code, Rabatt, Mindestbestellwert und Beginn nicht mehr ändern, nur das Ende. Lege dafür einen neuen Code an.".into());
+        }
         if let Some(other) = self.discount_code(&code)? {
             if other.id != id {
                 return Err(format!("Den Code {code} gibt es schon"));
@@ -264,7 +328,7 @@ impl Db {
             let c = self.c();
             c.execute(
                 "UPDATE discount_codes SET code = ?1, kind = ?2, value = ?3, min_total = ?4, valid_from = ?5, valid_until = ?6,
-                   max_uses = ?7, active = ?8, note = ?9 WHERE id = ?10",
+                   max_uses = ?7, active = ?8, note = ?9, ebay = ?11 WHERE id = ?10",
                 params![
                     code,
                     d.kind,
@@ -275,7 +339,8 @@ impl Db {
                     d.max_uses,
                     d.active.unwrap_or(true) as i64,
                     d.note.trim(),
-                    id
+                    id,
+                    d.ebay.unwrap_or(false) as i64
                 ],
             )
             .map_err(err)?;
@@ -300,6 +365,57 @@ impl Db {
             .map_err(err)?;
         let rows = st.query_map(params![code], |r| r.get(0)).map_err(err)?;
         rows.collect::<Result<_, _>>().map_err(err)
+    }
+
+    pub fn discount_code_by_id(&self, id: i64) -> DbResult<Option<DiscountCode>> {
+        let found = self
+            .c()
+            .query_row(&format!("SELECT {COLS} FROM discount_codes WHERE id = ?1"), params![id], row_code)
+            .optional()
+            .map_err(err)?;
+        match found {
+            Some(mut d) => {
+                self.fill_stats(&mut d)?;
+                Ok(Some(d))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// The Layra code behind an eBay promotion.
+    pub fn discount_code_by_promotion(&self, promotion_id: &str) -> DbResult<Option<String>> {
+        if promotion_id.trim().is_empty() {
+            return Ok(None);
+        }
+        self.c()
+            .query_row("SELECT code FROM discount_codes WHERE ebay_promotion_id = ?1", params![promotion_id.trim()], |r| r.get(0))
+            .optional()
+            .map_err(err)
+    }
+
+    /// Store eBay's state of a coupon (`pushed` None = keep).
+    pub fn set_discount_ebay(&self, id: i64, promotion_id: &str, status: &str, error: &str, pushed: Option<&str>) -> DbResult<()> {
+        self.c()
+            .execute(
+                "UPDATE discount_codes SET ebay_promotion_id = ?2, ebay_status = ?3, ebay_error = ?4, ebay_pushed = COALESCE(?5, ebay_pushed) WHERE id = ?1",
+                params![id, promotion_id, status, error, pushed],
+            )
+            .map_err(err)?;
+        Ok(())
+    }
+
+    /// Add a fixed discount position (eBay coupons), marked as the order's discount.
+    pub fn add_discount_item(&self, order_id: i64, description: &str, amount: f64) -> DbResult<()> {
+        let c = self.c();
+        let pos: i64 = c
+            .query_row("SELECT COALESCE(MAX(position), 0) + 1 FROM order_items WHERE order_id = ?1", params![order_id], |r| r.get(0))
+            .map_err(err)?;
+        c.execute(
+            "INSERT INTO order_items (order_id, description, quantity, unit_price, cost, position, discount) VALUES (?1, ?2, 1, ?3, 0, ?4, 1)",
+            params![order_id, description, -round2(amount.abs()), pos],
+        )
+        .map_err(err)?;
+        Ok(())
     }
 
     /// Orders keep the code and their discount position.

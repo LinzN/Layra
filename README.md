@@ -310,7 +310,8 @@ All data is available as JSON under `/api` (same login as the web UI):
 | `POST /api/orders/{id}/copy`       | copy an order                                        |
 | `GET /api/orders/{id}/quote`       | quote as PDF                                         |
 | `PUT /api/orders/{id}/discount`    | `{"code":"DENNIS10"}` uses a discount code (empty removes it) |
-| `GET/POST /api/discount-codes`, `PUT/DELETE /api/discount-codes/{id}` | discount codes `{code, kind:"prozent"\|"betrag", value, min_total, valid_from, valid_until, max_uses, active, note}`; list adds `uses`, `given`, `revenue` |
+| `GET/POST /api/discount-codes`, `PUT/DELETE /api/discount-codes/{id}` | discount codes `{code, kind:"prozent"\|"betrag", value, min_total, valid_from, valid_until, max_uses, active, note, ebay}`; list adds `uses`, `given`, `revenue`, `ebay_promotion_id`, `ebay_status`, `ebay_error`. `ebay:true` keeps an eBay coded coupon (Marketing API, private, all listings) in line |
+| `POST /api/discount-codes/ebay-sync` | sync all eBay coupons now (else every 10 minutes) |
 | `GET /api/customers`               | customers of earlier orders                          |
 | `GET/POST /api/products`, `PUT/DELETE /api/products/{id}` | catalog articles              |
 | `GET /api/invoices/export.csv?year=2026` | invoices as CSV                                |

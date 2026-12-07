@@ -907,7 +907,15 @@ const codeBadge = (c) => `<span class="badge code" title="Rabattcode">🏷 ${esc
 // ---------- discount codes ----------
 views.discounts = async () => {
   const view = $("#view");
-  const { codes } = await api("/discount-codes");
+  const { codes, ebay_ready } = await api("/discount-codes");
+  views.discounts.ebay = ebay_ready;
+  const anyEbay = ebay_ready || codes.some((d) => d.ebay);
+  const ebayState = (d) => {
+    if (!d.ebay) return `<span class="muted small">–</span>`;
+    if (d.ebay_error) return `<span class="badge b-bad" title="${esc(d.ebay_error)}">Fehler</span>`;
+    const m = { RUNNING: ["b-ok", "läuft"], SCHEDULED: ["b-warn", "geplant"], DRAFT: ["", "Entwurf"], PAUSED: ["", "pausiert"], ENDED: ["", "beendet"] }[d.ebay_status] || ["", "wird angelegt"];
+    return `<span class="badge ${m[0]}">${m[1]}</span>`;
+  };
   const today = new Date().toISOString().slice(0, 10);
   const state = (d) => !d.active ? ["", "inaktiv"] : d.valid_until && d.valid_until < today ? ["b-bad", "abgelaufen"]
     : d.valid_from && d.valid_from > today ? ["b-warn", "ab " + dateDe(d.valid_from)] : d.max_uses && d.uses >= d.max_uses ? ["b-warn", "aufgebraucht"] : ["b-ok", "gültig"];
@@ -915,7 +923,7 @@ views.discounts = async () => {
   const period = (d) => d.valid_from || d.valid_until ? `${d.valid_from ? dateDe(d.valid_from) : "…"} bis ${d.valid_until ? dateDe(d.valid_until) : "…"}` : "unbegrenzt";
   const used = codes.reduce((a, d) => a + d.uses, 0);
   view.innerHTML = `
-    <div class="head"><div class="row"><a href="#orders" class="small" style="text-decoration:none">← Aufträge</a><h2 style="margin-left:8px">Rabattcodes</h2></div><button class="primary" id="newcode">+ Neuer Rabattcode</button></div>
+    <div class="head"><div class="row"><a href="#orders" class="small" style="text-decoration:none">← Aufträge</a><h2 style="margin-left:8px">Rabattcodes</h2></div><div class="row">${anyEbay ? `<button id="codesync" title="eBay-Gutscheine jetzt prüfen und abgleichen (passiert sonst alle 10 Minuten)">eBay abgleichen</button>` : ""}<button class="primary" id="newcode">+ Neuer Rabattcode</button></div></div>
     <div class="tiles">
       <div class="tile"><div class="k">Codes</div><div class="v">${codes.length}</div></div>
       <div class="tile"><div class="k">Gültig</div><div class="v">${codes.filter((d) => state(d)[1] === "gültig").length}</div></div>
@@ -923,17 +931,21 @@ views.discounts = async () => {
       <div class="tile"><div class="k">Rabatt gewährt</div><div class="v">${eur(codes.reduce((a, d) => a + d.given, 0))}</div></div>
     </div>
     <div class="card tablewrap">
-    ${codes.length ? `<table><thead><tr><th>Code</th><th>Rabatt</th><th>Gültig</th><th>Status</th><th class="num">Eingelöst</th><th class="num">Rabatt gewährt</th><th class="num">Umsatz damit</th><th>Notiz</th><th></th></tr></thead>
+    ${codes.length ? `<table><thead><tr><th>Code</th><th>Rabatt</th><th>Gültig</th><th>Status</th><th class="num">Eingelöst</th><th class="num">Rabatt gewährt</th><th class="num">Umsatz damit</th>${anyEbay ? "<th>eBay</th>" : ""}<th>Notiz</th><th></th></tr></thead>
       <tbody>${codes.map((d) => `<tr>
         <td><strong>${esc(d.code)}</strong></td><td>${off(d)}${d.min_total ? `<div class="small muted">ab ${eur(d.min_total)}</div>` : ""}</td>
         <td class="small">${period(d)}</td><td>${(([c, t]) => `<span class="badge ${c}">${t}</span>`)(state(d))}</td>
         <td class="num"><a href="#orders" data-codeorders="${esc(d.code)}" title="Aufträge mit diesem Code">${d.uses}${d.max_uses ? ` / ${d.max_uses}` : ""}</a></td>
-        <td class="num">${eur(d.given)}</td><td class="num muted">${eur(d.revenue)}</td><td class="small">${esc(d.note)}</td>
+        <td class="num">${eur(d.given)}</td><td class="num muted">${eur(d.revenue)}</td>${anyEbay ? `<td>${ebayState(d)}${d.ebay_error ? `<div class="small" style="color:var(--bad);max-width:280px;white-space:normal">${esc(d.ebay_error)}</div>` : ""}</td>` : ""}<td class="small">${esc(d.note)}</td>
         <td class="num"><button class="ghost" data-cedit="${d.id}">Bearbeiten</button><button class="ghost danger" data-cdel="${d.id}">Löschen</button></td></tr>`).join("")}</tbody></table>`
       : `<div class="empty">Noch keine Rabattcodes. Lege einen an, z. B. DENNIS10 mit 10 %.</div>`}
     </div>
-    <p class="small muted">Eingelöst zählt alle Aufträge mit dem Code, die nicht storniert sind, auch eBay-Bestellungen mit einem gleichnamigen eBay-Gutschein. Versandpositionen werden nicht rabattiert.</p>`;
+    <p class="small muted">Eingelöst zählt alle Aufträge mit dem Code, die nicht storniert sind, auch eBay-Bestellungen, in denen der Gutschein eingelöst wurde. Versandpositionen werden nicht rabattiert.${anyEbay ? " Codes mit „eBay“ gelten als privater Gutschein für alle deine eBay-Angebote: Der Code steht nicht bei eBay, du gibst ihn selbst weiter. Ist er inaktiv, abgelaufen oder aufgebraucht, pausiert Layra ihn bei eBay." : ""}</p>`;
   $("#newcode").onclick = () => codeDialog(null);
+  if ($("#codesync")) $("#codesync").onclick = async () => {
+    const r = await api("/discount-codes/ebay-sync", { method: "POST" });
+    toast(r.errors ? `${r.errors} Gutschein(e) mit Fehler` : "eBay-Gutscheine abgeglichen", !!r.errors); views.discounts();
+  };
   view.querySelectorAll("[data-cedit]").forEach((b) => (b.onclick = () => codeDialog(codes.find((d) => d.id === +b.dataset.cedit))));
   view.querySelectorAll("[data-cdel]").forEach((b) => (b.onclick = async () => {
     const d = codes.find((x) => x.id === +b.dataset.cdel);
@@ -944,7 +956,9 @@ views.discounts = async () => {
 };
 
 function codeDialog(d) {
-  const v = d || { code: "", kind: "prozent", value: 10, min_total: 0, valid_from: "", valid_until: "", max_uses: 0, active: true, note: "" };
+  const ebayOn = views.discounts.ebay || (d && d.ebay);
+  const v = d || { code: "", kind: "prozent", value: 10, min_total: 0, valid_from: "", valid_until: "", max_uses: 0, active: true, note: "", ebay: !!views.discounts.ebay };
+  const running = d && d.ebay && ["RUNNING", "PAUSED"].includes(d.ebay_status);
   return dialog(d ? `Rabattcode ${esc(d.code)}` : "Neuer Rabattcode", `<div class="form">
       <label class="f">Code *<input name="code" required value="${esc(v.code)}" placeholder="DENNIS10" style="text-transform:uppercase" pattern="[A-Za-z0-9_\\-]{1,40}" title="Buchstaben, Ziffern, - und _"></label>
       <label class="f">Art<select name="kind"><option value="prozent" ${v.kind === "prozent" ? "selected" : ""}>Prozent</option><option value="betrag" ${v.kind === "betrag" ? "selected" : ""}>fester Betrag (€)</option></select></label>
@@ -955,12 +969,14 @@ function codeDialog(d) {
       <label class="f">Höchstens einlösbar<input type="number" name="max_uses" min="0" step="1" value="${v.max_uses || ""}" placeholder="unbegrenzt"></label>
       <label class="f" style="align-self:end"><span><input type="checkbox" name="active" ${v.active ? "checked" : ""}> aktiv</span></label>
       <label class="f wide">Notiz<input name="note" value="${esc(v.note)}" placeholder="z. B. für Dennis' Freunde"></label>
+      ${ebayOn ? `<label class="wide small"><input type="checkbox" name="ebay" ${v.ebay ? "checked" : ""}> Auch bei eBay einlösbar (privater Gutschein für alle deine Angebote). eBay verlangt 8 bis 15 Zeichen ohne _ und bei Prozent 5 bis 80 %.</label>` : ""}
+      ${running ? `<p class="wide small muted">Der Gutschein läuft bei eBay. Dort lassen sich Code, Rabatt, Mindestbestellwert und Beginn nicht mehr ändern, nur das Ende.</p>` : ""}
     </div>${d && d.uses ? `<p class="small muted">Schon ${d.uses}× eingelöst. Eine Änderung wirkt auf offene Aufträge mit dem Code, nicht auf geschriebene Rechnungen.</p>` : ""}`,
     [{ label: "Abbrechen" }, { label: "Speichern", cls: "primary", submit: true, action: async () => {
       const f = $("#dlgForm").elements;
-      const body = { code: f.code.value, kind: f.kind.value, value: +f.value.value || 0, min_total: +f.min_total.value || 0, valid_from: f.valid_from.value, valid_until: f.valid_until.value, max_uses: +f.max_uses.value || 0, active: f.active.checked, note: f.note.value };
-      if (d) await api(`/discount-codes/${d.id}`, { method: "PUT", body }); else await api("/discount-codes", { method: "POST", body });
-      toast("Rabattcode gespeichert"); views.discounts();
+      const body = { code: f.code.value, kind: f.kind.value, value: +f.value.value || 0, min_total: +f.min_total.value || 0, valid_from: f.valid_from.value, valid_until: f.valid_until.value, max_uses: +f.max_uses.value || 0, active: f.active.checked, note: f.note.value, ebay: !!(f.ebay && f.ebay.checked) };
+      const r = d ? await api(`/discount-codes/${d.id}`, { method: "PUT", body }) : await api("/discount-codes", { method: "POST", body });
+      toast(r.ebay_error ? "Gespeichert, aber eBay: " + r.ebay_error : body.ebay ? "Rabattcode gespeichert und an eBay übertragen" : "Rabattcode gespeichert", !!r.ebay_error); views.discounts();
     }}]);
 }
 

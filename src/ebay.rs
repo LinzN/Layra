@@ -35,7 +35,9 @@ CREATE TABLE IF NOT EXISTS ebay_listings (
 );
 "#;
 
-const SCOPES: &str = "https://api.ebay.com/oauth/api_scope https://api.ebay.com/oauth/api_scope/sell.inventory https://api.ebay.com/oauth/api_scope/sell.account.readonly https://api.ebay.com/oauth/api_scope/sell.account https://api.ebay.com/oauth/api_scope/sell.fulfillment";
+const SCOPES: &str = "https://api.ebay.com/oauth/api_scope https://api.ebay.com/oauth/api_scope/sell.inventory https://api.ebay.com/oauth/api_scope/sell.account.readonly https://api.ebay.com/oauth/api_scope/sell.account https://api.ebay.com/oauth/api_scope/sell.fulfillment https://api.ebay.com/oauth/api_scope/sell.marketing";
+/// Scopes of connections made with 2.16.2 – 2.17.0 (no marketing API, so no coupons).
+const SCOPES_2_16: &str = "https://api.ebay.com/oauth/api_scope https://api.ebay.com/oauth/api_scope/sell.inventory https://api.ebay.com/oauth/api_scope/sell.account.readonly https://api.ebay.com/oauth/api_scope/sell.account https://api.ebay.com/oauth/api_scope/sell.fulfillment";
 /// Scopes of connections made before 2.16.2 (no write access to the account API).
 /// Refreshing with SCOPES fails for those, so Layra falls back to these.
 const OLD_SCOPES: &str = "https://api.ebay.com/oauth/api_scope https://api.ebay.com/oauth/api_scope/sell.inventory https://api.ebay.com/oauth/api_scope/sell.account.readonly https://api.ebay.com/oauth/api_scope/sell.fulfillment";
@@ -320,6 +322,22 @@ impl Db {
 
 static TOKEN: Mutex<Option<(String, Instant)>> = Mutex::new(None);
 
+/// Tests that point Layra at a mock eBay (env LAYRA_EBAY_API) run one at a time.
+#[cfg(test)]
+pub(crate) static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[cfg(test)]
+pub(crate) fn clear_token_for_tests() {
+    clear_token();
+}
+
+#[cfg(test)]
+impl Db {
+    pub(crate) fn save_ebay_settings_raw(&self, s: &EbaySettings) -> DbResult<()> {
+        self.write_ebay(s)
+    }
+}
+
 fn clear_token() {
     if let Ok(mut t) = TOKEN.lock() {
         *t = None;
@@ -336,7 +354,7 @@ fn basic(s: &EbaySettings) -> String {
 }
 
 /// eBay's error answer as one readable line.
-fn ebay_error(status: reqwest::StatusCode, body: &str) -> String {
+pub(crate) fn ebay_error(status: reqwest::StatusCode, body: &str) -> String {
     let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
     if let Some(list) = v.get("errors").and_then(Value::as_array) {
         let msgs: Vec<String> = list
@@ -357,7 +375,7 @@ fn ebay_error(status: reqwest::StatusCode, body: &str) -> String {
     format!("eBay antwortet mit {status}: {}", body.chars().take(300).collect::<String>())
 }
 
-async fn read(r: Result<reqwest::Response, reqwest::Error>) -> DbResult<(reqwest::StatusCode, Value)> {
+pub(crate) async fn read(r: Result<reqwest::Response, reqwest::Error>) -> DbResult<(reqwest::StatusCode, Value)> {
     let r = r.map_err(|e| format!("eBay nicht erreichbar: {e}"))?;
     let status = r.status();
     let body = r.text().await.map_err(err)?;
@@ -432,7 +450,10 @@ pub(crate) async fn access_token(s: &EbaySettings) -> DbResult<String> {
     };
     let (_, v) = match refresh(SCOPES).await {
         Ok(r) => Ok(r),
-        Err(_) => refresh(OLD_SCOPES).await,
+        Err(_) => match refresh(SCOPES_2_16).await {
+            Ok(r) => Ok(r),
+            Err(_) => refresh(OLD_SCOPES).await,
+        },
     }
     .map_err(|e| format!("{e} – verbinde Layra unter Einstellungen → eBay neu"))?;
     let tok = v.get("access_token").and_then(Value::as_str).ok_or("eBay hat kein Access-Token geliefert")?.to_string();
@@ -926,6 +947,7 @@ mod tests {
                 let id = if kind == "payment_policy" { json!({ "paymentPolicyId": "P1" }) } else { json!({ "fulfillmentPolicyId": "F1" }) };
                 (axum::http::StatusCode::CREATED, axum::Json(id))
             }));
+        let _guard = TEST_LOCK.lock().await;
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", l.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
