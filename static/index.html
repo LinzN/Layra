@@ -1680,7 +1680,7 @@ views.settings = async () => {
         <div style="margin-top:10px;display:grid;gap:6px"><label class="small"><input type="checkbox" name="exclude_shipping" ${eb.exclude_shipping ? "checked" : ""}> Versand-Positionen nicht in den eBay-Preis (der Versand kommt aus der Versandrichtlinie)</label>
           <label class="small"><input type="checkbox" name="auto_invoice" ${eb.auto_invoice ? "checked" : ""}> Für jede eBay-Bestellung automatisch eine Rechnung schreiben (mit Zahlungsart; bezahlt, sobald eBay die Zahlung meldet)</label></div>
         ${eb.connected ? `<div class="small muted" style="margin-top:10px">Bestellungen und Verkäufe holt Layra alle 10 Minuten von eBay${eb.orders_checked ? `, zuletzt ${dt(eb.orders_checked)}` : ""}.</div>` : ""}
-        <div class="row" style="margin-top:14px"><button type="button" id="ebpol" ${eb.connected ? "" : "disabled"}>Richtlinien laden</button>${eb.connected ? `<button type="button" id="ebsync">Bestellungen jetzt abrufen</button>` : ""}<span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
+        <div class="row" style="margin-top:14px"><button type="button" id="ebpol" ${eb.connected ? "" : "disabled"}>Richtlinien laden</button>${eb.connected && eb.sandbox ? `<button type="button" id="ebsbpol" title="Nur Sandbox: schaltet die Geschäftsrichtlinien frei und legt je eine Test-Richtlinie an">Sandbox-Richtlinien anlegen</button>` : ""}${eb.connected ? `<button type="button" id="ebsync">Bestellungen jetzt abrufen</button>` : ""}<span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
       </form>
       <div class="card"><h3>Benutzer</h3>
         <div class="small muted" style="margin-bottom:10px">Wer sich an Layra anmelden darf. Ändert jemand sein Passwort, wird er überall sonst abgemeldet.</div>
@@ -1786,6 +1786,14 @@ views.settings = async () => {
   if ($("#ebsync")) $("#ebsync").onclick = async (e) => {
     e.target.disabled = true;
     try { const r = await api("/ebay/orders/sync", { method: "POST" }); toast(r.changed ? `${r.changed} eBay-Bestellung(en) übernommen` : "Keine neuen eBay-Bestellungen"); } finally { views.settings(); }
+  };
+  if ($("#ebsbpol")) $("#ebsbpol").onclick = async (e) => {
+    e.target.disabled = true;
+    try {
+      const r = await api("/ebay/sandbox-policies", { method: "POST" });
+      toast(r.created.length ? `Test-Richtlinien angelegt und ausgewählt (${r.created.length})` : "Richtlinien waren schon da und sind ausgewählt");
+      views.settings();
+    } finally { e.target.disabled = false; }
   };
   $("#ebpol").onclick = async () => {
     const pol = await api("/ebay/policies");
