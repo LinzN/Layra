@@ -3,6 +3,7 @@
 //! Reads printer state and events from snapmaker2mqtt, books the used filament
 //! on the spools in the inventory and serves a web UI.
 
+mod ai;
 mod anker;
 mod auth;
 mod calc;
