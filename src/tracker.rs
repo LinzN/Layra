@@ -288,20 +288,20 @@ fn heater_power(db: &Db, printer: &str, v: &Value) -> Option<f64> {
 fn track(db: &Db, printer: &str, v: &Value, now: f64) -> Result<(), String> {
     let Some(ps) = v.get("printState").and_then(Value::as_str) else { return Ok(()) };
     let used = v.get("filamentUsed").and_then(Value::as_f64);
-    let duration = v.get("printDuration").and_then(Value::as_f64).unwrap_or(0.0);
+    let duration_opt = v.get("printDuration").and_then(Value::as_f64);
+    let duration = duration_opt.unwrap_or(0.0);
     let filename = v.get("filename").and_then(Value::as_str).unwrap_or("");
     let toolhead = v.get("activeToolhead").and_then(Value::as_i64);
 
     match ps {
         "printing" | "paused" => {
             let job = match db.running_job(printer)? {
-                // Same job continues (filamentUsed never shrinks within a job).
                 // a job started before its file name was known keeps going under that name
-                Some(j) if j.filename.is_empty() && !filename.is_empty() && used.is_none_or(|u| u + 1.0 >= j.last_used_mm) => {
+                Some(j) if j.filename.is_empty() && !filename.is_empty() && !new_print_started(&j, used, duration_opt) => {
                     db.set_job_filename(j.id, filename)?;
                     j
                 }
-                Some(j) if j.filename == filename && used.is_none_or(|u| u + 1.0 >= j.last_used_mm) => j,
+                Some(j) if j.filename == filename && !new_print_started(&j, used, duration_opt) => j,
                 Some(j) => {
                     tracing::warn!("{printer}: job #{} ended unnoticed, closing it", j.id);
                     db.finish_job(j.id, "interrupted")?;
@@ -317,7 +317,13 @@ fn track(db: &Db, printer: &str, v: &Value, now: f64) -> Result<(), String> {
                     let th = job.active_toolhead.or(toolhead).unwrap_or(0);
                     db.add_usage(job.id, th, spool_for(db, printer, th), delta)?;
                     last = u;
+                } else if delta < -COUNTER_RESET_MM {
+                    // the printer restarted its counter within the same print: continue from there
+                    tracing::info!("{printer}: filament counter of job #{} went back from {:.0} to {u:.0} mm", job.id, job.last_used_mm);
+                    last = u;
                 }
+                // small dips (retraction while sampling, pause/resume moves) are ignored:
+                // only what goes beyond the highest value so far is booked
             }
             db.update_job_progress(job.id, last, duration, toolhead)?;
             if let Some(w) = heater_power(db, printer, v) {
@@ -332,6 +338,23 @@ fn track(db: &Db, printer: &str, v: &Value, now: f64) -> Result<(), String> {
         _ => {}
     }
     Ok(())
+}
+
+/// Retraction, wipe and pause moves let the printer's filament counter dip by a few mm;
+/// a larger drop means the counter was reset.
+const COUNTER_RESET_MM: f64 = 50.0;
+/// Slack for the printer's print time before it counts as reset (new print of the same file).
+const DURATION_RESET_S: f64 = 60.0;
+
+/// Whether a printing/paused message with the same file belongs to a new print rather than
+/// the running job. The print time is reset by every new print and never goes back within one
+/// (pauses only stop it), so it is the reliable signal. Without a print time, only a big drop of
+/// the filament counter counts; a retraction or pause must never split a print.
+fn new_print_started(job: &crate::db::Job, used: Option<f64>, duration: Option<f64>) -> bool {
+    match duration {
+        Some(d) => d + DURATION_RESET_S < job.print_duration,
+        None => used.is_some_and(|u| u + COUNTER_RESET_MM < job.last_used_mm && u < job.last_used_mm / 2.0),
+    }
 }
 
 fn start_job(db: &Db, printer: &str, filename: &str, toolhead: Option<i64>) -> Result<crate::db::Job, String> {
@@ -647,6 +670,69 @@ mod tests {
         assert_eq!(jobs.len(), 2);
         assert_eq!(jobs[1].status, "interrupted");
         assert_eq!(jobs[0].filename, "other.gcode");
+    }
+
+    #[test]
+    fn retraction_and_pause_do_not_split_a_print() {
+        let db = Db::open_memory();
+        let mut s = state("printing", 0.0, 0);
+        for (ps, used, dur) in [
+            ("printing", 5.0, 60.0),
+            ("printing", 2.5, 70.0),   // start code retracts
+            ("printing", 4000.0, 1800.0),
+            ("printing", 3996.0, 1801.0), // sampled during a long retraction
+            ("paused", 3990.0, 1802.0),   // pause retracts, print time stands still
+            ("paused", 3990.0, 1802.0),
+            ("printing", 4100.0, 1900.0),
+            ("printing", 11000.0, 5400.0),
+            ("printing", 10994.0, 5410.0), // end code retracts before "complete"
+        ] {
+            s["printState"] = json!(ps);
+            s["filamentUsed"] = json!(used);
+            s["printDuration"] = json!(dur);
+            process_state(&db, "u1", &s);
+        }
+        s["printState"] = json!("complete");
+        process_state(&db, "u1", &s);
+        let jobs = db.jobs(10).unwrap();
+        assert_eq!(jobs.len(), 1, "{jobs:?}");
+        assert_eq!(jobs[0].status, "finished");
+        let mm: f64 = db.usages(jobs[0].id).unwrap().iter().map(|u| u.mm).sum();
+        assert!((mm - 11000.0).abs() < 1e-9, "{mm}");
+    }
+
+    #[test]
+    fn same_file_printed_again_is_a_new_job() {
+        let db = Db::open_memory();
+        let mut s = state("printing", 9000.0, 0);
+        s["printDuration"] = json!(5000.0);
+        process_state(&db, "u1", &s);
+        // "complete" was missed, the same file starts again
+        s["filamentUsed"] = json!(3.0);
+        s["printDuration"] = json!(10.0);
+        process_state(&db, "u1", &s);
+        let jobs = db.jobs(10).unwrap();
+        assert_eq!(jobs.len(), 2);
+        assert_eq!(jobs[1].status, "interrupted");
+        assert_eq!(jobs[0].status, "running");
+    }
+
+    #[test]
+    fn counter_reset_within_a_print_keeps_counting() {
+        let db = Db::open_memory();
+        let mut s = state("printing", 2000.0, 0);
+        s["printDuration"] = json!(600.0);
+        process_state(&db, "u1", &s);
+        s["filamentUsed"] = json!(0.0);
+        s["printDuration"] = json!(610.0);
+        process_state(&db, "u1", &s);
+        s["filamentUsed"] = json!(300.0);
+        s["printDuration"] = json!(700.0);
+        process_state(&db, "u1", &s);
+        let jobs = db.jobs(10).unwrap();
+        assert_eq!(jobs.len(), 1);
+        let mm: f64 = db.usages(jobs[0].id).unwrap().iter().map(|u| u.mm).sum();
+        assert!((mm - 2300.0).abs() < 1e-9, "{mm}");
     }
 
     #[test]

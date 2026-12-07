@@ -134,6 +134,8 @@ Leere Spulen setzt du über **Bearbeiten → Status** auf **archiviert (aufgebra
 
 Jeder Druck wird automatisch erfasst, sobald ein Drucker über MQTT meldet, dass er druckt. Die Liste zeigt Start, Drucker, Datei, Status, Dauer, das verbrauchte Filament je Druckkopf, die Kosten und den Verkaufspreis-Vorschlag (Kosten plus Marge).
 
+Pausen, Aufheizen und Rückzüge des Filaments gehören zum selben Druck. **unterbrochen** erscheint nur, wenn ein Druck ohne Abschlussmeldung endet und der Drucker schon den nächsten Druck meldet (andere Datei oder neu gestartete Druckzeit).
+
 Fährst du mit der Maus über die Kosten, siehst du die Aufteilung: **F** Filament, **S** Strom, **V** Verschleiß. Ein ⚡ bedeutet, dass der Strom von einem Strommessgerät gemessen und nicht geschätzt wurde.
 
 ### Was du hier tun kannst
