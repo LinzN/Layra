@@ -35,7 +35,10 @@ CREATE TABLE IF NOT EXISTS ebay_listings (
 );
 "#;
 
-const SCOPES: &str = "https://api.ebay.com/oauth/api_scope https://api.ebay.com/oauth/api_scope/sell.inventory https://api.ebay.com/oauth/api_scope/sell.account.readonly https://api.ebay.com/oauth/api_scope/sell.fulfillment";
+const SCOPES: &str = "https://api.ebay.com/oauth/api_scope https://api.ebay.com/oauth/api_scope/sell.inventory https://api.ebay.com/oauth/api_scope/sell.account.readonly https://api.ebay.com/oauth/api_scope/sell.account https://api.ebay.com/oauth/api_scope/sell.fulfillment";
+/// Scopes of connections made before 2.16.2 (no write access to the account API).
+/// Refreshing with SCOPES fails for those, so Layra falls back to these.
+const OLD_SCOPES: &str = "https://api.ebay.com/oauth/api_scope https://api.ebay.com/oauth/api_scope/sell.inventory https://api.ebay.com/oauth/api_scope/sell.account.readonly https://api.ebay.com/oauth/api_scope/sell.fulfillment";
 pub(crate) const LOCATION_KEY: &str = "layra";
 
 /// When Layra lists a custom order on eBay by itself.
@@ -412,17 +415,25 @@ pub(crate) async fn access_token(s: &EbaySettings) -> DbResult<String> {
             }
         }
     }
-    let form = format!("grant_type=refresh_token&refresh_token={}&scope={}", enc(&s.refresh_token), enc(SCOPES));
-    let (_, v) = read(
-        client()
-            .post(format!("{}/identity/v1/oauth2/token", s.api()))
-            .header("Authorization", basic(s))
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .body(form)
-            .send()
-            .await,
-    )
-    .await
+    let refresh = |scopes: &'static str| {
+        let form = format!("grant_type=refresh_token&refresh_token={}&scope={}", enc(&s.refresh_token), enc(scopes));
+        async move {
+            read(
+                client()
+                    .post(format!("{}/identity/v1/oauth2/token", s.api()))
+                    .header("Authorization", basic(s))
+                    .header("Content-Type", "application/x-www-form-urlencoded")
+                    .body(form)
+                    .send()
+                    .await,
+            )
+            .await
+        }
+    };
+    let (_, v) = match refresh(SCOPES).await {
+        Ok(r) => Ok(r),
+        Err(_) => refresh(OLD_SCOPES).await,
+    }
     .map_err(|e| format!("{e} – verbinde Layra unter Einstellungen → eBay neu"))?;
     let tok = v.get("access_token").and_then(Value::as_str).ok_or("eBay hat kein Access-Token geliefert")?.to_string();
     let exp = v.get("expires_in").and_then(Value::as_u64).unwrap_or(7200);
@@ -523,6 +534,82 @@ pub async fn policies(db: &Db) -> DbResult<Value> {
         out[kind] = json!(list);
     }
     Ok(out)
+}
+
+/// Shipping services tried for the sandbox test policy, first that eBay accepts wins.
+const SANDBOX_SHIPPING: [&str; 4] = ["DE_DHLPaket", "DE_DHLPackchen", "DE_HermesPaket", "DE_SonstigeDomestic"];
+
+/// Sandbox only: opts the connected test seller in to business policies and creates one
+/// payment, return and fulfillment policy where none exists yet, then selects them in the
+/// settings. New sandbox users have no policies, and eBay's sandbox pages for them don't work.
+pub async fn sandbox_policies(db: &Db) -> DbResult<Value> {
+    let api = Api::new(db).await?;
+    if !api.s.sandbox {
+        return Err("Nur in der Sandbox: lege die Richtlinien im echten eBay-Konto unter Geschäftsrichtlinien an".into());
+    }
+    let denied = |e: String| {
+        if e.contains("403") || e.to_lowercase().contains("insufficient") || e.to_lowercase().contains("scope") {
+            format!("{e} – trenne die eBay-Verbindung und verbinde neu, damit Layra Richtlinien anlegen darf")
+        } else {
+            e
+        }
+    };
+    // Opting in twice is fine; eBay answers with an error we can ignore.
+    let _ = api.send(reqwest::Method::POST, "/sell/account/v1/program/opt_in", &json!({ "programType": "SELLING_POLICY_MANAGEMENT" })).await;
+    let mp = api.s.marketplace.clone();
+    let cat = json!([{ "name": "ALL_EXCLUDING_MOTORS_VEHICLES" }]);
+    let mut ids = json!({});
+    let mut created = Vec::new();
+    for kind in ["payment", "return", "fulfillment"] {
+        let list = api.get(&format!("/sell/account/v1/{kind}_policy?marketplace_id={mp}")).await.map_err(denied)?;
+        let key = format!("{kind}Policies");
+        let id_key = format!("{kind}PolicyId");
+        if let Some(id) = list.get(&key).and_then(Value::as_array).and_then(|a| a.first()).and_then(|p| p.get(&id_key)).and_then(Value::as_str) {
+            ids[kind] = json!(id);
+            continue;
+        }
+        let v = match kind {
+            "payment" => api
+                .send(reqwest::Method::POST, "/sell/account/v1/payment_policy", &json!({ "name": "Layra Test Zahlung", "marketplaceId": mp, "categoryTypes": cat }))
+                .await
+                .map_err(denied)?,
+            "return" => api
+                .send(
+                    reqwest::Method::POST,
+                    "/sell/account/v1/return_policy",
+                    &json!({ "name": "Layra Test Rücknahme", "marketplaceId": mp, "categoryTypes": cat, "returnsAccepted": true,
+                             "returnPeriod": { "value": 30, "unit": "DAY" }, "returnShippingCostPayer": "BUYER" }),
+                )
+                .await
+                .map_err(denied)?,
+            _ => {
+                let mut last = String::new();
+                let mut got = None;
+                for code in SANDBOX_SHIPPING {
+                    let body = json!({ "name": "Layra Test Versand", "marketplaceId": mp, "categoryTypes": cat, "handlingTime": { "value": 3, "unit": "DAY" },
+                        "shippingOptions": [{ "optionType": "DOMESTIC", "costType": "FLAT_RATE",
+                            "shippingServices": [{ "sortOrder": 1, "shippingServiceCode": code, "shippingCost": { "value": "4.99", "currency": "EUR" } }] }] });
+                    match api.send(reqwest::Method::POST, "/sell/account/v1/fulfillment_policy", &body).await {
+                        Ok(v) => {
+                            got = Some(v);
+                            break;
+                        }
+                        Err(e) => last = e,
+                    }
+                }
+                got.ok_or_else(|| denied(last))?
+            }
+        };
+        let id = v.get(&id_key).and_then(Value::as_str).ok_or("eBay hat keine Richtlinien-ID geliefert")?;
+        ids[kind] = json!(id);
+        created.push(kind);
+    }
+    let mut s = db.ebay_settings();
+    s.payment_policy = ids["payment"].as_str().unwrap_or_default().to_string();
+    s.return_policy = ids["return"].as_str().unwrap_or_default().to_string();
+    s.fulfillment_policy = ids["fulfillment"].as_str().unwrap_or_default().to_string();
+    db.write_ebay(&s)?;
+    Ok(json!({ "created": created, "payment": s.payment_policy, "return": s.return_policy, "fulfillment": s.fulfillment_policy }))
 }
 
 pub(crate) fn html(s: &str) -> String {
@@ -814,5 +901,47 @@ mod tests {
         assert_eq!(price, 15.0);
         assert!(desc.contains("2 × 3D-Druck: Halter") && !desc.contains("DHL"));
         assert_eq!(aspects(&EbaySettings { aspects: "Marke: Markenlos\nFarbe: Rot | Blau\nkaputt".into(), ..s })["Farbe"], json!(["Rot", "Blau"]));
+    }
+
+    /// Sandbox helper against a mock eBay: falls back to the old scopes, opts in, keeps an
+    /// existing return policy, creates the others and tries the next shipping service on error.
+    #[tokio::test]
+    async fn sandbox_policies_with_mock_ebay() {
+        use axum::{extract::Path, routing::{get, post}, Router};
+        let app = Router::new()
+            .route("/identity/v1/oauth2/token", post(|body: String| async move {
+                if body.contains("sell.account%20") || body.contains("sell.account+") {
+                    (axum::http::StatusCode::BAD_REQUEST, axum::Json(json!({ "error": "invalid_scope" })))
+                } else {
+                    (axum::http::StatusCode::OK, axum::Json(json!({ "access_token": "tok", "expires_in": 7200 })))
+                }
+            }))
+            .route("/sell/account/v1/program/opt_in", post(|| async { axum::Json(json!({})) }))
+            .route("/sell/account/v1/{kind}", get(|Path(kind): Path<String>| async move {
+                axum::Json(if kind == "return_policy" { json!({ "returnPolicies": [{ "returnPolicyId": "R1", "name": "alt" }] }) } else { json!({}) })
+            }).post(|Path(kind): Path<String>, body: String| async move {
+                if kind == "fulfillment_policy" && body.contains("DE_DHLPaket") {
+                    return (axum::http::StatusCode::BAD_REQUEST, axum::Json(json!({ "errors": [{ "message": "invalid shipping service" }] })));
+                }
+                let id = if kind == "payment_policy" { json!({ "paymentPolicyId": "P1" }) } else { json!({ "fulfillmentPolicyId": "F1" }) };
+                (axum::http::StatusCode::CREATED, axum::Json(id))
+            }));
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        std::env::set_var("LAYRA_EBAY_API", &url);
+        clear_token();
+
+        let db = Db::open_memory();
+        let s = EbaySettings { sandbox: true, client_id: "app".into(), client_secret: "sec".into(), ru_name: "ru".into(), refresh_token: "rt".into(), ..Default::default() };
+        db.write_ebay(&s).unwrap();
+        let r = sandbox_policies(&db).await.unwrap();
+        assert_eq!(r["created"], json!(["payment", "fulfillment"]));
+        let st = db.ebay_settings();
+        assert_eq!((st.payment_policy.as_str(), st.return_policy.as_str(), st.fulfillment_policy.as_str()), ("P1", "R1", "F1"));
+
+        db.write_ebay(&EbaySettings { sandbox: false, ..st }).unwrap();
+        assert!(sandbox_policies(&db).await.unwrap_err().contains("Nur in der Sandbox"));
+        std::env::remove_var("LAYRA_EBAY_API");
     }
 }

@@ -479,6 +479,7 @@ In Layra unter **Einstellungen → eBay**:
 - **Umgebung** (Live oder Sandbox), **App ID**, **Cert ID** und **RuName** eintragen und **Speichern**.
 - **Mit eBay verbinden**: Ein neuer Tab öffnet eBay. Anmelden und zustimmen. Danach landest du auf der Seite aus Schritt 4. Kopiere die **ganze Adresse** aus der Adresszeile (sie enthält `code=…`) in das Feld in Layra und klicke **Verbinden**. Der Code gilt nur 5 Minuten. Die Verbindung hält 18 Monate, danach einfach neu verbinden.
 - **Richtlinien laden**, die drei Richtlinien auswählen.
+- Nur in der **Sandbox**: Neue Sandbox-Testbenutzer haben keine Geschäftsrichtlinien, und die Sandbox-Seiten von eBay dafür funktionieren nicht zuverlässig. **Sandbox-Richtlinien anlegen** schaltet die Richtlinien für den verbundenen Testbenutzer frei, legt je eine Test-Richtlinie für Zahlung, Rücknahme und Versand an (sofern noch keine da ist) und wählt sie aus. Meldet eBay fehlende Berechtigung, trenne die Verbindung und verbinde neu (Verbindungen vor Layra 2.16.2 dürfen keine Richtlinien anlegen).
 - **Kategorie-Nr.**: die eBay-Kategorie für deine Custom-Drucke. Du findest die Nummer, wenn du auf eBay.de in die Kategorie gehst (Zahl in der Adresse) oder beim Einstellen eines Artikels.
 - **Artikelstandort**: PLZ, Ort und Land, von wo du versendest.
 - **Titel**: Vorlage mit `{kunde}`, `{titel}` (Auftragstitel ohne „Anfrage:“) und `{nr}` (A-12). eBay erlaubt 80 Zeichen, Layra kürzt.

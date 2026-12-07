@@ -110,6 +110,7 @@ pub fn router(state: AppState) -> Router {
         .route("/ebay/connect", post(ebay_connect))
         .route("/ebay/disconnect", post(ebay_disconnect))
         .route("/ebay/policies", get(ebay_policies))
+        .route("/ebay/sandbox-policies", post(ebay_sandbox_policies))
         .route("/orders/{id}/ebay", get(get_order_ebay).post(create_order_ebay))
         .route("/orders/{id}/ebay/end", post(end_order_ebay))
         .route("/orders/{id}/ebay/ship", post(ship_order_ebay))
@@ -1590,6 +1591,10 @@ async fn ebay_disconnect(State(st): State<AppState>) -> ApiResult<Value> {
 
 async fn ebay_policies(State(st): State<AppState>) -> ApiResult<Value> {
     Ok(Json(crate::ebay::policies(&st.db).await?))
+}
+
+async fn ebay_sandbox_policies(State(st): State<AppState>) -> ApiResult<Value> {
+    Ok(Json(crate::ebay::sandbox_policies(&st.db).await?))
 }
 
 #[derive(Deserialize)]
