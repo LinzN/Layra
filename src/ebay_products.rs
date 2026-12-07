@@ -305,10 +305,7 @@ pub fn texts(db: &Db, p: &Product, e: &EbayProduct) -> (String, String, Value) {
     let title: String = if e.title.trim().is_empty() { p.name.trim().to_string() } else { e.title.trim().to_string() };
     let title: String = title.chars().take(80).collect();
     let text = if e.description.trim().is_empty() { p.description.trim() } else { e.description.trim() };
-    let mut d = String::new();
-    for para in text.split("\n\n").filter(|x| !x.trim().is_empty()) {
-        d += &format!("<p>{}</p>", html(para.trim()).replace('\n', "<br>"));
-    }
+    let mut d = paragraphs_html(text);
     if d.is_empty() {
         d = format!("<p>{}</p>", html(&title));
     }
@@ -324,6 +321,43 @@ pub fn texts(db: &Db, p: &Product, e: &EbayProduct) -> (String, String, Value) {
         a.extend(extra);
     }
     (title, d, aspects)
+}
+
+/// Description text → HTML: blank line = new paragraph, "## " = heading, "- " = list item.
+pub fn paragraphs_html(text: &str) -> String {
+    let mut d = String::new();
+    for para in text.replace('\r', "").split("\n\n").filter(|x| !x.trim().is_empty()) {
+        let mut lines: Vec<String> = Vec::new();
+        let mut items: Vec<String> = Vec::new();
+        let flush_p = |d: &mut String, lines: &mut Vec<String>| {
+            if !lines.is_empty() {
+                *d += &format!("<p>{}</p>", lines.join("<br>"));
+                lines.clear();
+            }
+        };
+        let flush_ul = |d: &mut String, items: &mut Vec<String>| {
+            if !items.is_empty() {
+                *d += &format!("<ul>{}</ul>", items.iter().map(|i| format!("<li>{i}</li>")).collect::<String>());
+                items.clear();
+            }
+        };
+        for line in para.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            if let Some(h) = line.strip_prefix("## ") {
+                flush_p(&mut d, &mut lines);
+                flush_ul(&mut d, &mut items);
+                d += &format!("<h3>{}</h3>", html(h.trim()));
+            } else if let Some(i) = line.strip_prefix("- ").or_else(|| line.strip_prefix("• ")) {
+                flush_p(&mut d, &mut lines);
+                items.push(html(i.trim()));
+            } else {
+                flush_ul(&mut d, &mut items);
+                lines.push(html(line));
+            }
+        }
+        flush_p(&mut d, &mut lines);
+        flush_ul(&mut d, &mut items);
+    }
+    d
 }
 
 /// Brings eBay in line with the article: list, update or end the listing.
@@ -483,7 +517,7 @@ fn existing_offer(v: &Value, marketplace: &str) -> Option<FoundOffer> {
 /// eBay HTML description → plain text as Layra keeps it (blank line = new paragraph).
 fn html_to_text(h: &str) -> String {
     let mut t = h.replace("\r", "");
-    for (a, b) in [("<br>", "\n"), ("<br/>", "\n"), ("<br />", "\n"), ("</p>", "\n\n"), ("</div>", "\n"), ("</li>", "\n")] {
+    for (a, b) in [("<br>", "\n"), ("<br/>", "\n"), ("<br />", "\n"), ("</p>", "\n\n"), ("</div>", "\n"), ("<li>", "- "), ("</li>", "\n"), ("</ul>", "\n"), ("<h3>", "\n\n## "), ("</h3>", "\n")] {
         t = t.replace(a, b).replace(&a.to_uppercase(), b);
     }
     let mut out = String::new();
@@ -658,6 +692,14 @@ mod tests {
     use crate::orders::ProductInput;
 
     #[test]
+    fn headings_and_lists() {
+        let t = "Ein Halter für <Kabel>.\nZweite Zeile\n\n## Eckdaten\n- Material: PLA\n- Farbe: Schwarz\n\n## Hinweise\nIm 3D-Druck gefertigt.";
+        let h = paragraphs_html(t);
+        assert_eq!(h, "<p>Ein Halter für &lt;Kabel&gt;.<br>Zweite Zeile</p><h3>Eckdaten</h3><ul><li>Material: PLA</li><li>Farbe: Schwarz</li></ul><h3>Hinweise</h3><p>Im 3D-Druck gefertigt.</p>");
+        assert_eq!(html_to_text(&h), t);
+    }
+
+    #[test]
     fn product_texts_and_images() {
         let db = Db::open_memory();
         let id = db.create_product(&ProductInput { name: "Schlüsselanhänger".into(), description: "PLA\nWunschname".into(), price: 4.5, ..Default::default() }).unwrap();
@@ -720,7 +762,7 @@ mod tests {
     #[test]
     fn ebay_html_back_to_text() {
         assert_eq!(html_to_text("<p>PLA<br>Wunschname</p><p>Gr&ouml;&szlig;e &amp; Farbe</p>"), "PLA\nWunschname\n\nGr&ouml;&szlig;e & Farbe");
-        assert_eq!(html_to_text("<div><b>Neu</b></div><ul><li>a</li><li>b</li></ul>"), "Neu\na\nb");
+        assert_eq!(html_to_text("<div><b>Neu</b></div><ul><li>a</li><li>b</li></ul>"), "Neu\n- a\n- b");
         let db = Db::open_memory();
         assert_eq!(strip_footer(&db, "Text\n\nGemäß § 19 UStG wird keine Umsatzsteuer berechnet."), "Text");
     }

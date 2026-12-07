@@ -54,8 +54,8 @@ input:focus, select:focus, textarea:focus { outline: 3px solid var(--accent-soft
 input[type=color] { padding: 2px; height: 34px; width: 48px; }
 input[type=number] { text-align: right; font-variant-numeric: tabular-nums; }
 input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }
-label.f { display: flex; flex-direction: column; gap: 5px; font-size: 12px; font-weight: 500; color: var(--muted); }
-label.f > input, label.f > select, label.f > textarea { font-size: 14px; font-weight: 400; }
+label.f, div.fcol { display: flex; flex-direction: column; gap: 5px; font-size: 12px; font-weight: 500; color: var(--muted); }
+label.f > input, label.f > select, label.f > textarea, div.fcol > textarea { font-size: 14px; font-weight: 400; }
 .form { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; }
 .form .wide { grid-column: 1 / -1; }
 table { width: 100%; border-collapse: collapse; }
@@ -1316,15 +1316,17 @@ function productDialog(pr, preset, ebayOn = true) {
   const ebayBox = ebayOn ? `
       <div class="wide" style="border-top:1px solid var(--line);margin-top:6px;padding-top:12px"><label class="small"><input type="checkbox" name="eb" ${e.enabled ? "checked" : ""}> <strong>Bei eBay anbieten</strong> – Layra stellt den Artikel ein und hält Preis, Texte, Bilder und Bestand aktuell</label></div>
       <div class="wide form" id="ebfields" style="${e.enabled ? "" : "display:none"};padding:0">
+        <div class="wide row" style="gap:8px;flex-wrap:wrap"><button type="button" id="aigen" title="Schreibt eBay-Titel, Beschreibung und Artikelmerkmale aus Name, Details und Bildern. Erst Speichern übernimmt den Text.">✨ Beschreibung generieren</button>
+          <input name="aihint" placeholder="Wünsche (optional), z. B. kürzer, für Modellbauer" style="flex:1;min-width:180px"><button type="button" class="ghost" id="aiundo" style="display:none">Rückgängig</button></div>
         <label class="f">Kategorie-Nr.<input name="ec" value="${esc(e.category_id)}" placeholder="leer = aus Einstellungen"></label>
         <label class="f wide">eBay-Titel<input name="et" maxlength="80" value="${esc(e.title)}" placeholder="leer = Name (max. 80 Zeichen)"></label>
-        <label class="f wide">eBay-Beschreibung<textarea name="ed" rows="4" placeholder="leer = Details. Leerzeile = neuer Absatz">${esc(e.description)}</textarea></label>
+        <label class="f wide">eBay-Beschreibung<textarea name="ed" rows="4" placeholder="leer = Details. Leerzeile = neuer Absatz, „## “ = Zwischenüberschrift, „- “ = Liste">${esc(e.description)}</textarea></label>
         <label class="f wide">Zusätzliche Artikelmerkmale<textarea name="ea" rows="2" placeholder="z. B. Farbe: Rot&#10;Material: PLA">${esc(e.aspects)}</textarea></label>
         ${e.status ? `<div class="wide small">${ebayBadge(e)} ${e.url ? `<a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(e.url)}</a>` : ""}${e.sold ? ` · ${e.sold} verkauft` : ""}${e.error ? `<div style="color:var(--bad)">${esc(e.error)}</div>` : ""}</div>` : ""}
       </div>` : "";
   const p = dialog(pr ? "Artikel bearbeiten" : "Neuer Artikel", `<div class="form">
       <label class="f wide">Name *<input name="n" required value="${esc(v.name)}" placeholder="z. B. Schlüsselanhänger Wunschname"></label>
-      <label class="f wide">Details (stehen klein unter dem Namen)<textarea name="d" rows="2" placeholder="z. B. PLA, Farbe nach Wahl">${esc(v.description)}</textarea></label>
+      <div class="f fcol wide"><span class="row" style="gap:8px"><label for="pdet">Details (stehen klein unter dem Namen)</label><span class="spacer"></span><button type="button" class="ghost" id="aidet" style="padding:2px 8px;font-size:12px" title="Kurze Detailzeile mit KI erstellen">✨ generieren</button></span><textarea id="pdet" name="d" rows="2" placeholder="z. B. PLA, Farbe nach Wahl">${esc(v.description)}</textarea></div>
       <label class="f">Verkaufspreis (€)<input type="number" name="p" step="0.01" value="${+(+v.price).toFixed(2)}"></label>
       <label class="f">Kosten (€)<input type="number" name="c" min="0" step="0.01" value="${+(+v.cost).toFixed(2)}" title="Für die Gewinnübersicht"></label>
       <label class="f">Auf Lager (Stück)<input type="number" name="s" min="0" step="1" value="${v.stock || 0}" title="Fertig gedruckte Teile. Bei eBay wird genau diese Menge angeboten, Verkäufe ziehen sie ab."></label>
@@ -1358,6 +1360,21 @@ function productDialog(pr, preset, ebayOn = true) {
     }}]);
   const f = $("#dlgForm");
   if (f.elements.eb) f.elements.eb.onchange = () => ($("#ebfields").style.display = f.elements.eb.checked ? "" : "none");
+  // AI texts: fill the fields from the current form, saving stays with the user
+  const aiReq = () => { const x = f.elements; return { product_id: pr ? pr.id : null, name: x.n.value, details: x.d.value, title: x.et ? x.et.value : "", description: x.ed ? x.ed.value : "", aspects: x.ea ? x.ea.value : "", hint: x.aihint ? x.aihint.value : "" }; };
+  const aiFill = (keys, g) => {
+    const before = keys.map(([k]) => [k, f.elements[k].value]);
+    keys.forEach(([k, gk]) => { if (g[gk]) f.elements[k].value = g[gk]; });
+    const u = $("#aiundo");
+    if (u) { u.style.display = ""; u.onclick = () => { before.forEach(([k, val]) => (f.elements[k].value = val)); u.style.display = "none"; toast("Vorheriger Text wiederhergestellt"); }; }
+  };
+  $("#aidet").onclick = async () => { const g = await api("/ai/generate", { method: "POST", body: aiReq() }); aiFill([["d", "details"]], g); toast("Details erstellt, prüfen und speichern"); };
+  if ($("#aigen")) $("#aigen").onclick = async () => {
+    const g = await api("/ai/generate", { method: "POST", body: aiReq() });
+    aiFill([["et", "title"], ["ed", "description"], ["ea", "aspects"]], g);
+    f.elements.ed.rows = Math.min(18, Math.max(6, g.description.split("\n").length + 1));
+    toast("Text erstellt, prüfen und speichern");
+  };
   f.elements.imgs.onchange = () => ($("#imgsel").textContent = f.elements.imgs.files.length ? `${f.elements.imgs.files.length} neue${pr ? "" : " (werden beim Speichern hochgeladen)"}` : "");
   // order and delete act right away (and go to eBay); the dialog stays open
   const imgIds = () => [...f.querySelectorAll("[data-img]")].map((x) => +x.dataset.img);
@@ -1671,7 +1688,7 @@ views.settings = async () => {
   loadStatus();
   const view = $("#view");
   const [{ settings: s, printers }, mats, comp, shop, ms] = await Promise.all([api("/settings"), api("/materials"), api("/company"), api("/shop-settings"), api("/mail-settings")]);
-  const eb = await api("/ebay-settings");
+  const [eb, ai] = await Promise.all([api("/ebay-settings"), api("/ai-settings")]);
   const [{ users }, { tokens }] = await Promise.all([api("/users"), api("/tokens")]);
   const ml = ms.mail;
   const c = comp.company;
@@ -1803,6 +1820,21 @@ views.settings = async () => {
         ${eb.connected ? `<div class="small muted" style="margin-top:10px">Bestellungen und Verkäufe holt Layra alle 10 Minuten von eBay${eb.orders_checked ? `, zuletzt ${dt(eb.orders_checked)}` : ""}.</div>` : ""}
         <div class="row" style="margin-top:14px"><button type="button" id="ebpol" ${eb.connected ? "" : "disabled"}>Richtlinien laden</button>${eb.connected && eb.sandbox ? `<button type="button" id="ebsbpol" title="Nur Sandbox: schaltet die Geschäftsrichtlinien frei und legt je eine Test-Richtlinie an">Sandbox-Richtlinien anlegen</button>` : ""}${eb.connected ? `<button type="button" id="ebsync">Bestellungen jetzt abrufen</button>` : ""}<span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
       </form>
+      <form class="card" id="aif"><h3>KI-Texte</h3>
+        <div class="small muted" style="margin-bottom:10px">Mit dem Knopf „Beschreibung generieren“ im Artikel schreibt Layra eBay-Titel, eBay-Beschreibung, Artikelmerkmale und Details aus Name, Details und Bildern. Du prüfst den Text und speicherst erst danach. Dafür brauchst du einen API-Schlüssel (OpenAI: platform.openai.com, Claude: console.anthropic.com); ein ChatGPT- oder Claude-Abo reicht nicht. Abgerechnet wird pro Text beim Anbieter.</div>
+        <div class="row" style="gap:8px;margin-bottom:12px">${ai.ready ? `<span class="badge b-ok">bereit</span>` : ai.provider === "aus" ? `<span class="badge">aus</span>` : `<span class="badge b-warn">Schlüssel fehlt</span>`}</div>
+        <div class="form">
+          <label class="f">Anbieter<select name="provider">${[["aus", "aus"], ["openai", "OpenAI (ChatGPT)"], ["anthropic", "Anthropic (Claude)"]].map(([k, t]) => `<option value="${k}" ${ai.provider === k ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+          <label class="f">Modell<input name="model" value="${esc(ai.model)}" list="aimodels" autocomplete="off" placeholder="leer = ${esc(ai.default_models[ai.provider] || ai.default_models.openai)}" title="Leer lassen für das Standardmodell des Anbieters"></label>
+          <datalist id="aimodels">${(ai.provider === "anthropic" ? ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"] : ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-luna"]).map((m) => `<option value="${m}">`).join("")}</datalist>
+          <label class="f">OpenAI-API-Schlüssel<input type="password" name="openai_key" value="" autocomplete="new-password" placeholder="${ai.has_openai_key ? "gespeichert – leer lassen zum Behalten" : "sk-…"}" title="„-“ eintragen und speichern löscht den Schlüssel"></label>
+          <label class="f">Claude-API-Schlüssel<input type="password" name="anthropic_key" value="" autocomplete="new-password" placeholder="${ai.has_anthropic_key ? "gespeichert – leer lassen zum Behalten" : "sk-ant-…"}" title="„-“ eintragen und speichern löscht den Schlüssel"></label>
+          <label class="f wide">Vor-Prompt (Anweisungen an die KI; {firma} wird zu deinem Firmennamen)<textarea name="prompt" rows="12">${esc(ai.prompt)}</textarea></label>
+        </div>
+        <div style="margin-top:10px"><label class="small"><input type="checkbox" name="images" ${ai.images ? "checked" : ""}> Artikelbilder mitschicken (bis zu 4, die KI beschreibt dann auch, was darauf zu sehen ist)</label></div>
+        <div class="small muted" style="margin-top:8px">Das Antwortformat (Titel max. 80 Zeichen, Zwischenüberschriften mit „## “, Listen mit „- “) gibt Layra immer selbst vor.</div>
+        <div class="row" style="margin-top:14px"><button type="button" id="aidefault">Standard-Prompt</button><span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
+      </form>
       <div class="card"><h3>Benutzer</h3>
         <div class="small muted" style="margin-bottom:10px">Wer sich an Layra anmelden darf. Ändert jemand sein Passwort, wird er überall sonst abgemeldet.</div>
         <table><tbody>${users.map((u) => `<tr><td><strong>${esc(u.username)}</strong>${me && me.id === u.id ? ` <span class="badge">du</span>` : ""}</td><td class="small muted">${u.last_login ? `zuletzt angemeldet ${dt(u.last_login)}` : "noch nie angemeldet"}</td>
@@ -1888,6 +1920,18 @@ views.settings = async () => {
     o.sandbox = o.sandbox === "1"; o.country = (o.country || "DE").toUpperCase();
     return o;
   };
+  $("#aif").onsubmit = async (e) => {
+    e.preventDefault();
+    const o = {};
+    for (const el of $("#aif").elements) { if (!el.name) continue; o[el.name] = el.type === "checkbox" ? el.checked : el.name === "prompt" ? el.value : el.value.trim(); }
+    await api("/ai-settings", { method: "PUT", body: o }); toast("KI-Einstellungen gespeichert"); views.settings();
+  };
+  $("#aif").elements.provider.onchange = (e) => {
+    const p = e.target.value, f = $("#aif").elements;
+    f.model.placeholder = "leer = " + (ai.default_models[p] || ai.default_models.openai);
+    $("#aimodels").innerHTML = (p === "anthropic" ? ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"] : ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-luna"]).map((m) => `<option value="${m}">`).join("");
+  };
+  $("#aidefault").onclick = () => { $("#aif").elements.prompt.value = ai.default_prompt; toast("Standard-Prompt eingesetzt, zum Übernehmen speichern"); };
   $("#ebayf").onsubmit = async (e) => { e.preventDefault(); await api("/ebay-settings", { method: "PUT", body: ebayBody() }); toast("eBay-Einstellungen gespeichert"); loadStatus(true); views.settings(); };
   if ($("#ebconn")) $("#ebconn").onclick = async () => {
     await api("/ebay-settings", { method: "PUT", body: ebayBody() });

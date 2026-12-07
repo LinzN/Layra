@@ -279,6 +279,14 @@ impl Db {
         self.set_setting("ebay", &serde_json::to_string(s).map_err(err)?)
     }
 
+    /// Item numbers of all custom-order listings ("Reserviert für …"), also ended ones.
+    pub fn ebay_custom_listing_ids(&self) -> DbResult<Vec<String>> {
+        let c = self.c();
+        let mut st = c.prepare("SELECT listing_id FROM ebay_listings WHERE listing_id != ''").map_err(err)?;
+        let ids = st.query_map([], |r| r.get::<_, String>(0)).map_err(err)?.collect::<Result<Vec<_>, _>>().map_err(err)?;
+        Ok(ids)
+    }
+
     pub fn ebay_listing(&self, order_id: i64) -> Option<Listing> {
         self.c()
             .query_row(
