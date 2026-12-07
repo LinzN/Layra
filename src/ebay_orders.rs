@@ -115,13 +115,23 @@ fn amount(v: &Value, ptr: &str) -> f64 {
     v.pointer(ptr).and_then(|a| a.get("value")).and_then(|x| x.as_str().and_then(|t| t.parse().ok()).or(x.as_f64())).unwrap_or(0.0)
 }
 
-/// Names and total discount of the promotions (coupons) applied to the line items.
-fn promotions(items: &[Value]) -> (Vec<String>, f64) {
+/// Names and total discount of the promotions (coupons) applied to the line items. A coupon
+/// Layra made for a discount code (same promotion id, or the code in the description) is
+/// named by that code, so the order counts for it.
+fn promotions(db: &Db, items: &[Value]) -> (Vec<String>, f64) {
+    let codes: Vec<String> = db.discount_codes().map(|l| l.into_iter().map(|d| d.code).collect()).unwrap_or_default();
     let mut names: Vec<String> = Vec::new();
     let mut sum = 0.0;
     for p in items.iter().filter_map(|l| l.get("appliedPromotions").and_then(Value::as_array)).flatten() {
         sum += amount(p, "/discountAmount").abs();
-        let name = s(p, "/description").trim().to_string();
+        let desc = s(p, "/description").trim().to_string();
+        let words: Vec<String> = desc.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_')).map(str::to_uppercase).collect();
+        let name = db
+            .discount_code_by_promotion(s(p, "/promotionId"))
+            .ok()
+            .flatten()
+            .or_else(|| codes.iter().find(|c| words.contains(c)).cloned())
+            .unwrap_or(desc);
         if !name.is_empty() && !names.contains(&name) {
             names.push(name);
         }
@@ -341,11 +351,11 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
             )?;
         }
         // eBay coupons and promotions: lineItemCost is the price before the discount
-        let (promo_names, promo_sum) = promotions(&items);
+        let (promo_names, promo_sum) = promotions(db, &items);
         let discount = if promo_sum > 0.0 { promo_sum } else { amount(o, "/pricingSummary/priceDiscount").abs() };
         if discount > 0.004 {
             let label = if promo_names.is_empty() { "eBay-Rabatt".to_string() } else { format!("eBay-Rabatt: {}", promo_names.join(", ")) };
-            db.add_item(oid, &ItemInput { job_id: None, description: label, quantity: Some(1.0), unit_price: -((discount * 100.0).round() / 100.0), cost: 0.0 })?;
+            db.add_discount_item(oid, &label, discount)?;
             if !promo_names.is_empty() {
                 db.set_order_discount_code(oid, &promo_names.join(", "))?;
             }
@@ -457,6 +467,12 @@ pub async fn run(db: std::sync::Arc<Db>) {
                     error = Some(format!("Bestellungen: {e}"));
                 }
             }
+            // coupons: start, pause when used up, extend
+            if let Ok(n) = crate::ebay_coupons::sync_all(&db).await {
+                if n > 0 {
+                    error.get_or_insert(format!("Gutscheine: {n} mit Fehler (siehe Aufträge → Rabattcodes)"));
+                }
+            }
             if let Err(e) = crate::ebay_products::refresh_all(&db).await {
                 tracing::warn!("eBay-Artikel: {e}");
                 error.get_or_insert(format!("Artikel: {e}"));
@@ -487,16 +503,20 @@ mod tests {
     #[test]
     fn coupon_becomes_discount_position_and_code() {
         let db = Db::open_memory();
+        let id = db.create_discount_code(&crate::discounts::DiscountInput { code: "DENNIS10".into(), kind: "prozent".into(), value: 10.0, ..Default::default() }).unwrap();
+        db.set_discount_ebay(id, "P7", "RUNNING", "", None).unwrap();
         let mut o = order("3-3", "x", "PAID");
-        o["lineItems"][0]["appliedPromotions"] = json!([{ "description": "DENNIS10", "promotionId": "p1", "discountAmount": { "value": "1.38", "currency": "EUR" } }]);
+        o["lineItems"][0]["appliedPromotions"] = json!([{ "description": "10 % Rabatt mit Code", "promotionId": "P7", "discountAmount": { "value": "1.38", "currency": "EUR" } }]);
         o["pricingSummary"]["total"] = json!({ "value": "15.91", "currency": "EUR" });
         let oid = import(&db, &o).unwrap().unwrap();
         assert_eq!(db.order(oid).unwrap().unwrap().discount_code, "DENNIS10");
         let items = db.items(oid).unwrap();
-        let disc = items.iter().find(|i| i.unit_price < 0.0).unwrap();
+        let disc = items.iter().find(|i| i.discount).unwrap();
         assert_eq!((disc.description.as_str(), disc.unit_price), ("eBay-Rabatt: DENNIS10", -1.38));
         let total: f64 = items.iter().map(|i| i.total()).sum();
         assert!((total - 15.91).abs() < 0.005, "{total}");
+        let d = db.discount_codes().unwrap().remove(0);
+        assert_eq!((d.uses, d.given), (1, 1.38), "the eBay order counts for the Layra code");
     }
 
     #[test]

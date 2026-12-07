@@ -521,6 +521,7 @@ impl Db {
         ]
         .into_iter()
         .chain(crate::orders::MIGRATIONS.iter().copied())
+        .chain(crate::discounts::MIGRATIONS.iter().copied())
         {
             let exists: bool = conn
                 .prepare(&format!("SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?1"))

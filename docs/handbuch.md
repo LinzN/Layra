@@ -282,6 +282,21 @@ Die Liste zeigt für jeden Code, wie oft er **eingelöst** wurde (Aufträge mit 
 - Änderst du einen Code (z. B. den Prozentsatz), passen sich offene Aufträge an. Geschriebene Rechnungen bleiben, wie sie sind.
 - Passt ein Code bei einer Shop-Anfrage nicht (abgelaufen, aufgebraucht …), kommt die Anfrage trotzdem an, und in der internen Notiz steht, warum der Code nicht angewendet wurde.
 
+#### Rabattcodes bei eBay
+
+Ist eBay verbunden, hat jeder Code den Haken **Auch bei eBay einlösbar**. Layra legt den Code dann bei eBay als privaten Gutschein (Coded Coupon) für alle deine eBay-Angebote an. Kunden geben ihn beim Kauf auf eBay ein. Privat heißt: eBay zeigt den Code nirgends an, du gibst ihn selbst weiter.
+
+- eBay verlangt einen Code mit **8 bis 15 Zeichen** (Buchstaben, Ziffern, höchstens zwei `-`, kein `_`) und bei Prozent einen ganzen Wert von **5 bis 80 %**. Der Code muss bei ganz eBay einmalig sein. Ist er schon vergeben, meldet eBay einen Fehler.
+- Mindestbestellwert und Gültigkeit gehen mit zu eBay. Ohne „Gültig bis“ läuft der Gutschein ein Jahr, Layra verlängert ihn bei Bedarf.
+- **Höchstens einlösbar** kennt eBay nur pro Käufer. Layra zählt deshalb selbst: Ist der Code so oft eingelöst (im Shop, in Aufträgen und bei eBay zusammen), pausiert Layra den Gutschein bei eBay. Das gilt auch, wenn du den Code auf inaktiv setzt oder er abläuft.
+- Läuft der Gutschein schon, lassen sich bei eBay nur noch das Ende ändern, nicht Code, Rabatt, Mindestbestellwert oder Beginn. Layra lässt diese Felder dann nicht mehr ändern. Lege dafür einen neuen Code an.
+- Löschst du den Code oder nimmst den Haken heraus, entfernt Layra den Gutschein bei eBay.
+- Wird der Gutschein bei einer eBay-Bestellung eingelöst, steht im Auftrag die Position „eBay-Rabatt: DENNIS10“ und der Code. Die Bestellung zählt in der Liste mit.
+- Die Spalte **eBay** zeigt, ob der Gutschein läuft, geplant oder pausiert ist. Bei einem Fehler steht dort eBays Meldung. Layra gleicht alle 10 Minuten ab, sofort mit **eBay abgleichen**.
+- Als Bild nimmt eBay dein Logo (Einstellungen → Firma & Rechnung) auf weißem Hintergrund.
+
+Voraussetzungen bei eBay: Gutscheine gibt es nur mit einem **eBay-Shop-Abo**. Außerdem braucht Layra die Berechtigung für Marketing. Wenn du Layra vor Version 2.18 mit eBay verbunden hast, verbinde es unter Einstellungen → eBay einmal neu.
+
 ### Status
 
 | Status | Bedeutung |
@@ -331,7 +346,7 @@ Layra holt alle 10 Minuten neue eBay-Bestellungen (sofort: Einstellungen → eBa
 - In der Karte **eBay-Bestellung** meldest du den Versand: Versanddienst wählen, Sendungsnummer eintragen, **Versand an eBay melden**. Der Käufer sieht die Sendungsverfolgung bei eBay, der Auftrag geht auf **fertig**.
 - Wird die Bestellung auf eBay storniert, setzt Layra den Auftrag auf **storniert** (außer er ist schon abgerechnet).
 - **Rechnung**: Layra schreibt zu jeder eBay-Bestellung automatisch eine Rechnung mit der Zahlungsart aus eBay (z. B. „Zahlungsart: PayPal (über eBay)“). Ist die Zahlung schon da (PayPal, Kreditkarte …), steht die Rechnung gleich auf **bezahlt**, mit dem Zahlungsdatum von eBay. Bei Überweisung bleibt sie **offen** („Die Zahlung ist noch offen“), bis eBay den Zahlungseingang meldet, dann setzt Layra sie auf bezahlt. Wird die Bestellung storniert, wird auch die Rechnung storniert. Die Karte zeigt einen Link zur Rechnung. Abschalten kannst du das unter Einstellungen → eBay.
-- **eBay-Gutscheine**: Hat der Käufer einen Gutschein oder Rabatt von eBay genutzt, übernimmt Layra ihn als Position „eBay-Rabatt: Name“, damit Auftrag und Rechnung zum bezahlten Betrag passen. Der Name des Gutscheins steht als Rabattcode am Auftrag und zählt in der Rabattcode-Liste mit, wenn du in Layra einen Code mit demselben Namen hast. Die Gutscheine selbst legst du bei eBay an (Seller Hub → Marketing → Gutscheine).
+- **eBay-Gutscheine**: Hat der Käufer einen Gutschein oder Rabatt von eBay genutzt, übernimmt Layra ihn als Position „eBay-Rabatt: Name“, damit Auftrag und Rechnung zum bezahlten Betrag passen. War es ein Gutschein, den Layra aus einem Rabattcode angelegt hat, steht der Code am Auftrag und die Bestellung zählt beim Code mit (siehe Rabattcodes bei eBay).
 - Der Auftrag bleibt bis zum Versand in **offen**, damit du siehst, was noch zu drucken und zu verschicken ist. Meldest du den Versand, geht er auf **abgerechnet** (ohne Rechnung auf **fertig**).
 
 ### Kopieren und Löschen

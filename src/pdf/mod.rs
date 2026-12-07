@@ -21,6 +21,14 @@ pub struct Image {
 impl Image {
     /// Decode a PNG; transparency is flattened onto white.
     pub fn from_png(data: &[u8]) -> Result<Self, String> {
+        let (w, h, rgb) = decode_rgb(data)?;
+        Ok(Self { width: w, height: h, deflated_rgb: miniz_oxide::deflate::compress_to_vec_zlib(&rgb, 6) })
+    }
+}
+
+/// Decode a PNG to 8-bit RGB pixels (width, height, pixels); transparency is flattened onto white.
+pub fn decode_rgb(data: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+    {
         let mut dec = png::Decoder::new(std::io::Cursor::new(data));
         dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
         let mut reader = dec.read_info().map_err(|e| format!("PNG: {e}"))?;
@@ -50,7 +58,7 @@ impl Image {
             }
             png::ColorType::Indexed => return Err("PNG-Palette wird nicht unterstützt".into()),
         }
-        Ok(Self { width: w, height: h, deflated_rgb: miniz_oxide::deflate::compress_to_vec_zlib(&rgb, 6) })
+        Ok((w, h, rgb))
     }
 }
 
