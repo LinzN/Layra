@@ -263,6 +263,25 @@ Mit **↑** und **↓** änderst du die Reihenfolge, **Bearbeiten** ändert Text
 
 Unten siehst du **Kosten**, **Gewinn** und **Summe** des Auftrags. Kosten stehen nie auf Angebot oder Rechnung.
 
+### Rabattcodes
+
+Unter **Aufträge → Rabattcodes** legst du Codes wie `DENNIS10` an:
+
+- **Code**: Buchstaben, Ziffern, `-` und `_`. Groß- und Kleinschreibung spielt beim Einlösen keine Rolle, Layra speichert ihn in Großbuchstaben.
+- **Art und Rabatt**: Prozent (z. B. 10 %) oder fester Betrag (z. B. 5,00 €).
+- **Mindestbestellwert**, **Gültig ab / bis** und **Höchstens einlösbar** sind optional. Leer heißt: ohne Grenze.
+- **aktiv**: Ein inaktiver Code kann nicht eingelöst werden, die Statistik bleibt erhalten. Das ist meist besser als Löschen.
+
+Die Liste zeigt für jeden Code, wie oft er **eingelöst** wurde (Aufträge mit dem Code, die nicht storniert sind), wie viel **Rabatt** du damit gegeben hast und den **Umsatz** dieser Aufträge. Ein Klick auf die Zahl bei „Eingelöst“ zeigt die Aufträge mit diesem Code.
+
+**Code einlösen**: Kunden geben den Code im Shop bei „Eigenes Modell drucken“ ein und sehen den Preis gleich mit Rabatt. Im Auftrag trägst du ihn unter den Knöpfen der Positionen ein (**Code anwenden**). Layra fügt dann die Position „Rabattcode DENNIS10 (10 %)“ mit negativem Betrag ein. Sie steht so auf Angebot und Rechnung.
+
+- Ein Prozent-Rabatt rechnet sich neu, wenn du Positionen änderst, hinzufügst oder entfernst. Versandpositionen (Beschreibung beginnt mit „Versand“) werden nicht rabattiert.
+- Die Rabattposition lässt sich nicht bearbeiten. **Code entfernen** oder **Entfernen** an der Position nimmt den Code aus dem Auftrag.
+- Den Code siehst du in der Auftragsliste neben dem Titel und in der Karte der Shop-Anfrage.
+- Änderst du einen Code (z. B. den Prozentsatz), passen sich offene Aufträge an. Geschriebene Rechnungen bleiben, wie sie sind.
+- Passt ein Code bei einer Shop-Anfrage nicht (abgelaufen, aufgebraucht …), kommt die Anfrage trotzdem an, und in der internen Notiz steht, warum der Code nicht angewendet wurde.
+
 ### Status
 
 | Status | Bedeutung |
@@ -312,6 +331,7 @@ Layra holt alle 10 Minuten neue eBay-Bestellungen (sofort: Einstellungen → eBa
 - In der Karte **eBay-Bestellung** meldest du den Versand: Versanddienst wählen, Sendungsnummer eintragen, **Versand an eBay melden**. Der Käufer sieht die Sendungsverfolgung bei eBay, der Auftrag geht auf **fertig**.
 - Wird die Bestellung auf eBay storniert, setzt Layra den Auftrag auf **storniert** (außer er ist schon abgerechnet).
 - **Rechnung**: Layra schreibt zu jeder eBay-Bestellung automatisch eine Rechnung mit der Zahlungsart aus eBay (z. B. „Zahlungsart: PayPal (über eBay)“). Ist die Zahlung schon da (PayPal, Kreditkarte …), steht die Rechnung gleich auf **bezahlt**, mit dem Zahlungsdatum von eBay. Bei Überweisung bleibt sie **offen** („Die Zahlung ist noch offen“), bis eBay den Zahlungseingang meldet, dann setzt Layra sie auf bezahlt. Wird die Bestellung storniert, wird auch die Rechnung storniert. Die Karte zeigt einen Link zur Rechnung. Abschalten kannst du das unter Einstellungen → eBay.
+- **eBay-Gutscheine**: Hat der Käufer einen Gutschein oder Rabatt von eBay genutzt, übernimmt Layra ihn als Position „eBay-Rabatt: Name“, damit Auftrag und Rechnung zum bezahlten Betrag passen. Der Name des Gutscheins steht als Rabattcode am Auftrag und zählt in der Rabattcode-Liste mit, wenn du in Layra einen Code mit demselben Namen hast. Die Gutscheine selbst legst du bei eBay an (Seller Hub → Marketing → Gutscheine).
 - Der Auftrag bleibt bis zum Versand in **offen**, damit du siehst, was noch zu drucken und zu verschicken ist. Meldest du den Versand, geht er auf **abgerechnet** (ohne Rechnung auf **fertig**).
 
 ### Kopieren und Löschen
@@ -369,8 +389,9 @@ Kunden können im Shop unter „Eigenes Modell drucken“ eine 3D-Datei hochlade
 
 1. **Auswahl**: Der Shop zeigt nur Materialien und Farben, die im Lager sind (mindestens eine Spule mit genug Rest, einstellbar), und die Qualitäten aus Layra.
 2. **Unverbindlicher Preis**: Aus Volumen, Oberfläche und Größe des Modells schätzt Layra Gewicht und Druckzeit und rechnet mit deinem Kalkulator (Spulenpreis, Strom, Verschleiß, Fehldruckquote, Arbeitszeit, Marge) einen Richtpreis. Der Kunde sieht eine Preisspanne (z. B. 7,50 – 10,50 €) und den Hinweis, dass sie unverbindlich ist. Passt das Modell nicht in den Bauraum, sagt der Shop das gleich.
-3. **Anfrage**: Schickt der Kunde die Anfrage ab, legt Layra einen Auftrag mit Status **Anfrage** an, mit Kunde, Nachricht, einer Position zum Richtpreis und der 3D-Datei.
-4. **Mails**: Ist ein E-Mail-Konto eingerichtet, bekommt der Kunde sofort eine Eingangsbestätigung mit Auftragsnummer und unverbindlichem Preis (auf Deutsch oder Englisch, je nach Shop-Sprache), und du eine Benachrichtigung mit der 3D-Datei im Anhang. „Antworten“ auf die Benachrichtigung geht direkt an den Kunden.
+3. **Rabattcode**: Der Kunde kann einen Rabattcode eingeben (siehe Aufträge → Rabattcodes). Der Shop prüft ihn bei Layra und zeigt den Preis mit Rabatt.
+4. **Anfrage**: Schickt der Kunde die Anfrage ab, legt Layra einen Auftrag mit Status **Anfrage** an, mit Kunde, Nachricht, einer Position zum Richtpreis, dem Rabattcode als eigene Position und der 3D-Datei.
+5. **Mails**: Ist ein E-Mail-Konto eingerichtet, bekommt der Kunde sofort eine Eingangsbestätigung mit Auftragsnummer und unverbindlichem Preis (mit Rabatt, falls ein Code genutzt wurde) (auf Deutsch oder Englisch, je nach Shop-Sprache), und du eine Benachrichtigung mit der 3D-Datei im Anhang. „Antworten“ auf die Benachrichtigung geht direkt an den Kunden.
 
 Neue Anfragen erkennst du an der roten Zahl bei **Aufträge** und unter dem Filter **Anfragen**.
 

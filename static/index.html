@@ -69,6 +69,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-sp
 .card table:first-child th:first-child { border-top-left-radius: var(--radius); }
 .sw { display: inline-block; width: 18px; height: 18px; border-radius: 50%; border: 1px solid rgba(15,23,42,.18); vertical-align: middle; flex: none; }
 .sw.lg { width: 32px; height: 32px; }
+.badge.code { background: #ecfdf5; color: #047857; border-color: #a7f3d0; }
 .badge { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 600; background: #eef2f6; color: #475569; white-space: nowrap; border: 1px solid transparent; }
 .b-ok { background: #ecfdf3; color: #166534; border-color: #bbf7d0; } .b-run { background: var(--accent-soft); color: var(--accent); border-color: #c7d6fb; }
 .b-warn { background: #fffbeb; color: #92400e; border-color: #fde68a; } .b-bad { background: #fef2f2; color: #991b1b; border-color: #fecaca; }
@@ -339,7 +340,7 @@ let timer = null;
 async function route() {
   const v = (location.hash || "#overview").slice(1);
   const m = v.match(/^order-(\d+)$/);
-  document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.v === (m ? "orders" : v)));
+  document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.v === (m || v === "discounts" ? "orders" : v)));
   const cur = document.querySelector("#nav a.active");
   $("#menucur").textContent = cur ? cur.firstChild.textContent.trim() : "Menü";
   setMenu(false);
@@ -872,31 +873,96 @@ views.orders = async () => {
     ebay: ["eBay", (o) => o.order.source === "ebay"],
   };
   const g = groups[views.orders.filter] ? views.orders.filter : "alle";
-  const orders = all.filter(groups[g][1]);
+  const code = views.orders.code || "";
+  const orders = all.filter(groups[g][1]).filter((o) => !code || (o.order.discount_code || "").toUpperCase() === code.toUpperCase());
   const active = all.filter((o) => !["abgerechnet", "storniert", "anfrage", "angebot"].includes(o.order.status));
   const requests = all.filter((o) => o.order.status === "anfrage");
   view.innerHTML = `
-    <div class="head"><h2>Aufträge</h2><button class="primary" id="neworder">+ Neuer Auftrag</button></div>
+    <div class="head"><h2>Aufträge</h2><div class="row"><button id="codes" title="Rabattcodes anlegen und sehen, wie oft sie eingelöst wurden">Rabattcodes</button><button class="primary" id="neworder">+ Neuer Auftrag</button></div></div>
     <div class="tiles">
       <div class="tile"><div class="k">Neue Anfragen</div><div class="v" style="color:${requests.length ? "var(--warn)" : "inherit"}">${requests.length}</div></div>
       <div class="tile"><div class="k">Offene Aufträge</div><div class="v">${active.length}</div></div>
       <div class="tile"><div class="k">Offener Auftragswert</div><div class="v">${eur(active.reduce((a, o) => a + o.total, 0))}</div></div>
       <div class="tile"><div class="k">Aufträge gesamt</div><div class="v">${all.length}</div></div>
     </div>
-    <div class="filters">${Object.entries(groups).map(([k, [t, f]]) => `<button class="${k === g ? "on" : ""}" data-filter="${k}">${t} (${all.filter(f).length})</button>`).join("")}</div>
+    <div class="filters">${Object.entries(groups).map(([k, [t, f]]) => `<button class="${k === g ? "on" : ""}" data-filter="${k}">${t} (${all.filter(f).length})</button>`).join("")}${code ? `<button class="on" id="codeoff" title="Filter aufheben">Rabattcode ${esc(code)} ✕</button>` : ""}</div>
     <div class="card tablewrap">
     ${orders.length ? `<table><thead><tr><th>Nr.</th><th>Titel</th><th>Kunde</th><th>Status</th><th class="num">Positionen</th><th class="num">Summe</th><th class="num">Kosten</th><th class="num">Gewinn</th><th>Angelegt</th></tr></thead>
       <tbody>${orders.map((o) => `<tr data-order="${o.order.id}" style="cursor:pointer">
-        <td><strong>${o.number}</strong></td><td>${o.order.source === "shop" ? `<span class="badge" title="aus dem Shop">Shop</span> ` : o.order.source === "ebay" ? `<span class="badge b-run" title="eBay-Bestellung">eBay</span> ` : ""}${esc(o.order.title) || `<span class="muted">–</span>`}</td>
+        <td><strong>${o.number}</strong></td><td>${o.order.source === "shop" ? `<span class="badge" title="aus dem Shop">Shop</span> ` : o.order.source === "ebay" ? `<span class="badge b-run" title="eBay-Bestellung">eBay</span> ` : ""}${esc(o.order.title) || `<span class="muted">–</span>`}${o.order.discount_code ? ` ${codeBadge(o.order.discount_code)}` : ""}</td>
         <td>${esc(o.order.customer_name) || `<span class="muted">–</span>`}</td><td>${badge(orderStatus, o.order.status)}</td>
         <td class="num">${o.items}</td><td class="num">${eur(o.total)}</td><td class="num muted">${eur(o.cost)}</td>
         <td class="num" style="color:${o.total - o.cost < 0 ? "var(--bad)" : "inherit"}">${eur(o.total - o.cost)}</td><td class="small">${dt(o.order.created)}</td></tr>`).join("")}</tbody></table>`
       : `<div class="empty">Noch keine Aufträge. Lege einen an oder füge unter „Drucke“ einen Druck einem neuen Auftrag hinzu.</div>`}
     </div>`;
+  $("#codes").onclick = () => (location.hash = "#discounts");
   $("#neworder").onclick = async () => { const r = await api("/orders", { method: "POST", body: {} }); location.hash = `#order-${r.id}`; };
   view.querySelectorAll("tr[data-order]").forEach((tr) => (tr.onclick = () => (location.hash = `#order-${tr.dataset.order}`)));
   view.querySelectorAll("[data-filter]").forEach((b) => (b.onclick = () => { views.orders.filter = b.dataset.filter; views.orders(); }));
+  if ($("#codeoff")) $("#codeoff").onclick = () => { views.orders.code = ""; views.orders(); };
 };
+
+const codeBadge = (c) => `<span class="badge code" title="Rabattcode">🏷 ${esc(c)}</span>`;
+
+// ---------- discount codes ----------
+views.discounts = async () => {
+  const view = $("#view");
+  const { codes } = await api("/discount-codes");
+  const today = new Date().toISOString().slice(0, 10);
+  const state = (d) => !d.active ? ["", "inaktiv"] : d.valid_until && d.valid_until < today ? ["b-bad", "abgelaufen"]
+    : d.valid_from && d.valid_from > today ? ["b-warn", "ab " + dateDe(d.valid_from)] : d.max_uses && d.uses >= d.max_uses ? ["b-warn", "aufgebraucht"] : ["b-ok", "gültig"];
+  const off = (d) => d.kind === "betrag" ? eur(d.value) : `${num(d.value, d.value % 1 ? 1 : 0)} %`;
+  const period = (d) => d.valid_from || d.valid_until ? `${d.valid_from ? dateDe(d.valid_from) : "…"} bis ${d.valid_until ? dateDe(d.valid_until) : "…"}` : "unbegrenzt";
+  const used = codes.reduce((a, d) => a + d.uses, 0);
+  view.innerHTML = `
+    <div class="head"><div class="row"><a href="#orders" class="small" style="text-decoration:none">← Aufträge</a><h2 style="margin-left:8px">Rabattcodes</h2></div><button class="primary" id="newcode">+ Neuer Rabattcode</button></div>
+    <div class="tiles">
+      <div class="tile"><div class="k">Codes</div><div class="v">${codes.length}</div></div>
+      <div class="tile"><div class="k">Gültig</div><div class="v">${codes.filter((d) => state(d)[1] === "gültig").length}</div></div>
+      <div class="tile"><div class="k">Einlösungen gesamt</div><div class="v">${used}</div></div>
+      <div class="tile"><div class="k">Rabatt gewährt</div><div class="v">${eur(codes.reduce((a, d) => a + d.given, 0))}</div></div>
+    </div>
+    <div class="card tablewrap">
+    ${codes.length ? `<table><thead><tr><th>Code</th><th>Rabatt</th><th>Gültig</th><th>Status</th><th class="num">Eingelöst</th><th class="num">Rabatt gewährt</th><th class="num">Umsatz damit</th><th>Notiz</th><th></th></tr></thead>
+      <tbody>${codes.map((d) => `<tr>
+        <td><strong>${esc(d.code)}</strong></td><td>${off(d)}${d.min_total ? `<div class="small muted">ab ${eur(d.min_total)}</div>` : ""}</td>
+        <td class="small">${period(d)}</td><td>${(([c, t]) => `<span class="badge ${c}">${t}</span>`)(state(d))}</td>
+        <td class="num"><a href="#orders" data-codeorders="${esc(d.code)}" title="Aufträge mit diesem Code">${d.uses}${d.max_uses ? ` / ${d.max_uses}` : ""}</a></td>
+        <td class="num">${eur(d.given)}</td><td class="num muted">${eur(d.revenue)}</td><td class="small">${esc(d.note)}</td>
+        <td class="num"><button class="ghost" data-cedit="${d.id}">Bearbeiten</button><button class="ghost danger" data-cdel="${d.id}">Löschen</button></td></tr>`).join("")}</tbody></table>`
+      : `<div class="empty">Noch keine Rabattcodes. Lege einen an, z. B. DENNIS10 mit 10 %.</div>`}
+    </div>
+    <p class="small muted">Eingelöst zählt alle Aufträge mit dem Code, die nicht storniert sind, auch eBay-Bestellungen mit einem gleichnamigen eBay-Gutschein. Versandpositionen werden nicht rabattiert.</p>`;
+  $("#newcode").onclick = () => codeDialog(null);
+  view.querySelectorAll("[data-cedit]").forEach((b) => (b.onclick = () => codeDialog(codes.find((d) => d.id === +b.dataset.cedit))));
+  view.querySelectorAll("[data-cdel]").forEach((b) => (b.onclick = async () => {
+    const d = codes.find((x) => x.id === +b.dataset.cdel);
+    if (!(await confirmDlg("Rabattcode löschen?", `${esc(d.code)} kann danach nicht mehr eingelöst werden. Aufträge, die ihn schon nutzen, behalten ihren Rabatt.${d.uses ? " Tipp: Statt zu löschen kannst du ihn auch inaktiv setzen, dann bleibt die Statistik erhalten." : ""}`))) return;
+    await api(`/discount-codes/${d.id}`, { method: "DELETE" }); toast("Rabattcode gelöscht"); views.discounts();
+  }));
+  view.querySelectorAll("[data-codeorders]").forEach((a) => (a.onclick = () => { views.orders.code = a.dataset.codeorders; }));
+};
+
+function codeDialog(d) {
+  const v = d || { code: "", kind: "prozent", value: 10, min_total: 0, valid_from: "", valid_until: "", max_uses: 0, active: true, note: "" };
+  return dialog(d ? `Rabattcode ${esc(d.code)}` : "Neuer Rabattcode", `<div class="form">
+      <label class="f">Code *<input name="code" required value="${esc(v.code)}" placeholder="DENNIS10" style="text-transform:uppercase" pattern="[A-Za-z0-9_\\-]{1,40}" title="Buchstaben, Ziffern, - und _"></label>
+      <label class="f">Art<select name="kind"><option value="prozent" ${v.kind === "prozent" ? "selected" : ""}>Prozent</option><option value="betrag" ${v.kind === "betrag" ? "selected" : ""}>fester Betrag (€)</option></select></label>
+      <label class="f">Rabatt *<input type="number" name="value" min="0.01" step="0.01" required value="${v.value}"></label>
+      <label class="f">Mindestbestellwert (€)<input type="number" name="min_total" min="0" step="0.01" value="${v.min_total || ""}" placeholder="kein"></label>
+      <label class="f">Gültig ab<input type="date" name="valid_from" value="${esc(v.valid_from)}"></label>
+      <label class="f">Gültig bis<input type="date" name="valid_until" value="${esc(v.valid_until)}"></label>
+      <label class="f">Höchstens einlösbar<input type="number" name="max_uses" min="0" step="1" value="${v.max_uses || ""}" placeholder="unbegrenzt"></label>
+      <label class="f" style="align-self:end"><span><input type="checkbox" name="active" ${v.active ? "checked" : ""}> aktiv</span></label>
+      <label class="f wide">Notiz<input name="note" value="${esc(v.note)}" placeholder="z. B. für Dennis' Freunde"></label>
+    </div>${d && d.uses ? `<p class="small muted">Schon ${d.uses}× eingelöst. Eine Änderung wirkt auf offene Aufträge mit dem Code, nicht auf geschriebene Rechnungen.</p>` : ""}`,
+    [{ label: "Abbrechen" }, { label: "Speichern", cls: "primary", submit: true, action: async () => {
+      const f = $("#dlgForm").elements;
+      const body = { code: f.code.value, kind: f.kind.value, value: +f.value.value || 0, min_total: +f.min_total.value || 0, valid_from: f.valid_from.value, valid_until: f.valid_until.value, max_uses: +f.max_uses.value || 0, active: f.active.checked, note: f.note.value };
+      if (d) await api(`/discount-codes/${d.id}`, { method: "PUT", body }); else await api("/discount-codes", { method: "POST", body });
+      toast("Rabattcode gespeichert"); views.discounts();
+    }}]);
+}
 
 function ebayOrderCard(e, carriers) {
   const pay = { PAID: ["b-ok", "bezahlt"], PENDING: ["b-warn", "Zahlung offen"], FULLY_REFUNDED: ["b-bad", "erstattet"], PARTIALLY_REFUNDED: ["b-warn", "teilweise erstattet"] }[e.payment] || ["", e.payment];
@@ -1016,12 +1082,17 @@ views.order = async (id) => {
             <button class="ghost" id="adddisc">+ Rabatt</button>
             <button class="ghost" id="addship">+ Versand</button>
           </div>
+          <div class="row discrow" style="margin:0 0 10px;gap:6px;flex-wrap:wrap">
+            ${ord.source === "ebay" ? (ord.discount_code ? `<span class="small muted">eBay-Gutschein</span> ${codeBadge(ord.discount_code)}` : "")
+              : ord.discount_code ? `<span class="small muted">Rabattcode</span> ${codeBadge(ord.discount_code)}<button class="ghost danger" id="codedel">Code entfernen</button>`
+              : `<input id="codein" placeholder="Rabattcode" style="max-width:160px;text-transform:uppercase"><button class="ghost" id="codeapply">Code anwenden</button>`}
+          </div>
           ${o.positions.length ? `<table><thead><tr><th>Pos.</th><th>Beschreibung</th><th class="num">Menge</th><th class="num">Einzelpreis</th><th class="num">Gesamt</th><th class="num">Kosten</th><th></th></tr></thead><tbody>
           ${o.positions.map((p, i) => `<tr><td style="white-space:nowrap">${i + 1}
               <button class="ghost icon" data-up="${p.item.id}" title="nach oben" ${i ? "" : "disabled"}>↑</button><button class="ghost icon" data-down="${p.item.id}" title="nach unten" ${i < o.positions.length - 1 ? "" : "disabled"}>↓</button></td><td><div>${esc(p.item.description.split("\n")[0])}</div>${p.item.description.includes("\n") ? `<div class="small muted" style="white-space:pre-line">${esc(p.item.description.split("\n").slice(1).join("\n"))}</div>` : ""}${p.item.job_id ? `<div class="small muted">Druck #${p.item.job_id}</div>` : ""}</td>
             <td class="num">${num(p.item.quantity, p.item.quantity % 1 ? 2 : 0)}</td><td class="num">${eur(p.item.unit_price)}</td><td class="num"><strong>${eur(p.total)}</strong></td>
             <td class="num muted">${p.item.cost ? eur(p.item.cost * p.item.quantity) : "–"}</td>
-            <td class="num"><button class="ghost" data-edit="${p.item.id}">Bearbeiten</button><button class="ghost danger" data-rm="${p.item.id}">Entfernen</button></td></tr>`).join("")}
+            <td class="num">${p.item.discount ? "" : `<button class="ghost" data-edit="${p.item.id}">Bearbeiten</button>`}<button class="ghost danger" data-rm="${p.item.id}">Entfernen</button></td></tr>`).join("")}
           </tbody></table>
           <div class="row" style="justify-content:flex-end;gap:24px;margin-top:12px;font-variant-numeric:tabular-nums">
             <span class="muted">Kosten ${eur(o.cost)}</span><span class="muted">Gewinn <strong style="color:${o.total - o.cost < 0 ? "var(--bad)" : "var(--ok)"}">${eur(o.total - o.cost)}</strong></span>
@@ -1030,7 +1101,7 @@ views.order = async (id) => {
         </div>
         ${ord.source === "shop" || ord.message ? `<div class="card"><div class="row" style="margin-bottom:8px"><h3 style="margin:0">Anfrage${ord.source === "shop" ? " aus dem Shop" : ""}</h3><span class="spacer"></span>
             ${ord.status === "anfrage" || ord.status === "angebot" ? `<button id="reqok" title="Auftrag annehmen (Status offen)">Annehmen</button><button class="ghost danger" id="reqno" title="Anfrage ablehnen (Status storniert)">Ablehnen</button>` : ""}</div>
-          <div class="small muted" style="margin-bottom:8px">${ord.reference ? `Referenz ${esc(ord.reference)} · ` : ""}Sprache ${ord.language === "en" ? "Englisch" : "Deutsch"} · eingegangen ${dt(ord.created)}</div>
+          <div class="small muted" style="margin-bottom:8px">${ord.discount_code ? `Rabattcode <strong>${esc(ord.discount_code)}</strong> · ` : ""}${ord.reference ? `Referenz ${esc(ord.reference)} · ` : ""}Sprache ${ord.language === "en" ? "Englisch" : "Deutsch"} · eingegangen ${dt(ord.created)}</div>
           ${ord.message ? `<div class="msg">${esc(ord.message)}</div>` : `<div class="muted small">Keine Nachricht.</div>`}
           ${ord.status === "anfrage" ? `<div class="small muted" style="margin-top:10px">Der Preis der Position ist der automatische Richtpreis. Prüfe und slice das Modell, passe den Preis an (oder füge den echten Druck hinzu) und schicke dann das Angebot.</div>` : ""}
         </div>` : ""}
@@ -1087,6 +1158,15 @@ views.order = async (id) => {
         await api(`/orders/${id}/items`, { method: "POST", body: { description: f.t.value + (pct ? ` ${num(pct, pct % 1 ? 1 : 0)} %` : ""), unit_price: -value } }); route();
       }}]);
   };
+  const setCode = async (code) => {
+    const r = await api(`/orders/${id}/discount`, { method: "PUT", body: { code } });
+    toast(r.code ? `Rabattcode ${r.code.code} angewendet` : "Rabattcode entfernt"); route();
+  };
+  if ($("#codeapply")) {
+    $("#codeapply").onclick = () => { const c = $("#codein").value.trim(); if (c) setCode(c); else toast("Bitte einen Code eingeben", true); };
+    $("#codein").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); $("#codeapply").click(); } };
+  }
+  if ($("#codedel")) $("#codedel").onclick = () => setCode("");
   $("#addship").onclick = () => itemDialog(id, { description: "Versand\nDHL Paket", quantity: 1, unit_price: 0, cost: 0, id: null });
   view.querySelectorAll("[data-up],[data-down]").forEach((b) => (b.onclick = async () => {
     await api(`/items/${b.dataset.up || b.dataset.down}/move`, { method: "POST", body: { dir: b.dataset.up ? -1 : 1 } }); route();

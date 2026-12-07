@@ -115,6 +115,20 @@ fn amount(v: &Value, ptr: &str) -> f64 {
     v.pointer(ptr).and_then(|a| a.get("value")).and_then(|x| x.as_str().and_then(|t| t.parse().ok()).or(x.as_f64())).unwrap_or(0.0)
 }
 
+/// Names and total discount of the promotions (coupons) applied to the line items.
+fn promotions(items: &[Value]) -> (Vec<String>, f64) {
+    let mut names: Vec<String> = Vec::new();
+    let mut sum = 0.0;
+    for p in items.iter().filter_map(|l| l.get("appliedPromotions").and_then(Value::as_array)).flatten() {
+        sum += amount(p, "/discountAmount").abs();
+        let name = s(p, "/description").trim().to_string();
+        if !name.is_empty() && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    (names, (sum * 100.0).round() / 100.0)
+}
+
 /// Readable payment method of an order.
 fn payment_method(o: &Value) -> String {
     let m = s(o, "/paymentSummary/payments/0/paymentMethod");
@@ -326,6 +340,16 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
                 &ItemInput { job_id: None, description, quantity: Some(qty), unit_price: (line / qty * 100.0).round() / 100.0, cost: product.map(|p| p.cost).unwrap_or(0.0) },
             )?;
         }
+        // eBay coupons and promotions: lineItemCost is the price before the discount
+        let (promo_names, promo_sum) = promotions(&items);
+        let discount = if promo_sum > 0.0 { promo_sum } else { amount(o, "/pricingSummary/priceDiscount").abs() };
+        if discount > 0.004 {
+            let label = if promo_names.is_empty() { "eBay-Rabatt".to_string() } else { format!("eBay-Rabatt: {}", promo_names.join(", ")) };
+            db.add_item(oid, &ItemInput { job_id: None, description: label, quantity: Some(1.0), unit_price: -((discount * 100.0).round() / 100.0), cost: 0.0 })?;
+            if !promo_names.is_empty() {
+                db.set_order_discount_code(oid, &promo_names.join(", "))?;
+            }
+        }
         let shipping = amount(o, "/pricingSummary/deliveryCost");
         if shipping > 0.0 {
             db.add_item(oid, &ItemInput { job_id: None, description: "Versand".into(), quantity: Some(1.0), unit_price: shipping, cost: 0.0 })?;
@@ -458,6 +482,21 @@ mod tests {
                 "contactAddress": { "addressLine1": "Weg 1", "city": "Berlin", "postalCode": "10115", "countryCode": "DE" } } } }],
             "lineItems": [{ "lineItemId": "L1", "sku": sku, "title": "Kabelhalter", "quantity": 2, "lineItemCost": { "value": "13.80", "currency": "EUR" } }]
         })
+    }
+
+    #[test]
+    fn coupon_becomes_discount_position_and_code() {
+        let db = Db::open_memory();
+        let mut o = order("3-3", "x", "PAID");
+        o["lineItems"][0]["appliedPromotions"] = json!([{ "description": "DENNIS10", "promotionId": "p1", "discountAmount": { "value": "1.38", "currency": "EUR" } }]);
+        o["pricingSummary"]["total"] = json!({ "value": "15.91", "currency": "EUR" });
+        let oid = import(&db, &o).unwrap().unwrap();
+        assert_eq!(db.order(oid).unwrap().unwrap().discount_code, "DENNIS10");
+        let items = db.items(oid).unwrap();
+        let disc = items.iter().find(|i| i.unit_price < 0.0).unwrap();
+        assert_eq!((disc.description.as_str(), disc.unit_price), ("eBay-Rabatt: DENNIS10", -1.38));
+        let total: f64 = items.iter().map(|i| i.total()).sum();
+        assert!((total - 15.91).abs() < 0.005, "{total}");
     }
 
     #[test]

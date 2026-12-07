@@ -80,6 +80,8 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("orders", "reference", "TEXT NOT NULL DEFAULT ''"),
     ("orders", "message", "TEXT NOT NULL DEFAULT ''"),
     ("orders", "language", "TEXT NOT NULL DEFAULT 'de'"),
+    ("orders", "discount_code", "TEXT NOT NULL DEFAULT ''"),
+    ("order_items", "discount", "INTEGER NOT NULL DEFAULT 0"),
 ];
 pub const INVOICE_STATUS: &[&str] = &["offen", "bezahlt", "storniert"];
 
@@ -164,6 +166,9 @@ pub struct Order {
     pub message: String,
     /// "de" or "en", for mails to the customer.
     pub language: String,
+    /// Discount code used in this order (Layra code or eBay coupon), else empty.
+    #[serde(default)]
+    pub discount_code: String,
 }
 
 /// A file attached to an order (e.g. the customer's STL).
@@ -199,6 +204,9 @@ pub struct Item {
     /// Production cost (for the margin overview, never printed).
     pub cost: f64,
     pub position: i64,
+    /// Position written by the discount code of the order (kept up to date by Layra).
+    #[serde(default)]
+    pub discount: bool,
 }
 
 impl Item {
@@ -321,10 +329,11 @@ fn row_order(r: &rusqlite::Row) -> rusqlite::Result<Order> {
         reference: r.get(9)?,
         message: r.get(10)?,
         language: r.get(11)?,
+        discount_code: r.get(12)?,
     })
 }
 const ORDER_COLS: &str =
-    "id, title, customer_name, customer_address, customer_email, status, note, created, source, reference, message, language";
+    "id, title, customer_name, customer_address, customer_email, status, note, created, source, reference, message, language, discount_code";
 
 fn row_item(r: &rusqlite::Row) -> rusqlite::Result<Item> {
     Ok(Item {
@@ -336,9 +345,10 @@ fn row_item(r: &rusqlite::Row) -> rusqlite::Result<Item> {
         unit_price: r.get(5)?,
         cost: r.get(6)?,
         position: r.get(7)?,
+        discount: r.get::<_, i64>(8)? != 0,
     })
 }
-const ITEM_COLS: &str = "id, order_id, job_id, description, quantity, unit_price, cost, position";
+const ITEM_COLS: &str = "id, order_id, job_id, description, quantity, unit_price, cost, position, discount";
 
 fn row_invoice(r: &rusqlite::Row) -> rusqlite::Result<Invoice> {
     let items: String = r.get(9)?;
@@ -588,6 +598,12 @@ impl Db {
     }
 
     pub fn add_item(&self, order_id: i64, i: &ItemInput) -> DbResult<i64> {
+        let id = self.insert_item(order_id, i)?;
+        self.refresh_discount(order_id)?;
+        Ok(id)
+    }
+
+    fn insert_item(&self, order_id: i64, i: &ItemInput) -> DbResult<i64> {
         if self.order(order_id)?.is_none() {
             return Err("Auftrag nicht gefunden".into());
         }
@@ -618,6 +634,10 @@ impl Db {
     }
 
     pub fn update_item(&self, id: i64, i: &ItemInput) -> DbResult<()> {
+        let (order_id, discount) = self.item_order(id)?;
+        if discount {
+            return Err("Diese Position kommt vom Rabattcode. Ändere oder entferne den Code im Auftrag.".into());
+        }
         let qty = i.quantity.unwrap_or(1.0);
         if !qty.is_finite() || qty <= 0.0 || !i.unit_price.is_finite() || !i.cost.is_finite() {
             return Err("Ungültige Menge oder ungültiger Preis".into());
@@ -628,7 +648,16 @@ impl Db {
                 params![i.description.trim(), qty, round2(i.unit_price), i.cost.max(0.0), id],
             )
             .map_err(err)?;
-        Ok(())
+        self.refresh_discount(order_id)
+    }
+
+    /// Order of a position and whether it is the discount position.
+    fn item_order(&self, id: i64) -> DbResult<(i64, bool)> {
+        self.c()
+            .query_row("SELECT order_id, discount FROM order_items WHERE id = ?1", params![id], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)))
+            .optional()
+            .map_err(err)?
+            .ok_or_else(|| "Position nicht gefunden".into())
     }
 
     /// Move a position one place up (`-1`) or down (`1`).
@@ -670,7 +699,8 @@ impl Db {
             status: None,
             note: o.note,
         })?;
-        for i in self.items(id)? {
+        // without the discount code: it may be limited, use it again in the copy if wanted
+        for i in self.items(id)?.into_iter().filter(|i| !i.discount) {
             self.add_item(
                 new,
                 &ItemInput { job_id: None, description: i.description, quantity: Some(i.quantity), unit_price: i.unit_price, cost: i.cost },
@@ -827,8 +857,13 @@ impl Db {
     }
 
     pub fn delete_item(&self, id: i64) -> DbResult<()> {
+        let Ok((order_id, discount)) = self.item_order(id) else { return Ok(()) };
+        if discount {
+            // removing the discount position removes the code from the order
+            return self.apply_discount(order_id, "").map(|_| ());
+        }
         self.c().execute("DELETE FROM order_items WHERE id = ?1", params![id]).map_err(err)?;
-        Ok(())
+        self.refresh_discount(order_id)
     }
 
     // ---------- invoices ----------
