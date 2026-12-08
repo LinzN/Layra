@@ -124,7 +124,6 @@ fn u32_at(b: &[u8], i: usize) -> Result<u32, String> {
 }
 
 /// Names of all files in the archive.
-#[cfg(test)]
 pub fn names(zip: &[u8]) -> Result<Vec<String>, String> {
     Ok(central(zip)?.into_iter().map(|e| e.name).collect())
 }

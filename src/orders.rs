@@ -808,7 +808,9 @@ impl Db {
     }
 
     pub fn delete_product(&self, id: i64) -> DbResult<()> {
-        self.c().execute("DELETE FROM products WHERE id = ?1", params![id]).map_err(err)?;
+        let c = self.c();
+        c.execute("DELETE FROM products WHERE id = ?1", params![id]).map_err(err)?;
+        c.execute("DELETE FROM product_models WHERE product_id = ?1", params![id]).map_err(err)?;
         Ok(())
     }
 

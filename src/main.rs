@@ -20,6 +20,7 @@ mod inventory;
 mod invoice;
 mod mail;
 mod orders;
+mod preview;
 mod pdf;
 mod shop;
 mod sql;

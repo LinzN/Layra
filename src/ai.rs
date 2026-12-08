@@ -204,6 +204,12 @@ fn images(db: &Db, r: &GenerateRequest, s: &AiSettings) -> DbResult<Vec<(String,
             }
         }
     }
+    // no photos: the preview of the 3D model shows shape and colors
+    if out.is_empty() {
+        if let Some((png, _)) = db.product_model_preview(id)? {
+            out.push(("image/png".into(), base64::engine::general_purpose::STANDARD.encode(&png)));
+        }
+    }
     Ok(out)
 }
 

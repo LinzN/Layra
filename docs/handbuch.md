@@ -211,13 +211,14 @@ Ist eBay verbunden (Einstellungen → eBay), hat jeder Artikel unten den Haken *
 - **eBay-Titel** (leer = Name, höchstens 80 Zeichen) und **eBay-Beschreibung** (leer = Details). In der Beschreibung macht eine Leerzeile einen neuen Absatz, eine Zeile mit `## ` am Anfang wird eine Zwischenüberschrift und Zeilen mit `- ` am Anfang werden eine Liste.
 - **Kategorie-Nr.**: leer = die Kategorie aus den Einstellungen.
 - **Zusätzliche Artikelmerkmale**: zum Beispiel `Farbe: Schwarz`, kommen zu den allgemeinen Merkmalen aus den Einstellungen dazu.
-- **Bilder** stehen bei jedem Artikel (auch ohne eBay): bis zu 12 Fotos (JPG, PNG, WebP, mindestens 500 px). Das erste ist das Titelbild. Mit **←** und **→** änderst du die Reihenfolge, **★** macht ein Bild zum Titelbild, **×** löscht es. Reihenfolge und Löschen gelten sofort und gehen gleich zu eBay, neue Bilder werden beim Speichern hochgeladen. Ohne Bild nimmt eBay dein Logo.
+- **Bilder** stehen bei jedem Artikel (auch ohne eBay): bis zu 12 Fotos (JPG, PNG, WebP, mindestens 500 px). Das erste ist das Titelbild. Mit **←** und **→** änderst du die Reihenfolge, **★** macht ein Bild zum Titelbild, **×** löscht es. Reihenfolge und Löschen gelten sofort und gehen gleich zu eBay, neue Bilder werden beim Speichern hochgeladen. Ohne Bild nimmt eBay die Vorschau des 3D-Modells (siehe nächster Punkt) oder dein Logo.
+- **3D-Modell**: Mit **Modell wählen …** hängst du die Druckdatei an den Artikel (STL, 3MF, OBJ oder AMF). Beim Speichern zeichnet Layra daraus ein Vorschaubild (1000 × 1000 px, schräg von vorne oben). Die Farben kommen aus der Datei: bei 3MF aus Bambu Studio, Orca Slicer oder PrusaSlicer die Filamentfarben je Objekt, Teil und bemalter Fläche, sonst die Materialfarben der 3MF; AMF-Materialien und OBJ-Farben ebenso. Eine STL hat keine Farben und erscheint grau. Solange der Artikel keine eigenen Bilder hat, ist diese Vorschau sein Bild: in der Artikelliste, bei eBay und damit im Shop. Sobald du Fotos hochlädst, nimmt Layra nur noch die Fotos. **×** entfernt das Modell, ein Klick auf den Dateinamen lädt es herunter.
 
 ### Texte mit KI erstellen
 
 Ist unter **Einstellungen → KI-Texte** ein Anbieter eingerichtet, schreibt Layra die Texte auf Knopfdruck:
 
-- **✨ Beschreibung generieren** (über den eBay-Feldern) füllt **eBay-Titel**, **eBay-Beschreibung** und **Zusätzliche Artikelmerkmale**. Grundlage sind Name, Details, die bisherigen eBay-Texte und, wenn eingeschaltet, die ersten vier Bilder des Artikels. Bilder eines neuen Artikels kennt die KI erst nach dem ersten Speichern.
+- **✨ Beschreibung generieren** (über den eBay-Feldern) füllt **eBay-Titel**, **eBay-Beschreibung** und **Zusätzliche Artikelmerkmale**. Grundlage sind Name, Details, die bisherigen eBay-Texte und, wenn eingeschaltet, die ersten vier Bilder des Artikels (ohne Bilder die Vorschau des 3D-Modells). Bilder eines neuen Artikels kennt die KI erst nach dem ersten Speichern.
 - Ins Feld **Wünsche** kannst du für diesen einen Text etwas mitgeben, zum Beispiel „kürzer“ oder „für Modellbahner“.
 - **✨ generieren** neben **Details** schreibt nur die kurze Detailzeile.
 - Der Text steht danach nur im Formular. Prüfe ihn, ändere, was nicht stimmt, und klicke erst dann **Speichern**. **Rückgängig** holt den vorherigen Text zurück.
@@ -331,7 +332,7 @@ Mit **Angebot per Mail** (erscheint, sobald ein E-Mail-Konto eingerichtet ist) s
 
 ### Dateien
 
-Jeder Auftrag hat einen Bereich **Dateien**. Dort liegen die 3D-Dateien aus Shop-Anfragen (STL, 3MF, OBJ oder AMF), und du kannst mit **Datei hinzufügen** eigene Dateien ablegen (z. B. das Slicer-Projekt oder Fotos). Ein Klick auf den Namen lädt die Datei herunter. Die Dateien liegen in der Layra-Datenbank und sind damit in der Datensicherung enthalten.
+Jeder Auftrag hat einen Bereich **Dateien**. Dort liegen die 3D-Dateien aus Shop-Anfragen (STL, 3MF, OBJ oder AMF), und du kannst mit **Datei hinzufügen** eigene Dateien ablegen (z. B. das Slicer-Projekt oder Fotos). Ein Klick auf den Namen lädt die Datei herunter. Vor 3D-Dateien steht ein kleines Vorschaubild in den Farben der Datei; ein Klick darauf zeigt es groß. Die Dateien liegen in der Layra-Datenbank und sind damit in der Datensicherung enthalten.
 
 ### E-Mails
 
@@ -342,7 +343,7 @@ Unter **E-Mails** siehst du jede Mail, die Layra zu diesem Auftrag verschickt ha
 Ist eBay eingerichtet (Einstellungen → eBay), hat jeder Auftrag eine Karte **eBay**. **Bei eBay einstellen** legt ein Sofort-Kaufen-Angebot mit Menge 1 an, Titel zum Beispiel „Reserviert für Erika Musterfrau: Kamera Halter v2“.
 
 - **Preis**: Summe der Positionen. Versand-Positionen (Beschreibung beginnt mit „Versand“) bleiben draußen, den Versand berechnet eBay über deine Versandrichtlinie.
-- **Bilder**: Fotos (JPG, PNG, WebP) aus den **Dateien** des Auftrags, höchstens 12. Ohne Foto nimmt Layra dein Logo.
+- **Bilder**: Fotos (JPG, PNG, WebP) aus den **Dateien** des Auftrags, höchstens 12. Ohne Foto nimmt Layra eine Vorschau der ersten 3D-Datei (STL, 3MF, OBJ, AMF), ohne beides dein Logo.
 - **Beschreibung**: die Positionen, der Hinweis, dass das Angebot für diesen Kunden reserviert ist, und bei Kleinunternehmern der Satz zu § 19 UStG.
 - **Link kopieren** und **Beenden**. Ändert sich der Preis im Auftrag, erscheint **Neu einstellen**: Das alte Angebot wird beendet, ein neues eingestellt.
 - Wird der Auftrag **storniert** (oder die Anfrage abgelehnt), beendet Layra das eBay-Angebot automatisch.

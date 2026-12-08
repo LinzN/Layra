@@ -650,6 +650,12 @@ fn is_shipping(desc: &str) -> bool {
     first.starts_with("versand") || first.starts_with("shipping")
 }
 
+/// Preview picture of an order file that is a 3D model (rendered off the async threads).
+pub(crate) async fn model_preview(db: &Db, file_id: i64) -> Option<Vec<u8>> {
+    let (f, data) = db.file(file_id).ok().flatten()?;
+    tokio::task::spawn_blocking(move || crate::preview::render(&f.name, &data)).await.ok()?.ok()
+}
+
 pub(crate) fn is_image(name: &str, ct: &str) -> bool {
     let n = name.to_lowercase();
     ct.starts_with("image/") || [".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic", ".avif"].iter().any(|e| n.ends_with(e))
@@ -794,8 +800,17 @@ async fn publish(db: &Db, s: &EbaySettings, o: &Order, l: &mut Listing, title: &
             images.push(api.upload_image(&f.name, &image_type(&f.name, &f.content_type), data).await?);
         }
     }
+    // no photo: a preview of the order's 3D model (STL, 3MF …), else the logo
     if images.is_empty() {
-        let logo = db.logo().ok_or("eBay braucht mindestens ein Bild: lade ein Foto beim Auftrag hoch oder hinterlege ein Logo unter Firma & Rechnung")?;
+        for f in db.files(o.id)?.iter().filter(|f| crate::preview::is_model(&f.name)) {
+            if let Some(png) = model_preview(db, f.id).await {
+                images.push(api.upload_image("vorschau.png", "image/png", png).await?);
+                break;
+            }
+        }
+    }
+    if images.is_empty() {
+        let logo = db.logo().ok_or("eBay braucht mindestens ein Bild: lade ein Foto oder ein 3D-Modell beim Auftrag hoch oder hinterlege ein Logo unter Firma & Rechnung")?;
         images.push(api.upload_image("logo.png", "image/png", logo).await?);
     }
 

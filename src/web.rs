@@ -102,6 +102,11 @@ pub fn router(state: AppState) -> Router {
         .route("/products/{id}/images/order", put(order_product_images))
         .route("/products/{id}/images", post(upload_product_images).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
         .route("/product-images/{id}", get(get_product_image).delete(delete_product_image))
+        .route(
+            "/products/{id}/model",
+            get(get_product_model).post(upload_product_model).delete(delete_product_model).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)),
+        )
+        .route("/products/{id}/model/preview", get(get_product_model_preview))
         .route("/products/ebay/refresh", post(refresh_product_ebay))
         .route("/shop/ping", get(shop_ping))
         .route("/shop/listings", get(shop_listings))
@@ -110,6 +115,7 @@ pub fn router(state: AppState) -> Router {
         .route("/shop/discount", post(shop_discount))
         .route("/shop/requests", post(shop_request).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
         .route("/shop/requests/{number}", get(shop_request_status))
+        .route("/shop/preview", post(shop_preview).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
         .route("/shop-settings", get(get_shop_settings).put(put_shop_settings))
         .route("/mail-settings", get(get_mail_settings).put(put_mail_settings))
         .route("/mail-test", post(mail_test))
@@ -127,6 +133,7 @@ pub fn router(state: AppState) -> Router {
         .route("/ebay/orders/sync", post(sync_ebay_orders))
         .route("/orders/{id}/files", post(upload_file).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
         .route("/files/{id}", get(download_file).delete(delete_file))
+        .route("/files/{id}/preview", get(file_preview))
         .route("/orders/{id}/mail-quote", post(mail_quote))
         .route("/invoices/{id}/mail", post(mail_invoice))
         .route("/handbook", get(|| async { ([(header::CONTENT_TYPE, "text/markdown; charset=utf-8")], HANDBOOK) }))
@@ -966,6 +973,7 @@ async fn list_products(State(st): State<AppState>) -> ApiResult<Value> {
         let mut v = json!(p);
         v["ebay"] = json!(ebay.iter().find(|e| e.product_id == p.id));
         v["images"] = json!(st.db.product_images(p.id)?);
+        v["model"] = json!(st.db.product_model(p.id)?);
         products.push(v);
     }
     let s = st.db.ebay_settings();
@@ -1011,6 +1019,74 @@ async fn upload_product_images(State(st): State<AppState>, Path(id): Path<i64>, 
 #[derive(Deserialize)]
 struct ImageOrder {
     ids: Vec<i64>,
+}
+
+/// Renders a 3D model off the async threads.
+async fn render_model(name: String, data: Vec<u8>) -> Result<Vec<u8>, String> {
+    tokio::task::spawn_blocking(move || crate::preview::render(&name, &data)).await.map_err(|e| e.to_string())?
+}
+
+fn png(data: Vec<u8>) -> Response {
+    ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "private, max-age=300")], data).into_response()
+}
+
+/// First file of a multipart upload: (name, content type, bytes).
+async fn first_file(mp: &mut Multipart) -> Result<(String, String, Vec<u8>), ApiError> {
+    while let Some(field) = mp.next_field().await.map_err(|e| bad(format!("Upload: {e}")))? {
+        if let Some(name) = field.file_name().map(str::to_string) {
+            let ct = field.content_type().unwrap_or("application/octet-stream").to_string();
+            let bytes = field.bytes().await.map_err(|e| bad(format!("Upload: {e}")))?;
+            return Ok((name, ct, bytes.to_vec()));
+        }
+    }
+    Err(bad("Keine Datei hochgeladen"))
+}
+
+async fn upload_product_model(State(st): State<AppState>, Path(id): Path<i64>, mut mp: Multipart) -> ApiResult<Value> {
+    let (name, ct, data) = first_file(&mut mp).await?;
+    if !crate::preview::is_model(&name) {
+        return Err(bad(format!("{name} ist kein 3D-Modell (STL, 3MF, OBJ, AMF)")));
+    }
+    let preview = render_model(name.clone(), data.clone()).await.map_err(|e| bad(format!("Aus {name} ließ sich keine Vorschau erstellen: {e}")))?;
+    st.db.set_product_model(id, &name, &ct, &data, &preview)?;
+    // the preview only goes to eBay while the article has no pictures of its own
+    let error = if st.db.product_images(id)?.is_empty() { sync_if_listed(&st.db, id).await } else { None };
+    Ok(Json(json!({ "model": st.db.product_model(id)?, "ebay_error": error })))
+}
+
+async fn get_product_model(State(st): State<AppState>, Path(id): Path<i64>) -> Result<Response, ApiError> {
+    let (name, ct, data) = st.db.product_model_file(id)?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Kein 3D-Modell".into()))?;
+    let ascii: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || ".-_".contains(c) { c } else { '_' }).collect();
+    Ok(([(header::CONTENT_TYPE, ct), (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{ascii}\""))], data).into_response())
+}
+
+async fn get_product_model_preview(State(st): State<AppState>, Path(id): Path<i64>) -> Result<Response, ApiError> {
+    let (data, _) = st.db.product_model_preview(id)?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Kein 3D-Modell".into()))?;
+    Ok(png(data))
+}
+
+async fn delete_product_model(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    st.db.delete_product_model(id)?;
+    let error = if st.db.product_images(id)?.is_empty() { sync_if_listed(&st.db, id).await } else { None };
+    Ok(Json(json!({ "ok": true, "ebay_error": error })))
+}
+
+/// Preview of an order file that is a 3D model.
+async fn file_preview(State(st): State<AppState>, Path(id): Path<i64>) -> Result<Response, ApiError> {
+    let (f, data) = st.db.file(id)?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Datei nicht gefunden".into()))?;
+    if !crate::preview::is_model(&f.name) {
+        return Err(bad(format!("{} ist kein 3D-Modell", f.name)));
+    }
+    Ok(png(render_model(f.name, data).await.map_err(bad)?))
+}
+
+/// Shop: preview picture of an uploaded model (e.g. for the print service form).
+async fn shop_preview(mut mp: Multipart) -> Result<Response, ApiError> {
+    let (name, _, data) = first_file(&mut mp).await?;
+    if !crate::preview::is_model(&name) {
+        return Err(bad(format!("{name} ist kein 3D-Modell (STL, 3MF, OBJ, AMF)")));
+    }
+    Ok(png(render_model(name, data).await.map_err(bad)?))
 }
 
 async fn order_product_images(State(st): State<AppState>, Path(id): Path<i64>, Json(o): Json<ImageOrder>) -> ApiResult<Value> {
@@ -1097,6 +1173,7 @@ async fn inventory(State(st): State<AppState>, Query(q): Query<InventoryQuery>) 
         let mut v = json!(p);
         v["ebay"] = json!(ebay.iter().find(|e| e.product_id == p.id));
         v["images"] = json!(st.db.product_images(p.id)?);
+        v["model"] = json!(st.db.product_model(p.id)?);
         items.push(v);
     }
     Ok(Json(json!({
