@@ -7,7 +7,7 @@
 
 use crate::db::{Db, DbResult};
 use crate::orders::round2;
-use rusqlite::{params, OptionalExtension};
+use crate::sql::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -136,7 +136,7 @@ impl DiscountCode {
     }
 }
 
-fn row_code(r: &rusqlite::Row) -> rusqlite::Result<DiscountCode> {
+fn row_code(r: &crate::sql::Row) -> crate::sql::Result<DiscountCode> {
     Ok(DiscountCode {
         id: r.get(0)?,
         code: r.get(1)?,

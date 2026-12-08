@@ -9,7 +9,7 @@ cost. Everything is managed in a web UI (German).
 ```
 Snapmaker U1 ──► snapmaker2mqtt ──► MQTT broker ──► Layra ──► web UI (http://server:8090)
                                                       │
-                                                      └── SQLite (spools, prints, settings)
+                                                      └── PostgreSQL or SQLite (spools, prints, orders, …)
 ```
 
 ---
@@ -60,6 +60,10 @@ Snapmaker U1 ──► snapmaker2mqtt ──► MQTT broker ──► Layra ─�
   the customer by e-mail and notifies you. Quotes and invoices can be sent as PDF by e-mail (SMTP).
 - **Manual prints** – prints from printers without MQTT (or from before Layra) are entered by hand and deducted from
   the inventory.
+- **Automatic backups** – a ZIP every 24 h (configurable) with a consistent copy of the database (`VACUUM INTO`) plus
+  every invoice as PDF (`rechnungen/<year>/`) and a CSV list, in `/var/lib/layra/backups`; keeps the newest N plus one
+  per month, optional off-site copy to a WebDAV folder (Nextcloud, Storage Box, NAS), "Backup jetzt", download,
+  delete and restore (upload or from the list; the current state is backed up first). Shown in the header status.
 - **User manual** in German under *Hilfe* in the web UI ([docs/handbuch.md](docs/handbuch.md)).
 - Prices without VAT (small business rule, § 19 UStG).
 
@@ -197,10 +201,17 @@ The `.deb` packages are also attached to every [release](https://github.com/Linz
 
 Open `http://<server>:8090`.
 
+The package pulls in PostgreSQL, creates the role and database `layra` (peer login of the system user `layra` over
+the local socket, no password) and adds `postgres: "host=/var/run/postgresql user=layra dbname=layra"` to
+`/etc/layra/config.yml`. On an upgrade from a SQLite installation, Layra copies `/var/lib/layra/layra.db` into the
+empty PostgreSQL database on its next start and renames the file to `layra.db.imported`. Comment the `postgres:` line
+out to stay on SQLite (the package then leaves it alone).
+
 | Path                       | Content                                  |
 |----------------------------|------------------------------------------|
 | `/etc/layra/config.yml`    | configuration (kept on updates)          |
-| `/var/lib/layra/layra.db`  | database – back this file up             |
+| PostgreSQL database `layra`| data (or `/var/lib/layra/layra.db` with SQLite) |
+| `/var/lib/layra/backups`   | automatic backups (ZIP)                  |
 | `journalctl -u layra -f`   | log                                      |
 
 The service runs as the system user `layra`.
@@ -220,8 +231,13 @@ mqtt:
   password: ''
   clientId: layra
   baseTopic: snapmaker2mqtt # must match mqtt.baseTopic of snapmaker2mqtt
-database: /var/lib/layra/layra.db
+database: /var/lib/layra/layra.db   # SQLite file; with postgres set only read once for the import
+postgres: "host=/var/run/postgresql user=layra dbname=layra"   # empty = SQLite
 ```
+
+`postgres` takes a libpq-style string or a URL (`postgres://layra:secret@db.example/layra`); TLS is not supported,
+so use the local socket or a trusted network. PostgreSQL needs ICU support (Debian/Ubuntu packages and the official
+Docker image have it): Layra creates a case-insensitive collation `nocase` in its schema.
 
 Everything cost-related (electricity price, printer power, printer price, lifetime, maintenance, margin, …) is set in
 the web UI under *Einstellungen*. Printers appear automatically as soon as snapmaker2mqtt publishes their state; each
@@ -244,6 +260,7 @@ Requires a current stable Rust toolchain.
 ```bash
 cargo build --release   # target/release/layra
 cargo test
+LAYRA_TEST_PG="host=localhost user=postgres password=postgres dbname=postgres" cargo test   # same tests on PostgreSQL
 cargo install cargo-deb && cargo deb   # target/debian/layra_<version>_amd64.deb
 ```
 
@@ -269,7 +286,7 @@ All data is available as JSON under `/api` (same login as the web UI):
 | Method & path                      | Description                                          |
 |------------------------------------|------------------------------------------------------|
 | `GET /api/health`                  | public, no login: `{status:"ok", app, version}` (monitoring) |
-| `GET /api/status`                  | header status: `{version, started, systems:[{key, name, level: ok/warn/bad/off, text, detail}]}` for MQTT, shop (asks `<shop url>/health.php`) and eBay (refresh token valid, last sync); `?fresh=1` checks again |
+| `GET /api/status`                  | header status: `{version, started, systems:[{key, name, level: ok/warn/bad/off, text, detail}]}` for MQTT, shop (asks `<shop url>/health.php`), eBay (refresh token valid, last sync) and backup (age of the last backup, WebDAV copy); `?fresh=1` checks again |
 | `GET /api/overview`                | printers, live state, toolheads with spools          |
 | `GET/POST /api/spools`             | inventory incl. summary / add spools (`count`)       |
 | `PUT/DELETE /api/spools/{id}`      | edit / delete a spool                                |
@@ -318,6 +335,12 @@ All data is available as JSON under `/api` (same login as the web UI):
 | `GET /api/handbook`                | user manual (Markdown)                               |
 | `GET/PUT /api/mail-settings`, `POST /api/mail-test` | SMTP account                                |
 | `GET/PUT /api/shop-settings`       | qualities, estimate parameters           |
+| `GET/PUT /api/backup-settings`     | backup interval, retention, folder, WebDAV (password never returned; empty keeps, `-` deletes); GET also returns `state` and `files` |
+| `POST /api/backups`                | make a backup now                        |
+| `GET/DELETE /api/backups/{name}`   | download / delete a backup ZIP           |
+| `POST /api/backups/{name}/restore` | restore a backup from the list (current state is backed up first) |
+| `POST /api/backups/restore`        | restore an uploaded backup ZIP (raw body) |
+| `POST /api/backup-webdav-test`     | write and delete a test file in the WebDAV folder |
 | `POST /api/orders/{id}/files`, `GET/DELETE /api/files/{id}` | files of an order (multipart upload) |
 | `POST /api/orders/{id}/mail-quote`, `POST /api/invoices/{id}/mail` | send quote / invoice as PDF `{to, subject, body}` |
 
@@ -350,7 +373,7 @@ src/
 ├── main.rs      # entry point, CLI, startup
 ├── config.rs    # config.yml
 ├── tracker.rs   # MQTT client, print tracking, automatic spool assignment
-├── db.rs        # SQLite schema and queries
+├── db.rs        # schema and queries
 ├── calc.rs      # cost model
 ├── orders.rs    # orders, positions, invoices, company data
 ├── invoice.rs   # invoice layout
@@ -362,6 +385,9 @@ src/
 ├── filament_types.rs # filament types (spool templates)
 ├── shop.rs      # shop API: options, price estimate
 ├── mail.rs      # SMTP mails (request confirmation, quote, invoice)
+├── sql.rs       # database layer: SQLite or PostgreSQL behind one API (SQL translation, value mapping, copy)
+├── backup.rs    # automatic backups, pruning, WebDAV copy, restore
+├── zip.rs       # minimal ZIP writer/reader (deflate)
 └── web.rs       # HTTP API and embedded UI
 static/index.html  # web UI
 packaging/         # systemd unit, default config, Debian maintainer script

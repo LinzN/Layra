@@ -4,7 +4,7 @@
 //! variant and color are the same, so spools created before the type existed count too.
 
 use crate::db::{normalize_color, now, Db, DbResult, Spool};
-use rusqlite::{params, Row};
+use crate::sql::{params, Row};
 use serde::{Deserialize, Serialize};
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -100,7 +100,7 @@ impl FilamentType {
 
 const COLS: &str = "id, material, subtype, vendor, color_name, color_hex, diameter, initial_g, price, empty_spool_g, note";
 
-fn row(r: &Row) -> rusqlite::Result<FilamentType> {
+fn row(r: &Row) -> crate::sql::Result<FilamentType> {
     let (material, subtype, vendor, color_name): (String, String, String, String) = (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?);
     Ok(FilamentType {
         id: r.get(0)?,

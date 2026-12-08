@@ -23,15 +23,16 @@ Die Oberfläche hat diese Bereiche (oben in der Leiste):
 
 ### Systemstatus
 
-Rechts oben in der Leiste zeigen drei Punkte, ob alles läuft:
+Rechts oben in der Leiste zeigen vier Punkte, ob alles läuft:
 
 | Punkt | Grün | Gelb | Rot | Grau |
 | --- | --- | --- | --- | --- |
 | **MQTT** | Verbindung zum MQTT-Broker steht, Druckerdaten kommen an | – | Broker nicht erreichbar | – |
 | **Shop** | Shop ist erreichbar (Layra fragt jede Minute `health.php` ab) | Shop läuft, erreicht aber Layra nicht oder der eBay-Abgleich des Shops hängt | Shop nicht erreichbar | keine Shop-Adresse eingetragen |
+| **Backup** | letztes Backup ist aktuell | automatische Backups aus, noch keins gemacht, das letzte ist zu alt oder die Kopie außer Haus ging nicht | letztes Backup fehlgeschlagen | – |
 | **eBay** | Konto verbunden, Freigabe gültig | Freigabe läuft in weniger als 30 Tagen ab oder der letzte Abgleich ist fehlgeschlagen | nicht verbunden, Freigabe abgelaufen oder von eBay abgelehnt | eBay nicht eingerichtet |
 
-Ein Klick auf einen Punkt öffnet die Details: seit wann, welche Adresse, was eBay meldet, wann der Shop sich zuletzt bei Layra gemeldet hat. **Erneut prüfen** fragt Shop und eBay sofort neu ab. Ist Layra selbst nicht erreichbar (Dienst aus, Netzwerk weg), steht dort rot **Layra nicht erreichbar**.
+Ein Klick auf einen Punkt öffnet die Details (oben steht auch, welche Datenbank Layra nutzt): seit wann, welche Adresse, was eBay meldet, wann der Shop sich zuletzt bei Layra gemeldet hat. **Erneut prüfen** fragt Shop und eBay sofort neu ab. Ist Layra selbst nicht erreichbar (Dienst aus, Netzwerk weg), steht dort rot **Layra nicht erreichbar**.
 
 Auf schmalen Bildschirmen siehst du nur die Punkte; der Name steht im Tooltip.
 
@@ -56,6 +57,8 @@ Danach trägst du in `/etc/layra/config.yml` deinen MQTT-Broker ein (dort, wo sn
 sudo nano /etc/layra/config.yml
 sudo systemctl restart layra
 ```
+
+Das Paket installiert PostgreSQL gleich mit und legt dafür die Datenbank `layra` mit dem gleichnamigen Benutzer an. Ein Passwort brauchst du dafür nicht, Layra meldet sich über den lokalen Zugang an. Hattest du Layra vorher schon (mit der eingebauten SQLite-Datenbank), übernimmt Layra beim ersten Start nach dem Update alle Daten nach PostgreSQL. Die alte Datei bleibt als `/var/lib/layra/layra.db.imported` liegen.
 
 Die Oberfläche erreichst du unter `http://<server>:8090`. Beim ersten Aufruf legst du dein **Admin-Konto** an (Benutzername und Passwort, mindestens 8 Zeichen). Danach meldest du dich damit an.
 
@@ -472,6 +475,27 @@ Dichten für die Umrechnung von Millimetern in Gramm (PLA 1,24 g/cm³ …). Neue
 - **Angebot**: eigene Überschrift, Einleitung und Gültigkeit in Tagen.
 - **Kleinunternehmer gem. § 19 UStG**: druckt den Hinweis, dass keine Umsatzsteuer berechnet wird.
 
+### Backups
+
+Layra macht von selbst Backups, ab Werk einmal am Tag. Ein Backup ist eine ZIP-Datei mit
+
+- der kompletten Datenbank (Aufträge, Rechnungen, Kunden, Artikel mit Bildern, Lager, Drucke, Shop-Dateien, Einstellungen, Benutzer),
+- allen **Rechnungen als PDF**, nach Jahren sortiert (`rechnungen/2026/…`), und einer Rechnungsliste als CSV. Die PDFs lassen sich auch ohne Layra öffnen, z. B. für das Finanzamt.
+
+Einstellungen:
+
+- **Automatisches Backup**: alle 6 oder 12 Stunden, täglich, alle 2 Tage oder wöchentlich. Mit dem Haken **automatische Backups an** schaltest du es ab (nicht empfohlen, der Punkt oben wird dann gelb).
+- **Immer behalten**: so viele der neuesten Backups bleiben liegen (ab Werk 14).
+- **Dazu je Monat eins**: zusätzlich bleibt vom jeweiligen Monat das letzte Backup liegen, ab Werk für 12 Monate. Ältere löscht Layra.
+- **Ordner auf dem Server**: leer lassen, dann landen die Backups in `/var/lib/layra/backups`. Für einen anderen Ordner (z. B. eine eingehängte NAS-Freigabe) muss der Dienst dort schreiben dürfen: `sudo systemctl edit layra`, dort `[Service]` und `ReadWritePaths=/mnt/nas/layra` eintragen, dann `sudo systemctl restart layra`.
+- **Kopie außer Haus (WebDAV)**: Ein Backup nur auf demselben Server hilft nicht, wenn der Server kaputtgeht. Trag einen WebDAV-Ordner ein (Nextcloud, Hetzner Storage Box, Synology/QNAP-NAS, Strato HiDrive …), dann schickt Layra jedes Backup zusätzlich dorthin und räumt dort genauso auf. **Verbindung testen** schreibt eine kleine Testdatei. Bei Nextcloud lautet die Adresse `https://deine-cloud/remote.php/dav/files/BENUTZER/Ordner/`, als Passwort am besten ein App-Passwort.
+
+**Backup jetzt** macht sofort ein Backup, z. B. vor einem Update. Unter **Vorhandene Backups** kannst du jedes herunterladen, löschen oder **einspielen**.
+
+**Einspielen** setzt ganz Layra auf den Stand des Backups zurück. Alles, was danach dazukam, ist dann weg. Layra sichert den jetzigen Stand vorher als eigenes Backup („vor Wiederherstellung“), du kannst also zurück. Die Backup-Einstellungen dieses Servers bleiben, wie sie sind. Mit **Backup-Datei einspielen…** lädst du eine ZIP-Datei von deinem Rechner hoch, z. B. nach einem Umzug auf einen neuen Server.
+
+Das Backup enthält Kundendaten und Zugangsdaten (eBay, E-Mail). Bewahre es so sicher auf wie den Server selbst.
+
 ### E-Mail
 
 Die Daten bekommst du von deinem Mail-Anbieter (SMTP-Server, Port, Benutzername, Passwort).
@@ -609,7 +633,7 @@ Wenn deine eufymake2mqtt-Installation unter einem anderen Topic sendet (z. B. `a
 ## Updates und Datensicherung
 
 - **Update**: `sudo apt update && sudo apt upgrade`. Einstellungen, Lager, Aufträge und Rechnungen bleiben erhalten.
-- **Datensicherung**: Alles liegt in einer Datei, `/var/lib/layra/layra.db`. Sichere sie regelmäßig, am besten bei gestopptem Dienst (`sudo systemctl stop layra`, kopieren, `sudo systemctl start layra`).
+- **Datensicherung**: Layra macht automatisch Backups (siehe Einstellungen → Backups). Sie liegen in `/var/lib/layra/backups`. Richte die Kopie außer Haus per WebDAV ein, oder hol dir die ZIP-Dateien regelmäßig von dort ab. Vor einem Update lohnt sich **Backup jetzt**.
 - **Log** bei Problemen: `journalctl -u layra -f`.
 
 ## Häufige Fragen
@@ -631,5 +655,9 @@ Wenn deine eufymake2mqtt-Installation unter einem anderen Topic sendet (z. B. `a
 **Die Testmail kommt nicht an.** Prüfe Server, Port und Verschlüsselung (587 mit STARTTLS oder 465 mit SSL/TLS) und ob die Absenderadresse zu deinem Postfach gehört. Die Fehlermeldung des Servers steht im Hinweis. Fehlgeschlagene Mails zu einem Auftrag siehst du dort unter **E-Mails**.
 
 **Der Shop zeigt „Layra nicht erreichbar“ oder keine Farben.** Prüfe, ob der Token in der config.php des Shops ein gültiger (nicht widerrufener) API-Token mit Berechtigung Shop oder Admin ist und ob eine Spule der Farbe genug Rest hat.
+
+**Kann ich statt PostgreSQL die eingebaute Datenbank nutzen?** Ja. Setz in `/etc/layra/config.yml` vor die Zeile `postgres:` ein `#` und starte Layra neu. Dann nutzt Layra die Datei unter `database`. Willst du deine Daten mitnehmen, mach vorher **Backup jetzt** und spiel das Backup danach wieder ein. Backups funktionieren mit beiden Datenbanken gleich.
+
+**Wie bekomme ich meine Daten auf einen neuen Server?** Auf dem alten Server **Backup jetzt** und herunterladen. Auf dem neuen Layra installieren, Admin-Konto anlegen, unter Einstellungen → Backups **Backup-Datei einspielen…** wählen. Danach meldest du dich mit deinem alten Passwort an.
 
 **Mein Logo sieht im Ausdruck grau aus.** Lade es mit dem Haken „Schwarz-Weiß“ hoch, oder nimm eine Version mit klaren schwarzen Flächen.
