@@ -112,6 +112,14 @@ pub fn router(state: AppState) -> Router {
             get(get_product_model).post(upload_product_model).delete(delete_product_model).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)),
         )
         .route("/products/{id}/model/preview", get(get_product_model_preview))
+        .route("/products/{id}/model/library", post(product_model_from_library).put(product_model_to_library))
+        .route("/models", get(list_models).post(upload_models).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
+        .route("/models/{id}", put(update_model).delete(delete_model))
+        .route("/models/{id}/file", get(get_model_file).put(replace_model_file).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
+        .route("/models/{id}/preview", get(get_model_preview))
+        .route("/models/{id}/order", post(model_to_order))
+        .route("/jobs/{id}/model", put(put_job_model))
+        .route("/files/{id}/library", post(file_to_library))
         .route("/products/ebay/refresh", post(refresh_product_ebay))
         .route("/shop/ping", get(shop_ping))
         .route("/shop/listings", get(shop_listings))
@@ -651,6 +659,8 @@ async fn list_jobs(State(st): State<AppState>, Query(q): Query<JobQuery>) -> Api
     let spools: BTreeMap<i64, Spool> = st.db.spools(true)?.into_iter().map(|s| (s.id, s)).collect();
     let job_orders: BTreeMap<i64, i64> = st.db.job_orders()?.into_iter().collect();
     let stocked: BTreeMap<i64, i64> = st.db.stocked_jobs()?.into_iter().collect();
+    let job_models = st.db.job_models()?;
+    let models: BTreeMap<i64, crate::library::Model> = st.db.models()?.into_iter().map(|m| (m.id, m)).collect();
     let mut jobs = Vec::new();
     let (mut sum_g, mut sum_cost, mut sum_secs) = (0.0, 0.0, 0.0);
     for j in st.db.jobs(q.limit.unwrap_or(200).min(5000))? {
@@ -676,6 +686,9 @@ async fn list_jobs(State(st): State<AppState>, Query(q): Query<JobQuery>) -> Api
         jobs.push(json!({
             "order_id": job_orders.get(&j.id),
             "stocked": stocked.get(&j.id).copied().unwrap_or(0),
+            "model_id": job_models.get(&j.id),
+            "model_name": job_models.get(&j.id).and_then(|m| models.get(m)).map(|m| m.name.clone()),
+            "model_preview": job_models.get(&j.id).and_then(|m| models.get(m)).is_some_and(|m| m.has_preview),
             "id": j.id,
             "printer": j.printer,
             "printer_name": names.get(&j.printer).cloned().unwrap_or_else(|| j.printer.clone()),
@@ -1074,6 +1087,197 @@ async fn delete_product_model(State(st): State<AppState>, Path(id): Path<i64>) -
     st.db.delete_product_model(id)?;
     let error = if st.db.product_images(id)?.is_empty() { sync_if_listed(&st.db, id).await } else { None };
     Ok(Json(json!({ "ok": true, "ebay_error": error })))
+}
+
+// ---------- model library ----------
+
+/// Renders the preview; an empty picture when the file can't be drawn (it is kept anyway).
+async fn library_preview(name: &str, data: &[u8]) -> Vec<u8> {
+    match render_model(name.to_string(), data.to_vec()).await {
+        Ok(p) => p,
+        Err(e) => {
+            tracing::warn!("Keine Vorschau für {name}: {e}");
+            Vec::new()
+        }
+    }
+}
+
+async fn list_models(State(st): State<AppState>) -> ApiResult<Value> {
+    let settings = st.db.settings();
+    let products = st.db.model_products()?;
+    // prints per model: count, filament, cost, last print
+    let mut stats: BTreeMap<i64, (i64, f64, f64, String)> = BTreeMap::new();
+    let links = st.db.job_models()?;
+    if !links.is_empty() {
+        for j in st.db.jobs(100_000)? {
+            let Some(m) = links.get(&j.id) else { continue };
+            let usages = st.db.usages(j.id)?;
+            let filament: f64 = usages.iter().map(|u| u.cost).sum();
+            let grams: f64 = usages.iter().map(|u| u.grams).sum();
+            let cost = cost_of(&st.db, &j, filament, &settings);
+            let e = stats.entry(*m).or_insert((0, 0.0, 0.0, String::new()));
+            e.0 += 1;
+            e.1 += grams;
+            e.2 += cost.total;
+            if j.started > e.3 {
+                e.3 = j.started.clone();
+            }
+        }
+    }
+    let mut cats: Vec<String> = Vec::new();
+    let models: Vec<Value> = st
+        .db
+        .models()?
+        .into_iter()
+        .map(|m| {
+            if !m.category.is_empty() && !cats.contains(&m.category) {
+                cats.push(m.category.clone());
+            }
+            let (prints, grams, cost, last) = stats.get(&m.id).cloned().unwrap_or_default();
+            let mut v = json!(m);
+            v["prints"] = json!(prints);
+            v["avg_grams"] = json!(if prints > 0 { grams / prints as f64 } else { 0.0 });
+            v["avg_cost"] = json!(if prints > 0 { cost / prints as f64 } else { 0.0 });
+            v["last_print"] = json!(last);
+            v["products"] = json!(products.get(&m.id).map(|l| l.iter().map(|(id, n)| json!({ "id": id, "name": n })).collect::<Vec<_>>()).unwrap_or_default());
+            v
+        })
+        .collect();
+    cats.sort_by_key(|c| c.to_lowercase());
+    Ok(Json(json!({ "models": models, "categories": cats })))
+}
+
+/// Multipart: one or more files, optional fields name, category, note (name only with one file).
+async fn upload_models(State(st): State<AppState>, mut mp: Multipart) -> ApiResult<Value> {
+    let mut input = crate::library::ModelInput::default();
+    let mut files: Vec<(String, String, Vec<u8>)> = Vec::new();
+    while let Some(field) = mp.next_field().await.map_err(|e| bad(format!("Upload: {e}")))? {
+        match field.file_name().map(str::to_string) {
+            Some(name) => {
+                let ct = field.content_type().unwrap_or("application/octet-stream").to_string();
+                let bytes = field.bytes().await.map_err(|e| bad(format!("Upload: {e}")))?;
+                crate::library::check_file(&name).map_err(bad)?;
+                files.push((name, ct, bytes.to_vec()));
+            }
+            None => {
+                let key = field.name().unwrap_or("").to_string();
+                let text = field.text().await.map_err(|e| bad(format!("Upload: {e}")))?;
+                match key.as_str() {
+                    "name" => input.name = text,
+                    "category" => input.category = text,
+                    "note" => input.note = text,
+                    _ => {}
+                }
+            }
+        }
+    }
+    if files.is_empty() {
+        return Err(bad("Keine Datei hochgeladen"));
+    }
+    if files.len() > 1 {
+        input.name.clear();
+    }
+    let mut ids = Vec::new();
+    let mut no_preview = Vec::new();
+    for (name, ct, data) in files {
+        let preview = library_preview(&name, &data).await;
+        if preview.is_empty() {
+            no_preview.push(name.clone());
+        }
+        ids.push(st.db.add_model(&input, &name, &ct, &data, &preview)?);
+    }
+    Ok(Json(json!({ "ids": ids, "no_preview": no_preview })))
+}
+
+async fn update_model(State(st): State<AppState>, Path(id): Path<i64>, Json(m): Json<crate::library::ModelInput>) -> ApiResult<Value> {
+    st.db.update_model(id, &m)?;
+    Ok(Json(json!({ "model": st.db.model(id)? })))
+}
+
+async fn delete_model(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    st.db.delete_model(id)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn get_model_file(State(st): State<AppState>, Path(id): Path<i64>) -> Result<Response, ApiError> {
+    let (name, ct, data) = st.db.model_file(id)?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Modell nicht gefunden".into()))?;
+    let ascii: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || ".-_".contains(c) { c } else { '_' }).collect();
+    Ok(([(header::CONTENT_TYPE, ct), (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{ascii}\""))], data).into_response())
+}
+
+async fn replace_model_file(State(st): State<AppState>, Path(id): Path<i64>, mut mp: Multipart) -> ApiResult<Value> {
+    let (name, ct, data) = first_file(&mut mp).await?;
+    crate::library::check_file(&name).map_err(bad)?;
+    let preview = library_preview(&name, &data).await;
+    let products = st.db.replace_model_file(id, &name, &ct, &data, &preview)?;
+    // articles without own pictures show the new preview on eBay too
+    let mut error = None;
+    for p in products {
+        if st.db.product_images(p)?.is_empty() {
+            if let Some(e) = sync_if_listed(&st.db, p).await {
+                error.get_or_insert(e);
+            }
+        }
+    }
+    Ok(Json(json!({ "model": st.db.model(id)?, "no_preview": preview.is_empty(), "ebay_error": error })))
+}
+
+async fn get_model_preview(State(st): State<AppState>, Path(id): Path<i64>) -> Result<Response, ApiError> {
+    let data = st.db.model_preview(id)?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Keine Vorschau".into()))?;
+    Ok(png(data))
+}
+
+#[derive(Deserialize)]
+struct OrderRef {
+    order_id: i64,
+}
+
+async fn model_to_order(State(st): State<AppState>, Path(id): Path<i64>, Json(r): Json<OrderRef>) -> ApiResult<Value> {
+    Ok(Json(json!({ "file_id": st.db.add_model_to_order(id, r.order_id)? })))
+}
+
+#[derive(Deserialize)]
+struct JobModel {
+    model_id: Option<i64>,
+}
+
+async fn put_job_model(State(st): State<AppState>, Path(id): Path<i64>, Json(r): Json<JobModel>) -> ApiResult<Value> {
+    st.db.set_job_model(id, r.model_id)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct ModelRef {
+    model_id: i64,
+}
+
+async fn product_model_from_library(State(st): State<AppState>, Path(id): Path<i64>, Json(r): Json<ModelRef>) -> ApiResult<Value> {
+    st.db.set_product_model_from_library(id, r.model_id)?;
+    let error = if st.db.product_images(id)?.is_empty() { sync_if_listed(&st.db, id).await } else { None };
+    Ok(Json(json!({ "model": st.db.product_model(id)?, "ebay_error": error })))
+}
+
+/// Puts the article's own model into the library (and links the article to it).
+async fn product_model_to_library(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    if let Some(m) = st.db.product_model_library(id)? {
+        return Ok(Json(json!({ "id": m, "existed": true })));
+    }
+    let (name, ct, data) = st.db.product_model_file(id)?.ok_or_else(|| bad("Der Artikel hat kein 3D-Modell"))?;
+    let (preview, _) = st.db.product_model_preview(id)?.unwrap_or_default();
+    let pname = st.db.products()?.into_iter().find(|p| p.id == id).map(|p| p.name).unwrap_or_default();
+    let mid = st.db.add_model(&crate::library::ModelInput { name: pname, ..Default::default() }, &name, &ct, &data, &preview)?;
+    st.db.set_product_model_from_library(id, mid)?;
+    Ok(Json(json!({ "id": mid })))
+}
+
+/// Puts an order file (e.g. from a shop request) into the library.
+async fn file_to_library(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    let (f, data) = st.db.file(id)?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Datei nicht gefunden".into()))?;
+    crate::library::check_file(&f.name).map_err(bad)?;
+    let preview = library_preview(&f.name, &data).await;
+    let note = format!("aus Auftrag A-{}", f.order_id);
+    let mid = st.db.add_model(&crate::library::ModelInput { note, ..Default::default() }, &f.name, &f.content_type, &data, &preview)?;
+    Ok(Json(json!({ "id": mid })))
 }
 
 /// Preview of an order file that is a 3D model.

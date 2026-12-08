@@ -18,6 +18,7 @@ mod ebay_products;
 mod filament_types;
 mod inventory;
 mod invoice;
+mod library;
 mod mail;
 mod orders;
 mod preview;
