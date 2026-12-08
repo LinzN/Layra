@@ -21,6 +21,7 @@ mod invoice;
 mod mail;
 mod orders;
 mod pdf;
+mod shipping;
 mod shop;
 mod sql;
 mod status;

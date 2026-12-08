@@ -344,7 +344,7 @@ let timer = null;
 async function route() {
   const v = (location.hash || "#overview").slice(1);
   const m = v.match(/^order-(\d+)$/);
-  document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.v === (m || v === "discounts" ? "orders" : v)));
+  document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.v === (m || v === "discounts" ? "orders" : v === "shipping" ? "products" : v)));
   const cur = document.querySelector("#nav a.active");
   $("#menucur").textContent = cur ? cur.firstChild.textContent.trim() : "Menü";
   setMenu(false);
@@ -1076,7 +1076,7 @@ function itemDialog(orderId, it) {
 
 views.order = async (id) => {
   const view = $("#view");
-  const [o, jobs, { customers }, { products }] = await Promise.all([api(`/orders/${id}`), api("/jobs?limit=300"), api("/customers"), api("/products")]);
+  const [o, jobs, { customers }, { products }, { methods: ships }] = await Promise.all([api(`/orders/${id}`), api("/jobs?limit=300"), api("/customers"), api("/products"), api("/shipping-methods")]);
   const ord = o.order;
   const free = jobs.jobs.filter((j) => !j.order_id && j.status !== "running");
   view.innerHTML = `
@@ -1100,7 +1100,7 @@ views.order = async (id) => {
             <button class="ghost" id="addmanual">+ Manueller Druck</button>
             ${products.some((p) => !p.archived) ? `<select id="prodpick" style="max-width:260px"><option value="">+ Artikel …</option>${products.filter((p) => !p.archived).map((p) => `<option value="${p.id}">${esc(p.name)} · ${eur(p.price)}${p.stock ? ` · ${p.stock} auf Lager` : ""}</option>`).join("")}</select>` : `<a class="small" href="#products">Artikel anlegen</a>`}
             <button class="ghost" id="adddisc">+ Rabatt</button>
-            <button class="ghost" id="addship">+ Versand</button>
+            <select id="addship" style="max-width:240px"><option value="">+ Versand …</option>${ships.filter((m) => !m.archived).map((m) => `<option value="${m.id}">${esc(m.name)} · ${m.price > 0 ? eur(m.price) : "kostenlos"}</option>`).join("")}<option value="frei">frei eingeben …</option></select>
           </div>
           <div class="row discrow" style="margin:0 0 10px;gap:6px;flex-wrap:wrap">
             ${ord.source === "ebay" ? (ord.discount_code ? `<span class="small muted">eBay-Gutschein</span> ${codeBadge(ord.discount_code)}` : "")
@@ -1187,7 +1187,13 @@ views.order = async (id) => {
     $("#codein").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); $("#codeapply").click(); } };
   }
   if ($("#codedel")) $("#codedel").onclick = () => setCode("");
-  $("#addship").onclick = () => itemDialog(id, { description: "Versand\nDHL Paket", quantity: 1, unit_price: 0, cost: 0, id: null });
+  $("#addship").onchange = async (e) => {
+    const v = e.target.value; e.target.value = "";
+    if (v === "frei") return itemDialog(id, { description: "Versand\nDHL Paket", quantity: 1, unit_price: 0, cost: 0, id: null });
+    if (!v) return;
+    await api(`/orders/${id}/shipping`, { method: "POST", body: { shipping_id: +v } });
+    toast("Versand eingetragen"); route();
+  };
   view.querySelectorAll("[data-up],[data-down]").forEach((b) => (b.onclick = async () => {
     await api(`/items/${b.dataset.up || b.dataset.down}/move`, { method: "POST", body: { dir: b.dataset.up ? -1 : 1 } }); route();
   }));
@@ -1313,8 +1319,10 @@ views.invoices = async () => {
 };
 
 // ---------- products ----------
-function productDialog(pr, preset, ebayOn = true) {
+async function productDialog(pr, preset, ebayOn = true) {
+  const { methods: ships } = await api("/shipping-methods");
   const v = pr || preset || { name: "", description: "", price: 0, cost: 0, archived: false };
+  const shipSel = ships.filter((m) => !m.archived || m.id === v.shipping_id);
   const e = (pr && pr.ebay) || { enabled: false, quantity: 1, title: "", description: "", category_id: "", aspects: "" };
   const imgs = (pr && pr.images) || [];
   const ebayBox = ebayOn ? `
@@ -1335,6 +1343,8 @@ function productDialog(pr, preset, ebayOn = true) {
       <label class="f">Kosten (€)<input type="number" name="c" min="0" step="0.01" value="${+(+v.cost).toFixed(2)}" title="Für die Gewinnübersicht"></label>
       <label class="f">Auf Lager (Stück)<input type="number" name="s" min="0" step="1" value="${v.stock || 0}" title="Fertig gedruckte Teile. Bei eBay wird genau diese Menge angeboten, Verkäufe ziehen sie ab."></label>
       <label class="f">Lagerort<input name="l" value="${esc(v.location || "")}" placeholder="z. B. Regal 2, Kiste A"></label>
+      <label class="f wide">Versandart<span class="row" style="gap:8px"><select name="sh" style="flex:1" title="Versandarten legst du unter Artikel → Versandarten an"><option value="0">– keine –</option>${shipSel.map((m) => `<option value="${m.id}" ${m.id === v.shipping_id ? "selected" : ""}>${esc(m.name)} · ${m.price > 0 ? eur(m.price) : "kostenlos"}</option>`).join("")}</select></span>
+        <span class="small muted">${ebayOn ? "Gilt bei eBay als Versand des Angebots und kommt" : "Kommt"} automatisch als Position in den Auftrag, wenn du den Artikel hinzufügst.</span></label>
       ${pr ? `<label class="small wide"><input type="checkbox" name="a" ${v.archived ? "checked" : ""}> archiviert (nicht mehr auswählbar${e.enabled ? ", eBay-Angebot wird beendet" : ""})</label>` : ""}
       <div class="f wide">Bilder <span class="small muted">(höchstens 12, das erste ist das Titelbild${ebayOn ? ", gehen automatisch zu eBay" : ""}; eBay verlangt mindestens 500 px)</span>
         <div class="row" id="imgbox" style="gap:10px;flex-wrap:wrap;margin-top:6px">${imgs.map((im, i) => `<span class="pimg" data-img="${im.id}">
@@ -1345,7 +1355,7 @@ function productDialog(pr, preset, ebayOn = true) {
       ${ebayBox}
     </div>`, [{ label: "Abbrechen" }, { label: "Speichern", cls: "primary", submit: true, action: async () => {
       const f = $("#dlgForm").elements;
-      const body = { name: f.n.value, description: f.d.value, price: +f.p.value || 0, cost: +f.c.value || 0, archived: f.a ? f.a.checked : false, stock: Math.max(0, Math.round(+f.s.value || 0)), location: f.l.value };
+      const body = { name: f.n.value, description: f.d.value, price: +f.p.value || 0, cost: +f.c.value || 0, archived: f.a ? f.a.checked : false, stock: Math.max(0, Math.round(+f.s.value || 0)), location: f.l.value, shipping_id: +f.sh.value || 0 };
       let id = pr && pr.id, errs = [];
       if (pr) { const r = await api(`/products/${pr.id}`, { method: "PUT", body }); if (r.ebay_error) errs.push(r.ebay_error); }
       else id = (await api("/products", { method: "POST", body })).id;
@@ -1530,16 +1540,18 @@ views.inventory = async () => {
 
 views.products = async () => {
   const view = $("#view");
-  const r0 = await api("/products");
+  const [r0, sh] = await Promise.all([api("/products"), api("/shipping-methods")]);
   const { products } = r0;
   const ebayOn = r0.ebay_connected;
+  const shipName = (id) => (sh.methods.find((m) => m.id === id) || {}).name;
   view.innerHTML = `
-    <div class="head"><div><h2>Artikel</h2><span class="muted small">Feste Produkte und Leistungen (Shop-Artikel, Versand, Design), die du schnell in Aufträge übernimmst</span></div><button class="primary" id="newprod">+ Neuer Artikel</button></div>
+    <div class="head"><div><h2>Artikel</h2><span class="muted small">Feste Produkte und Leistungen (Shop-Artikel, Versand, Design), die du schnell in Aufträge übernimmst</span></div><div class="row"><button id="shipping" title="Versandarten mit Preisen, die du Artikeln und Aufträgen zuordnest">Versandarten</button><button class="primary" id="newprod">+ Neuer Artikel</button></div></div>
     <div class="card tablewrap">
-    ${products.length ? `<table><thead><tr><th>Name</th><th>Details</th><th class="num">Preis</th><th class="num">Kosten</th><th class="num">Gewinn</th><th class="num" title="Fertig gedruckte Teile">Auf Lager</th>${ebayOn ? "<th>eBay</th>" : ""}<th></th></tr></thead><tbody>
+    ${products.length ? `<table><thead><tr><th>Name</th><th>Details</th><th class="num">Preis</th><th class="num">Kosten</th><th class="num">Gewinn</th>${sh.methods.length ? "<th>Versand</th>" : ""}<th class="num" title="Fertig gedruckte Teile">Auf Lager</th>${ebayOn ? "<th>eBay</th>" : ""}<th></th></tr></thead><tbody>
       ${products.map((p) => `<tr style="${p.archived ? "opacity:.55" : ""}"><td>${p.images && p.images.length ? `<img class="thumb" src="/api/product-images/${p.images[0].id}" alt="" loading="lazy">` : ""}<strong>${esc(p.name)}</strong>${p.archived ? ` <span class="badge">archiviert</span>` : ""}</td>
         <td class="small muted" style="white-space:pre-line">${esc(p.description)}</td><td class="num">${eur(p.price)}</td><td class="num muted">${eur(p.cost)}</td>
         <td class="num">${eur(p.price - p.cost)}</td>
+        ${sh.methods.length ? `<td class="small">${p.shipping_id && shipName(p.shipping_id) ? esc(shipName(p.shipping_id)) : `<span class="muted">–</span>`}</td>` : ""}
         <td class="num" style="white-space:nowrap"><button class="ghost icon" data-stock="${p.id}" data-d="-1" title="1 Stück ausbuchen" ${p.stock ? "" : "disabled"}>−</button><strong style="display:inline-block;min-width:2.2em;text-align:center">${p.stock}</strong><button class="ghost icon" data-stock="${p.id}" data-d="1" title="1 Stück einlagern">+</button></td>
         ${ebayOn ? `<td>${p.ebay && (p.ebay.enabled || p.ebay.status) ? `${p.ebay.url && p.ebay.status === "aktiv" ? `<a href="${esc(p.ebay.url)}" target="_blank" rel="noopener">${ebayBadge(p.ebay)}</a>` : ebayBadge(p.ebay) || `<span class="badge">nicht eingestellt</span>`}${p.ebay.sold ? `<div class="small muted">${p.ebay.sold} verkauft</div>` : ""}` : ""}</td>` : ""}
         <td class="num"><button class="ghost" data-toord="${p.id}">+ Auftrag</button><button class="ghost" data-pedit="${p.id}">Bearbeiten</button><button class="ghost danger" data-pdel="${p.id}">Löschen</button></td></tr>`).join("")}
@@ -1547,6 +1559,7 @@ views.products = async () => {
     </div>`;
   const byId = (id) => products.find((p) => p.id === +id);
   $("#newprod").onclick = () => productDialog(null, null, ebayOn);
+  $("#shipping").onclick = () => (location.hash = "#shipping");
   view.querySelectorAll("[data-pedit]").forEach((b) => (b.onclick = () => productDialog(byId(b.dataset.pedit), null, ebayOn)));
   if (ebayOn && products.some((p) => p.ebay && p.ebay.status === "aktiv") && !views.products.refreshed) {
     views.products.refreshed = true;
@@ -1567,6 +1580,84 @@ views.products = async () => {
     pickOrder("Artikel zu Auftrag hinzufügen", `<p class="muted">${esc(p.name)} · ${eur(p.price)}</p>`, (oid) => api(`/orders/${oid}/products`, { method: "POST", body: { product_id: p.id } }));
   }));
 };
+
+// ---------- shipping methods ----------
+views.shipping = async () => {
+  const view = $("#view");
+  const { methods, ebay_connected: ebayOn, default_policy } = await api("/shipping-methods");
+  views.shipping.ebay = ebayOn;
+  const act = methods.filter((m) => !m.archived);
+  const ebayState = (m) => {
+    if (!ebayOn) return `<span class="muted small">–</span>`;
+    if (m.ebay_error) return `<span class="badge b-bad" title="${esc(m.ebay_error)}">Fehler</span>`;
+    if (!m.ebay_auto) return m.ebay_policy ? `<span class="badge">eigene Richtlinie</span>` : `<span class="badge b-warn">keine Richtlinie</span>`;
+    if (!m.service) return `<span class="badge b-warn">Versandservice fehlt</span>`;
+    return m.ebay_policy ? `<span class="badge b-ok">Richtlinie aktuell</span>` : `<span class="badge" title="Layra legt die Richtlinie an, sobald du die Versandart speicherst oder ein Artikel sie bei eBay braucht">noch nicht bei eBay</span>`;
+  };
+  view.innerHTML = `
+    <div class="head"><div class="row"><a href="#products" class="small" style="text-decoration:none">← Artikel</a><h2 style="margin-left:8px">Versandarten</h2></div><button class="primary" id="newship">+ Neue Versandart</button></div>
+    <div class="card tablewrap">
+    ${methods.length ? `<table><thead><tr><th></th><th>Name</th><th class="num">Preis</th>${ebayOn ? `<th class="num" title="bei eBay, für jedes weitere Stück derselben Bestellung">je weiteres Stück</th>` : ""}<th class="num">Porto (deine Kosten)</th>${ebayOn ? `<th class="num" title="eBay-Bearbeitungszeit">Versand in</th>` : ""}<th class="num">Artikel</th>${ebayOn ? "<th>eBay</th>" : ""}<th></th></tr></thead>
+      <tbody>${methods.map((m) => { const i = act.indexOf(m); return `<tr style="${m.archived ? "opacity:.55" : ""}">
+        <td style="white-space:nowrap">${m.archived ? "" : `<button class="ghost icon" data-smove="${m.id}" data-d="-1" title="nach oben" ${i ? "" : "disabled"}>↑</button><button class="ghost icon" data-smove="${m.id}" data-d="1" title="nach unten" ${i < act.length - 1 ? "" : "disabled"}>↓</button>`}</td>
+        <td><strong>${esc(m.name)}</strong>${m.archived ? ` <span class="badge">archiviert</span>` : ""}</td>
+        <td class="num">${m.price > 0 ? eur(m.price) : "kostenlos"}</td>${ebayOn ? `<td class="num muted">${m.price > 0 ? eur(m.extra_price) : "–"}</td>` : ""}<td class="num muted">${eur(m.cost)}</td>
+        ${ebayOn ? `<td class="num">${m.handling_days} ${m.handling_days === 1 ? "Tag" : "Tagen"}</td>` : ""}<td class="num">${m.articles}</td>
+        ${ebayOn ? `<td>${ebayState(m)}${m.ebay_error ? `<div class="small" style="color:var(--bad);max-width:280px;white-space:normal">${esc(m.ebay_error)}</div>` : ""}</td>` : ""}
+        <td class="num"><button class="ghost" data-sedit="${m.id}">Bearbeiten</button><button class="ghost danger" data-sdel="${m.id}">Löschen</button></td></tr>`; }).join("")}</tbody></table>`
+      : `<div class="empty">Noch keine Versandarten. Lege z. B. „DHL Paket“ für 5,49 € oder „Großbrief“ an.</div>`}
+    </div>
+    <p class="small muted">Wähle die Versandart beim Artikel. Fügst du den Artikel einem Auftrag hinzu, kommt der Versand als Position mit. ${ebayOn ? `Bei eBay legt Layra pro Versandart eine Versandrichtlinie „Layra: Name“ an und hält sie mit Preis und Versandservice aktuell. Artikel ohne Versandart nutzen die Standard-Versandrichtlinie aus Einstellungen → eBay${default_policy ? "" : " (noch keine gewählt)"}.` : "Ist eBay verbunden, legt Layra pro Versandart eine passende Versandrichtlinie an."}</p>`;
+  $("#newship").onclick = () => shipDialog(null);
+  view.querySelectorAll("[data-sedit]").forEach((b) => (b.onclick = () => shipDialog(methods.find((m) => m.id === +b.dataset.sedit))));
+  view.querySelectorAll("[data-sdel]").forEach((b) => (b.onclick = async () => {
+    const m = methods.find((x) => x.id === +b.dataset.sdel);
+    if (m.articles) { toast(`${m.articles} Artikel nutzen „${m.name}“ noch. Wähle dort eine andere Versandart oder archiviere sie.`, true); return; }
+    if (!(await confirmDlg("Versandart löschen?", `„${esc(m.name)}“ wird gelöscht. Aufträge und Rechnungen behalten ihre Versandposition.`))) return;
+    const r = await api(`/shipping-methods/${m.id}`, { method: "DELETE" });
+    toast(r.ebay_error ? "Gelöscht, die eBay-Richtlinie blieb aber: " + r.ebay_error : "Versandart gelöscht", !!r.ebay_error); views.shipping();
+  }));
+  view.querySelectorAll("[data-smove]").forEach((b) => (b.onclick = async () => {
+    const ids = act.map((m) => m.id), i = ids.indexOf(+b.dataset.smove), j = i + +b.dataset.d;
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+    await api("/shipping-order", { method: "PUT", body: { ids } }); views.shipping();
+  }));
+};
+
+async function shipDialog(m) {
+  const ebayOn = views.shipping.ebay;
+  const v = m || { name: "", price: 0, extra_price: 0, cost: 0, service: "DE_DHLPaket", handling_days: 2, ebay_auto: true, ebay_policy: "", archived: false };
+  const [sv, pol] = ebayOn ? await Promise.all([api("/shipping-methods/services").catch(() => ({ services: [] })), api("/ebay/policies").catch(() => ({ fulfillment: [] }))]) : [{ services: [] }, { fulfillment: [] }];
+  const services = sv.services.some((x) => x.code === v.service) || !v.service ? sv.services : [{ code: v.service, name: v.service }, ...sv.services];
+  const own = (pol.fulfillment || []).filter((p) => !String(p.name).startsWith("Layra: ") || p.id === v.ebay_policy);
+  const done = dialog(m ? `Versandart ${m.name}` : "Neue Versandart", `<div class="form">
+      <label class="f wide">Name *<input name="name" required maxlength="55" value="${esc(v.name)}" placeholder="z. B. DHL Paket"></label>
+      <label class="f">Preis für Käufer (€)<input type="number" name="price" min="0" step="0.01" value="${+(+v.price).toFixed(2)}" title="0 = kostenloser Versand"></label>
+      <label class="f">Porto, deine Kosten (€)<input type="number" name="cost" min="0" step="0.01" value="${+(+v.cost).toFixed(2)}" title="Für die Gewinnübersicht, steht nicht auf der Rechnung"></label>
+      ${ebayOn ? `
+      <div class="wide" style="border-top:1px solid var(--line);margin-top:6px;padding-top:12px"><strong class="small">eBay</strong></div>
+      <label class="f wide">Versandrichtlinie<select name="mode"><option value="auto" ${v.ebay_auto ? "selected" : ""}>Layra legt sie an und hält sie aktuell</option>${own.map((p) => `<option value="${esc(p.id)}" ${!v.ebay_auto && p.id === v.ebay_policy ? "selected" : ""}>Eigene: ${esc(p.name)}</option>`).join("")}</select></label>
+      <div class="wide form" id="shauto" style="padding:0;${v.ebay_auto ? "" : "display:none"}">
+        <label class="f wide">Versandservice bei eBay<select name="service">${services.map((x) => `<option value="${esc(x.code)}" ${x.code === v.service ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label>
+        <label class="f">Je weiteres Stück (€)<input type="number" name="extra_price" min="0" step="0.01" value="${+(+v.extra_price).toFixed(2)}" title="Kauft jemand mehrere Stück, zahlt er für jedes weitere diesen Betrag (0 = Versand nur einmal)"></label>
+        <label class="f">Versand innerhalb (Tage)<input type="number" name="handling_days" min="0" max="30" step="1" value="${v.handling_days}" title="eBay-Bearbeitungszeit bis zum Versand"></label>
+      </div>
+      ${v.ebay_error ? `<p class="wide small" style="color:var(--bad)">${esc(v.ebay_error)}</p>` : ""}` : ""}
+      ${m ? `<label class="small wide"><input type="checkbox" name="archived" ${v.archived ? "checked" : ""}> archiviert (nicht mehr auswählbar)</label>` : ""}
+    </div>${m && m.articles ? `<p class="small muted">${m.articles} Artikel nutzen diese Versandart. Änderungen gelten bei eBay sofort für alle.</p>` : ""}`,
+    [{ label: "Abbrechen" }, { label: "Speichern", cls: "primary", submit: true, action: async () => {
+      const f = $("#dlgForm").elements;
+      const mode = f.mode ? f.mode.value : "auto";
+      const body = { name: f.name.value, price: +f.price.value || 0, cost: +f.cost.value || 0, extra_price: f.extra_price ? +f.extra_price.value || 0 : v.extra_price,
+        service: f.service ? f.service.value : v.service, handling_days: f.handling_days ? Math.round(+f.handling_days.value || 0) : v.handling_days,
+        ebay_auto: mode === "auto", ebay_policy: mode === "auto" ? "" : mode, archived: f.archived ? f.archived.checked : false };
+      const r = m ? await api(`/shipping-methods/${m.id}`, { method: "PUT", body }) : await api("/shipping-methods", { method: "POST", body });
+      toast(r.ebay_error ? "Gespeichert, aber eBay: " + r.ebay_error : ebayOn ? "Versandart gespeichert und bei eBay aktuell" : "Versandart gespeichert", !!r.ebay_error); views.shipping();
+    }}]);
+  const f = $("#dlgForm").elements;
+  if (f.mode) f.mode.onchange = () => ($("#shauto").style.display = f.mode.value === "auto" ? "" : "none");
+  return done;
+}
 
 // ---------- help ----------
 function markdown(src) {
@@ -1844,7 +1935,7 @@ views.settings = async () => {
           <label class="f">Marktplatz<select name="marketplace">${[["EBAY_DE", "eBay.de"], ["EBAY_AT", "eBay.at"]].map(([k, t]) => `<option value="${k}" ${eb.marketplace === k ? "selected" : ""}>${t}</option>`).join("")}</select></label>
           <label class="f">Zahlungsrichtlinie<select name="payment_policy" data-pol="payment"><option value="${esc(eb.payment_policy)}">${esc(eb.payment_policy || "– laden –")}</option></select></label>
           <label class="f">Rücknahmerichtlinie<select name="return_policy" data-pol="return"><option value="${esc(eb.return_policy)}">${esc(eb.return_policy || "– laden –")}</option></select></label>
-          <label class="f">Versandrichtlinie<select name="fulfillment_policy" data-pol="fulfillment"><option value="${esc(eb.fulfillment_policy)}">${esc(eb.fulfillment_policy || "– laden –")}</option></select></label>
+          <label class="f" title="Für Artikel und Aufträge ohne Versandart. Mit Versandart nimmt Layra deren Richtlinie.">Standard-Versandrichtlinie<select name="fulfillment_policy" data-pol="fulfillment"><option value="${esc(eb.fulfillment_policy)}">${esc(eb.fulfillment_policy || "– laden –")}</option></select></label>
           <label class="f">Artikelstandort PLZ<input name="postal_code" value="${esc(eb.postal_code)}"></label>
           <label class="f">Ort<input name="city" value="${esc(eb.city)}"></label>
           <label class="f">Land<input name="country" value="${esc(eb.country)}" maxlength="2" style="text-transform:uppercase"></label>
