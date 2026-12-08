@@ -42,6 +42,8 @@ const SCOPES_2_16: &str = "https://api.ebay.com/oauth/api_scope https://api.ebay
 /// Refreshing with SCOPES fails for those, so Layra falls back to these.
 const OLD_SCOPES: &str = "https://api.ebay.com/oauth/api_scope https://api.ebay.com/oauth/api_scope/sell.inventory https://api.ebay.com/oauth/api_scope/sell.account.readonly https://api.ebay.com/oauth/api_scope/sell.fulfillment";
 pub(crate) const LOCATION_KEY: &str = "layra";
+/// Entry of [`EbaySettings::missing`]; not needed where a shipping method brings its policy.
+pub const NO_SHIPPING_POLICY: &str = "Versandrichtlinie (oder Versandart)";
 
 /// When Layra lists a custom order on eBay by itself.
 pub const AUTO_OFF: &str = "aus";
@@ -127,8 +129,11 @@ impl EbaySettings {
         if self.category_id.trim().is_empty() {
             m.push("Kategorie");
         }
-        if self.payment_policy.is_empty() || self.return_policy.is_empty() || self.fulfillment_policy.is_empty() {
-            m.push("Zahlungs-, Rücknahme- und Versandrichtlinie");
+        if self.payment_policy.is_empty() || self.return_policy.is_empty() {
+            m.push("Zahlungs- und Rücknahmerichtlinie");
+        }
+        if self.fulfillment_policy.is_empty() {
+            m.push(NO_SHIPPING_POLICY);
         }
         if self.postal_code.trim().is_empty() || self.country.trim().is_empty() {
             m.push("Artikelstandort (PLZ)");
@@ -275,7 +280,7 @@ impl Db {
         self.write_ebay(&s)
     }
 
-    fn write_ebay(&self, s: &EbaySettings) -> DbResult<()> {
+    pub(crate) fn write_ebay(&self, s: &EbaySettings) -> DbResult<()> {
         self.set_setting("ebay", &serde_json::to_string(s).map_err(err)?)
     }
 
@@ -753,7 +758,8 @@ pub async fn create_listing(db: &Db, order_id: i64) -> DbResult<Listing> {
             end_listing(db, order_id).await?;
         }
     }
-    let missing = s.missing();
+    let has_method = db.order_shipping(order_id).and_then(|id| db.shipping_method(id).ok().flatten()).is_some();
+    let missing: Vec<_> = s.missing().into_iter().filter(|m| !(has_method && *m == NO_SHIPPING_POLICY)).collect();
     if !missing.is_empty() {
         return Err(format!("eBay ist noch nicht fertig eingerichtet, es fehlt: {}", missing.join(", ")));
     }
@@ -781,6 +787,7 @@ pub async fn create_listing(db: &Db, order_id: i64) -> DbResult<Listing> {
 }
 
 async fn publish(db: &Db, s: &EbaySettings, o: &Order, l: &mut Listing, title: &str, description: &str, old: Option<&Listing>) -> DbResult<()> {
+    let fulfillment = crate::shipping::policy_for_order(db, o.id).await?;
     let api = Api::new(db).await?;
     // a failed earlier attempt may have left an unpublished offer behind
     if let Some(old) = old.filter(|x| !x.offer_id.is_empty() && x.listing_id.is_empty()) {
@@ -824,7 +831,7 @@ async fn publish(db: &Db, s: &EbaySettings, o: &Order, l: &mut Listing, title: &
                 "listingPolicies": {
                     "paymentPolicyId": s.payment_policy,
                     "returnPolicyId": s.return_policy,
-                    "fulfillmentPolicyId": s.fulfillment_policy,
+                    "fulfillmentPolicyId": fulfillment,
                 },
                 "merchantLocationKey": LOCATION_KEY,
                 "pricingSummary": { "price": { "value": format!("{:.2}", l.price), "currency": "EUR" } },
