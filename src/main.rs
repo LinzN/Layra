@@ -5,6 +5,7 @@
 
 mod ai;
 mod anker;
+mod backup;
 mod auth;
 mod calc;
 mod config;
@@ -21,9 +22,11 @@ mod mail;
 mod orders;
 mod pdf;
 mod shop;
+mod sql;
 mod status;
 mod tracker;
 mod web;
+mod zip;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -67,10 +70,15 @@ async fn main() {
         }
     };
 
-    let db = match db::Db::open(&cfg.database) {
+    let opened = if cfg.postgres.trim().is_empty() {
+        db::Db::open(&cfg.database).map_err(|e| format!("cannot open database {}: {e}", cfg.database))
+    } else {
+        db::Db::open_postgres(cfg.postgres.trim(), Some(&cfg.database))
+    };
+    let db = match opened {
         Ok(d) => Arc::new(d),
         Err(e) => {
-            eprintln!("cannot open database {}: {e}", cfg.database);
+            eprintln!("{e}");
             std::process::exit(1);
         }
     };
@@ -100,10 +108,12 @@ async fn main() {
         return;
     }
     status::started();
+    backup::init(&cfg.database);
     let live: tracker::Live = Default::default();
 
     let meters_changed = Arc::new(tokio::sync::Notify::new());
     tokio::spawn(ebay_orders::run(db.clone()));
+    tokio::spawn(backup::scheduler(db.clone()));
     tokio::spawn(tracker::run(cfg.mqtt.clone(), cfg.eufymake.clone(), db.clone(), live.clone(), meters_changed.clone()));
 
     db.migrate_auth(&cfg.web.username, &cfg.web.password);

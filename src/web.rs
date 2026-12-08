@@ -22,6 +22,8 @@ const LOGIN_HTML: &str = include_str!("../static/login.html");
 const HANDBOOK: &str = include_str!("../docs/handbuch.md");
 /// Largest upload (3D files).
 const UPLOAD_LIMIT: usize = 64 * 1024 * 1024;
+/// Largest backup ZIP that can be uploaded for a restore.
+const RESTORE_LIMIT: usize = 2048 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -133,6 +135,12 @@ pub fn router(state: AppState) -> Router {
         .route("/invoices/{id}", put(update_invoice))
         .route("/invoices/{id}/pdf", get(invoice_pdf))
         .route("/company", get(get_company).put(put_company))
+        .route("/backup-settings", get(get_backup_settings).put(put_backup_settings))
+        .route("/backup-webdav-test", post(backup_webdav_test))
+        .route("/backups", post(create_backup))
+        .route("/backups/restore", post(restore_backup_upload).layer(DefaultBodyLimit::max(RESTORE_LIMIT)))
+        .route("/backups/{name}", get(download_backup).delete(delete_backup))
+        .route("/backups/{name}/restore", post(restore_backup_file))
         .route("/company/logo", get(get_logo).put(put_logo).delete(delete_logo));
 
     Router::new()
@@ -237,6 +245,7 @@ async fn system_status(State(st): State<AppState>, Query(q): Query<BTreeMap<Stri
     Ok(Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "started": crate::status::started_at(),
+        "database": if st.db.is_postgres() { "PostgreSQL" } else { "SQLite" },
         "systems": crate::status::all(&st.db, q.get("fresh").is_some_and(|v| v == "1" || v == "true")).await,
     })))
 }
@@ -1151,26 +1160,9 @@ struct ExportQuery {
 
 /// Invoices as CSV (semicolon, decimal comma, UTF-8 with BOM) for Excel and the tax office.
 async fn export_invoices(State(st): State<AppState>, Query(q): Query<ExportQuery>) -> Result<Response, ApiError> {
-    let csv_field = |s: &str| format!("\"{}\"", s.replace('"', "\"\"").replace(['\r', '\n'], " "));
-    let amount = |v: f64| format!("{v:.2}").replace('.', ",");
-    let mut out = String::from("\u{feff}Rechnungsnummer;Rechnungsdatum;Leistungsdatum;Kunde;Auftrag;Betrag;Status;Fällig;Bezahlt am\r\n");
     let mut invoices = st.db.invoices()?;
-    invoices.reverse();
-    for i in invoices.iter().filter(|i| q.year.is_none_or(|y| i.date.starts_with(&y.to_string()))) {
-        out += &[
-            csv_field(&i.number),
-            crate::invoice::date_de(&i.date),
-            crate::invoice::date_de(&i.service_date),
-            csv_field(&i.customer_name),
-            i.order_id.map(|o| format!("A-{o}")).unwrap_or_default(),
-            amount(i.total),
-            i.status.clone(),
-            crate::invoice::date_de(&i.due_date),
-            i.paid_date.as_deref().map(crate::invoice::date_de).unwrap_or_default(),
-        ]
-        .join(";");
-        out += "\r\n";
-    }
+    invoices.retain(|i| q.year.is_none_or(|y| i.date.starts_with(&y.to_string())));
+    let out = crate::invoice::csv(&invoices);
     let file = match q.year {
         Some(y) => format!("Rechnungen-{y}.csv"),
         None => "Rechnungen.csv".into(),
@@ -1275,6 +1267,107 @@ async fn invoice_pdf(State(st): State<AppState>, Path(id): Path<i64>) -> Result<
     let inv = st.db.invoice(id)?.ok_or_else(|| "Rechnung nicht gefunden".to_string())?;
     let pdf = crate::invoice::render(&inv, &st.db.company(), st.db.logo().as_deref())?;
     Ok(pdf_response(pdf, &format!("Rechnung-{}", inv.number)))
+}
+
+// ---------- backups ----------
+
+async fn get_backup_settings(State(st): State<AppState>) -> ApiResult<Value> {
+    let mut s = st.db.backup_settings();
+    let has_password = !s.webdav_password.is_empty();
+    s.webdav_password.clear();
+    let dir = crate::backup::dir(&s).display().to_string();
+    let files = crate::backup::list(&s);
+    Ok(Json(json!({ "settings": s, "has_password": has_password, "dir": dir, "state": st.db.backup_state(), "files": files })))
+}
+
+/// Checks and completes the form: an empty password keeps the stored one, "-" deletes it.
+fn backup_input(db: &Db, mut s: crate::backup::BackupSettings) -> Result<crate::backup::BackupSettings, String> {
+    s.dir = s.dir.trim().to_string();
+    s.webdav_url = s.webdav_url.trim().to_string();
+    s.webdav_user = s.webdav_user.trim().to_string();
+    match s.webdav_password.as_str() {
+        "" => s.webdav_password = db.backup_settings().webdav_password,
+        "-" => s.webdav_password.clear(),
+        _ => {}
+    }
+    if !(1..=168).contains(&s.interval_hours) {
+        return Err("Abstand zwischen zwei Backups: 1 bis 168 Stunden".into());
+    }
+    if s.keep < 1 {
+        return Err("Mindestens 1 Backup behalten".into());
+    }
+    if !s.webdav_url.is_empty() && !(s.webdav_url.starts_with("https://") || s.webdav_url.starts_with("http://")) {
+        return Err("Die WebDAV-Adresse muss mit https:// beginnen".into());
+    }
+    if !s.dir.is_empty() && !std::path::Path::new(&s.dir).is_absolute() {
+        return Err("Bitte den Backup-Ordner als vollständigen Pfad angeben, z. B. /mnt/nas/layra".into());
+    }
+    let d = crate::backup::dir(&s);
+    std::fs::create_dir_all(&d).map_err(|e| {
+        let hint = if cfg!(unix) && matches!(e.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem) {
+            " Der Dienst darf nur in /var/lib/layra schreiben. Für einen anderen Ordner: sudo systemctl edit layra, dort [Service] und ReadWritePaths=<Ordner> eintragen und Layra neu starten."
+        } else {
+            ""
+        };
+        format!("Ordner {} lässt sich nicht anlegen: {e}.{hint}", d.display())
+    })?;
+    Ok(s)
+}
+
+async fn put_backup_settings(State(st): State<AppState>, Json(s): Json<crate::backup::BackupSettings>) -> ApiResult<Value> {
+    let s = backup_input(&st.db, s)?;
+    st.db.save_backup_settings(&s)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn backup_webdav_test(State(st): State<AppState>, Json(s): Json<crate::backup::BackupSettings>) -> ApiResult<Value> {
+    let s = backup_input(&st.db, s)?;
+    crate::backup::test_webdav(&s).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn create_backup(State(st): State<AppState>) -> ApiResult<Value> {
+    let f = crate::backup::run(st.db.clone(), "manuell").await?;
+    Ok(Json(json!({ "ok": true, "file": f, "state": st.db.backup_state() })))
+}
+
+fn backup_path(db: &Db, name: &str) -> Result<std::path::PathBuf, ApiError> {
+    let p = crate::backup::dir(&db.backup_settings()).join(name);
+    if !crate::backup::valid_name(name) || !p.is_file() {
+        return Err(ApiError(StatusCode::NOT_FOUND, "Backup nicht gefunden".into()));
+    }
+    Ok(p)
+}
+
+async fn download_backup(State(st): State<AppState>, Path(name): Path<String>) -> Result<Response, ApiError> {
+    let p = backup_path(&st.db, &name)?;
+    let data = tokio::task::spawn_blocking(move || std::fs::read(p)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/zip".to_string()),
+            (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\"")),
+        ],
+        data,
+    )
+        .into_response())
+}
+
+async fn delete_backup(State(st): State<AppState>, Path(name): Path<String>) -> ApiResult<Value> {
+    let p = backup_path(&st.db, &name)?;
+    std::fs::remove_file(p).map_err(|e| e.to_string())?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn restore_backup_file(State(st): State<AppState>, Path(name): Path<String>) -> ApiResult<Value> {
+    let p = backup_path(&st.db, &name)?;
+    let data = tokio::task::spawn_blocking(move || std::fs::read(p)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+    let safety = crate::backup::restore(st.db.clone(), data).await?;
+    Ok(Json(json!({ "ok": true, "safety": safety })))
+}
+
+async fn restore_backup_upload(State(st): State<AppState>, body: axum::body::Bytes) -> ApiResult<Value> {
+    let safety = crate::backup::restore(st.db.clone(), body.to_vec()).await?;
+    Ok(Json(json!({ "ok": true, "safety": safety })))
 }
 
 async fn get_company(State(st): State<AppState>) -> ApiResult<Value> {

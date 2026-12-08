@@ -41,6 +41,9 @@ h3 { font-size: 14px; font-weight: 650; margin: 0 0 12px; color: var(--text); }
 .small { font-size: 12px; }
 .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .spacer { flex: 1; }
+.bkrow { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.bkrow .bkname { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
+.bkrow .bkbtns { display: flex; flex-wrap: wrap; gap: 4px; }
 button, .btn { font: inherit; font-weight: 500; border: 1px solid var(--line2); background: var(--panel); color: var(--text); border-radius: 6px; padding: 6px 14px; cursor: pointer; transition: background .12s, border-color .12s; }
 button:hover { background: var(--panel2); border-color: #94a3b8; }
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
@@ -185,6 +188,7 @@ dialog .df { padding: 14px 22px; border-top: 1px solid var(--line); background: 
 .usage { display: flex; align-items: center; gap: 6px; white-space: nowrap; font-size: 13px; }
 @media (max-width: 900px) { .calc { grid-template-columns: 1fr; } .printers { grid-template-columns: 1fr; } .logo .sub { display: none; } }
 @media (max-width: 520px) { .heads { grid-template-columns: 1fr; } .bar { gap: 12px; padding: 0 12px; } main { padding: 14px; } }
+@media (max-width: 440px) { .bar { gap: 8px; } .sys { margin-right: 0; gap: 3px; } .sys button { padding: 3px 6px; } }
 </style>
 </head>
 <body>
@@ -1689,8 +1693,15 @@ views.settings = async () => {
   const view = $("#view");
   const [{ settings: s, printers }, mats, comp, shop, ms] = await Promise.all([api("/settings"), api("/materials"), api("/company"), api("/shop-settings"), api("/mail-settings")]);
   const [eb, ai] = await Promise.all([api("/ebay-settings"), api("/ai-settings")]);
-  const [{ users }, { tokens }] = await Promise.all([api("/users"), api("/tokens")]);
+  const [{ users }, { tokens }, bk] = await Promise.all([api("/users"), api("/tokens"), api("/backup-settings")]);
   const ml = ms.mail;
+  const bs = bk.settings, bst = bk.state;
+  const size = (b) => b >= 1048576 ? `${num(b / 1048576, 1)} MB` : `${num(b / 1024, 0)} kB`;
+  const bkBadge = !bs.enabled ? `<span class="badge b-warn">automatisch aus</span>`
+    : bst.last_error ? `<span class="badge b-bad">letztes Backup fehlgeschlagen</span>`
+    : bst.last_ok ? `<span class="badge b-ok">letztes Backup ${dt(bst.last_ok)}</span>` : `<span class="badge b-warn">noch kein Backup</span>`;
+  const intervals = [[6, "alle 6 Stunden"], [12, "alle 12 Stunden"], [24, "täglich"], [48, "alle 2 Tage"], [168, "wöchentlich"]];
+  if (!intervals.some(([h]) => h === bs.interval_hours)) intervals.push([bs.interval_hours, `alle ${bs.interval_hours} Stunden`]);
   const c = comp.company;
   const cf = (k, label, ph = "", wide = false) => `<label class="f"${wide ? ' style="grid-column:1/-1"' : ""}>${label}<input name="${k}" value="${esc(c[k] ?? "")}" placeholder="${esc(ph)}"></label>`;
   const field = (k, label, unit, step = "0.01") => `<label class="f">${label} (${unit})<input type="number" min="0" step="${step}" name="${k}" value="${s[k]}"></label>`;
@@ -1748,6 +1759,32 @@ views.settings = async () => {
         </div>
         <div class="row" style="margin-top:14px"><label class="small"><input type="checkbox" name="small_business" ${c.small_business ? "checked" : ""}> Kleinunternehmer gem. § 19 UStG (keine Umsatzsteuer)</label><span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
         <div class="small muted" style="margin-top:6px">Präfix: <code>{YYYY}</code> wird zum Jahr, z. B. <code>PL-{YYYY}-</code> → PL-2026-0001.</div>
+      </form>
+      <form class="card" id="bkf"><h3>Backups</h3>
+        <div class="small muted" style="margin-bottom:10px">Layra sichert automatisch alle Daten: Aufträge, Rechnungen, Kunden, Artikel mit Bildern, Lager, Einstellungen. Jedes Backup ist eine ZIP-Datei, in der zusätzlich alle Rechnungen als PDF liegen, nach Jahren sortiert. Die kannst du auch ohne Layra öffnen.</div>
+        <div class="row" style="gap:8px;margin-bottom:12px;flex-wrap:wrap">${bkBadge}${bs.webdav_url ? (bst.remote_error ? `<span class="badge b-warn" title="${esc(bst.remote_error)}">Kopie extern fehlgeschlagen</span>` : bst.remote_ok ? `<span class="badge b-ok">Kopie extern ${dt(bst.remote_ok)}</span>` : "") : `<span class="badge">nur auf diesem Server</span>`}</div>
+        ${bst.last_error ? `<div class="small" style="color:var(--bad);margin-bottom:10px">${esc(bst.last_error)}</div>` : ""}
+        ${bst.remote_error ? `<div class="small" style="color:var(--warn);margin-bottom:10px">Externe Kopie: ${esc(bst.remote_error)}</div>` : ""}
+        <div class="form">
+          <label class="f">Automatisches Backup<select name="interval_hours">${intervals.map(([h, t]) => `<option value="${h}" ${bs.interval_hours === h ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+          <label class="f">Immer behalten (neueste)<input type="number" min="1" step="1" name="keep" value="${bs.keep}"></label>
+          <label class="f">Dazu je Monat eins für (Monate)<input type="number" min="0" step="1" name="keep_months" value="${bs.keep_months}"></label>
+          <label class="f wide">Ordner auf dem Server<input name="dir" value="${esc(bs.dir)}" placeholder="${esc(bk.dir)}" title="Leer lassen für den Standardordner neben der Datenbank"></label>
+        </div>
+        <h3 style="margin-top:16px">Kopie außer Haus (WebDAV)</h3>
+        <div class="small muted" style="margin-bottom:10px">Damit die Backups auch einen kaputten Server überleben, schickt Layra jedes Backup zusätzlich in einen WebDAV-Ordner, z. B. Nextcloud, Hetzner Storage Box, Synology/QNAP-NAS oder Strato HiDrive. Alte Backups löscht Layra dort genauso wie hier.</div>
+        <div class="form">
+          <label class="f wide">WebDAV-Ordner<input name="webdav_url" value="${esc(bs.webdav_url)}" placeholder="leer = aus, z. B. https://cloud.example.de/remote.php/dav/files/niklas/Layra-Backups/"></label>
+          <label class="f">Benutzername<input name="webdav_user" value="${esc(bs.webdav_user)}" autocomplete="off"></label>
+          <label class="f">Passwort / App-Passwort<input type="password" name="webdav_password" value="" autocomplete="new-password" placeholder="${bk.has_password ? "gespeichert – leer lassen zum Behalten" : ""}" title="„-“ eintragen und speichern löscht das Passwort"></label>
+        </div>
+        <div class="row" style="margin-top:14px;flex-wrap:wrap;gap:8px"><label class="small"><input type="checkbox" name="enabled" ${bs.enabled ? "checked" : ""}> automatische Backups an</label><span class="spacer"></span>
+          <button type="button" id="bkdav">Verbindung testen</button><button type="button" id="bknow">Backup jetzt</button><button class="primary" type="submit">Speichern</button></div>
+        <h3 style="margin-top:18px">Vorhandene Backups</h3>
+        ${bk.files.length ? `<div class="bklist">${bk.files.map((f) => `<div class="bkrow"><div class="bkname"><strong>${dt(f.created)}</strong>${f.name.includes("-manuell") ? ` <span class="badge">manuell</span>` : f.name.includes("-vor-wiederherstellung") ? ` <span class="badge b-warn">vor Wiederherstellung</span>` : ""} <span class="small muted">${size(f.size)}</span><div class="small muted">${esc(f.name)}</div></div>
+          <div class="bkbtns"><a class="btn" href="/api/backups/${encodeURIComponent(f.name)}" download>Herunterladen</a><button type="button" class="ghost" data-bkres="${esc(f.name)}">Einspielen</button><button type="button" class="ghost danger" data-bkdel="${esc(f.name)}">Löschen</button></div></div>`).join("")}</div>`
+          : `<div class="muted small">Noch keine Backups im Ordner.</div>`}
+        <div class="row" style="margin-top:12px"><span class="small muted">Backup von woanders, z. B. nach einem Serverumzug:</span><span class="spacer"></span><label class="btn" style="cursor:pointer">Backup-Datei einspielen…<input type="file" id="bkfile" accept=".zip,application/zip" style="display:none"></label></div>
       </form>
       <form class="card" id="mailf"><h3>E-Mail</h3>
         <div class="small muted" style="margin-bottom:10px">Damit verschickt Layra Eingangsbestätigungen für Shop-Anfragen, Angebote und Rechnungen. Die Zugangsdaten bekommst du von deinem Mail-Anbieter (SMTP).</div>
@@ -1892,6 +1929,43 @@ views.settings = async () => {
       o[el.name] = el.type === "checkbox" ? el.checked : el.type === "number" ? +el.value : el.value;
     }
     await api("/company", { method: "PUT", body: o }); toast("Firmendaten gespeichert");
+  };
+  const bkBody = () => {
+    const o = {};
+    for (const el of $("#bkf").elements) { if (!el.name) continue; o[el.name] = el.type === "checkbox" ? el.checked : el.type === "number" || el.name === "interval_hours" ? +el.value : el.value.trim(); }
+    return o;
+  };
+  $("#bkf").onsubmit = async (e) => { e.preventDefault(); await api("/backup-settings", { method: "PUT", body: bkBody() }); toast("Backup-Einstellungen gespeichert"); loadStatus(); views.settings(); };
+  $("#bkdav").onclick = async () => { await api("/backup-webdav-test", { method: "POST", body: bkBody() }); toast("WebDAV-Ordner erreichbar, Testdatei geschrieben"); };
+  $("#bknow").onclick = async () => {
+    await api("/backup-settings", { method: "PUT", body: bkBody() });
+    try { const r = await api("/backups", { method: "POST" }); toast(r.state.remote_error ? "Backup gespeichert, aber die externe Kopie ging nicht" : `Backup gespeichert (${size(r.file.size)})`, !!r.state.remote_error); }
+    finally { loadStatus(); views.settings(); }
+  };
+  const bkRestore = async (what, send) => {
+    if (!(await confirmDlg("Backup einspielen?", `Alle Daten in Layra werden durch den Stand von ${what} ersetzt. Alles, was danach dazukam, ist dann weg. Layra sichert den jetzigen Stand vorher als eigenes Backup, du kannst also zurück.`, "Einspielen"))) return;
+    const r = await send();
+    await dialog("Backup eingespielt", `<p>Layra arbeitet jetzt mit dem Stand von ${what}.</p><p class="muted small">Der vorherige Stand liegt als <code>${esc(r.safety)}</code> bei den Backups. Falls du abgemeldet wirst: das Backup enthält die Benutzer von damals, melde dich mit dem damaligen Passwort an.</p>`, [{ label: "OK", cls: "primary" }]);
+    location.reload();
+  };
+  view.querySelectorAll("[data-bkres]").forEach((b) => (b.onclick = () => {
+    const f = bk.files.find((x) => x.name === b.dataset.bkres);
+    bkRestore(dt(f.created), () => api(`/backups/${encodeURIComponent(f.name)}/restore`, { method: "POST" }));
+  }));
+  view.querySelectorAll("[data-bkdel]").forEach((b) => (b.onclick = async () => {
+    if (!(await confirmDlg("Backup löschen?", `${esc(b.dataset.bkdel)} wird vom Server gelöscht.`))) return;
+    await api(`/backups/${encodeURIComponent(b.dataset.bkdel)}`, { method: "DELETE" }); views.settings();
+  }));
+  $("#bkfile").onchange = (e) => {
+    const file = e.target.files[0]; e.target.value = "";
+    if (!file) return;
+    bkRestore(`„${esc(file.name)}“`, async () => {
+      toast("Lade Backup hoch …");
+      const r = await fetch("/api/backups/restore", { method: "POST", headers: { "Content-Type": "application/zip" }, body: file });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) { const m = j.error || r.statusText; toast(m, true); throw new Error(m); }
+      return j;
+    });
   };
   const mailBody = () => {
     const o = { ...ml };
@@ -2098,7 +2172,7 @@ function statusBody() {
   if (sysState.down) return `<div class="syslist"><div><span class="dot l-bad"></span><strong>Layra</strong><span><span class="badge b-bad">nicht erreichbar</span></span><p class="small muted">Der Browser bekommt keine Antwort von Layra (${esc(sysState.error)}). Läuft der Dienst? <code>systemctl status layra</code></p></div></div>`;
   const cls = { ok: "b-ok", warn: "b-warn", bad: "b-bad", off: "" };
   return `<div class="syslist">
-    <div><span class="dot l-ok"></span><strong>Layra</strong><span><span class="badge b-ok">online</span></span><p class="small muted">Version ${esc(sysState.version)} · läuft seit ${dt(sysState.started)}</p></div>
+    <div><span class="dot l-ok"></span><strong>Layra</strong><span><span class="badge b-ok">online</span></span><p class="small muted">Version ${esc(sysState.version)} · läuft seit ${dt(sysState.started)}${sysState.database ? ` · Datenbank ${esc(sysState.database)}` : ""}</p></div>
     ${sysState.systems.map((s) => `<div><span class="dot l-${s.level}"></span><strong>${esc(s.name)}</strong><span><span class="badge ${cls[s.level]}" title="${sysLevelText[s.level]}">${esc(s.text)}</span></span><p class="small muted">${esc(s.detail)}</p></div>`).join("")}
   </div>`;
 }
