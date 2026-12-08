@@ -1,0 +1,211 @@
+//! Minimal ZIP writer and reader (deflate via miniz_oxide) for backups. No ZIP64, so a
+//! single archive stays below 4 GB, which is far more than a Layra database.
+
+const LOCAL: u32 = 0x0403_4b50;
+const CENTRAL: u32 = 0x0201_4b50;
+const END: u32 = 0x0605_4b50;
+/// General purpose flag: file names are UTF-8.
+const UTF8: u16 = 1 << 11;
+
+fn crc_table() -> [u32; 256] {
+    let mut t = [0u32; 256];
+    for (i, e) in t.iter_mut().enumerate() {
+        let mut c = i as u32;
+        for _ in 0..8 {
+            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+        }
+        *e = c;
+    }
+    t
+}
+
+pub fn crc32(data: &[u8]) -> u32 {
+    let t = crc_table();
+    !data.iter().fold(!0u32, |c, &b| t[((c ^ b as u32) & 0xff) as usize] ^ (c >> 8))
+}
+
+struct Entry {
+    name: String,
+    crc: u32,
+    method: u16,
+    csize: u32,
+    size: u32,
+    offset: u32,
+}
+
+/// Builds an archive in memory.
+pub struct Writer {
+    out: Vec<u8>,
+    entries: Vec<Entry>,
+    /// MS-DOS time and date of all entries.
+    time: u16,
+    date: u16,
+}
+
+impl Writer {
+    pub fn new(at: chrono::NaiveDateTime) -> Self {
+        use chrono::{Datelike, Timelike};
+        let time = ((at.hour() << 11) | (at.minute() << 5) | (at.second() / 2)) as u16;
+        let date = (((at.year().max(1980) - 1980) as u32) << 9 | (at.month() << 5) | at.day()) as u16;
+        Self { out: Vec::new(), entries: Vec::new(), time, date }
+    }
+
+    pub fn add(&mut self, name: &str, data: &[u8]) -> Result<(), String> {
+        if data.len() > u32::MAX as usize / 2 || self.out.len() > u32::MAX as usize / 2 {
+            return Err("Backup zu groß für ZIP (über 2 GB)".into());
+        }
+        let deflated = miniz_oxide::deflate::compress_to_vec(data, 6);
+        let (method, body): (u16, &[u8]) = if deflated.len() < data.len() { (8, &deflated) } else { (0, data) };
+        let e = Entry {
+            name: name.to_string(),
+            crc: crc32(data),
+            method,
+            csize: body.len() as u32,
+            size: data.len() as u32,
+            offset: self.out.len() as u32,
+        };
+        let o = &mut self.out;
+        o.extend_from_slice(&LOCAL.to_le_bytes());
+        o.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        o.extend_from_slice(&UTF8.to_le_bytes());
+        o.extend_from_slice(&e.method.to_le_bytes());
+        o.extend_from_slice(&self.time.to_le_bytes());
+        o.extend_from_slice(&self.date.to_le_bytes());
+        o.extend_from_slice(&e.crc.to_le_bytes());
+        o.extend_from_slice(&e.csize.to_le_bytes());
+        o.extend_from_slice(&e.size.to_le_bytes());
+        o.extend_from_slice(&(e.name.len() as u16).to_le_bytes());
+        o.extend_from_slice(&0u16.to_le_bytes()); // extra
+        o.extend_from_slice(e.name.as_bytes());
+        o.extend_from_slice(body);
+        self.entries.push(e);
+        Ok(())
+    }
+
+    pub fn finish(mut self) -> Vec<u8> {
+        let start = self.out.len() as u32;
+        let o = &mut self.out;
+        for e in &self.entries {
+            o.extend_from_slice(&CENTRAL.to_le_bytes());
+            o.extend_from_slice(&20u16.to_le_bytes()); // made by
+            o.extend_from_slice(&20u16.to_le_bytes()); // needed
+            o.extend_from_slice(&UTF8.to_le_bytes());
+            o.extend_from_slice(&e.method.to_le_bytes());
+            o.extend_from_slice(&self.time.to_le_bytes());
+            o.extend_from_slice(&self.date.to_le_bytes());
+            o.extend_from_slice(&e.crc.to_le_bytes());
+            o.extend_from_slice(&e.csize.to_le_bytes());
+            o.extend_from_slice(&e.size.to_le_bytes());
+            o.extend_from_slice(&(e.name.len() as u16).to_le_bytes());
+            o.extend_from_slice(&[0; 8]); // extra, comment, disk, internal attributes
+            o.extend_from_slice(&0u32.to_le_bytes()); // external attributes
+            o.extend_from_slice(&e.offset.to_le_bytes());
+            o.extend_from_slice(e.name.as_bytes());
+        }
+        let size = o.len() as u32 - start;
+        let n = self.entries.len() as u16;
+        o.extend_from_slice(&END.to_le_bytes());
+        o.extend_from_slice(&[0; 4]); // disk numbers
+        o.extend_from_slice(&n.to_le_bytes());
+        o.extend_from_slice(&n.to_le_bytes());
+        o.extend_from_slice(&size.to_le_bytes());
+        o.extend_from_slice(&start.to_le_bytes());
+        o.extend_from_slice(&0u16.to_le_bytes()); // comment
+        self.out
+    }
+}
+
+fn u16_at(b: &[u8], i: usize) -> Result<u16, String> {
+    b.get(i..i + 2).map(|s| u16::from_le_bytes([s[0], s[1]])).ok_or_else(|| "ZIP-Datei ist beschädigt".to_string())
+}
+
+fn u32_at(b: &[u8], i: usize) -> Result<u32, String> {
+    b.get(i..i + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]])).ok_or_else(|| "ZIP-Datei ist beschädigt".to_string())
+}
+
+/// Names of all files in the archive.
+#[cfg(test)]
+pub fn names(zip: &[u8]) -> Result<Vec<String>, String> {
+    Ok(central(zip)?.into_iter().map(|e| e.name).collect())
+}
+
+fn central(zip: &[u8]) -> Result<Vec<Entry>, String> {
+    let bad = || "Keine gültige ZIP-Datei".to_string();
+    if zip.len() < 22 {
+        return Err(bad());
+    }
+    let lowest = zip.len().saturating_sub(22 + 65535);
+    let end = (lowest..=zip.len() - 22).rev().find(|&i| u32_at(zip, i).ok() == Some(END)).ok_or_else(bad)?;
+    let n = u16_at(zip, end + 10)? as usize;
+    let mut p = u32_at(zip, end + 16)? as usize;
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        if u32_at(zip, p)? != CENTRAL {
+            return Err(bad());
+        }
+        let name_len = u16_at(zip, p + 28)? as usize;
+        let extra = u16_at(zip, p + 30)? as usize;
+        let comment = u16_at(zip, p + 32)? as usize;
+        let name = zip.get(p + 46..p + 46 + name_len).ok_or_else(bad)?;
+        out.push(Entry {
+            name: String::from_utf8_lossy(name).into_owned(),
+            method: u16_at(zip, p + 10)?,
+            crc: u32_at(zip, p + 16)?,
+            csize: u32_at(zip, p + 20)?,
+            size: u32_at(zip, p + 24)?,
+            offset: u32_at(zip, p + 42)?,
+        });
+        p += 46 + name_len + extra + comment;
+    }
+    Ok(out)
+}
+
+/// Content of one file, `None` if the archive has no such file.
+pub fn read(zip: &[u8], name: &str) -> Result<Option<Vec<u8>>, String> {
+    let Some(e) = central(zip)?.into_iter().find(|e| e.name == name) else { return Ok(None) };
+    let bad = || format!("{name} im ZIP ist beschädigt");
+    let h = e.offset as usize;
+    if u32_at(zip, h)? != LOCAL {
+        return Err(bad());
+    }
+    let start = h + 30 + u16_at(zip, h + 26)? as usize + u16_at(zip, h + 28)? as usize;
+    let body = zip.get(start..start + e.csize as usize).ok_or_else(bad)?;
+    let data = match e.method {
+        0 => body.to_vec(),
+        8 => miniz_oxide::inflate::decompress_to_vec_with_limit(body, e.size as usize).map_err(|_| bad())?,
+        m => return Err(format!("{name}: ZIP-Komprimierung {m} wird nicht unterstützt")),
+    };
+    if data.len() != e.size as usize || crc32(&data) != e.crc {
+        return Err(bad());
+    }
+    Ok(Some(data))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrip() {
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+        let at = chrono::NaiveDate::from_ymd_opt(2026, 12, 8).unwrap().and_hms_opt(6, 45, 10).unwrap();
+        let mut w = Writer::new(at);
+        let big = "Rechnung ".repeat(5000);
+        w.add("layra.db", big.as_bytes()).unwrap();
+        w.add("rechnungen/2026/Rechnung-PL-2026-0001.pdf", b"%PDF-1.4 x").unwrap();
+        let z = w.finish();
+        assert!(z.len() < big.len());
+        assert_eq!(names(&z).unwrap(), ["layra.db", "rechnungen/2026/Rechnung-PL-2026-0001.pdf"]);
+        assert_eq!(read(&z, "layra.db").unwrap().unwrap(), big.as_bytes());
+        assert_eq!(read(&z, "rechnungen/2026/Rechnung-PL-2026-0001.pdf").unwrap().unwrap(), b"%PDF-1.4 x");
+        assert_eq!(read(&z, "fehlt").unwrap(), None);
+        let mut broken = z.clone();
+        broken[40] ^= 0xff;
+        assert!(read(&broken, "layra.db").is_err());
+        assert!(names(b"kein zip").is_err());
+        // Python's / Info-ZIP's unzip can read it as well
+        if let Ok(p) = std::env::var("LAYRA_SAMPLE_ZIP") {
+            std::fs::write(p, &z).unwrap();
+        }
+    }
+}
