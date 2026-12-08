@@ -459,6 +459,77 @@ pub async fn policy_for_order(db: &Db, order_id: i64) -> DbResult<String> {
     }
 }
 
+/// What eBay has stored in a fulfillment policy, in short: name, services with price.
+fn policy_summary(v: &Value) -> Value {
+    let services: Vec<Value> = v
+        .get("shippingOptions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .flat_map(|o| {
+            let kind = o.get("optionType").and_then(Value::as_str).unwrap_or("").to_string();
+            let cost_type = o.get("costType").and_then(Value::as_str).unwrap_or("").to_string();
+            o.get("shippingServices").and_then(Value::as_array).cloned().unwrap_or_default().into_iter().map(move |x| {
+                json!({
+                    "option": kind,
+                    "cost_type": cost_type,
+                    "service": x.get("shippingServiceCode").and_then(Value::as_str).unwrap_or(""),
+                    "price": x.pointer("/shippingCost/value").and_then(Value::as_str).unwrap_or(""),
+                    "extra": x.pointer("/additionalShippingCost/value").and_then(Value::as_str).unwrap_or(""),
+                    "free": x.get("freeShipping").and_then(Value::as_bool).unwrap_or(false),
+                })
+            })
+        })
+        .collect();
+    json!({
+        "name": v.get("name").and_then(Value::as_str).unwrap_or(""),
+        "handling_days": v.pointer("/handlingTime/value").and_then(Value::as_i64),
+        "local_pickup": v.get("localPickup").and_then(Value::as_bool).unwrap_or(false),
+        "services": services,
+    })
+}
+
+/// Reads the policies of all methods and the default policy back from eBay, to see what
+/// eBay really charges (the sandbox item page is not reliable).
+pub async fn ebay_check(db: &Db) -> DbResult<Value> {
+    let api = Api::new(db).await?;
+    let s = db.ebay_settings();
+    let mut wanted: Vec<(String, String)> = Vec::new();
+    if !s.fulfillment_policy.is_empty() {
+        wanted.push(("Standard-Versandrichtlinie (Einstellungen → eBay)".into(), s.fulfillment_policy.clone()));
+    }
+    for m in db.shipping_methods()?.into_iter().filter(|m| !m.archived && !m.ebay_policy.is_empty()) {
+        wanted.push((format!("Versandart {}", m.name), m.ebay_policy));
+    }
+    let mut out = Vec::new();
+    for (label, id) in wanted {
+        let r = match api.get(&format!("/sell/account/v1/fulfillment_policy/{id}")).await {
+            Ok(v) => json!({ "label": label, "id": id, "ebay": policy_summary(&v) }),
+            Err(e) => json!({ "label": label, "id": id, "error": e }),
+        };
+        out.push(r);
+    }
+    // which policy each active article listing really uses on eBay
+    let products = db.products()?;
+    let methods = db.shipping_methods()?;
+    let mut offers = Vec::new();
+    for e in db.ebay_products()?.into_iter().filter(|e| e.status == "aktiv" && !e.offer_id.is_empty()) {
+        let name = products.iter().find(|p| p.id == e.product_id).map(|p| p.name.clone()).unwrap_or_default();
+        let want = products.iter().find(|p| p.id == e.product_id).and_then(|p| p.shipping_id).and_then(|sid| methods.iter().find(|m| m.id == sid));
+        let entry = match api.get(&format!("/sell/inventory/v1/offer/{}", e.offer_id)).await {
+            Ok(v) => json!({
+                "article": name,
+                "policy": v.pointer("/listingPolicies/fulfillmentPolicyId").and_then(Value::as_str).unwrap_or(""),
+                "method": want.map(|m| m.name.clone()),
+                "expected": want.map(|m| m.ebay_policy.clone()).unwrap_or_else(|| s.fulfillment_policy.clone()),
+            }),
+            Err(err) => json!({ "article": name, "error": err }),
+        };
+        offers.push(entry);
+    }
+    Ok(json!({ "policies": out, "offers": offers }))
+}
+
 /// eBay's domestic shipping services for the marketplace (Metadata API), else the built-in list.
 pub async fn services(db: &Db) -> Value {
     let fallback = || json!(DEFAULT_SERVICES.iter().map(|(c, n)| json!({ "code": c, "name": n })).collect::<Vec<_>>());

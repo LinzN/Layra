@@ -99,6 +99,7 @@ pub fn router(state: AppState) -> Router {
         .route("/products/{id}/stock", post(adjust_stock))
         .route("/shipping-methods", get(list_shipping).post(create_shipping))
         .route("/shipping-methods/services", get(shipping_services))
+        .route("/shipping-methods/ebay-check", get(shipping_ebay_check))
         .route("/shipping-methods/{id}", put(update_shipping).delete(delete_shipping))
         .route("/shipping-order", put(order_shipping))
         .route("/orders/{id}/shipping", post(add_order_shipping))
@@ -1475,6 +1476,10 @@ async fn list_shipping(State(st): State<AppState>) -> ApiResult<Value> {
     }
     let s = st.db.ebay_settings();
     Ok(Json(json!({ "methods": methods, "ebay_connected": s.connected(), "default_policy": s.fulfillment_policy })))
+}
+
+async fn shipping_ebay_check(State(st): State<AppState>) -> ApiResult<Value> {
+    Ok(Json(crate::shipping::ebay_check(&st.db).await?))
 }
 
 async fn shipping_services(State(st): State<AppState>) -> ApiResult<Value> {

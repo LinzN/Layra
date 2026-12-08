@@ -1811,7 +1811,7 @@ views.shipping = async () => {
     return m.ebay_policy ? `<span class="badge b-ok">Richtlinie aktuell</span>` : `<span class="badge" title="Layra legt die Richtlinie an, sobald du die Versandart speicherst oder ein Artikel sie bei eBay braucht">noch nicht bei eBay</span>`;
   };
   view.innerHTML = `
-    <div class="head"><div class="row"><a href="#products" class="small" style="text-decoration:none">← Artikel</a><h2 style="margin-left:8px">Versandarten</h2></div><button class="primary" id="newship">+ Neue Versandart</button></div>
+    <div class="head"><div class="row"><a href="#products" class="small" style="text-decoration:none">← Artikel</a><h2 style="margin-left:8px">Versandarten</h2></div><div class="row">${ebayOn ? `<button id="shipcheck" title="Liest die Versandrichtlinien und die Richtlinie jedes Angebots direkt von eBay">Bei eBay prüfen</button>` : ""}<button class="primary" id="newship">+ Neue Versandart</button></div></div>
     <div class="card tablewrap">
     ${methods.length ? `<table><thead><tr><th></th><th>Name</th><th class="num">Preis</th>${ebayOn ? `<th class="num" title="bei eBay, für jedes weitere Stück derselben Bestellung">je weiteres Stück</th>` : ""}<th class="num">Porto (deine Kosten)</th>${ebayOn ? `<th class="num" title="eBay-Bearbeitungszeit">Versand in</th>` : ""}<th class="num">Artikel</th>${ebayOn ? "<th>eBay</th>" : ""}<th></th></tr></thead>
       <tbody>${methods.map((m) => { const i = act.indexOf(m); return `<tr style="${m.archived ? "opacity:.55" : ""}">
@@ -1825,6 +1825,23 @@ views.shipping = async () => {
     </div>
     <p class="small muted">Wähle die Versandart beim Artikel. Fügst du den Artikel einem Auftrag hinzu, kommt der Versand als Position mit. ${ebayOn ? `Bei eBay legt Layra pro Versandart eine Versandrichtlinie „Layra: Name“ an und hält sie mit Preis und Versandservice aktuell. Artikel ohne Versandart nutzen die Standard-Versandrichtlinie aus Einstellungen → eBay${default_policy ? "" : " (noch keine gewählt)"}.` : "Ist eBay verbunden, legt Layra pro Versandart eine passende Versandrichtlinie an."}</p>`;
   $("#newship").onclick = () => shipDialog(null);
+  if ($("#shipcheck")) $("#shipcheck").onclick = async () => {
+    const r = await api("/shipping-methods/ebay-check");
+    const pname = (id) => (r.policies.find((p) => p.id === id) || {}).label || id || "–";
+    const svc = (x) => `${esc(x.service)}: ${x.free ? "<strong>kostenlos</strong>" : x.price ? `${eur(+x.price)}${+x.extra ? ` (+${eur(+x.extra)} je weiteres)` : ""}` : "kein Preis"}${x.option === "INTERNATIONAL" ? " (Ausland)" : ""}${x.cost_type && x.cost_type !== "FLAT_RATE" ? ` (${esc(x.cost_type)})` : ""}`;
+    dialog("Versand bei eBay", `
+      <p class="small muted">So steht es gerade bei eBay, direkt abgefragt.</p>
+      <table class="nostack"><thead><tr><th>Richtlinie</th><th>Versand laut eBay</th><th class="num">Tage</th></tr></thead><tbody>
+      ${r.policies.map((p) => `<tr><td>${esc(p.label)}<div class="small muted">${esc(p.ebay ? p.ebay.name : "")} · ${esc(p.id)}</div></td>
+        <td class="small">${p.error ? `<span style="color:var(--bad)">${esc(p.error)}</span>` : p.ebay.services.map(svc).join("<br>") || "keine Versandservices"}${p.ebay && p.ebay.local_pickup ? "<br>Abholung" : ""}</td>
+        <td class="num">${p.ebay && p.ebay.handling_days != null ? p.ebay.handling_days : "–"}</td></tr>`).join("") || `<tr><td colspan="3" class="muted">Keine Richtlinien hinterlegt.</td></tr>`}
+      </tbody></table>
+      ${r.offers.length ? `<h3 style="margin-top:16px">Aktive Artikel</h3><table class="nostack"><thead><tr><th>Artikel</th><th>Richtlinie am Angebot</th><th></th></tr></thead><tbody>
+      ${r.offers.map((o) => `<tr><td>${esc(o.article)}${o.method ? `<div class="small muted">Versandart ${esc(o.method)}</div>` : ""}</td>
+        <td class="small">${o.error ? `<span style="color:var(--bad)">${esc(o.error)}</span>` : esc(pname(o.policy))}</td>
+        <td>${o.error ? "" : o.policy === o.expected ? `<span class="badge b-ok">passt</span>` : `<span class="badge b-bad" title="Speichere den Artikel einmal, dann setzt Layra die richtige Richtlinie">alte Richtlinie</span>`}</td></tr>`).join("")}</tbody></table>` : ""}`,
+      [{ label: "Schließen", cls: "primary" }]);
+  };
   view.querySelectorAll("[data-sedit]").forEach((b) => (b.onclick = () => shipDialog(methods.find((m) => m.id === +b.dataset.sedit))));
   view.querySelectorAll("[data-sdel]").forEach((b) => (b.onclick = async () => {
     const m = methods.find((x) => x.id === +b.dataset.sdel);

@@ -234,7 +234,7 @@ Ist eBay verbunden, kommen dazu:
 - **Je weiteres Stück**: kauft jemand mehrere Stück, zahlt er für jedes weitere diesen Betrag. 0 € heißt, der Versand wird nur einmal berechnet.
 - **Versand innerhalb**: Tage bis zum Versand (eBay-Bearbeitungszeit).
 
-Die Spalte **eBay** zeigt, ob die Richtlinie aktuell ist. Meldet eBay fehlende Berechtigung, trenne die eBay-Verbindung und verbinde neu. Artikel und Aufträge ohne Versandart nutzen bei eBay die Standard-Versandrichtlinie aus Einstellungen → eBay.
+Die Spalte **eBay** zeigt, ob die Richtlinie aktuell ist. **Bei eBay prüfen** fragt eBay direkt, was in jeder Richtlinie steht (Versandservice, Preis, kostenlos, Tage) und welche Richtlinie jedes aktive Angebot gerade hat. Steht dort „alte Richtlinie“, speichere den Artikel einmal. Die Artikelseite in der eBay-Sandbox zeigt den Versand nicht immer richtig an, verlass dich auf diese Prüfung. Meldet eBay fehlende Berechtigung, trenne die eBay-Verbindung und verbinde neu. Artikel und Aufträge ohne Versandart nutzen bei eBay die Standard-Versandrichtlinie aus Einstellungen → eBay.
 
 ### Lagerbestand fertiger Teile
 
