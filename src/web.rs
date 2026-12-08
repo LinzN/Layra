@@ -97,6 +97,11 @@ pub fn router(state: AppState) -> Router {
         .route("/products", get(list_products).post(create_product))
         .route("/products/{id}", put(update_product).delete(delete_product))
         .route("/products/{id}/stock", post(adjust_stock))
+        .route("/shipping-methods", get(list_shipping).post(create_shipping))
+        .route("/shipping-methods/services", get(shipping_services))
+        .route("/shipping-methods/{id}", put(update_shipping).delete(delete_shipping))
+        .route("/shipping-order", put(order_shipping))
+        .route("/orders/{id}/shipping", post(add_order_shipping))
         .route("/inventory", get(inventory))
         .route("/products/{id}/ebay", put(put_product_ebay).post(sync_product_ebay))
         .route("/products/{id}/images/order", put(order_product_images))
@@ -1252,6 +1257,88 @@ async fn export_invoices(State(st): State<AppState>, Query(q): Query<ExportQuery
         out,
     )
         .into_response())
+}
+
+// ---------- shipping methods ----------
+
+async fn list_shipping(State(st): State<AppState>) -> ApiResult<Value> {
+    let products = st.db.products()?;
+    let mut methods = Vec::new();
+    for m in st.db.shipping_methods()? {
+        let mut v = json!(m);
+        v["articles"] = json!(products.iter().filter(|p| p.shipping_id == Some(m.id)).count());
+        methods.push(v);
+    }
+    let s = st.db.ebay_settings();
+    Ok(Json(json!({ "methods": methods, "ebay_connected": s.connected(), "default_policy": s.fulfillment_policy })))
+}
+
+async fn shipping_services(State(st): State<AppState>) -> ApiResult<Value> {
+    Ok(Json(crate::shipping::services(&st.db).await))
+}
+
+/// After saving a method: bring its eBay policy in line, and move listed articles to a new
+/// policy id. An eBay error does not undo the save.
+async fn sync_shipping(db: &Db, id: i64, before: &str) -> Option<String> {
+    if !db.ebay_settings().connected() {
+        return None;
+    }
+    let m = db.shipping_method(id).ok().flatten()?;
+    if m.archived || (m.ebay_auto && m.service.trim().is_empty()) {
+        return None;
+    }
+    match crate::shipping::ebay_policy(db, id).await {
+        Err(e) => Some(e),
+        Ok(policy) if policy != before => {
+            for pid in db.shipping_users(id).unwrap_or_default() {
+                if let Some(e) = sync_if_listed(db, pid).await {
+                    return Some(e);
+                }
+            }
+            None
+        }
+        Ok(_) => None,
+    }
+}
+
+async fn create_shipping(State(st): State<AppState>, Json(m): Json<crate::shipping::ShippingInput>) -> ApiResult<Value> {
+    let id = st.db.create_shipping_method(&m)?;
+    Ok(Json(json!({ "id": id, "ebay_error": sync_shipping(&st.db, id, "").await })))
+}
+
+async fn update_shipping(State(st): State<AppState>, Path(id): Path<i64>, Json(m): Json<crate::shipping::ShippingInput>) -> ApiResult<Value> {
+    let before = st.db.shipping_method(id)?.map(|m| m.ebay_policy).unwrap_or_default();
+    st.db.update_shipping_method(id, &m)?;
+    Ok(Json(json!({ "ok": true, "ebay_error": sync_shipping(&st.db, id, &before).await })))
+}
+
+async fn delete_shipping(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    let Some(m) = st.db.shipping_method(id)? else { return Ok(Json(json!({ "ok": true }))) };
+    if !st.db.shipping_users(id)?.is_empty() {
+        st.db.delete_shipping_method(id)?; // refuses with the reason
+    }
+    let warning = crate::shipping::remove_policy(&st.db, &m).await.err();
+    st.db.delete_shipping_method(id)?;
+    Ok(Json(json!({ "ok": true, "ebay_error": warning })))
+}
+
+#[derive(Deserialize)]
+struct IdOrder {
+    ids: Vec<i64>,
+}
+
+async fn order_shipping(State(st): State<AppState>, Json(o): Json<IdOrder>) -> ApiResult<Value> {
+    st.db.set_shipping_order(&o.ids)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct ShippingPick {
+    shipping_id: i64,
+}
+
+async fn add_order_shipping(State(st): State<AppState>, Path(id): Path<i64>, Json(p): Json<ShippingPick>) -> ApiResult<Value> {
+    Ok(Json(json!({ "id": st.db.set_order_shipping_item(id, p.shipping_id)? })))
 }
 
 // ---------- discount codes ----------

@@ -278,6 +278,8 @@ pub struct Product {
     pub stock: i64,
     /// Storage place of the finished pieces.
     pub location: String,
+    /// Shipping method (Versandart): its eBay policy and the shipping position in orders.
+    pub shipping_id: Option<i64>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -292,6 +294,8 @@ pub struct ProductInput {
     pub stock: Option<i64>,
     /// Where the finished pieces are stored; None keeps it.
     pub location: Option<String>,
+    /// Shipping method; None keeps it, 0 removes it.
+    pub shipping_id: Option<i64>,
 }
 
 /// A customer from earlier orders.
@@ -706,6 +710,7 @@ impl Db {
                 &ItemInput { job_id: None, description: i.description, quantity: Some(i.quantity), unit_price: i.unit_price, cost: i.cost },
             )?;
         }
+        self.set_order_shipping(new, self.order_shipping(id))?;
         Ok(new)
     }
 
@@ -738,7 +743,7 @@ impl Db {
     pub fn products(&self) -> DbResult<Vec<Product>> {
         let c = self.c();
         let mut st = c
-            .prepare("SELECT id, name, description, price, cost, archived, stock, location FROM products ORDER BY archived, name COLLATE NOCASE")
+            .prepare("SELECT id, name, description, price, cost, archived, stock, location, shipping_id FROM products ORDER BY archived, name COLLATE NOCASE")
             .map_err(err)?;
         let rows = st
             .query_map([], |r| {
@@ -751,6 +756,7 @@ impl Db {
                     archived: r.get::<_, i64>(5)? != 0,
                     stock: r.get(6)?,
                     location: r.get(7)?,
+                    shipping_id: r.get(8)?,
                 })
             })
             .map_err(err)?;
@@ -783,6 +789,9 @@ impl Db {
         if let Some(n) = p.stock.filter(|n| *n > 0) {
             self.set_product_stock(id, n, &crate::inventory::Move::new("korrektur"))?;
         }
+        if let Some(sid) = p.shipping_id.filter(|s| *s > 0) {
+            self.set_product_shipping(id, Some(sid))?;
+        }
         Ok(id)
     }
 
@@ -804,6 +813,9 @@ impl Db {
         if let Some(loc) = &p.location {
             self.c().execute("UPDATE products SET location = ?2 WHERE id = ?1", params![id, loc.trim()]).map_err(err)?;
         }
+        if let Some(sid) = p.shipping_id {
+            self.set_product_shipping(id, Some(sid).filter(|s| *s > 0))?;
+        }
         Ok(())
     }
 
@@ -823,7 +835,9 @@ impl Db {
             .ok_or("Artikel nicht gefunden")?;
         let description =
             if p.description.is_empty() { p.name.clone() } else { format!("{}\n{}", p.name, p.description) };
-        self.add_item(order_id, &ItemInput { job_id: None, description, quantity: Some(quantity), unit_price: p.price, cost: p.cost })
+        let id = self.add_item(order_id, &ItemInput { job_id: None, description, quantity: Some(quantity), unit_price: p.price, cost: p.cost })?;
+        self.add_product_shipping(order_id, product_id)?;
+        Ok(id)
     }
 
     /// A quote (Angebot) for an order as a document like an invoice; not stored.
@@ -1050,7 +1064,7 @@ mod tests {
         db.delete_job(job).unwrap();
         assert!(db.spool(spool).unwrap().unwrap().used_g.abs() < 1e-6);
 
-        let p = db.create_product(&ProductInput { name: "Schlüsselanhänger".into(), description: "PLA, Wunschfarbe".into(), price: 3.5, cost: 0.4, archived: false, stock: None, location: None }).unwrap();
+        let p = db.create_product(&ProductInput { name: "Schlüsselanhänger".into(), description: "PLA, Wunschfarbe".into(), price: 3.5, cost: 0.4, archived: false, stock: None, location: None, shipping_id: None }).unwrap();
         assert!(db.create_product(&ProductInput::default()).is_err());
         let o = db.create_order(&OrderInput { title: "Shop".into(), customer_name: "Erika".into(), customer_address: "Weg 2".into(), ..OrderInput::default() }).unwrap();
         db.add_product_item(o, p, 4.0).unwrap();
