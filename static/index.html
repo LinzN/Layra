@@ -1010,7 +1010,7 @@ function ebayCard(l, ready, ord, price) {
     ${l && l.url ? `<div><a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.url)}</a></div><div class="small muted">Preis ${eur(l.price)} · Artikel ${esc(l.listing_id)} · eingestellt ${dt(l.created)}</div>` : ""}
     ${l && l.status === "fehler" ? `<div class="small" style="color:var(--bad);margin-top:6px">${esc(l.error)}</div>` : ""}
     ${l && l.status === "verkauft" ? `<div class="small muted" style="margin-top:6px">Der Kunde hat gekauft. Die Bezahlung läuft über eBay.</div>` : ""}
-    ${!l ? `<div class="small muted">Stellt den Auftrag als Sofort-Kaufen-Angebot „Reserviert für ${esc(ord.customer_name || "…")}“ mit Menge 1 ein. Preis = Summe der Positionen ohne Versand. Bild: Fotos aus „Dateien“, sonst dein Logo.</div>` : ""}
+    ${!l ? `<div class="small muted">Stellt den Auftrag als Sofort-Kaufen-Angebot „Reserviert für ${esc(ord.customer_name || "…")}“ mit Menge 1 ein. Preis = Summe der Positionen ohne Versand. Bild: Fotos aus „Dateien“, sonst eine Vorschau des 3D-Modells, sonst dein Logo.</div>` : ""}
   </div>`;
 }
 
@@ -1129,7 +1129,7 @@ views.order = async (id) => {
         ${!o.ebay_order && (o.ebay || (o.ebay_ready && ord.status !== "storniert")) ? ebayCard(o.ebay, o.ebay_ready, ord, o.ebay_price) : ""}
         <div class="card"><div class="row" style="margin-bottom:8px"><h3 style="margin:0">Dateien</h3><span class="spacer"></span>
             <label class="btn" style="cursor:pointer">Datei hinzufügen<input type="file" id="fileup" multiple style="display:none"></label></div>
-          ${o.files.length ? `<table><tbody>${o.files.map((f) => `<tr><td><a href="/api/files/${f.id}">${esc(f.name)}</a></td><td class="num small muted">${f.size >= 1048576 ? num(f.size / 1048576, 1) + " MB" : num(f.size / 1024, 0) + " KB"}</td><td class="small muted">${dt(f.created)}</td>
+          ${o.files.length ? `<table><tbody>${o.files.map((f) => `<tr><td>${isModel(f.name) ? `<a href="/api/files/${f.id}/preview" target="_blank" rel="noopener" title="Vorschau"><img class="thumb" src="/api/files/${f.id}/preview" alt="" loading="lazy" onerror="this.parentElement.remove()"></a>` : ""}<a href="/api/files/${f.id}">${esc(f.name)}</a></td><td class="num small muted">${f.size >= 1048576 ? num(f.size / 1048576, 1) + " MB" : num(f.size / 1024, 0) + " KB"}</td><td class="small muted">${dt(f.created)}</td>
             <td class="num"><button class="ghost danger" data-fdel="${f.id}">Löschen</button></td></tr>`).join("")}</tbody></table>`
           : `<div class="muted small">Keine Dateien. Hier landen z. B. die 3D-Dateien aus Shop-Anfragen; du kannst auch Slicer-Projekte ablegen.</div>`}
         </div>
@@ -1317,6 +1317,7 @@ function productDialog(pr, preset, ebayOn = true) {
   const v = pr || preset || { name: "", description: "", price: 0, cost: 0, archived: false };
   const e = (pr && pr.ebay) || { enabled: false, quantity: 1, title: "", description: "", category_id: "", aspects: "" };
   const imgs = (pr && pr.images) || [];
+  const md = pr && pr.model;
   const ebayBox = ebayOn ? `
       <div class="wide" style="border-top:1px solid var(--line);margin-top:6px;padding-top:12px"><label class="small"><input type="checkbox" name="eb" ${e.enabled ? "checked" : ""}> <strong>Bei eBay anbieten</strong> – Layra stellt den Artikel ein und hält Preis, Texte, Bilder und Bestand aktuell</label></div>
       <div class="wide form" id="ebfields" style="${e.enabled ? "" : "display:none"};padding:0">
@@ -1341,7 +1342,13 @@ function productDialog(pr, preset, ebayOn = true) {
             <img src="/api/product-images/${im.id}" alt="">${i === 0 ? `<span class="badge b-run pimg-title">Titelbild</span>` : ""}
             <span class="pimg-tools"><button type="button" class="ghost icon" data-imgmove="-1" title="nach vorne" ${i ? "" : "disabled"}>←</button>${i ? `<button type="button" class="ghost icon" data-imgfirst title="Als Titelbild">★</button>` : ""}<button type="button" class="ghost icon" data-imgmove="1" title="nach hinten" ${i < imgs.length - 1 ? "" : "disabled"}>→</button><button type="button" class="ghost danger icon" data-imgdel="${im.id}" title="Bild löschen">×</button></span></span>`).join("")}
           <label class="btn" style="cursor:pointer;align-self:center">Bilder wählen …<input type="file" name="imgs" multiple accept="image/jpeg,image/png,image/webp" style="display:none"></label><span class="small muted" id="imgsel" style="align-self:center"></span></div>
-        ${imgs.length || !ebayOn ? "" : `<span class="small muted">Ohne Bild nimmt eBay dein Logo.</span>`}</div>
+        ${imgs.length || md || !ebayOn ? "" : `<span class="small muted">Ohne Bild nimmt eBay die Vorschau des 3D-Modells oder dein Logo.</span>`}</div>
+      <div class="f wide">3D-Modell <span class="small muted">(STL, 3MF, OBJ oder AMF. Layra zeichnet daraus ein Vorschaubild in den Farben der Datei. Es dient als Bild, solange du keine eigenen Bilder hochlädst.)</span>
+        <div class="row" id="mdlbox" style="gap:10px;flex-wrap:wrap;margin-top:6px">${md ? `<span class="pimg" id="mdlcur">
+            <a href="/api/products/${pr.id}/model/preview" target="_blank" rel="noopener"><img src="/api/products/${pr.id}/model/preview?v=${encodeURIComponent(md.created)}" alt="Vorschau"></a>
+            <span class="pimg-tools"><button type="button" class="ghost danger icon" data-mdldel title="Modell entfernen">×</button></span></span>
+          <span class="small" id="mdlinfo" style="align-self:center;max-width:220px"><a href="/api/products/${pr.id}/model">${esc(md.name)}</a><br><span class="muted">${imgs.length ? "Nicht als Bild genutzt, weil eigene Bilder da sind" : "Wird als Bild genutzt"}</span></span>` : ""}
+          <label class="btn" style="cursor:pointer;align-self:center">${md ? "Anderes Modell …" : "Modell wählen …"}<input type="file" name="mdl" accept=".stl,.3mf,.obj,.amf" style="display:none"></label><span class="small muted" id="mdlsel" style="align-self:center"></span></div></div>
       ${ebayBox}
     </div>`, [{ label: "Abbrechen" }, { label: "Speichern", cls: "primary", submit: true, action: async () => {
       const f = $("#dlgForm").elements;
@@ -1353,6 +1360,11 @@ function productDialog(pr, preset, ebayOn = true) {
         const fd = new FormData(); for (const x of f.imgs.files) fd.append("image", x, x.name);
         const r = await fetch(`/api/products/${id}/images`, { method: "POST", body: fd }); const j = await r.json().catch(() => ({}));
         if (!r.ok) { toast(j.error || "Upload fehlgeschlagen", true); } else if (j.ebay_error) errs.push(j.ebay_error);
+      }
+      if (f.mdl.files.length) {
+        const fd = new FormData(); fd.append("model", f.mdl.files[0], f.mdl.files[0].name);
+        const r = await fetch(`/api/products/${id}/model`, { method: "POST", body: fd }); const j = await r.json().catch(() => ({}));
+        if (!r.ok) { toast(j.error || "Modell-Upload fehlgeschlagen", true); } else if (j.ebay_error) errs.push(j.ebay_error);
       }
       if (f.eb && (f.eb.checked || (pr && pr.ebay))) {
         const r = await api(`/products/${id}/ebay`, { method: "PUT", body: { enabled: f.eb.checked, title: f.et.value, description: f.ed.value, category_id: f.ec.value, aspects: f.ea.value } });
@@ -1378,6 +1390,13 @@ function productDialog(pr, preset, ebayOn = true) {
     aiFill([["et", "title"], ["ed", "description"], ["ea", "aspects"]], g);
     f.elements.ed.rows = Math.min(18, Math.max(6, g.description.split("\n").length + 1));
     toast("Text erstellt, prüfen und speichern");
+  };
+  f.elements.mdl.onchange = () => ($("#mdlsel").textContent = f.elements.mdl.files.length ? `${f.elements.mdl.files[0].name} (Vorschau entsteht beim Speichern)` : "");
+  const mdlDel = f.querySelector("[data-mdldel]");
+  if (mdlDel) mdlDel.onclick = async () => {
+    const r = await api(`/products/${pr.id}/model`, { method: "DELETE" });
+    $("#mdlcur").remove(); $("#mdlinfo").remove(); imgChanged = true;
+    toast(r.ebay_error ? "Modell entfernt, aber eBay: " + r.ebay_error : "Modell entfernt", !!r.ebay_error);
   };
   f.elements.imgs.onchange = () => ($("#imgsel").textContent = f.elements.imgs.files.length ? `${f.elements.imgs.files.length} neue${pr ? "" : " (werden beim Speichern hochgeladen)"}` : "");
   // order and delete act right away (and go to eBay); the dialog stays open
@@ -1412,6 +1431,14 @@ function productDialog(pr, preset, ebayOn = true) {
   }));
   return p;
 }
+
+/// First picture of an article, else the preview of its 3D model.
+function prodThumb(p) {
+  if (p.images && p.images.length) return `<img class="thumb" src="/api/product-images/${p.images[0].id}" alt="" loading="lazy">`;
+  if (p.model) return `<img class="thumb" src="/api/products/${p.id}/model/preview?v=${encodeURIComponent(p.model.created)}" alt="" loading="lazy" title="Vorschau aus dem 3D-Modell">`;
+  return "";
+}
+const isModel = (n) => /\.(stl|3mf|obj|amf)$/i.test(n);
 
 function ebayBadge(e) {
   const m = { aktiv: ["b-ok", "eBay online"], beendet: ["", "eBay beendet"], ausverkauft: ["b-warn", "eBay ausverkauft"], fehler: ["b-bad", "eBay Fehler"] };
@@ -1501,7 +1528,7 @@ views.inventory = async () => {
     </div>
     <div class="card tablewrap">
     ${items.length ? `<table><thead><tr><th>Artikel</th><th>Lagerort</th><th class="num">Auf Lager</th><th class="num">Kosten/Stk.</th><th class="num">Preis/Stk.</th><th class="num">Wert</th><th>eBay</th><th></th></tr></thead><tbody>
-      ${items.map((p) => `<tr style="${p.archived ? "opacity:.55" : ""}"><td>${p.images && p.images.length ? `<img class="thumb" src="/api/product-images/${p.images[0].id}" alt="" loading="lazy">` : ""}<strong>${esc(p.name)}</strong>${p.archived ? ` <span class="badge">archiviert</span>` : ""}${p.description ? `<div class="small muted" style="white-space:pre-line">${esc(p.description)}</div>` : ""}</td>
+      ${items.map((p) => `<tr style="${p.archived ? "opacity:.55" : ""}"><td>${prodThumb(p)}<strong>${esc(p.name)}</strong>${p.archived ? ` <span class="badge">archiviert</span>` : ""}${p.description ? `<div class="small muted" style="white-space:pre-line">${esc(p.description)}</div>` : ""}</td>
         <td class="small">${esc(p.location) || `<span class="muted">–</span>`}</td>
         <td class="num" style="white-space:nowrap"><button class="ghost icon" data-iout="${p.id}" title="Ausbuchen" ${p.stock ? "" : "disabled"}>−</button><strong style="display:inline-block;min-width:2.2em;text-align:center">${p.stock}</strong><button class="ghost icon" data-iin="${p.id}" title="Einlagern">+</button></td>
         <td class="num muted">${eur(p.cost)}</td><td class="num">${eur(p.price)}</td><td class="num">${eur(p.price * p.stock)}</td>
@@ -1537,7 +1564,7 @@ views.products = async () => {
     <div class="head"><div><h2>Artikel</h2><span class="muted small">Feste Produkte und Leistungen (Shop-Artikel, Versand, Design), die du schnell in Aufträge übernimmst</span></div><button class="primary" id="newprod">+ Neuer Artikel</button></div>
     <div class="card tablewrap">
     ${products.length ? `<table><thead><tr><th>Name</th><th>Details</th><th class="num">Preis</th><th class="num">Kosten</th><th class="num">Gewinn</th><th class="num" title="Fertig gedruckte Teile">Auf Lager</th>${ebayOn ? "<th>eBay</th>" : ""}<th></th></tr></thead><tbody>
-      ${products.map((p) => `<tr style="${p.archived ? "opacity:.55" : ""}"><td>${p.images && p.images.length ? `<img class="thumb" src="/api/product-images/${p.images[0].id}" alt="" loading="lazy">` : ""}<strong>${esc(p.name)}</strong>${p.archived ? ` <span class="badge">archiviert</span>` : ""}</td>
+      ${products.map((p) => `<tr style="${p.archived ? "opacity:.55" : ""}"><td>${prodThumb(p)}<strong>${esc(p.name)}</strong>${p.archived ? ` <span class="badge">archiviert</span>` : ""}</td>
         <td class="small muted" style="white-space:pre-line">${esc(p.description)}</td><td class="num">${eur(p.price)}</td><td class="num muted">${eur(p.cost)}</td>
         <td class="num">${eur(p.price - p.cost)}</td>
         <td class="num" style="white-space:nowrap"><button class="ghost icon" data-stock="${p.id}" data-d="-1" title="1 Stück ausbuchen" ${p.stock ? "" : "disabled"}>−</button><strong style="display:inline-block;min-width:2.2em;text-align:center">${p.stock}</strong><button class="ghost icon" data-stock="${p.id}" data-d="1" title="1 Stück einlagern">+</button></td>

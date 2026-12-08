@@ -43,6 +43,15 @@ CREATE TABLE IF NOT EXISTS product_images (
     created      TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS product_images_product ON product_images(product_id);
+CREATE TABLE IF NOT EXISTS product_models (
+    product_id   INTEGER PRIMARY KEY,
+    name         TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    data         BLOB NOT NULL,
+    preview      BLOB NOT NULL,
+    eps_url      TEXT NOT NULL DEFAULT '',
+    created      TEXT NOT NULL
+);
 "#;
 
 /// What the user sets for an article on eBay.
@@ -82,6 +91,15 @@ pub struct EbayProduct {
     /// Sold on eBay so far (read back from eBay).
     pub sold: i64,
     pub synced: String,
+}
+
+/// The 3D model (STL, 3MF …) of an article: its rendered preview is the picture as long as the
+/// article has no pictures of its own.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct ProductModel {
+    pub name: String,
+    pub size: i64,
+    pub created: String,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -171,6 +189,63 @@ impl Db {
         let c = self.c();
         c.execute("DELETE FROM ebay_products WHERE product_id = ?1", params![product_id]).map_err(err)?;
         c.execute("DELETE FROM product_images WHERE product_id = ?1", params![product_id]).map_err(err)?;
+        c.execute("DELETE FROM product_models WHERE product_id = ?1", params![product_id]).map_err(err)?;
+        Ok(())
+    }
+
+    /// Stores (replaces) the article's 3D model with its rendered preview (PNG).
+    pub fn set_product_model(&self, product_id: i64, name: &str, content_type: &str, data: &[u8], preview: &[u8]) -> DbResult<()> {
+        product(self, product_id)?;
+        let mut c = self.c();
+        let tx = c.transaction().map_err(err)?;
+        tx.execute("DELETE FROM product_models WHERE product_id = ?1", params![product_id]).map_err(err)?;
+        tx.execute(
+            "INSERT INTO product_models (product_id, name, content_type, data, preview, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![product_id, name, content_type, data, preview, now()],
+        )
+        .map_err(err)?;
+        tx.commit().map_err(err)?;
+        Ok(())
+    }
+
+    pub fn product_model(&self, product_id: i64) -> DbResult<Option<ProductModel>> {
+        self.c()
+            .query_row(
+                "SELECT name, length(data), created FROM product_models WHERE product_id = ?1",
+                params![product_id],
+                |r| Ok(ProductModel { name: r.get(0)?, size: r.get(1)?, created: r.get(2)? }),
+            )
+            .optional()
+            .map_err(err)
+    }
+
+    /// (name, content type, file)
+    pub fn product_model_file(&self, product_id: i64) -> DbResult<Option<(String, String, Vec<u8>)>> {
+        self.c()
+            .query_row(
+                "SELECT name, content_type, data FROM product_models WHERE product_id = ?1",
+                params![product_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(err)
+    }
+
+    /// (preview PNG, eBay picture URL if already uploaded)
+    pub fn product_model_preview(&self, product_id: i64) -> DbResult<Option<(Vec<u8>, String)>> {
+        self.c()
+            .query_row("SELECT preview, eps_url FROM product_models WHERE product_id = ?1", params![product_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()
+            .map_err(err)
+    }
+
+    fn set_model_url(&self, product_id: i64, url: &str) -> DbResult<()> {
+        self.c().execute("UPDATE product_models SET eps_url = ?2 WHERE product_id = ?1", params![product_id, url]).map_err(err)?;
+        Ok(())
+    }
+
+    pub fn delete_product_model(&self, product_id: i64) -> DbResult<()> {
+        self.c().execute("DELETE FROM product_models WHERE product_id = ?1", params![product_id]).map_err(err)?;
         Ok(())
     }
 
@@ -425,8 +500,21 @@ async fn sync_inner(db: &Db, product_id: i64, e: &mut EbayProduct) -> DbResult<(
             images.push(url);
         }
     }
+    // no pictures of its own: the preview of its 3D model, else the logo
     if images.is_empty() {
-        let logo = db.logo().ok_or("eBay braucht mindestens ein Bild: lade Fotos beim Artikel hoch oder hinterlege ein Logo")?;
+        if let Some((png, url)) = db.product_model_preview(product_id)? {
+            let url = if url.is_empty() {
+                let u = api.upload_image("vorschau.png", "image/png", png).await?;
+                db.set_model_url(product_id, &u)?;
+                u
+            } else {
+                url
+            };
+            images.push(url);
+        }
+    }
+    if images.is_empty() {
+        let logo = db.logo().ok_or("eBay braucht mindestens ein Bild: lade Fotos oder ein 3D-Modell beim Artikel hoch oder hinterlege ein Logo")?;
         images.push(api.upload_image("logo.png", "image/png", logo).await?);
     }
 
@@ -721,6 +809,24 @@ mod tests {
         assert_eq!(db.delete_product_image(img).unwrap(), Some(id));
         db.delete_ebay_product(id).unwrap();
         assert!(db.ebay_product(id).unwrap().is_none());
+    }
+
+    #[test]
+    fn product_model_with_preview() {
+        let db = Db::open_memory();
+        let id = db.create_product(&ProductInput { name: "Vase".into(), price: 9.0, ..Default::default() }).unwrap();
+        assert!(db.set_product_model(id + 1, "x.stl", "model/stl", b"solid", b"png").is_err(), "unknown article");
+        db.set_product_model(id, "vase.stl", "model/stl", b"solid a", b"png1").unwrap();
+        db.set_model_url(id, "https://i.ebayimg.com/1").unwrap();
+        assert_eq!(db.product_model_preview(id).unwrap(), Some((b"png1".to_vec(), "https://i.ebayimg.com/1".into())));
+        // a new model replaces the old one and needs a new upload to eBay
+        db.set_product_model(id, "vase.3mf", "model/3mf", b"PK", b"png2").unwrap();
+        assert_eq!(db.product_model(id).unwrap().unwrap().name, "vase.3mf");
+        assert_eq!(db.product_model(id).unwrap().unwrap().size, 2);
+        assert_eq!(db.product_model_preview(id).unwrap(), Some((b"png2".to_vec(), String::new())));
+        assert_eq!(db.product_model_file(id).unwrap().unwrap().2, b"PK");
+        db.delete_product(id).unwrap();
+        assert!(db.product_model(id).unwrap().is_none());
     }
 
     #[test]

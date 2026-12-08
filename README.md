@@ -301,6 +301,8 @@ All data is available as JSON under `/api` (same login as the web UI):
 | `PUT/POST /api/products/{id}/ebay` | eBay settings of an article and sync / sync now      |
 | `POST /api/products/{id}/images`, `GET/DELETE /api/product-images/{id}` | article pictures for eBay |
 | `PUT /api/products/{id}/images/order` | picture order `{ids: [...]}` (first = title picture), pushed to eBay |
+| `GET/POST/DELETE /api/products/{id}/model`, `GET /api/products/{id}/model/preview` | 3D model of an article (multipart, STL/3MF/OBJ/AMF); its rendered PNG preview is the article picture while it has no own pictures |
+| `GET /api/files/{id}/preview` | PNG preview of an order file that is a 3D model |
 | `POST /api/products/ebay/refresh`  | read sales / stock back from eBay                    |
 | `POST /api/ebay/orders/sync`       | fetch eBay orders now                                |
 | `POST /api/orders/{id}/ebay/ship`  | `{"carrier":"DHL","tracking":"…"}` report shipping to eBay |
@@ -357,6 +359,7 @@ For the shop, with `Authorization: Bearer <token>` (API token with scope `shop` 
 | `POST /api/shop/discount` | `{code, subtotal?}` → `{valid:true, code, kind:"prozent"\|"betrag", value, min_total, label, amount}` or `{valid:false, code, reason:"unknown"\|"inactive"\|"not_yet"\|"expired"\|"used_up"\|"min_total", message, min_total}` |
 | `POST /api/shop/requests` | multipart: `data` (JSON `{reference, language, customer:{name, email, phone, address}, message, discount_code?, item:{file_name, …estimate fields}}`) and file `stl` (≤ 64 MB) → `{order_id, number, status, estimate, mail:{customer, owner}, discount, discount_error}` (a code that does not fit is noted in the order, the request still goes through) |
 | `GET /api/shop/requests/{number}?email=…` | `{number, status, status_text, status_text_en, ebay_url}` (`ebay_url` while a listing is online), 404 for unknown number or e-mail |
+| `POST /api/shop/preview` | multipart: one 3D file (STL, 3MF, OBJ, AMF, ≤ 64 MB) → PNG 1000×1000, drawn in the colors of the file (3MF materials, Bambu/Orca/PrusaSlicer filament colors and painted faces) |
 | `POST /api/orders/{id}/invoice`    | create an invoice `{"date","service_date","note"}`   |
 | `GET /api/invoices`                | all invoices                                         |
 | `PUT /api/invoices/{id}`           | `{"status":"bezahlt","paid_date":"2026-12-05"}`      |
