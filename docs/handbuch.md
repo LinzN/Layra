@@ -12,6 +12,7 @@ Die Oberfläche hat diese Bereiche (oben in der Leiste):
 | Lager | Spulen anlegen, Restmengen sehen, nachwiegen |
 | Inventar | fertig gedruckte Teile auf Lager, Wert, Verlauf |
 | Drucke | alle erfassten und von Hand eingetragenen Drucke mit Kosten |
+| Modelle | deine STL- und 3MF-Dateien (Modell-Bibliothek), verknüpft mit Drucken, Artikeln und Aufträgen |
 | Aufträge | Kundenaufträge und Shop-Anfragen mit Positionen, Dateien, Angebot und Rechnung |
 | Rechnungen | alle Rechnungen, Zahlungseingang, Storno, CSV-Export |
 | Artikel | feste Produkte und Leistungen mit Preis (Shop, Versand …) |
@@ -145,6 +146,7 @@ Fährst du mit der Maus über die Kosten, siehst du die Aufteilung: **F** Filame
 
 - **Spule nachträglich zuordnen**: War beim Druck keine Spule zugeordnet, wählst du sie im Auswahlfeld. Der Verbrauch wird dann abgebucht.
 - **ändern**: Verbrauch auf eine andere Spule umbuchen (die alte bekommt ihn zurück).
+- **Modell**: Druck mit einem Modell aus der Bibliothek verknüpfen (siehe Modelle). Drucke, deren Datei so heißt wie ein Modell, verknüpft Layra von selbst. Das verknüpfte Modell steht mit kleinem Bild unter dem Dateinamen; ein Klick darauf ändert oder entfernt die Verknüpfung.
 - **Notiz**: z. B. Kundenname oder Zweck.
 - **+ Auftrag**: Druck in einen bestehenden oder neuen Auftrag übernehmen. Ein Druck kann nur in einem Auftrag stehen. Ist er schon zugeordnet, steht hier die Auftragsnummer als Link.
 - **Löschen**: entfernt den Druck. Das Filament wird den Spulen wieder gutgeschrieben.
@@ -153,6 +155,7 @@ Fährst du mit der Maus über die Kosten, siehst du die Aufteilung: **F** Filame
 
 Drucke von einem Drucker ohne MQTT-Anbindung (z. B. ein Bambu-Drucker oder ein geliehener Drucker) oder Drucke von vor der Layra-Einführung trägst du mit **+ Manueller Druck** ein:
 
+1. Optional ein **Modell aus der Bibliothek**. Der Name wird dann übernommen, und wurde das Modell schon gedruckt, schlägt Layra die durchschnittliche Filamentmenge vor.
 1. **Name des Drucks**, z. B. „Vase groß“.
 2. **Drucker**: einen bekannten Drucker wählen oder einen beliebigen Namen eintippen. Leer bleibt „manuell“.
 3. **Datum** und **Druckzeit** (Stunden und Minuten, aus dem Slicer).
@@ -160,6 +163,23 @@ Drucke von einem Drucker ohne MQTT-Anbindung (z. B. ein Bambu-Drucker oder ein g
 5. Optional gleich einem **Auftrag** zuordnen (oder einen neuen anlegen).
 
 Strom und Verschleiß rechnet Layra wie bei erfassten Drucken: mit der Leistung des Druckers aus den Einstellungen, sonst mit dem Durchschnittswert. Manuelle Drucke sind in der Liste mit **manuell** gekennzeichnet. Löschen bucht das Filament zurück.
+
+## Modelle
+
+Unter **Modelle** liegt deine Modell-Bibliothek: alle STL-, 3MF-, OBJ- und AMF-Dateien, die du druckst oder verkaufst, an einem Ort. Die Dateien liegen in der Layra-Datenbank und sind damit in jedem Backup enthalten.
+
+- **+ Modelle hochladen**: eine oder mehrere Dateien wählen. Bei einer Datei gibst du gleich den Namen an (vorgeschlagen wird der Dateiname), dazu optional eine **Kategorie** (z. B. Halterungen, Deko, Kundenteile) und eine **Notiz** (Einstellungen, Quelle, Lizenz). Layra zeichnet für jedes Modell ein Vorschaubild in den Farben der Datei, wie bei Artikeln.
+- **Suchen** und **Kategorie** filtern die Liste. Jede Karte zeigt, wie oft das Modell gedruckt wurde und was ein Druck im Schnitt an Filament und Kosten gebraucht hat. Das hilft beim Preis.
+- Ein Klick auf ein Modell öffnet es: Name, Kategorie und Notiz ändern, Datei herunterladen, die letzten Drucke sehen und
+  - **Neue Version hochladen**: ersetzt die Datei. Artikel, die das Modell nutzen, bekommen die neue Datei und das neue Vorschaubild gleich mit (auch bei eBay, solange der Artikel keine eigenen Fotos hat).
+  - **Druck erfassen**: öffnet den manuellen Druck mit diesem Modell.
+  - **Zu Auftrag**: kopiert die Datei in einen bestehenden oder neuen Auftrag.
+  - **Als 3D-Modell für Artikel …**: der gewählte Artikel bekommt dieses Modell (und damit sein Vorschaubild).
+  - **Löschen**: entfernt das Modell. Drucke verlieren nur die Verknüpfung, Artikel und Aufträge behalten ihre Kopie der Datei.
+
+**Drucke verknüpfen**: Meldet ein Drucker eine Datei, die so heißt wie ein Modell (Name oder Dateiname, Groß-/Kleinschreibung und Endungen wie `.gcode` oder `.gcode.3mf` egal), verknüpft Layra den Druck von selbst. Passen mehrere Modelle, entscheidest du unter **Drucke → Modell**.
+
+**Aus Aufträgen und Artikeln in die Bibliothek**: Bei 3D-Dateien eines Auftrags (z. B. aus einer Shop-Anfrage) übernimmt **In Bibliothek** die Datei als neues Modell. Im Artikel-Dialog macht **In Bibliothek übernehmen** dasselbe mit dem 3D-Modell des Artikels. Umgekehrt holst du mit **+ Aus Bibliothek …** (Auftrag, Dateien) und **oder aus Bibliothek …** (Artikel, 3D-Modell) ein Modell aus der Bibliothek.
 
 ## Kalkulator
 
@@ -231,7 +251,7 @@ Ist eBay verbunden (Einstellungen → eBay), hat jeder Artikel unten den Haken *
 - **Kategorie-Nr.**: leer = die Kategorie aus den Einstellungen.
 - **Zusätzliche Artikelmerkmale**: zum Beispiel `Farbe: Schwarz`, kommen zu den allgemeinen Merkmalen aus den Einstellungen dazu.
 - **Bilder** stehen bei jedem Artikel (auch ohne eBay): bis zu 12 Fotos (JPG, PNG, WebP, mindestens 500 px). Das erste ist das Titelbild. Mit **←** und **→** änderst du die Reihenfolge, **★** macht ein Bild zum Titelbild, **×** löscht es. Reihenfolge und Löschen gelten sofort und gehen gleich zu eBay, neue Bilder werden beim Speichern hochgeladen. Ohne Bild nimmt eBay die Vorschau des 3D-Modells (siehe nächster Punkt) oder dein Logo.
-- **3D-Modell**: Mit **Modell wählen …** hängst du die Druckdatei an den Artikel (STL, 3MF, OBJ oder AMF). Beim Speichern zeichnet Layra daraus ein Vorschaubild (1000 × 1000 px, schräg von vorne oben). Die Farben kommen aus der Datei: bei 3MF aus Bambu Studio, Orca Slicer oder PrusaSlicer die Filamentfarben je Objekt, Teil und bemalter Fläche, sonst die Materialfarben der 3MF; AMF-Materialien und OBJ-Farben ebenso. Eine STL hat keine Farben und erscheint grau. Solange der Artikel keine eigenen Bilder hat, ist diese Vorschau sein Bild: in der Artikelliste, bei eBay und damit im Shop. Sobald du Fotos hochlädst, nimmt Layra nur noch die Fotos. **×** entfernt das Modell, ein Klick auf den Dateinamen lädt es herunter.
+- **3D-Modell**: Mit **Modell wählen …** hängst du die Druckdatei an den Artikel (STL, 3MF, OBJ oder AMF), mit **oder aus Bibliothek …** nimmst du ein Modell aus der Modell-Bibliothek. Beim Speichern zeichnet Layra daraus ein Vorschaubild (1000 × 1000 px, schräg von vorne oben). Die Farben kommen aus der Datei: bei 3MF aus Bambu Studio, Orca Slicer oder PrusaSlicer die Filamentfarben je Objekt, Teil und bemalter Fläche, sonst die Materialfarben der 3MF; AMF-Materialien und OBJ-Farben ebenso. Eine STL hat keine Farben und erscheint grau. Solange der Artikel keine eigenen Bilder hat, ist diese Vorschau sein Bild: in der Artikelliste, bei eBay und damit im Shop. Sobald du Fotos hochlädst, nimmt Layra nur noch die Fotos. **×** entfernt das Modell, ein Klick auf den Dateinamen lädt es herunter.
 
 ### Texte mit KI erstellen
 
@@ -351,7 +371,7 @@ Mit **Angebot per Mail** (erscheint, sobald ein E-Mail-Konto eingerichtet ist) s
 
 ### Dateien
 
-Jeder Auftrag hat einen Bereich **Dateien**. Dort liegen die 3D-Dateien aus Shop-Anfragen (STL, 3MF, OBJ oder AMF), und du kannst mit **Datei hinzufügen** eigene Dateien ablegen (z. B. das Slicer-Projekt oder Fotos). Ein Klick auf den Namen lädt die Datei herunter. Vor 3D-Dateien steht ein kleines Vorschaubild in den Farben der Datei; ein Klick darauf zeigt es groß. Die Dateien liegen in der Layra-Datenbank und sind damit in der Datensicherung enthalten.
+Jeder Auftrag hat einen Bereich **Dateien**. Dort liegen die 3D-Dateien aus Shop-Anfragen (STL, 3MF, OBJ oder AMF), und du kannst mit **Datei hinzufügen** eigene Dateien ablegen (z. B. das Slicer-Projekt oder Fotos). Mit **+ Aus Bibliothek …** kopierst du ein Modell aus der Modell-Bibliothek in den Auftrag, **In Bibliothek** übernimmt eine 3D-Datei des Auftrags in die Bibliothek. Ein Klick auf den Namen lädt die Datei herunter. Vor 3D-Dateien steht ein kleines Vorschaubild in den Farben der Datei; ein Klick darauf zeigt es groß. Die Dateien liegen in der Layra-Datenbank und sind damit in der Datensicherung enthalten.
 
 ### E-Mails
 
@@ -499,7 +519,7 @@ Dichten für die Umrechnung von Millimetern in Gramm (PLA 1,24 g/cm³ …). Neue
 
 Layra macht von selbst Backups, ab Werk einmal am Tag. Ein Backup ist eine ZIP-Datei mit
 
-- der kompletten Datenbank (Aufträge, Rechnungen, Kunden, Artikel mit Bildern, Lager, Drucke, Shop-Dateien, Einstellungen, Benutzer),
+- der kompletten Datenbank (Aufträge, Rechnungen, Kunden, Artikel mit Bildern, Modell-Bibliothek, Lager, Drucke, Shop-Dateien, Einstellungen, Benutzer),
 - allen **Rechnungen als PDF**, nach Jahren sortiert (`rechnungen/2026/…`), und einer Rechnungsliste als CSV. Die PDFs lassen sich auch ohne Layra öffnen, z. B. für das Finanzamt.
 
 Einstellungen:

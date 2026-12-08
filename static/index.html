@@ -159,6 +159,16 @@ button.primary.busy::after { border-color: #fff; border-right-color: transparent
 button.active { border-color: var(--accent); color: var(--accent); background: #f5f8ff; }
 .head-card select { width: 100%; font-size: 13px; }
 .empty { text-align: center; padding: 48px 20px; color: var(--muted); }
+.mgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 14px; }
+.mcard { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; cursor: pointer; display: flex; flex-direction: column; text-align: left; padding: 0; font-weight: 400; }
+.mcard:hover { border-color: var(--accent); }
+.mcard .mimg { aspect-ratio: 1; background: var(--panel2); display: flex; align-items: center; justify-content: center; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+.mcard .mimg img { width: 100%; height: 100%; object-fit: contain; }
+.mcard .mtxt { padding: 10px 12px; display: grid; gap: 3px; min-width: 0; }
+.mcard .mtxt strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mbig { width: 100%; max-width: 320px; aspect-ratio: 1; object-fit: contain; border: 1px solid var(--line); border-radius: 8px; background: var(--panel2); }
+.mchip { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--accent); text-decoration: none; max-width: 100%; }
+.mchip img { width: 28px; height: 28px; object-fit: contain; border: 1px solid var(--line); border-radius: 4px; background: var(--panel2); }
 .md { max-width: 860px; line-height: 1.6; }
 .md h1 { font-size: 26px; margin: 0 0 8px; } .md h2 { font-size: 19px; margin: 28px 0 8px; padding-top: 14px; border-top: 1px solid var(--line); }
 .md h3 { font-size: 15px; margin: 18px 0 6px; } .md p, .md ul, .md ol { margin: 6px 0 10px; } .md li { margin: 3px 0; }
@@ -203,6 +213,7 @@ dialog .df { padding: 14px 22px; border-top: 1px solid var(--line); background: 
       <a href="#stock" data-v="stock">Lager</a>
       <a href="#inventory" data-v="inventory">Inventar</a>
       <a href="#jobs" data-v="jobs">Drucke</a>
+      <a href="#models" data-v="models">Modelle</a>
       <a href="#orders" data-v="orders">Aufträge</a>
       <a href="#invoices" data-v="invoices">Rechnungen</a>
       <a href="#products" data-v="products">Artikel</a>
@@ -704,7 +715,7 @@ views.jobs = async () => {
         <td><input type="checkbox" data-jsel="${j.id}" ${jobSel.has(j.id) ? "checked" : ""} title="Auswählen"></td>
         <td class="small">${dt(j.started)}</td>
         <td>${esc(j.printer_name)}</td>
-        <td style="max-width:260px"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(j.filename)}">${j.manual ? `<span class="badge" title="von Hand eingetragen">manuell</span> ` : ""}${esc(j.filename) || "–"}</div>${j.note ? `<div class="small muted">${esc(j.note)}</div>` : ""}</td>
+        <td style="max-width:260px"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(j.filename)}">${j.manual ? `<span class="badge" title="von Hand eingetragen">manuell</span> ` : ""}${esc(j.filename) || "–"}</div>${j.model_id ? `<a class="mchip" href="#models" data-jmodel="${j.id}" title="Modell aus der Bibliothek – klicken zum Ändern">${j.model_preview ? `<img src="/api/models/${j.model_id}/preview" alt="" loading="lazy">` : "▣"}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(j.model_name)}</span></a>` : ""}${j.note ? `<div class="small muted">${esc(j.note)}</div>` : ""}</td>
         <td>${badge(statusBadge, j.status)}</td>
         <td class="num">${dur(j.print_duration)}</td>
         <td>${j.usages.map((u) => `<div class="usage">
@@ -717,7 +728,7 @@ views.jobs = async () => {
           <div class="small muted">F ${eur(j.cost.filament)} · S ${eur(j.cost.electricity)}${j.cost.measured ? " ⚡" : ""} · V ${eur(j.cost.wear)}</div>${j.cost.heater_kwh > 0 ? `<div class="small muted">inkl. Heizung ${num(j.cost.heater_kwh, 2)} kWh</div>` : ""}</td>
         <td class="num">${eur(j.cost.suggested_price)}</td>
         <td>${j.order_id ? `<a class="badge b-run" href="#order-${j.order_id}" style="text-decoration:none">A-${j.order_id}</a>` : `<button class="ghost" data-toorder="${j.id}">+ Auftrag</button>`}</td>
-        <td class="num">${j.stocked ? `<a class="badge b-ok" href="#inventory" style="text-decoration:none" title="Ins Inventar gebucht">Inventar ${j.stocked}×</a>` : ""}<button class="ghost" data-stockjob="${j.id}" title="Fertige Teile aus diesem Druck ins Inventar buchen">Ins Inventar</button><button class="ghost" data-note="${j.id}">Notiz</button><button class="ghost danger" data-del="${j.id}">Löschen</button></td>
+        <td class="num">${j.stocked ? `<a class="badge b-ok" href="#inventory" style="text-decoration:none" title="Ins Inventar gebucht">Inventar ${j.stocked}×</a>` : ""}<button class="ghost" data-stockjob="${j.id}" title="Fertige Teile aus diesem Druck ins Inventar buchen">Ins Inventar</button>${j.model_id ? "" : `<button class="ghost" data-jmodel="${j.id}" title="Mit einem Modell aus der Bibliothek verknüpfen">Modell</button>`}<button class="ghost" data-note="${j.id}">Notiz</button><button class="ghost danger" data-del="${j.id}">Löschen</button></td>
       </tr>`).join("")}</tbody></table>`
       : `<div class="empty">Noch keine Drucke erfasst.</div>`}
     </div>`;
@@ -743,6 +754,7 @@ views.jobs = async () => {
     }}]);
   }));
   view.querySelectorAll("[data-toorder]").forEach((b) => (b.onclick = () => addJobToOrder(byId(b.dataset.toorder))));
+  view.querySelectorAll("[data-jmodel]").forEach((b) => (b.onclick = (e) => { e.preventDefault(); jobModelDialog(byId(b.dataset.jmodel)); }));
   view.querySelectorAll("[data-stockjob]").forEach((b) => (b.onclick = () => stockJobDialog([byId(b.dataset.stockjob)])));
   for (const id of [...jobSel]) if (!byId(id)) jobSel.delete(id);
   const selBar = () => {
@@ -763,6 +775,153 @@ views.jobs = async () => {
     await api(`/jobs/${j.id}`, { method: "DELETE" }); toast("Druck gelöscht"); views.jobs();
   }));
 };
+
+// ---------- model library ----------
+const fsize = (b) => b >= 1048576 ? `${num(b / 1048576, 1)} MB` : `${num(b / 1024, 0)} KB`;
+const modelImg = (m, cls = "") => m.has_preview ? `<img class="${cls}" src="/api/models/${m.id}/preview?v=${encodeURIComponent(m.updated)}" alt="" loading="lazy">` : `<span>keine Vorschau</span>`;
+let modelFilter = { q: "", cat: "" };
+async function loadModels() { return api("/models"); }
+// <option>s of all models, grouped by category
+function modelOptions(models, selected, none = "– kein Modell –") {
+  const groups = {};
+  for (const m of models) (groups[m.category || ""] ||= []).push(m);
+  const opt = (m) => `<option value="${m.id}" ${m.id === selected ? "selected" : ""}>${esc(m.name)}</option>`;
+  return `<option value="">${none}</option>` + Object.keys(groups).sort((a, b) => (a === "") - (b === "") || a.localeCompare(b, "de"))
+    .map((c) => c ? `<optgroup label="${esc(c)}">${groups[c].map(opt).join("")}</optgroup>` : groups[c].map(opt).join("")).join("");
+}
+async function uploadModels(files, extra = {}) {
+  const fd = new FormData();
+  for (const [k, v] of Object.entries(extra)) fd.append(k, v);
+  for (const f of files) fd.append("file", f, f.name);
+  const r = await fetch("/api/models", { method: "POST", body: fd });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { toast(j.error || "Upload fehlgeschlagen", true); throw new Error(j.error); }
+  if (j.no_preview && j.no_preview.length) toast(`Gespeichert, aber ohne Vorschau: ${j.no_preview.join(", ")}`, true);
+  else toast(j.ids.length === 1 ? "Modell gespeichert" : `${j.ids.length} Modelle gespeichert`);
+  return j.ids;
+}
+
+views.models = async () => {
+  const view = $("#view");
+  const { models, categories } = await loadModels();
+  const total = models.reduce((a, m) => a + m.size, 0);
+  view.innerHTML = `
+    <div class="head"><div><h2>Modelle</h2><span class="muted small">Deine STL- und 3MF-Dateien an einem Ort. Drucke, Artikel und Aufträge verknüpfst du mit ihnen. Die Dateien sind in jedem Backup enthalten.</span></div>
+      <label class="btn primary" style="cursor:pointer">+ Modelle hochladen<input type="file" id="mup" multiple accept=".stl,.3mf,.obj,.amf" style="display:none"></label></div>
+    <div class="tiles">
+      <div class="tile"><div class="k">Modelle</div><div class="v">${models.length}</div></div>
+      <div class="tile"><div class="k">Speicher</div><div class="v">${fsize(total)}</div></div>
+      <div class="tile"><div class="k">Verknüpfte Drucke</div><div class="v">${models.reduce((a, m) => a + m.prints, 0)}</div></div>
+    </div>
+    ${models.length ? `<div class="row" style="gap:8px;margin-bottom:14px;flex-wrap:wrap">
+      <input id="mq" placeholder="Suchen …" value="${esc(modelFilter.q)}" style="flex:1;min-width:180px;max-width:360px">
+      ${categories.length ? `<select id="mcat"><option value="">Alle Kategorien</option>${categories.map((c) => `<option ${c === modelFilter.cat ? "selected" : ""}>${esc(c)}</option>`).join("")}<option value="-" ${modelFilter.cat === "-" ? "selected" : ""}>ohne Kategorie</option></select>` : ""}
+    </div><div class="mgrid" id="mgrid"></div>`
+    : `<div class="card empty">Noch keine Modelle. Lade STL- oder 3MF-Dateien hoch (auch mehrere auf einmal). Layra zeichnet für jedes ein Vorschaubild.</div>`}`;
+  const draw = () => {
+    const q = modelFilter.q.trim().toLowerCase();
+    const list = models.filter((m) => (!q || `${m.name} ${m.file_name} ${m.note} ${m.category}`.toLowerCase().includes(q))
+      && (!modelFilter.cat || (modelFilter.cat === "-" ? !m.category : m.category === modelFilter.cat)));
+    $("#mgrid").innerHTML = list.map((m) => `<button type="button" class="mcard" data-model="${m.id}">
+        <div class="mimg">${modelImg(m)}</div>
+        <div class="mtxt"><strong title="${esc(m.name)}">${esc(m.name)}</strong>
+          <span class="small muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(m.file_name)}">${esc(m.file_name)} · ${fsize(m.size)}</span>
+          <span class="small">${m.category ? `<span class="badge">${esc(m.category)}</span> ` : ""}${m.prints ? `${m.prints}× gedruckt · Ø ${grams(m.avg_grams)} · Ø ${eur(m.avg_cost)}` : `<span class="muted">noch nicht gedruckt</span>`}</span>
+          ${m.products.length ? `<span class="small muted">Artikel: ${m.products.map((p) => esc(p.name)).join(", ")}</span>` : ""}</div>
+      </button>`).join("") || `<div class="muted small">Nichts gefunden.</div>`;
+    $("#mgrid").querySelectorAll("[data-model]").forEach((b) => (b.onclick = () => modelDialog(models.find((m) => m.id === +b.dataset.model), categories)));
+  };
+  if ($("#mgrid")) {
+    draw();
+    $("#mq").oninput = (e) => { modelFilter.q = e.target.value; draw(); };
+    if ($("#mcat")) $("#mcat").onchange = (e) => { modelFilter.cat = e.target.value; draw(); };
+  }
+  $("#mup").onchange = async (e) => {
+    const files = [...e.target.files]; e.target.value = "";
+    if (!files.length) return;
+    const cats = categories;
+    await dialog(files.length === 1 ? "Modell hochladen" : `${files.length} Modelle hochladen`, `<div class="form">
+        ${files.length === 1 ? `<label class="f wide">Name<input name="name" value="${esc(files[0].name.replace(/(\.gcode)?\.(stl|3mf|obj|amf)$/i, "").replace(/_/g, " "))}"></label>` : `<div class="wide small muted">${files.map((f) => esc(f.name)).join("<br>")}</div>`}
+        <label class="f wide">Kategorie (optional)<input name="category" list="mcats" value="${esc(modelFilter.cat && modelFilter.cat !== "-" ? modelFilter.cat : "")}" placeholder="z. B. Halterungen, Deko, Kundenteile"><datalist id="mcats">${cats.map((c) => `<option value="${esc(c)}">`).join("")}</datalist></label>
+        <label class="f wide">Notiz (optional)<input name="note" placeholder="z. B. Einstellungen, Quelle, Lizenz"></label>
+      </div>`, [{ label: "Abbrechen" }, { label: "Hochladen", cls: "primary", action: async () => {
+        const f = $("#dlgForm").elements;
+        await uploadModels(files, { ...(f.name ? { name: f.name.value } : {}), category: f.category.value, note: f.note.value });
+        views.models();
+      }}]);
+  };
+};
+
+async function modelDialog(m, categories = []) {
+  const [{ jobs }, { products }] = await Promise.all([api("/jobs?limit=5000"), api("/products")]);
+  const prints = jobs.filter((j) => j.model_id === m.id);
+  const prods = products.filter((p) => !p.archived);
+  const p = dialog(m.name, `<div class="grid" style="grid-template-columns:minmax(0,320px) minmax(0,1fr);gap:18px;align-items:start" id="mdgrid">
+      <div>${m.has_preview ? `<a href="/api/models/${m.id}/preview" target="_blank" rel="noopener">${modelImg(m, "mbig")}</a>` : `<div class="mbig" style="display:flex;align-items:center;justify-content:center" class="muted small">keine Vorschau</div>`}
+        <div class="small" style="margin-top:6px"><a href="/api/models/${m.id}/file">${esc(m.file_name)}</a> <span class="muted">· ${fsize(m.size)}</span></div>
+        <div class="small muted">hochgeladen ${dt(m.created)}${m.updated !== m.created ? ` · geändert ${dt(m.updated)}` : ""}</div>
+        <label class="btn" style="cursor:pointer;margin-top:8px;display:inline-block">Neue Version hochladen …<input type="file" id="mrep" accept=".stl,.3mf,.obj,.amf" style="display:none"></label></div>
+      <div class="form" style="grid-template-columns:1fr">
+        <label class="f">Name *<input name="name" required value="${esc(m.name)}"></label>
+        <label class="f">Kategorie<input name="category" list="mcats2" value="${esc(m.category)}"><datalist id="mcats2">${categories.map((c) => `<option value="${esc(c)}">`).join("")}</datalist></label>
+        <label class="f">Notiz<textarea name="note" rows="3" placeholder="z. B. Einstellungen, Quelle, Lizenz">${esc(m.note)}</textarea></label>
+        <div class="row" style="gap:6px;flex-wrap:wrap">
+          <button type="button" id="mjob">Druck erfassen</button>
+          <button type="button" id="morder">Zu Auftrag</button>
+          ${prods.length ? `<select id="mprod" style="max-width:220px"><option value="">Als 3D-Modell für Artikel …</option>${prods.map((x) => `<option value="${x.id}">${esc(x.name)}${x.model && x.model.library_id === m.id ? " ✓" : ""}</option>`).join("")}</select>` : ""}
+        </div>
+        ${m.products.length ? `<div class="small"><span class="muted">Artikel mit diesem Modell:</span> ${m.products.map((x) => esc(x.name)).join(", ")}</div>` : ""}
+        <div><h3 style="margin:8px 0 4px">Drucke${prints.length ? ` (${prints.length})` : ""}</h3>
+          ${prints.length ? `<table class="nostack"><tbody>${prints.slice(0, 12).map((j) => `<tr><td class="small">${dt(j.started)}</td><td class="small">${esc(j.printer_name)}</td><td class="small">${badge(statusBadge, j.status)}</td><td class="num small">${grams(j.grams)}</td><td class="num small">${eur(j.cost.total)}</td></tr>`).join("")}</tbody></table>
+            ${prints.length > 12 ? `<div class="small muted">… und ${prints.length - 12} weitere unter Drucke</div>` : ""}
+            <div class="small muted" style="margin-top:4px">Ø ${grams(m.avg_grams)} Filament · Ø ${eur(m.avg_cost)} Kosten pro Druck</div>`
+          : `<div class="small muted">Noch keine Drucke verknüpft. Drucke mit demselben Dateinamen werden automatisch zugeordnet, sonst unter Drucke → Modell.</div>`}</div>
+      </div></div>`,
+    [{ label: "Löschen", cls: "danger", value: "del" }, { label: "Schließen" }, { label: "Speichern", cls: "primary", submit: true, action: async () => {
+      const f = $("#dlgForm").elements;
+      await api(`/models/${m.id}`, { method: "PUT", body: { name: f.name.value, category: f.category.value, note: f.note.value } });
+      toast("Gespeichert"); route();
+    }}]);
+  if (matchMedia("(max-width: 700px)").matches) $("#mdgrid").style.gridTemplateColumns = "1fr";
+  p.then(async (v) => {
+    if (v !== "del") return;
+    await new Promise((r) => setTimeout(r, 0)); // let the closed dialog finish first
+    if (!(await confirmDlg("Modell löschen?", `„${esc(m.name)}“ wird aus der Bibliothek entfernt. Drucke verlieren die Verknüpfung, Artikel und Aufträge behalten ihre Kopie der Datei.`))) return;
+    await api(`/models/${m.id}`, { method: "DELETE" }); toast("Modell gelöscht"); route();
+  });
+  $("#mrep").onchange = async (e) => {
+    const file = e.target.files[0]; if (!file) return;
+    const fd = new FormData(); fd.append("file", file, file.name);
+    const r = await fetch(`/api/models/${m.id}/file`, { method: "PUT", body: fd }); const j = await r.json().catch(() => ({}));
+    if (!r.ok) { toast(j.error || "Upload fehlgeschlagen", true); return; }
+    toast(j.ebay_error ? "Neue Version gespeichert, aber eBay: " + j.ebay_error : j.no_preview ? "Neue Version gespeichert, aber ohne Vorschau" : "Neue Version gespeichert", !!(j.ebay_error || j.no_preview));
+    $("#dlg").close(); route();
+  };
+  $("#mjob").onclick = () => { $("#dlg").close(); manualJobDialog(null, m.id); };
+  $("#morder").onclick = () => { $("#dlg").close(); pickOrder("Modell zu Auftrag", `<p class="muted">${esc(m.file_name)} wird als Datei in den Auftrag kopiert.</p>`, (oid) => api(`/models/${m.id}/order`, { method: "POST", body: { order_id: oid } }), m.name); };
+  if ($("#mprod")) $("#mprod").onchange = async (e) => {
+    const pid = +e.target.value; if (!pid) return;
+    const pr = products.find((x) => x.id === pid);
+    $("#dlg").close(); await new Promise((r) => setTimeout(r, 0));
+    if (pr.model && !(await confirmDlg("Modell ersetzen?", `„${esc(pr.name)}“ hat schon das 3D-Modell ${esc(pr.model.name)}. Ersetzen?`, "Ersetzen"))) return;
+    const r = await api(`/products/${pid}/model/library`, { method: "POST", body: { model_id: m.id } });
+    toast(r.ebay_error ? "Zugeordnet, aber eBay: " + r.ebay_error : `Modell für „${pr.name}“ übernommen`, !!r.ebay_error);
+    route();
+  };
+  return p;
+}
+
+// Link a print to a model of the library
+async function jobModelDialog(job) {
+  const { models } = await loadModels();
+  if (!models.length) { toast("Noch keine Modelle. Lade sie unter Modelle hoch.", true); return; }
+  return dialog("Modell zuordnen", `<p class="muted">${esc(jobName(job))}</p>
+    <select name="m" style="width:100%">${modelOptions(models, job.model_id)}</select>`, [{ label: "Abbrechen" }, { label: "Übernehmen", cls: "primary", action: async () => {
+      const v = $("#dlgForm").elements.m.value;
+      await api(`/jobs/${job.id}/model`, { method: "PUT", body: { model_id: v ? +v : null } });
+      toast(v ? "Modell zugeordnet" : "Verknüpfung entfernt"); route();
+    }}]);
+}
 
 // ---------- orders ----------
 const orderStatus = {
@@ -795,12 +954,14 @@ async function addJobToOrder(job) {
 }
 
 // Manual print: from a printer without MQTT, or from before Layra. With orderId it goes straight into that order.
-async function manualJobDialog(orderId) {
-  const [{ settings, printers }, { orders }] = await Promise.all([api("/settings"), api("/orders"), loadSpools()]);
+async function manualJobDialog(orderId, modelId = null) {
+  const [{ settings, printers }, { orders }, { models }] = await Promise.all([api("/settings"), api("/orders"), loadModels(), loadSpools()]);
+  const model = models.find((m) => m.id === modelId);
   const open = orders.filter((o) => !["abgerechnet", "storniert"].includes(o.order.status));
   const fil = [{ spool_id: "", grams: "", price_per_kg: 20 }];
   const body = `<div class="form">
-      <label class="f wide">Name des Drucks *<input name="name" required placeholder="z. B. Vase groß, Halterung V2"></label>
+      ${models.length ? `<label class="f wide">Modell aus der Bibliothek<select name="model">${modelOptions(models, modelId, "– keins –")}</select></label>` : ""}
+      <label class="f wide">Name des Drucks *<input name="name" required placeholder="z. B. Vase groß, Halterung V2" value="${esc(model ? model.name : "")}"></label>
       <label class="f">Drucker<input name="printer" list="printerlist" placeholder="z. B. Bambu A1"><datalist id="printerlist">${printers.map((p) => `<option value="${esc(p.name)}">${esc(p.display_name || p.name)}</option>`).join("")}</datalist></label>
       <label class="f">Datum<input type="date" name="date" value="${today()}"></label>
       <label class="f">Druckzeit Stunden<input type="number" name="h" min="0" step="1" value="0"></label>
@@ -819,7 +980,7 @@ async function manualJobDialog(orderId) {
   const p = dialog("Manueller Druck", body, [{ label: "Abbrechen" }, { label: "Speichern", cls: "primary", submit: true, action: async () => {
     const f = $("#dlgForm").elements;
     const req = {
-      name: f.name.value, printer: f.printer.value, date: f.date.value, note: f.note.value,
+      name: f.name.value, printer: f.printer.value, date: f.date.value, note: f.note.value, model_id: f.model && f.model.value ? +f.model.value : null,
       hours: (+f.h.value || 0) + (+f.m.value || 0) / 60,
       filaments: fil.filter((x) => +x.grams > 0).map((x) => ({ spool_id: x.spool_id ? +x.spool_id : null, grams: +x.grams, price_per_kg: +x.price_per_kg || 0 })),
     };
@@ -844,6 +1005,13 @@ async function manualJobDialog(orderId) {
   };
   draw();
   $("#mfadd").onclick = () => { fil.push({ spool_id: "", grams: "", price_per_kg: 20 }); draw(); };
+  const fe = $("#dlgForm").elements;
+  if (fe.model) fe.model.onchange = () => {
+    const m = models.find((x) => x.id === +fe.model.value);
+    if (m && (!fe.name.value || models.some((x) => x.name === fe.name.value))) fe.name.value = m.name;
+    // average of earlier prints of this model as a starting point
+    if (m && m.prints && fil.length === 1 && !fil[0].grams) { fil[0].grams = +m.avg_grams.toFixed(1); draw(); }
+  };
   return p;
 }
 
@@ -1128,9 +1296,10 @@ views.order = async (id) => {
         ${o.ebay_order ? ebayOrderCard(o.ebay_order, o.carriers) : ""}
         ${!o.ebay_order && (o.ebay || (o.ebay_ready && ord.status !== "storniert")) ? ebayCard(o.ebay, o.ebay_ready, ord, o.ebay_price) : ""}
         <div class="card"><div class="row" style="margin-bottom:8px"><h3 style="margin:0">Dateien</h3><span class="spacer"></span>
+            <select id="filelib" style="max-width:200px;display:none"></select>
             <label class="btn" style="cursor:pointer">Datei hinzufügen<input type="file" id="fileup" multiple style="display:none"></label></div>
           ${o.files.length ? `<table><tbody>${o.files.map((f) => `<tr><td>${isModel(f.name) ? `<a href="/api/files/${f.id}/preview" target="_blank" rel="noopener" title="Vorschau"><img class="thumb" src="/api/files/${f.id}/preview" alt="" loading="lazy" onerror="this.parentElement.remove()"></a>` : ""}<a href="/api/files/${f.id}">${esc(f.name)}</a></td><td class="num small muted">${f.size >= 1048576 ? num(f.size / 1048576, 1) + " MB" : num(f.size / 1024, 0) + " KB"}</td><td class="small muted">${dt(f.created)}</td>
-            <td class="num"><button class="ghost danger" data-fdel="${f.id}">Löschen</button></td></tr>`).join("")}</tbody></table>`
+            <td class="num">${isModel(f.name) ? `<button class="ghost" data-flib="${f.id}" title="Datei in die Modell-Bibliothek übernehmen">In Bibliothek</button>` : ""}<button class="ghost danger" data-fdel="${f.id}">Löschen</button></td></tr>`).join("")}</tbody></table>`
           : `<div class="muted small">Keine Dateien. Hier landen z. B. die 3D-Dateien aus Shop-Anfragen; du kannst auch Slicer-Projekte ablegen.</div>`}
         </div>
         ${o.mails.length ? `<div class="card"><h3>E-Mails</h3><table><tbody>${o.mails.map((m) => `<tr><td class="small">${dt(m.created)}</td><td>${esc({ bestaetigung: "Eingangsbestätigung", benachrichtigung: "Benachrichtigung an dich", angebot: "Angebot", rechnung: "Rechnung" }[m.kind] || m.kind)}</td>
@@ -1243,6 +1412,17 @@ views.order = async (id) => {
     if (!r.ok) { const j = await r.json().catch(() => ({})); toast(j.error || "Upload fehlgeschlagen", true); return; }
     toast("Datei gespeichert"); route();
   };
+  view.querySelectorAll("[data-flib]").forEach((b) => (b.onclick = async () => {
+    await api(`/files/${b.dataset.flib}/library`, { method: "POST" }); toast("In die Modell-Bibliothek übernommen");
+  }));
+  loadModels().then(({ models }) => {
+    const sel = $("#filelib"); if (!sel || !models.length) return;
+    sel.innerHTML = modelOptions(models, null, "+ Aus Bibliothek …"); sel.style.display = "";
+    sel.onchange = async () => {
+      if (!sel.value) return;
+      await api(`/models/${sel.value}/order`, { method: "POST", body: { order_id: id } }); toast("Modell in den Auftrag kopiert"); route();
+    };
+  }).catch(() => {});
   view.querySelectorAll("[data-fdel]").forEach((b) => (b.onclick = async () => {
     if (!(await confirmDlg("Datei löschen?", "Die Datei wird aus dem Auftrag entfernt."))) return;
     await api(`/files/${b.dataset.fdel}`, { method: "DELETE" }); route();
@@ -1320,7 +1500,7 @@ views.invoices = async () => {
 
 // ---------- products ----------
 async function productDialog(pr, preset, ebayOn = true) {
-  const { methods: ships } = await api("/shipping-methods");
+  const [{ methods: ships }, { models: libModels }] = await Promise.all([api("/shipping-methods"), loadModels()]);
   const v = pr || preset || { name: "", description: "", price: 0, cost: 0, archived: false };
   const shipSel = ships.filter((m) => !m.archived || m.id === v.shipping_id);
   const e = (pr && pr.ebay) || { enabled: false, quantity: 1, title: "", description: "", category_id: "", aspects: "" };
@@ -1357,8 +1537,9 @@ async function productDialog(pr, preset, ebayOn = true) {
         <div class="row" id="mdlbox" style="gap:10px;flex-wrap:wrap;margin-top:6px">${md ? `<span class="pimg" id="mdlcur">
             <a href="/api/products/${pr.id}/model/preview" target="_blank" rel="noopener"><img src="/api/products/${pr.id}/model/preview?v=${encodeURIComponent(md.created)}" alt="Vorschau"></a>
             <span class="pimg-tools"><button type="button" class="ghost danger icon" data-mdldel title="Modell entfernen">×</button></span></span>
-          <span class="small" id="mdlinfo" style="align-self:center;max-width:220px"><a href="/api/products/${pr.id}/model">${esc(md.name)}</a><br><span class="muted">${imgs.length ? "Nicht als Bild genutzt, weil eigene Bilder da sind" : "Wird als Bild genutzt"}</span></span>` : ""}
-          <label class="btn" style="cursor:pointer;align-self:center">${md ? "Anderes Modell …" : "Modell wählen …"}<input type="file" name="mdl" accept=".stl,.3mf,.obj,.amf" style="display:none"></label><span class="small muted" id="mdlsel" style="align-self:center"></span></div></div>
+          <span class="small" id="mdlinfo" style="align-self:center;max-width:220px"><a href="/api/products/${pr.id}/model">${esc(md.name)}</a><br><span class="muted">${imgs.length ? "Nicht als Bild genutzt, weil eigene Bilder da sind" : "Wird als Bild genutzt"}</span>${md.library_id ? `<br><a href="#models" class="muted">aus der Modell-Bibliothek</a>` : `<br><button type="button" class="ghost" id="mdltolib" style="padding:2px 8px;font-size:12px">In Bibliothek übernehmen</button>`}</span>` : ""}
+          <label class="btn" style="cursor:pointer;align-self:center">${md ? "Anderes Modell …" : "Modell wählen …"}<input type="file" name="mdl" accept=".stl,.3mf,.obj,.amf" style="display:none"></label>
+          ${libModels.some((m) => m.has_preview) ? `<select name="mlib" style="align-self:center;max-width:220px" title="Modell aus der Bibliothek nehmen">${modelOptions(libModels.filter((m) => m.has_preview), null, "oder aus Bibliothek …")}</select>` : ""}<span class="small muted" id="mdlsel" style="align-self:center"></span></div></div>
       ${ebayBox}
     </div>`, [{ label: "Abbrechen" }, { label: "Speichern", cls: "primary", submit: true, action: async () => {
       const f = $("#dlgForm").elements;
@@ -1370,6 +1551,9 @@ async function productDialog(pr, preset, ebayOn = true) {
         const fd = new FormData(); for (const x of f.imgs.files) fd.append("image", x, x.name);
         const r = await fetch(`/api/products/${id}/images`, { method: "POST", body: fd }); const j = await r.json().catch(() => ({}));
         if (!r.ok) { toast(j.error || "Upload fehlgeschlagen", true); } else if (j.ebay_error) errs.push(j.ebay_error);
+      }
+      if (!f.mdl.files.length && f.mlib && f.mlib.value) {
+        const r = await api(`/products/${id}/model/library`, { method: "POST", body: { model_id: +f.mlib.value } }); if (r.ebay_error) errs.push(r.ebay_error);
       }
       if (f.mdl.files.length) {
         const fd = new FormData(); fd.append("model", f.mdl.files[0], f.mdl.files[0].name);
@@ -1401,7 +1585,12 @@ async function productDialog(pr, preset, ebayOn = true) {
     f.elements.ed.rows = Math.min(18, Math.max(6, g.description.split("\n").length + 1));
     toast("Text erstellt, prüfen und speichern");
   };
-  f.elements.mdl.onchange = () => ($("#mdlsel").textContent = f.elements.mdl.files.length ? `${f.elements.mdl.files[0].name} (Vorschau entsteht beim Speichern)` : "");
+  f.elements.mdl.onchange = () => { $("#mdlsel").textContent = f.elements.mdl.files.length ? `${f.elements.mdl.files[0].name} (Vorschau entsteht beim Speichern)` : ""; if (f.elements.mlib) f.elements.mlib.value = ""; };
+  if (f.elements.mlib) f.elements.mlib.onchange = () => { if (f.elements.mlib.value) { f.elements.mdl.value = ""; $("#mdlsel").textContent = "wird beim Speichern übernommen"; } else $("#mdlsel").textContent = ""; };
+  if ($("#mdltolib")) $("#mdltolib").onclick = async (e) => {
+    await api(`/products/${pr.id}/model/library`, { method: "PUT" });
+    e.target.replaceWith(Object.assign(document.createElement("span"), { className: "muted", textContent: "aus der Modell-Bibliothek" })); imgChanged = true; toast("In die Modell-Bibliothek übernommen");
+  };
   const mdlDel = f.querySelector("[data-mdldel]");
   if (mdlDel) mdlDel.onclick = async () => {
     const r = await api(`/products/${pr.id}/model`, { method: "DELETE" });

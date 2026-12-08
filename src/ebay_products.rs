@@ -100,6 +100,8 @@ pub struct ProductModel {
     pub name: String,
     pub size: i64,
     pub created: String,
+    /// Model of the library this copy came from.
+    pub library_id: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -211,9 +213,9 @@ impl Db {
     pub fn product_model(&self, product_id: i64) -> DbResult<Option<ProductModel>> {
         self.c()
             .query_row(
-                "SELECT name, length(data), created FROM product_models WHERE product_id = ?1",
+                "SELECT name, length(data), created, library_id FROM product_models WHERE product_id = ?1",
                 params![product_id],
-                |r| Ok(ProductModel { name: r.get(0)?, size: r.get(1)?, created: r.get(2)? }),
+                |r| Ok(ProductModel { name: r.get(0)?, size: r.get(1)?, created: r.get(2)?, library_id: r.get(3)? }),
             )
             .optional()
             .map_err(err)

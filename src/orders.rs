@@ -1049,6 +1049,7 @@ mod tests {
                     crate::db::ManualFilament { spool_id: None, grams: 50.0, price_per_kg: 30.0 },
                 ],
                 note: String::new(),
+                model_id: None,
             })
             .unwrap();
         let j = db.job(job).unwrap().unwrap();

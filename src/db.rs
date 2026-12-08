@@ -319,6 +319,8 @@ pub struct ManualJob {
     pub hours: f64,
     pub filaments: Vec<ManualFilament>,
     pub note: String,
+    /// Model from the library that was printed.
+    pub model_id: Option<i64>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -561,6 +563,7 @@ impl Db {
         conn.execute_batch(crate::inventory::SCHEMA).map_err(err)?;
         conn.execute_batch(crate::discounts::SCHEMA).map_err(err)?;
         conn.execute_batch(crate::shipping::SCHEMA).map_err(err)?;
+        conn.execute_batch(crate::library::SCHEMA).map_err(err)?;
         // Migrations for databases created by older versions.
         for (table, column, def) in [
             ("printers", "heater_w", "REAL"),
@@ -587,6 +590,7 @@ impl Db {
         .chain(crate::orders::MIGRATIONS.iter().copied())
         .chain(crate::discounts::MIGRATIONS.iter().copied())
         .chain(crate::shipping::MIGRATIONS.iter().copied())
+        .chain(crate::library::MIGRATIONS.iter().copied())
         {
             let exists = conn.has_column(table, column).map_err(err)?;
             if !exists {
@@ -1128,7 +1132,13 @@ impl Db {
             params![printer, filename, now(), toolhead],
         )
         .map_err(err)?;
-        Ok(c.last_insert_rowid())
+        let id = c.last_insert_rowid();
+        drop(c);
+        // a print of a file from the model library is linked to it
+        if let Err(e) = self.auto_link_job(id, filename) {
+            tracing::warn!("Modell für Druck {id} nicht zugeordnet: {e}");
+        }
+        Ok(id)
     }
 
     pub fn update_job_progress(
@@ -1295,7 +1305,15 @@ impl Db {
 
     /// Record a print entered by hand. The filament is deducted from the given spools.
     pub fn create_manual_job(&self, m: &ManualJob) -> DbResult<i64> {
-        if m.name.trim().is_empty() {
+        let model = match m.model_id {
+            Some(id) => Some(self.model(id)?.ok_or_else(|| "Modell nicht gefunden".to_string())?),
+            None => None,
+        };
+        let name = match &model {
+            Some(md) if m.name.trim().is_empty() => md.name.clone(),
+            _ => m.name.trim().to_string(),
+        };
+        if name.is_empty() {
             return Err("Bitte einen Namen für den Druck angeben".into());
         }
         if !m.hours.is_finite() || m.hours < 0.0 {
@@ -1325,15 +1343,16 @@ impl Db {
         let mut c = self.c();
         let tx = c.transaction().map_err(err)?;
         tx.execute(
-            "INSERT INTO jobs (printer, filename, status, started, ended, print_duration, note, manual)
-             VALUES (?1, ?2, 'finished', ?3, ?4, ?5, ?6, 1)",
+            "INSERT INTO jobs (printer, filename, status, started, ended, print_duration, note, manual, model_id)
+             VALUES (?1, ?2, 'finished', ?3, ?4, ?5, ?6, 1, ?7)",
             params![
                 printer,
-                m.name.trim(),
+                name,
                 fmt(start),
                 fmt(start + chrono::Duration::seconds(secs as i64)),
                 secs,
-                m.note.trim()
+                m.note.trim(),
+                m.model_id
             ],
         )
         .map_err(err)?;
