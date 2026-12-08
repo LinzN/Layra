@@ -9,7 +9,7 @@ cost. Everything is managed in a web UI (German).
 ```
 Snapmaker U1 ──► snapmaker2mqtt ──► MQTT broker ──► Layra ──► web UI (http://server:8090)
                                                       │
-                                                      └── SQLite (spools, prints, settings)
+                                                      └── PostgreSQL or SQLite (spools, prints, orders, …)
 ```
 
 ---
@@ -201,10 +201,17 @@ The `.deb` packages are also attached to every [release](https://github.com/Linz
 
 Open `http://<server>:8090`.
 
+The package pulls in PostgreSQL, creates the role and database `layra` (peer login of the system user `layra` over
+the local socket, no password) and adds `postgres: "host=/var/run/postgresql user=layra dbname=layra"` to
+`/etc/layra/config.yml`. On an upgrade from a SQLite installation, Layra copies `/var/lib/layra/layra.db` into the
+empty PostgreSQL database on its next start and renames the file to `layra.db.imported`. Comment the `postgres:` line
+out to stay on SQLite (the package then leaves it alone).
+
 | Path                       | Content                                  |
 |----------------------------|------------------------------------------|
 | `/etc/layra/config.yml`    | configuration (kept on updates)          |
-| `/var/lib/layra/layra.db`  | database – back this file up             |
+| PostgreSQL database `layra`| data (or `/var/lib/layra/layra.db` with SQLite) |
+| `/var/lib/layra/backups`   | automatic backups (ZIP)                  |
 | `journalctl -u layra -f`   | log                                      |
 
 The service runs as the system user `layra`.
@@ -224,8 +231,13 @@ mqtt:
   password: ''
   clientId: layra
   baseTopic: snapmaker2mqtt # must match mqtt.baseTopic of snapmaker2mqtt
-database: /var/lib/layra/layra.db
+database: /var/lib/layra/layra.db   # SQLite file; with postgres set only read once for the import
+postgres: "host=/var/run/postgresql user=layra dbname=layra"   # empty = SQLite
 ```
+
+`postgres` takes a libpq-style string or a URL (`postgres://layra:secret@db.example/layra`); TLS is not supported,
+so use the local socket or a trusted network. PostgreSQL needs ICU support (Debian/Ubuntu packages and the official
+Docker image have it): Layra creates a case-insensitive collation `nocase` in its schema.
 
 Everything cost-related (electricity price, printer power, printer price, lifetime, maintenance, margin, …) is set in
 the web UI under *Einstellungen*. Printers appear automatically as soon as snapmaker2mqtt publishes their state; each
@@ -248,6 +260,7 @@ Requires a current stable Rust toolchain.
 ```bash
 cargo build --release   # target/release/layra
 cargo test
+LAYRA_TEST_PG="host=localhost user=postgres password=postgres dbname=postgres" cargo test   # same tests on PostgreSQL
 cargo install cargo-deb && cargo deb   # target/debian/layra_<version>_amd64.deb
 ```
 
@@ -360,7 +373,7 @@ src/
 ├── main.rs      # entry point, CLI, startup
 ├── config.rs    # config.yml
 ├── tracker.rs   # MQTT client, print tracking, automatic spool assignment
-├── db.rs        # SQLite schema and queries
+├── db.rs        # schema and queries
 ├── calc.rs      # cost model
 ├── orders.rs    # orders, positions, invoices, company data
 ├── invoice.rs   # invoice layout
@@ -372,6 +385,7 @@ src/
 ├── filament_types.rs # filament types (spool templates)
 ├── shop.rs      # shop API: options, price estimate
 ├── mail.rs      # SMTP mails (request confirmation, quote, invoice)
+├── sql.rs       # database layer: SQLite or PostgreSQL behind one API (SQL translation, value mapping, copy)
 ├── backup.rs    # automatic backups, pruning, WebDAV copy, restore
 ├── zip.rs       # minimal ZIP writer/reader (deflate)
 └── web.rs       # HTTP API and embedded UI

@@ -13,6 +13,15 @@ env:
 jobs:
   test:
     runs-on: ubuntu-24.04
+    services:
+      # the test suite runs a second time against PostgreSQL
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -21,6 +30,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
+      - name: cargo test (PostgreSQL)
+        run: cargo test --locked
+        env:
+          LAYRA_TEST_PG: host=localhost port=5432 user=postgres password=postgres dbname=postgres
 
   package:
     needs: test

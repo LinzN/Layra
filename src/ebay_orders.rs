@@ -5,7 +5,7 @@
 use crate::db::{now, Db, DbResult};
 use crate::ebay::Api;
 use crate::orders::{ItemInput, OrderInput};
-use rusqlite::{params, OptionalExtension};
+use crate::sql::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::Duration;

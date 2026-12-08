@@ -32,7 +32,7 @@ Rechts oben in der Leiste zeigen vier Punkte, ob alles läuft:
 | **Backup** | letztes Backup ist aktuell | automatische Backups aus, noch keins gemacht, das letzte ist zu alt oder die Kopie außer Haus ging nicht | letztes Backup fehlgeschlagen | – |
 | **eBay** | Konto verbunden, Freigabe gültig | Freigabe läuft in weniger als 30 Tagen ab oder der letzte Abgleich ist fehlgeschlagen | nicht verbunden, Freigabe abgelaufen oder von eBay abgelehnt | eBay nicht eingerichtet |
 
-Ein Klick auf einen Punkt öffnet die Details: seit wann, welche Adresse, was eBay meldet, wann der Shop sich zuletzt bei Layra gemeldet hat. **Erneut prüfen** fragt Shop und eBay sofort neu ab. Ist Layra selbst nicht erreichbar (Dienst aus, Netzwerk weg), steht dort rot **Layra nicht erreichbar**.
+Ein Klick auf einen Punkt öffnet die Details (oben steht auch, welche Datenbank Layra nutzt): seit wann, welche Adresse, was eBay meldet, wann der Shop sich zuletzt bei Layra gemeldet hat. **Erneut prüfen** fragt Shop und eBay sofort neu ab. Ist Layra selbst nicht erreichbar (Dienst aus, Netzwerk weg), steht dort rot **Layra nicht erreichbar**.
 
 Auf schmalen Bildschirmen siehst du nur die Punkte; der Name steht im Tooltip.
 
@@ -57,6 +57,8 @@ Danach trägst du in `/etc/layra/config.yml` deinen MQTT-Broker ein (dort, wo sn
 sudo nano /etc/layra/config.yml
 sudo systemctl restart layra
 ```
+
+Das Paket installiert PostgreSQL gleich mit und legt dafür die Datenbank `layra` mit dem gleichnamigen Benutzer an. Ein Passwort brauchst du dafür nicht, Layra meldet sich über den lokalen Zugang an. Hattest du Layra vorher schon (mit der eingebauten SQLite-Datenbank), übernimmt Layra beim ersten Start nach dem Update alle Daten nach PostgreSQL. Die alte Datei bleibt als `/var/lib/layra/layra.db.imported` liegen.
 
 Die Oberfläche erreichst du unter `http://<server>:8090`. Beim ersten Aufruf legst du dein **Admin-Konto** an (Benutzername und Passwort, mindestens 8 Zeichen). Danach meldest du dich damit an.
 
@@ -653,6 +655,8 @@ Wenn deine eufymake2mqtt-Installation unter einem anderen Topic sendet (z. B. `a
 **Die Testmail kommt nicht an.** Prüfe Server, Port und Verschlüsselung (587 mit STARTTLS oder 465 mit SSL/TLS) und ob die Absenderadresse zu deinem Postfach gehört. Die Fehlermeldung des Servers steht im Hinweis. Fehlgeschlagene Mails zu einem Auftrag siehst du dort unter **E-Mails**.
 
 **Der Shop zeigt „Layra nicht erreichbar“ oder keine Farben.** Prüfe, ob der Token in der config.php des Shops ein gültiger (nicht widerrufener) API-Token mit Berechtigung Shop oder Admin ist und ob eine Spule der Farbe genug Rest hat.
+
+**Kann ich statt PostgreSQL die eingebaute Datenbank nutzen?** Ja. Setz in `/etc/layra/config.yml` vor die Zeile `postgres:` ein `#` und starte Layra neu. Dann nutzt Layra die Datei unter `database`. Willst du deine Daten mitnehmen, mach vorher **Backup jetzt** und spiel das Backup danach wieder ein. Backups funktionieren mit beiden Datenbanken gleich.
 
 **Wie bekomme ich meine Daten auf einen neuen Server?** Auf dem alten Server **Backup jetzt** und herunterladen. Auf dem neuen Layra installieren, Admin-Konto anlegen, unter Einstellungen → Backups **Backup-Datei einspielen…** wählen. Danach meldest du dich mit deinem alten Passwort an.
 

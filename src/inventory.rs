@@ -3,7 +3,7 @@
 //! The eBay quantity of an article always follows its stock.
 
 use crate::db::{now, Db, DbResult};
-use rusqlite::{params, OptionalExtension};
+use crate::sql::{params, OptionalExtension};
 use serde::Serialize;
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -116,7 +116,7 @@ impl Db {
             .prepare(
                 "SELECT m.id, m.product_id, COALESCE(p.name, ''), m.ts, m.delta, m.stock_after, m.reason, m.note, m.job_id, m.order_id
                  FROM stock_moves m LEFT JOIN products p ON p.id = m.product_id
-                 WHERE ?1 IS NULL OR m.product_id = ?1 ORDER BY m.id DESC LIMIT ?2",
+                 WHERE CAST(?1 AS BIGINT) IS NULL OR m.product_id = ?1 ORDER BY m.id DESC LIMIT ?2",
             )
             .map_err(err)?;
         let rows = st
