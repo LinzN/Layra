@@ -11,8 +11,12 @@ pub struct Config {
     pub mqtt: MqttConfig,
     /// AnkerMake / eufyMake printers via eufymake2mqtt (same broker).
     pub eufymake: EufyMakeConfig,
-    /// Path of the SQLite database file.
+    /// Path of the SQLite database file. With `postgres` set, it is only read once: an
+    /// existing file there is imported into an empty PostgreSQL database.
     pub database: String,
+    /// PostgreSQL connection, e.g. `host=/var/run/postgresql user=layra dbname=layra` or
+    /// `postgres://layra:secret@db.example/layra`. Empty = SQLite.
+    pub postgres: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -47,6 +51,7 @@ impl Default for Config {
             mqtt: MqttConfig::default(),
             eufymake: EufyMakeConfig::default(),
             database: "layra.db".into(),
+            postgres: String::new(),
         }
     }
 }

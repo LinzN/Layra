@@ -106,10 +106,19 @@ impl Db {
     }
 
     /// Consistent copy of the whole database into a new file.
+    /// With PostgreSQL the data is copied into a new SQLite file, so a backup always holds
+    /// a `layra.db` that works with either database.
     fn snapshot(&self, to: &Path) -> DbResult<()> {
         let _ = std::fs::remove_file(to);
-        self.c()
-            .execute("VACUUM INTO ?1", rusqlite::params![to.to_string_lossy()])
+        let c = self.c();
+        if c.is_postgres() {
+            let mut dst = crate::sql::Conn::open_sqlite(&to.to_string_lossy()).map_err(|e| e.to_string())?;
+            dst.execute_batch("PRAGMA journal_mode = DELETE").map_err(|e| e.to_string())?;
+            Db::prepare(&dst)?;
+            crate::sql::copy_all(&c, &mut dst).map_err(|e| format!("Datenbank-Kopie fehlgeschlagen: {e}"))?;
+            return Ok(());
+        }
+        c.execute("VACUUM INTO ?1", crate::sql::params![to.to_string_lossy().to_string()])
             .map_err(|e| format!("Datenbank-Kopie fehlgeschlagen: {e}"))?;
         Ok(())
     }
@@ -117,9 +126,20 @@ impl Db {
     /// Replaces the whole database with the one in `from` and brings it up to this version.
     fn restore_from(&self, from: &Path) -> DbResult<()> {
         let mut c = self.c();
-        c.restore(rusqlite::MAIN_DB, from, None::<fn(rusqlite::backup::Progress)>)
-            .map_err(|e| format!("Wiederherstellen fehlgeschlagen: {e}"))?;
-        Db::prepare(&c)
+        match c.sqlite_mut() {
+            Some(raw) => {
+                raw.restore(rusqlite::MAIN_DB, from, None::<fn(rusqlite::backup::Progress)>)
+                    .map_err(|e| format!("Wiederherstellen fehlgeschlagen: {e}"))?;
+                Db::prepare(&c)
+            }
+            None => {
+                // bring the backup up to this version first, then copy it into PostgreSQL
+                let src = crate::sql::Conn::open_sqlite(&from.to_string_lossy()).map_err(|e| e.to_string())?;
+                Db::prepare(&src)?;
+                crate::sql::copy_all(&src, &mut c).map_err(|e| format!("Wiederherstellen fehlgeschlagen: {e}"))?;
+                Ok(())
+            }
+        }
     }
 }
 
@@ -531,7 +551,7 @@ mod tests {
     #[tokio::test]
     async fn backup_and_restore() {
         let dir = tmpdir("run");
-        let db = Arc::new(Db::open(dir.join("layra.db").to_str().unwrap()).unwrap());
+        let db = Arc::new(Db::open_memory());
         let s = BackupSettings { dir: dir.join("backups").to_string_lossy().into(), keep: 3, keep_months: 0, ..Default::default() };
         db.save_backup_settings(&s).unwrap();
         db.set_setting("test", "vorher").unwrap();

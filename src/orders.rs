@@ -6,7 +6,7 @@
 //! stay without gaps.
 
 use crate::db::{Db, DbResult};
-use rusqlite::{params, OptionalExtension};
+use crate::sql::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -315,7 +315,7 @@ fn parse_date(s: &str) -> DbResult<chrono::NaiveDate> {
     chrono::NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").map_err(|_| format!("Ungültiges Datum: {s}"))
 }
 
-fn row_order(r: &rusqlite::Row) -> rusqlite::Result<Order> {
+fn row_order(r: &crate::sql::Row) -> crate::sql::Result<Order> {
     Ok(Order {
         id: r.get(0)?,
         title: r.get(1)?,
@@ -335,7 +335,7 @@ fn row_order(r: &rusqlite::Row) -> rusqlite::Result<Order> {
 const ORDER_COLS: &str =
     "id, title, customer_name, customer_address, customer_email, status, note, created, source, reference, message, language, discount_code";
 
-fn row_item(r: &rusqlite::Row) -> rusqlite::Result<Item> {
+fn row_item(r: &crate::sql::Row) -> crate::sql::Result<Item> {
     Ok(Item {
         id: r.get(0)?,
         order_id: r.get(1)?,
@@ -350,7 +350,7 @@ fn row_item(r: &rusqlite::Row) -> rusqlite::Result<Item> {
 }
 const ITEM_COLS: &str = "id, order_id, job_id, description, quantity, unit_price, cost, position, discount";
 
-fn row_invoice(r: &rusqlite::Row) -> rusqlite::Result<Invoice> {
+fn row_invoice(r: &crate::sql::Row) -> crate::sql::Result<Invoice> {
     let items: String = r.get(9)?;
     Ok(Invoice {
         id: r.get(0)?,

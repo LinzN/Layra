@@ -10,7 +10,7 @@
 use crate::db::{Db, DbResult};
 use crate::orders::Order;
 use base64::Engine;
-use rusqlite::{params, OptionalExtension};
+use crate::sql::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::Mutex;

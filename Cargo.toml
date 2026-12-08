@@ -1,6 +1,6 @@
 [package]
 name = "layra"
-version = "2.20.0"
+version = "2.21.0"
 edition = "2021"
 rust-version = "1.85"
 description = "Layra - filament inventory and print cost tracking server for Snapmaker U1 (via snapmaker2mqtt)"
@@ -26,6 +26,8 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "mul
 argon2 = "0.5"
 getrandom = "0.3"
 sha2 = "0.10"
+postgres = "0.19"
+bytes = "1"
 
 [profile.release]
 opt-level = 3
@@ -37,7 +39,7 @@ strip = true
 maintainer = "LinzN <niklas.linz@mirranet.de>"
 section = "net"
 priority = "optional"
-depends = "$auto, adduser"
+depends = "$auto, adduser, postgresql"
 extended-description = "Self-hosted web app that tracks filament consumption of Snapmaker U1 printers via snapmaker2mqtt, manages the spool inventory and calculates print costs."
 assets = [
   ["target/release/layra", "usr/bin/", "755"],

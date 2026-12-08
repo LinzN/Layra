@@ -245,6 +245,7 @@ async fn system_status(State(st): State<AppState>, Query(q): Query<BTreeMap<Stri
     Ok(Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "started": crate::status::started_at(),
+        "database": if st.db.is_postgres() { "PostgreSQL" } else { "SQLite" },
         "systems": crate::status::all(&st.db, q.get("fresh").is_some_and(|v| v == "1" || v == "true")).await,
     })))
 }

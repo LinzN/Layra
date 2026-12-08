@@ -2172,7 +2172,7 @@ function statusBody() {
   if (sysState.down) return `<div class="syslist"><div><span class="dot l-bad"></span><strong>Layra</strong><span><span class="badge b-bad">nicht erreichbar</span></span><p class="small muted">Der Browser bekommt keine Antwort von Layra (${esc(sysState.error)}). Läuft der Dienst? <code>systemctl status layra</code></p></div></div>`;
   const cls = { ok: "b-ok", warn: "b-warn", bad: "b-bad", off: "" };
   return `<div class="syslist">
-    <div><span class="dot l-ok"></span><strong>Layra</strong><span><span class="badge b-ok">online</span></span><p class="small muted">Version ${esc(sysState.version)} · läuft seit ${dt(sysState.started)}</p></div>
+    <div><span class="dot l-ok"></span><strong>Layra</strong><span><span class="badge b-ok">online</span></span><p class="small muted">Version ${esc(sysState.version)} · läuft seit ${dt(sysState.started)}${sysState.database ? ` · Datenbank ${esc(sysState.database)}` : ""}</p></div>
     ${sysState.systems.map((s) => `<div><span class="dot l-${s.level}"></span><strong>${esc(s.name)}</strong><span><span class="badge ${cls[s.level]}" title="${sysLevelText[s.level]}">${esc(s.text)}</span></span><p class="small muted">${esc(s.detail)}</p></div>`).join("")}
   </div>`;
 }

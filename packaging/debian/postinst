@@ -1,5 +1,32 @@
 #!/bin/sh
 set -e
+
+CONFIG=/etc/layra/config.yml
+PG_URL="host=/var/run/postgresql user=layra dbname=layra"
+
+# Creates the PostgreSQL role and database "layra" (peer login of the system user
+# layra over the local socket, no password). Returns 1 if PostgreSQL is not usable.
+setup_postgres() {
+    command -v psql >/dev/null 2>&1 || return 1
+    if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+        systemctl start postgresql >/dev/null 2>&1 || true
+    fi
+    # wait up to 30 s for the cluster
+    i=0
+    until runuser -u postgres -- psql -qtAc 'SELECT 1' >/dev/null 2>&1; do
+        i=$((i + 1))
+        [ "$i" -ge 30 ] && return 1
+        sleep 1
+    done
+    if [ "$(runuser -u postgres -- psql -qtAc "SELECT 1 FROM pg_roles WHERE rolname = 'layra'")" != "1" ]; then
+        runuser -u postgres -- createuser layra
+    fi
+    if [ "$(runuser -u postgres -- psql -qtAc "SELECT 1 FROM pg_database WHERE datname = 'layra'")" != "1" ]; then
+        runuser -u postgres -- createdb -O layra -E UTF8 -T template0 layra
+    fi
+    return 0
+}
+
 if [ "$1" = "configure" ]; then
     if ! getent passwd layra >/dev/null; then
         adduser --system --group --home /var/lib/layra --no-create-home --quiet layra
@@ -7,7 +34,28 @@ if [ "$1" = "configure" ]; then
     mkdir -p /var/lib/layra
     chown layra:layra /var/lib/layra
     chmod 750 /var/lib/layra
-    chown root:layra /etc/layra/config.yml
-    chmod 640 /etc/layra/config.yml
+    chown root:layra "$CONFIG"
+    chmod 640 "$CONFIG"
+
+    # PostgreSQL as database (since 2.21). Layra copies an existing SQLite database
+    # (/var/lib/layra/layra.db) over on its next start and keeps the old file as
+    # layra.db.imported. A "postgres:" line that is commented out stays as it is,
+    # so SQLite can still be chosen by hand.
+    if ! grep -Eq '^[[:space:]]*#?[[:space:]]*postgres:' "$CONFIG"; then
+        if setup_postgres; then
+            {
+                echo ''
+                echo '# PostgreSQL database (set up by the package). Comment this line out to use the'
+                echo '# SQLite file under "database" instead.'
+                echo "postgres: \"$PG_URL\""
+            } >> "$CONFIG"
+        else
+            echo "layra: PostgreSQL ist nicht erreichbar, Layra nutzt weiter SQLite." >&2
+            echo "layra: Später einrichten mit: sudo dpkg-reconfigure layra" >&2
+        fi
+    elif grep -Eq '^[[:space:]]*postgres:[[:space:]]*"?host=/var/run/postgresql' "$CONFIG"; then
+        # set up before: make sure role and database exist (e.g. after a PostgreSQL reinstall)
+        setup_postgres || echo "layra: PostgreSQL ist nicht erreichbar." >&2
+    fi
 fi
 #DEBHELPER#

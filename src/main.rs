@@ -22,6 +22,7 @@ mod mail;
 mod orders;
 mod pdf;
 mod shop;
+mod sql;
 mod status;
 mod tracker;
 mod web;
@@ -69,10 +70,15 @@ async fn main() {
         }
     };
 
-    let db = match db::Db::open(&cfg.database) {
+    let opened = if cfg.postgres.trim().is_empty() {
+        db::Db::open(&cfg.database).map_err(|e| format!("cannot open database {}: {e}", cfg.database))
+    } else {
+        db::Db::open_postgres(cfg.postgres.trim(), Some(&cfg.database))
+    };
+    let db = match opened {
         Ok(d) => Arc::new(d),
         Err(e) => {
-            eprintln!("cannot open database {}: {e}", cfg.database);
+            eprintln!("{e}");
             std::process::exit(1);
         }
     };

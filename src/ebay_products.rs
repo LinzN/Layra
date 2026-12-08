@@ -6,7 +6,7 @@
 use crate::db::{now, Db, DbResult};
 use crate::ebay::{aspects_from, html, Api, LOCATION_KEY};
 use crate::orders::Product;
-use rusqlite::{params, OptionalExtension, Row};
+use crate::sql::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -95,7 +95,7 @@ pub struct ProductImage {
 
 const COLS: &str = "product_id, enabled, quantity, title, description, category_id, aspects, sku, offer_id, listing_id, url, status, error, price, sold, synced";
 
-fn row(r: &Row) -> rusqlite::Result<EbayProduct> {
+fn row(r: &Row) -> crate::sql::Result<EbayProduct> {
     Ok(EbayProduct {
         product_id: r.get(0)?,
         enabled: r.get::<_, i64>(1)? != 0,

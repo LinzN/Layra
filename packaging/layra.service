@@ -1,7 +1,7 @@
 [Unit]
 Description=Layra - filament inventory and print cost tracking
-After=network-online.target
-Wants=network-online.target
+After=network-online.target postgresql.service
+Wants=network-online.target postgresql.service
 
 [Service]
 Type=simple

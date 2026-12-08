@@ -2,7 +2,7 @@
 //! assignments and tracked print jobs.
 
 use crate::calc::{mm_to_grams, Settings};
-use rusqlite::{params, Connection, OptionalExtension};
+use crate::sql::{params, Conn, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::sync::{Mutex, MutexGuard};
 
@@ -343,10 +343,10 @@ pub struct Usage {
 }
 
 pub struct Db {
-    conn: Mutex<Connection>,
+    conn: Mutex<Conn>,
 }
 
-fn row_spool(r: &rusqlite::Row) -> rusqlite::Result<Spool> {
+fn row_spool(r: &crate::sql::Row) -> crate::sql::Result<Spool> {
     Ok(Spool {
         id: r.get(0)?,
         material: r.get(1)?,
@@ -370,7 +370,7 @@ fn row_spool(r: &rusqlite::Row) -> rusqlite::Result<Spool> {
 const SPOOL_COLS: &str = "id, material, subtype, vendor, color_name, color_hex, diameter, initial_g, used_g, \
      price, empty_spool_g, purchased, location, note, archived, created";
 
-fn row_job(r: &rusqlite::Row) -> rusqlite::Result<Job> {
+fn row_job(r: &crate::sql::Row) -> crate::sql::Result<Job> {
     Ok(Job {
         id: r.get(0)?,
         printer: r.get(1)?,
@@ -395,7 +395,7 @@ const JOB_COLS: &str =
 const PRINTER_COLS: &str = "name, display_name, power_w, last_seen, heater_w, meter_topic, meter_power_key, \
      meter_energy_key, meter_energy_unit, meter_includes_heater, toolheads, source, position";
 
-fn row_printer(r: &rusqlite::Row) -> rusqlite::Result<Printer> {
+fn row_printer(r: &crate::sql::Row) -> crate::sql::Result<Printer> {
     Ok(Printer {
         name: r.get(0)?,
         display_name: r.get(1)?,
@@ -415,7 +415,7 @@ fn row_printer(r: &rusqlite::Row) -> rusqlite::Result<Printer> {
     })
 }
 
-fn row_usage(r: &rusqlite::Row) -> rusqlite::Result<Usage> {
+fn row_usage(r: &crate::sql::Row) -> crate::sql::Result<Usage> {
     Ok(Usage {
         id: r.get(0)?,
         job_id: r.get(1)?,
@@ -475,25 +475,81 @@ pub fn normalize_color(c: &str) -> Option<String> {
 }
 
 impl Db {
+    /// SQLite database file.
     pub fn open(path: &str) -> DbResult<Self> {
-        let conn = Connection::open(path).map_err(err)?;
+        let conn = Conn::open_sqlite(path).map_err(err)?;
         Self::init(conn)
     }
 
-    #[cfg(test)]
-    pub fn open_memory() -> Self {
-        Self::init(Connection::open_in_memory().unwrap()).unwrap()
+    /// PostgreSQL. If the database is still empty and `import` names an existing SQLite
+    /// file (the database of an older Layra installation), its data is copied over once
+    /// and the file is renamed to `….imported`.
+    pub fn open_postgres(url: &str, import: Option<&str>) -> DbResult<Self> {
+        let mut conn = Conn::open_postgres(url).map_err(|e| format!("PostgreSQL: {e}"))?;
+        let fresh = !conn.tables().map_err(err)?.iter().any(|t| t == "settings");
+        Self::setup(&conn)?;
+        if let Some(path) = import.filter(|p| fresh && std::path::Path::new(p).is_file()) {
+            let src = Conn::open_sqlite(path).map_err(err)?;
+            Self::prepare(&src)?;
+            let rows = crate::sql::copy_all(&src, &mut conn).map_err(|e| format!("Übernahme aus {path} fehlgeschlagen: {e}"))?;
+            drop(src);
+            let done = format!("{path}.imported");
+            std::fs::rename(path, &done).map_err(|e| format!("{path} übernommen, aber nicht umbenannt: {e}"))?;
+            for ext in ["-wal", "-shm"] {
+                let _ = std::fs::remove_file(format!("{path}{ext}"));
+            }
+            tracing::warn!("SQLite-Datenbank {path} nach PostgreSQL übernommen ({rows} Zeilen), alte Datei heißt jetzt {done}");
+        }
+        Ok(Self { conn: Mutex::new(conn) })
     }
 
-    fn init(conn: Connection) -> DbResult<Self> {
-        conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;").map_err(err)?;
-        Self::prepare(&conn)?;
+    /// In-memory SQLite, or a fresh schema in PostgreSQL when `LAYRA_TEST_PG` is set
+    /// (e.g. `host=/tmp user=postgres dbname=postgres`): runs the whole test suite on it.
+    #[cfg(test)]
+    pub fn open_memory() -> Self {
+        match std::env::var("LAYRA_TEST_PG") {
+            Ok(url) if !url.is_empty() => {
+                static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                let conn = Conn::open_postgres(&url).unwrap();
+                let schema = format!("t{}_{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
+                conn.execute_batch(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema}; SET search_path TO {schema}")).unwrap();
+                Self::setup(&conn).unwrap();
+                Self { conn: Mutex::new(conn) }
+            }
+            _ => Self::init(Conn::open_sqlite_memory().unwrap()).unwrap(),
+        }
+    }
+
+    fn init(conn: Conn) -> DbResult<Self> {
+        Self::setup(&conn)?;
         Ok(Self { conn: Mutex::new(conn) })
+    }
+
+    pub fn is_postgres(&self) -> bool {
+        self.c().is_postgres()
+    }
+
+    /// Connection settings, then [`Db::prepare`].
+    fn setup(conn: &Conn) -> DbResult<()> {
+        if conn.is_postgres() {
+            // case-insensitive comparisons like SQLite's COLLATE NOCASE
+            let exists = !conn
+                .query_all("SELECT 1 FROM pg_collation WHERE collname = 'nocase' AND collnamespace = current_schema()::regnamespace", [])
+                .map_err(err)?
+                .is_empty();
+            if !exists {
+                conn.execute_batch("CREATE COLLATION nocase (provider = icu, locale = 'und-u-ks-level2', deterministic = false)")
+                    .map_err(|e| format!("PostgreSQL braucht ICU-Unterstützung (Kollation nocase): {e}"))?;
+            }
+        } else {
+            conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;").map_err(err)?;
+        }
+        Self::prepare(conn)
     }
 
     /// Creates missing tables and columns and the default materials. Runs at start-up and
     /// after a backup was restored (the backup may come from an older version).
-    pub(crate) fn prepare(conn: &Connection) -> DbResult<()> {
+    pub(crate) fn prepare(conn: &Conn) -> DbResult<()> {
         conn.execute_batch(SCHEMA).map_err(err)?;
         conn.execute_batch(crate::orders::SCHEMA).map_err(err)?;
         conn.execute_batch(crate::mail::SCHEMA).map_err(err)?;
@@ -530,10 +586,7 @@ impl Db {
         .chain(crate::orders::MIGRATIONS.iter().copied())
         .chain(crate::discounts::MIGRATIONS.iter().copied())
         {
-            let exists: bool = conn
-                .prepare(&format!("SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?1"))
-                .and_then(|mut st| st.exists(params![column]))
-                .map_err(err)?;
+            let exists = conn.has_column(table, column).map_err(err)?;
             if !exists {
                 conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {def}")).map_err(err)?;
                 if (table, column) == ("products", "stock") {
@@ -555,7 +608,7 @@ impl Db {
         Ok(())
     }
 
-    pub(crate) fn c(&self) -> MutexGuard<'_, Connection> {
+    pub(crate) fn c(&self) -> MutexGuard<'_, Conn> {
         self.conn.lock().unwrap_or_else(|p| p.into_inner())
     }
 
@@ -613,7 +666,7 @@ impl Db {
         Ok(())
     }
 
-    fn density_of(c: &Connection, material: &str) -> f64 {
+    fn density_of(c: &Conn, material: &str) -> f64 {
         c.query_row("SELECT density FROM materials WHERE name = ?1", params![material], |r| r.get(0))
             .unwrap_or(DEFAULT_DENSITY)
     }
@@ -635,7 +688,7 @@ impl Db {
         Self::spool_c(&self.c(), id)
     }
 
-    fn spool_c(c: &Connection, id: i64) -> DbResult<Option<Spool>> {
+    fn spool_c(c: &Conn, id: i64) -> DbResult<Option<Spool>> {
         c.query_row(&format!("SELECT {SPOOL_COLS} FROM spools WHERE id = ?1"), params![id], row_spool)
             .optional()
             .map_err(err)
@@ -1355,6 +1408,50 @@ mod tests {
         assert_eq!(normalize_color("#F00").as_deref(), Some("#FF0000"));
         assert_eq!(normalize_color("#FF0000FF").as_deref(), Some("#FF0000"));
         assert_eq!(normalize_color("rot"), None);
+    }
+
+    /// An old SQLite database is taken over into an empty PostgreSQL database
+    /// (only with `LAYRA_TEST_PG`).
+    #[test]
+    fn sqlite_is_imported_into_postgres() {
+        let Ok(url) = std::env::var("LAYRA_TEST_PG") else { return };
+        let dir = std::env::temp_dir().join(format!("layra-import-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("layra.db");
+        let file_s = file.to_string_lossy().to_string();
+        let old = Db::open(&file_s).unwrap();
+        let spool = old.create_spools(&pla_red()).unwrap()[0];
+        let job = old.create_job("u1", "a.gcode", Some(0)).unwrap();
+        old.add_usage(job, 0, Some(spool), 1000.0).unwrap();
+        let oid = old.create_order(&crate::orders::OrderInput { customer_name: "Erika".into(), ..Default::default() }).unwrap();
+        old.add_item(oid, &crate::orders::ItemInput { description: "Vase".into(), unit_price: 12.5, ..Default::default() }).unwrap();
+        let inv = old.create_invoice(oid, &Default::default()).unwrap();
+        let pid = old.create_product(&crate::orders::ProductInput { name: "Vase".into(), ..Default::default() }).unwrap();
+        old.add_product_image(pid, "a.png", "image/png", &[0, 159, 255, 1]).unwrap();
+        let before_spool = old.spool(spool).unwrap().unwrap();
+        let before_inv = old.invoice(inv).unwrap().unwrap();
+        drop(old);
+
+        let schema = format!("imp{}", std::process::id());
+        let admin = Conn::open_postgres(&url).unwrap();
+        admin.execute_batch(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema}")).unwrap();
+        let purl = format!("{url} options='-c search_path={schema}'");
+        let db = Db::open_postgres(&purl, Some(&file_s)).unwrap();
+        assert!(db.is_postgres());
+        assert!(!file.exists() && dir.join("layra.db.imported").exists());
+        assert_eq!(db.spool(spool).unwrap().unwrap(), before_spool);
+        assert_eq!(db.invoice(inv).unwrap().unwrap(), before_inv);
+        // ids go on after the imported ones
+        let oid2 = db.create_order(&crate::orders::OrderInput { customer_name: "Max".into(), ..Default::default() }).unwrap();
+        assert_eq!(oid2, oid + 1);
+        let img = db.product_images(pid).unwrap()[0].id;
+        assert_eq!(db.product_image(img).unwrap().unwrap().1, vec![0, 159, 255, 1]);
+        // second start: nothing imported again
+        drop(db);
+        let db = Db::open_postgres(&purl, Some(&file_s)).unwrap();
+        assert_eq!(db.orders().unwrap().len(), 2);
+        admin.execute_batch(&format!("DROP SCHEMA {schema} CASCADE")).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
