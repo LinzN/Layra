@@ -28,6 +28,7 @@ mod shop;
 mod sql;
 mod status;
 mod tracker;
+mod variants;
 mod web;
 mod zip;
 

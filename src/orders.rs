@@ -807,7 +807,8 @@ impl Db {
         if n == 0 {
             return Err("Artikel nicht gefunden".into());
         }
-        if let Some(stock) = p.stock {
+        // with variants the stock is theirs
+        if let Some(stock) = p.stock.filter(|_| !self.has_variants(id)) {
             self.set_product_stock(id, stock, &crate::inventory::Move::new("korrektur"))?;
         }
         if let Some(loc) = &p.location {
@@ -823,19 +824,32 @@ impl Db {
         let c = self.c();
         c.execute("DELETE FROM products WHERE id = ?1", params![id]).map_err(err)?;
         c.execute("DELETE FROM product_models WHERE product_id = ?1", params![id]).map_err(err)?;
+        c.execute("DELETE FROM product_variants WHERE product_id = ?1", params![id]).map_err(err)?;
         Ok(())
     }
 
-    /// Add a catalog article to an order.
-    pub fn add_product_item(&self, order_id: i64, product_id: i64, quantity: f64) -> DbResult<i64> {
+    /// Add a catalog article (one of its variants, if it has some) to an order.
+    pub fn add_product_item(&self, order_id: i64, product_id: i64, quantity: f64, variant_id: Option<i64>) -> DbResult<i64> {
         let p = self
             .products()?
             .into_iter()
             .find(|p| p.id == product_id)
             .ok_or("Artikel nicht gefunden")?;
-        let description =
-            if p.description.is_empty() { p.name.clone() } else { format!("{}\n{}", p.name, p.description) };
-        let id = self.add_item(order_id, &ItemInput { job_id: None, description, quantity: Some(quantity), unit_price: p.price, cost: p.cost })?;
+        let variants = self.variants(product_id)?;
+        let variant = match variant_id {
+            Some(vid) => Some(variants.iter().find(|v| v.id == vid).ok_or("Variante nicht gefunden")?),
+            None if !variants.is_empty() => return Err("Wähle eine Variante des Artikels".into()),
+            None => None,
+        };
+        let mut description = p.name.clone();
+        if let Some(v) = variant {
+            description += &format!("\n{}", v.label(&self.variant_attrs(product_id)));
+        }
+        if !p.description.is_empty() {
+            description += &format!("\n{}", p.description);
+        }
+        let price = variant.map(|v| v.price_or(p.price)).unwrap_or(p.price);
+        let id = self.add_item(order_id, &ItemInput { job_id: None, description, quantity: Some(quantity), unit_price: price, cost: p.cost })?;
         self.add_product_shipping(order_id, product_id)?;
         Ok(id)
     }
@@ -1068,7 +1082,7 @@ mod tests {
         let p = db.create_product(&ProductInput { name: "Schlüsselanhänger".into(), description: "PLA, Wunschfarbe".into(), price: 3.5, cost: 0.4, archived: false, stock: None, location: None, shipping_id: None }).unwrap();
         assert!(db.create_product(&ProductInput::default()).is_err());
         let o = db.create_order(&OrderInput { title: "Shop".into(), customer_name: "Erika".into(), customer_address: "Weg 2".into(), ..OrderInput::default() }).unwrap();
-        db.add_product_item(o, p, 4.0).unwrap();
+        db.add_product_item(o, p, 4.0, None).unwrap();
         db.add_item(o, &ItemInput { description: "Rabatt".into(), unit_price: -2.0, ..ItemInput::default() }).unwrap();
         let items = db.items(o).unwrap();
         assert_eq!(items[0].description, "Schlüsselanhänger\nPLA, Wunschfarbe");
