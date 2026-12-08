@@ -215,8 +215,30 @@ Artikel sind feste Produkte oder Leistungen mit Preis: Shop-Artikel, Versand, De
 - **Auf Lager**: wie viele fertig gedruckte Stück du davon hast.
 - **Versandart**: wie der Artikel verschickt wird (siehe Versandarten). Fügst du den Artikel einem Auftrag hinzu, kommt der Versand automatisch als Position dazu, bei eBay ist es der Versand des Angebots.
 - **Archiviert**: der Artikel bleibt erhalten, wird aber nicht mehr zur Auswahl angeboten.
+- **Varianten**: wenn es den Artikel in mehreren Ausführungen gibt, zum Beispiel in Rot, Blau und Weiß (siehe nächster Abschnitt).
 
 Mit **+ Auftrag** in der Artikelliste fügst du ihn direkt einem Auftrag hinzu. Ändern oder Löschen eines Artikels ändert keine bestehenden Aufträge oder Rechnungen.
+
+### Varianten
+
+Gibt es einen Artikel in mehreren Farben oder Größen, legst du ihn einmal an und gibst ihm Varianten, statt für jede Farbe einen eigenen Artikel anzulegen.
+
+1. Öffne den Artikel und klicke unter **Varianten** auf **+ Variante**.
+2. Unter **Unterscheiden sich in** steht, worin sich die Varianten unterscheiden, zum Beispiel `Farbe`. Bei zwei Merkmalen schreibst du `Farbe, Größe`, dann bekommt jede Variante zwei Werte.
+3. Trage für jede Variante den Wert ein (zum Beispiel „Rot“), dazu bei Bedarf:
+   - **Preis**: leer heißt Verkaufspreis des Artikels. So kann eine Farbe teurer sein als die anderen.
+   - **Auf Lager**: der Bestand dieser Variante.
+   - **Bild**: eines der Bilder des Artikels, das diese Variante zeigt. Lade die Bilder zuerst beim Artikel hoch und speichere einmal, dann stehen sie hier zur Auswahl.
+4. **Speichern**.
+
+Hat ein Artikel Varianten, gilt:
+
+- Der Bestand des Artikels ist die Summe seiner Varianten. Das Feld **Auf Lager** oben ist dann gesperrt. In der Artikelliste und im Inventar steht unter dem Namen, wie viele von jeder Variante da sind.
+- **+** und **−** im Inventar und in der Artikelliste fragen, welche Variante. Auch **Ins Inventar** bei einem Druck fragt nach der Variante.
+- Im Auftrag wählst du unter **+ Artikel …** direkt die Variante. Die Position heißt dann zum Beispiel „Vase“ mit „Farbe: Rot“ darunter und hat den Preis der Variante.
+- Mit **×** entfernst du eine Variante, ihr Bestand wird dabei ausgebucht. Entfernst du alle Varianten, ist es wieder ein normaler Artikel.
+
+Bei eBay wird aus einem Artikel mit Varianten **ein Angebot mit Auswahl**: der Käufer wählt die Farbe, sieht ihren Preis und ihr Bild. Mehr dazu unter „Artikel bei eBay anbieten“.
 
 ### Versandarten
 
@@ -251,6 +273,7 @@ Ist eBay verbunden (Einstellungen → eBay), hat jeder Artikel unten den Haken *
 - **Kategorie-Nr.**: leer = die Kategorie aus den Einstellungen.
 - **Zusätzliche Artikelmerkmale**: zum Beispiel `Farbe: Schwarz`, kommen zu den allgemeinen Merkmalen aus den Einstellungen dazu.
 - **Bilder** stehen bei jedem Artikel (auch ohne eBay): bis zu 12 Fotos (JPG, PNG, WebP, mindestens 500 px). Das erste ist das Titelbild. Mit **←** und **→** änderst du die Reihenfolge, **★** macht ein Bild zum Titelbild, **×** löscht es. Reihenfolge und Löschen gelten sofort und gehen gleich zu eBay, neue Bilder werden beim Speichern hochgeladen. Ohne Bild nimmt eBay die Vorschau des 3D-Modells (siehe nächster Punkt) oder dein Logo.
+- **Varianten**: Hat der Artikel Varianten, stellt Layra ihn als ein Angebot mit Auswahl ein. Jede Variante hat dort ihren eigenen Preis, Bestand und, wenn du eines zugeordnet hast, ihr eigenes Bild. Titel, Beschreibung, Versandart und die übrigen Merkmale gelten für alle. Das Merkmal, in dem sich die Varianten unterscheiden (zum Beispiel `Farbe`), setzt Layra pro Variante, ein gleichnamiges Merkmal unter **Zusätzliche Artikelmerkmale** gilt dann nicht. Bekommt ein Artikel, der schon bei eBay ist, zum ersten Mal Varianten, beendet Layra das bisherige Angebot und stellt ein neues mit Auswahl ein (neue eBay-Nummer). Umgekehrt genauso, wenn du alle Varianten entfernst. Der Shop zeigt Angebote mit Auswahl automatisch mit Auswahlfeld an.
 - **3D-Modell**: Mit **Modell wählen …** hängst du die Druckdatei an den Artikel (STL, 3MF, OBJ oder AMF), mit **oder aus Bibliothek …** nimmst du ein Modell aus der Modell-Bibliothek. Beim Speichern zeichnet Layra daraus ein Vorschaubild (1000 × 1000 px, schräg von vorne oben). Die Farben kommen aus der Datei: bei 3MF aus Bambu Studio, Orca Slicer oder PrusaSlicer die Filamentfarben je Objekt, Teil und bemalter Fläche, sonst die Materialfarben der 3MF; AMF-Materialien und OBJ-Farben ebenso. Eine STL hat keine Farben und erscheint grau. Solange der Artikel keine eigenen Bilder hat, ist diese Vorschau sein Bild: in der Artikelliste, bei eBay und damit im Shop. Sobald du Fotos hochlädst, nimmt Layra nur noch die Fotos. **×** entfernt das Modell, ein Klick auf den Dateinamen lädt es herunter.
 
 ### Texte mit KI erstellen
@@ -275,7 +298,7 @@ Layra und eBay bleiben in beide Richtungen auf demselben Stand:
 
 Hinweis: Angebote, die Layra über die eBay-Schnittstelle einstellt, lassen sich auf eBay selbst nur eingeschränkt bearbeiten. Ändere sie am besten in Layra.
 
-- **Verkäufe**: Layra fragt alle 10 Minuten bei eBay nach (und wenn du die Artikel öffnest) und zieht verkaufte Stück vom Bestand ab. Bei Bestand 0 steht der Artikel auf **ausverkauft**. Buchst du neue Stück ein, ist er wieder online.
+- **Verkäufe**: Layra fragt alle 10 Minuten bei eBay nach (und wenn du die Artikel öffnest) und zieht verkaufte Stück vom Bestand ab, bei Varianten von der gekauften Variante. In der eBay-Bestellung steht die Variante unter dem Artikelnamen. Bei Bestand 0 steht der Artikel auf **ausverkauft**. Buchst du neue Stück ein, ist er wieder online.
 - **Beenden**: Haken **Bei eBay anbieten** weg, Artikel **archivieren** oder **löschen** beendet das Angebot.
 - Klappt etwas nicht, steht die eBay-Meldung beim Artikel (rotes „eBay Fehler“, Text im Bearbeiten-Fenster). Der Artikel selbst ist trotzdem gespeichert.
 

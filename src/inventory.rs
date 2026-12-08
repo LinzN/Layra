@@ -64,6 +64,9 @@ pub struct StockMove {
     pub order_id: Option<i64>,
     /// All prints of this booking (job_id first).
     pub job_ids: Vec<i64>,
+    pub variant_id: Option<i64>,
+    /// "Rot / M" (empty: no variant).
+    pub variant: String,
 }
 
 impl Db {
@@ -71,6 +74,13 @@ impl Db {
     pub fn set_product_stock(&self, id: i64, stock: i64, m: &Move) -> DbResult<i64> {
         if stock < 0 {
             return Err("Der Bestand kann nicht negativ sein".into());
+        }
+        if self.has_variants(id) {
+            let now: i64 = self.c().query_row("SELECT stock FROM products WHERE id = ?1", params![id], |r| r.get(0)).map_err(err)?;
+            if now != stock {
+                return Err("Der Artikel hat Varianten: ändere den Bestand bei der Variante".into());
+            }
+            return Ok(stock);
         }
         let mut c = self.c();
         let tx = c.transaction().map_err(err)?;
@@ -114,8 +124,9 @@ impl Db {
         let c = self.c();
         let mut st = c
             .prepare(
-                "SELECT m.id, m.product_id, COALESCE(p.name, ''), m.ts, m.delta, m.stock_after, m.reason, m.note, m.job_id, m.order_id
-                 FROM stock_moves m LEFT JOIN products p ON p.id = m.product_id
+                "SELECT m.id, m.product_id, COALESCE(p.name, ''), m.ts, m.delta, m.stock_after, m.reason, m.note, m.job_id, m.order_id,
+                   m.variant_id, COALESCE(v.vals, '')
+                 FROM stock_moves m LEFT JOIN products p ON p.id = m.product_id LEFT JOIN product_variants v ON v.id = m.variant_id
                  WHERE CAST(?1 AS BIGINT) IS NULL OR m.product_id = ?1 ORDER BY m.id DESC LIMIT ?2",
             )
             .map_err(err)?;
@@ -133,6 +144,8 @@ impl Db {
                     job_id: r.get(8)?,
                     order_id: r.get(9)?,
                     job_ids: Vec::new(),
+                    variant_id: r.get(10)?,
+                    variant: serde_json::from_str::<Vec<String>>(&r.get::<_, String>(11)?).map(|v| v.join(" / ")).unwrap_or_default(),
                 })
             })
             .map_err(err)?;

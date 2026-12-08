@@ -513,10 +513,19 @@ pub async fn ebay_check(db: &Db) -> DbResult<Value> {
     let products = db.products()?;
     let methods = db.shipping_methods()?;
     let mut offers = Vec::new();
-    for e in db.ebay_products()?.into_iter().filter(|e| e.status == "aktiv" && !e.offer_id.is_empty()) {
+    for e in db.ebay_products()?.into_iter().filter(|e| e.status == "aktiv") {
+        // a listing with variants: all its offers share the policy, the first one tells
+        let offer_id = if e.offer_id.is_empty() {
+            db.variants(e.product_id)?.into_iter().map(|v| v.offer_id).find(|o| !o.is_empty()).unwrap_or_default()
+        } else {
+            e.offer_id.clone()
+        };
+        if offer_id.is_empty() {
+            continue;
+        }
         let name = products.iter().find(|p| p.id == e.product_id).map(|p| p.name.clone()).unwrap_or_default();
         let want = products.iter().find(|p| p.id == e.product_id).and_then(|p| p.shipping_id).and_then(|sid| methods.iter().find(|m| m.id == sid));
-        let entry = match api.get(&format!("/sell/inventory/v1/offer/{}", e.offer_id)).await {
+        let entry = match api.get(&format!("/sell/inventory/v1/offer/{offer_id}")).await {
             Ok(v) => json!({
                 "article": name,
                 "policy": v.pointer("/listingPolicies/fulfillmentPolicyId").and_then(Value::as_str).unwrap_or(""),
@@ -585,8 +594,8 @@ mod tests {
 
         // adding the article adds its shipping once
         let o = db.create_order(&Default::default()).unwrap();
-        db.add_product_item(o, p, 2.0).unwrap();
-        db.add_product_item(o, p, 1.0).unwrap();
+        db.add_product_item(o, p, 2.0, None).unwrap();
+        db.add_product_item(o, p, 1.0, None).unwrap();
         let items = db.items(o).unwrap();
         let ship: Vec<_> = items.iter().filter(|i| i.description.starts_with("Versand")).collect();
         assert_eq!(ship.len(), 1);
@@ -603,7 +612,7 @@ mod tests {
         // an article without method adds nothing
         let q = db.create_product(&ProductInput { name: "Halter".into(), price: 3.0, ..Default::default() }).unwrap();
         let o2 = db.create_order(&Default::default()).unwrap();
-        db.add_product_item(o2, q, 1.0).unwrap();
+        db.add_product_item(o2, q, 1.0, None).unwrap();
         assert_eq!(db.items(o2).unwrap().len(), 1);
 
         // the method stays when an article is saved without naming one

@@ -237,9 +237,9 @@ fn custom_order_id(sku: &str) -> Option<i64> {
     sku.strip_prefix("LAYRA-A")?.split('-').next()?.parse().ok()
 }
 
-/// "LAYRA-P7" → 7 (catalog article 7)
+/// "LAYRA-P7" or "LAYRA-P7-V3" (variant 3) → 7 (catalog article 7)
 fn product_id(sku: &str) -> Option<i64> {
-    sku.strip_prefix("LAYRA-P")?.parse().ok()
+    crate::variants::parse_sku(sku).map(|(p, _)| p)
 }
 
 /// Takes one order from eBay into Layra. Returns the Layra order id if something changed.
@@ -340,9 +340,17 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
             let qty = l.get("quantity").and_then(Value::as_f64).unwrap_or(1.0).max(1.0);
             let line = amount(l, "/lineItemCost");
             let product = product_id(s(l, "/sku")).and_then(|pid| products.iter().find(|p| p.id == pid));
+            // a variant: "Farbe: Rot" below the name
+            let variant = crate::variants::parse_sku(s(l, "/sku"))
+                .and_then(|(_, v)| v)
+                .and_then(|vid| db.variant(vid).ok().flatten())
+                .map(|v| v.label(&db.variant_attrs(v.product_id)));
             let description = match product {
-                Some(p) if !p.description.trim().is_empty() => format!("{}\n{}", p.name, p.description.trim()),
-                Some(p) => p.name.clone(),
+                Some(p) => [Some(p.name.clone()), variant, Some(p.description.trim().to_string()).filter(|d| !d.is_empty())]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join("\n"),
                 None => s(l, "/title").to_string(),
             };
             db.add_item(
@@ -530,6 +538,19 @@ mod tests {
         assert!((total - 15.91).abs() < 0.005, "{total}");
         let d = db.discount_codes().unwrap().remove(0);
         assert_eq!((d.uses, d.given), (1, 1.38), "the eBay order counts for the Layra code");
+    }
+
+    #[test]
+    fn variant_purchase_names_the_variant() {
+        let db = Db::open_memory();
+        let pid = db.create_product(&ProductInput { name: "Vase".into(), description: "PLA".into(), price: 6.9, ..Default::default() }).unwrap();
+        let input = crate::variants::VariantsInput {
+            attrs: "Farbe".into(),
+            variants: vec![crate::variants::VariantInput { values: vec!["Rot".into()], stock: 2, ..Default::default() }],
+        };
+        let v = db.set_variants(pid, &input).unwrap().remove(0);
+        let oid = import(&db, &order("5-5", &v.sku(), "PAID")).unwrap().unwrap();
+        assert_eq!(db.items(oid).unwrap()[0].description, "Vase\nFarbe: Rot\nPLA");
     }
 
     #[test]

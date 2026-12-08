@@ -97,6 +97,7 @@ pub fn router(state: AppState) -> Router {
         .route("/products", get(list_products).post(create_product))
         .route("/products/{id}", put(update_product).delete(delete_product))
         .route("/products/{id}/stock", post(adjust_stock))
+        .route("/products/{id}/variants", put(put_product_variants))
         .route("/shipping-methods", get(list_shipping).post(create_shipping))
         .route("/shipping-methods/services", get(shipping_services))
         .route("/shipping-methods/ebay-check", get(shipping_ebay_check))
@@ -961,10 +962,12 @@ struct ProductItem {
     product_id: i64,
     #[serde(default)]
     quantity: Option<f64>,
+    #[serde(default)]
+    variant_id: Option<i64>,
 }
 
 async fn add_product_item(State(st): State<AppState>, Path(id): Path<i64>, Json(p): Json<ProductItem>) -> ApiResult<Value> {
-    Ok(Json(json!({ "id": st.db.add_product_item(id, p.product_id, p.quantity.unwrap_or(1.0))? })))
+    Ok(Json(json!({ "id": st.db.add_product_item(id, p.product_id, p.quantity.unwrap_or(1.0), p.variant_id)? })))
 }
 
 async fn copy_order(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
@@ -993,6 +996,8 @@ async fn list_products(State(st): State<AppState>) -> ApiResult<Value> {
         v["ebay"] = json!(ebay.iter().find(|e| e.product_id == p.id));
         v["images"] = json!(st.db.product_images(p.id)?);
         v["model"] = json!(st.db.product_model(p.id)?);
+        v["variant_attrs"] = json!(st.db.variant_attrs(p.id));
+        v["variants"] = json!(st.db.variants(p.id)?);
         products.push(v);
     }
     let s = st.db.ebay_settings();
@@ -1362,6 +1367,8 @@ struct StockChange {
     #[serde(default)]
     job_ids: Vec<i64>,
     order_id: Option<i64>,
+    /// Required for an article with variants.
+    variant_id: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -1375,12 +1382,19 @@ async fn inventory(State(st): State<AppState>, Query(q): Query<InventoryQuery>) 
     let mut items = Vec::new();
     let (mut pieces, mut cost, mut value) = (0, 0.0, 0.0);
     for p in st.db.products()? {
+        let variants = st.db.variants(p.id)?;
         if p.stock > 0 {
             pieces += p.stock;
             cost += p.cost * p.stock as f64;
-            value += p.price * p.stock as f64;
+            value += if variants.is_empty() {
+                p.price * p.stock as f64
+            } else {
+                variants.iter().map(|x| x.price_or(p.price) * x.stock as f64).sum()
+            };
         }
         let mut v = json!(p);
+        v["variant_attrs"] = json!(st.db.variant_attrs(p.id));
+        v["variants"] = json!(variants);
         v["ebay"] = json!(ebay.iter().find(|e| e.product_id == p.id));
         v["images"] = json!(st.db.product_images(p.id)?);
         v["model"] = json!(st.db.product_model(p.id)?);
@@ -1403,9 +1417,23 @@ async fn adjust_stock(State(st): State<AppState>, Path(id): Path<i64>, Json(c): 
     };
     let job_id = c.job_id.or(c.job_ids.first().copied());
     let m = crate::inventory::Move { reason, note: &c.note, job_id, order_id: c.order_id, more_jobs: &c.job_ids };
-    let stock = st.db.adjust_product_stock(id, c.delta, &m)?;
+    let stock = match c.variant_id {
+        Some(vid) => {
+            if st.db.variant(vid)?.map(|v| v.product_id) != Some(id) {
+                return Err("Variante nicht gefunden".to_string().into());
+            }
+            st.db.adjust_variant_stock(vid, c.delta, &m)?
+        }
+        None if st.db.has_variants(id) => return Err("Wähle die Variante, deren Bestand sich ändert".to_string().into()),
+        None => st.db.adjust_product_stock(id, c.delta, &m)?,
+    };
     let error = sync_if_listed(&st.db, id).await;
     Ok(Json(json!({ "stock": stock, "ebay": st.db.ebay_product(id)?, "ebay_error": error })))
+}
+
+/// Saves the variants of an article. eBay follows when the article itself is saved.
+async fn put_product_variants(State(st): State<AppState>, Path(id): Path<i64>, Json(v): Json<crate::variants::VariantsInput>) -> ApiResult<Value> {
+    Ok(Json(json!({ "variants": st.db.set_variants(id, &v)? })))
 }
 
 async fn delete_product(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
