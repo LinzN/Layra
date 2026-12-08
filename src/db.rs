@@ -560,6 +560,7 @@ impl Db {
         conn.execute_batch(crate::auth::SCHEMA).map_err(err)?;
         conn.execute_batch(crate::inventory::SCHEMA).map_err(err)?;
         conn.execute_batch(crate::discounts::SCHEMA).map_err(err)?;
+        conn.execute_batch(crate::shipping::SCHEMA).map_err(err)?;
         // Migrations for databases created by older versions.
         for (table, column, def) in [
             ("printers", "heater_w", "REAL"),
@@ -585,6 +586,7 @@ impl Db {
         .into_iter()
         .chain(crate::orders::MIGRATIONS.iter().copied())
         .chain(crate::discounts::MIGRATIONS.iter().copied())
+        .chain(crate::shipping::MIGRATIONS.iter().copied())
         {
             let exists = conn.has_column(table, column).map_err(err)?;
             if !exists {
