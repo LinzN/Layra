@@ -129,6 +129,29 @@ impl Writer<'_> {
     }
 }
 
+/// Invoice list for the tax office / spreadsheet (oldest first, `;`-separated, UTF-8 with BOM).
+pub fn csv(invoices: &[Invoice]) -> String {
+    let csv_field = |s: &str| format!("\"{}\"", s.replace('"', "\"\"").replace(['\r', '\n'], " "));
+    let amount = |v: f64| format!("{v:.2}").replace('.', ",");
+    let mut out = String::from("\u{feff}Rechnungsnummer;Rechnungsdatum;Leistungsdatum;Kunde;Auftrag;Betrag;Status;Fällig;Bezahlt am\r\n");
+    for i in invoices.iter().rev() {
+        out += &[
+            csv_field(&i.number),
+            date_de(&i.date),
+            date_de(&i.service_date),
+            csv_field(&i.customer_name),
+            i.order_id.map(|o| format!("A-{o}")).unwrap_or_default(),
+            amount(i.total),
+            i.status.clone(),
+            date_de(&i.due_date),
+            i.paid_date.as_deref().map(date_de).unwrap_or_default(),
+        ]
+        .join(";");
+        out += "\r\n";
+    }
+    out
+}
+
 /// Render the invoice. `logo` is PNG data.
 pub fn render(inv: &Invoice, company: &Company, logo: Option<&[u8]>) -> Result<Vec<u8>, String> {
     render_doc(inv, company, logo, Kind::Invoice)

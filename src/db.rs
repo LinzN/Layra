@@ -487,6 +487,13 @@ impl Db {
 
     fn init(conn: Connection) -> DbResult<Self> {
         conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;").map_err(err)?;
+        Self::prepare(&conn)?;
+        Ok(Self { conn: Mutex::new(conn) })
+    }
+
+    /// Creates missing tables and columns and the default materials. Runs at start-up and
+    /// after a backup was restored (the backup may come from an older version).
+    pub(crate) fn prepare(conn: &Connection) -> DbResult<()> {
         conn.execute_batch(SCHEMA).map_err(err)?;
         conn.execute_batch(crate::orders::SCHEMA).map_err(err)?;
         conn.execute_batch(crate::mail::SCHEMA).map_err(err)?;
@@ -545,7 +552,7 @@ impl Db {
             )
             .map_err(err)?;
         }
-        Ok(Self { conn: Mutex::new(conn) })
+        Ok(())
     }
 
     pub(crate) fn c(&self) -> MutexGuard<'_, Connection> {

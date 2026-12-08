@@ -29,7 +29,7 @@ pub struct System {
     pub detail: String,
 }
 
-fn sys(key: &'static str, name: &'static str, level: &'static str, text: impl Into<String>, detail: impl Into<String>) -> System {
+pub fn sys(key: &'static str, name: &'static str, level: &'static str, text: impl Into<String>, detail: impl Into<String>) -> System {
     System { key, name, level, text: text.into(), detail: detail.into() }
 }
 
@@ -105,7 +105,7 @@ fn local(ts: &str) -> String {
         .unwrap_or_else(|_| ts.to_string())
 }
 
-fn ago(secs: i64) -> String {
+pub fn ago(secs: i64) -> String {
     match secs {
         s if s < 90 => "gerade eben".into(),
         s if s < 5400 => format!("vor {} min", s / 60),
@@ -284,7 +284,7 @@ pub async fn all(db: &Db, fresh: bool) -> Vec<System> {
         }
     }
     let (shop, ebay) = tokio::join!(shop(db), ebay(db));
-    vec![mqtt(), shop, ebay]
+    vec![mqtt(), shop, ebay, crate::backup::status(db)]
 }
 
 #[cfg(test)]

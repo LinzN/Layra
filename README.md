@@ -60,6 +60,10 @@ Snapmaker U1 ──► snapmaker2mqtt ──► MQTT broker ──► Layra ─�
   the customer by e-mail and notifies you. Quotes and invoices can be sent as PDF by e-mail (SMTP).
 - **Manual prints** – prints from printers without MQTT (or from before Layra) are entered by hand and deducted from
   the inventory.
+- **Automatic backups** – a ZIP every 24 h (configurable) with a consistent copy of the database (`VACUUM INTO`) plus
+  every invoice as PDF (`rechnungen/<year>/`) and a CSV list, in `/var/lib/layra/backups`; keeps the newest N plus one
+  per month, optional off-site copy to a WebDAV folder (Nextcloud, Storage Box, NAS), "Backup jetzt", download,
+  delete and restore (upload or from the list; the current state is backed up first). Shown in the header status.
 - **User manual** in German under *Hilfe* in the web UI ([docs/handbuch.md](docs/handbuch.md)).
 - Prices without VAT (small business rule, § 19 UStG).
 
@@ -269,7 +273,7 @@ All data is available as JSON under `/api` (same login as the web UI):
 | Method & path                      | Description                                          |
 |------------------------------------|------------------------------------------------------|
 | `GET /api/health`                  | public, no login: `{status:"ok", app, version}` (monitoring) |
-| `GET /api/status`                  | header status: `{version, started, systems:[{key, name, level: ok/warn/bad/off, text, detail}]}` for MQTT, shop (asks `<shop url>/health.php`) and eBay (refresh token valid, last sync); `?fresh=1` checks again |
+| `GET /api/status`                  | header status: `{version, started, systems:[{key, name, level: ok/warn/bad/off, text, detail}]}` for MQTT, shop (asks `<shop url>/health.php`), eBay (refresh token valid, last sync) and backup (age of the last backup, WebDAV copy); `?fresh=1` checks again |
 | `GET /api/overview`                | printers, live state, toolheads with spools          |
 | `GET/POST /api/spools`             | inventory incl. summary / add spools (`count`)       |
 | `PUT/DELETE /api/spools/{id}`      | edit / delete a spool                                |
@@ -318,6 +322,12 @@ All data is available as JSON under `/api` (same login as the web UI):
 | `GET /api/handbook`                | user manual (Markdown)                               |
 | `GET/PUT /api/mail-settings`, `POST /api/mail-test` | SMTP account                                |
 | `GET/PUT /api/shop-settings`       | qualities, estimate parameters           |
+| `GET/PUT /api/backup-settings`     | backup interval, retention, folder, WebDAV (password never returned; empty keeps, `-` deletes); GET also returns `state` and `files` |
+| `POST /api/backups`                | make a backup now                        |
+| `GET/DELETE /api/backups/{name}`   | download / delete a backup ZIP           |
+| `POST /api/backups/{name}/restore` | restore a backup from the list (current state is backed up first) |
+| `POST /api/backups/restore`        | restore an uploaded backup ZIP (raw body) |
+| `POST /api/backup-webdav-test`     | write and delete a test file in the WebDAV folder |
 | `POST /api/orders/{id}/files`, `GET/DELETE /api/files/{id}` | files of an order (multipart upload) |
 | `POST /api/orders/{id}/mail-quote`, `POST /api/invoices/{id}/mail` | send quote / invoice as PDF `{to, subject, body}` |
 
@@ -362,6 +372,8 @@ src/
 ├── filament_types.rs # filament types (spool templates)
 ├── shop.rs      # shop API: options, price estimate
 ├── mail.rs      # SMTP mails (request confirmation, quote, invoice)
+├── backup.rs    # automatic backups, pruning, WebDAV copy, restore
+├── zip.rs       # minimal ZIP writer/reader (deflate)
 └── web.rs       # HTTP API and embedded UI
 static/index.html  # web UI
 packaging/         # systemd unit, default config, Debian maintainer script

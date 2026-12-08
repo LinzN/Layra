@@ -5,6 +5,7 @@
 
 mod ai;
 mod anker;
+mod backup;
 mod auth;
 mod calc;
 mod config;
@@ -24,6 +25,7 @@ mod shop;
 mod status;
 mod tracker;
 mod web;
+mod zip;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -100,10 +102,12 @@ async fn main() {
         return;
     }
     status::started();
+    backup::init(&cfg.database);
     let live: tracker::Live = Default::default();
 
     let meters_changed = Arc::new(tokio::sync::Notify::new());
     tokio::spawn(ebay_orders::run(db.clone()));
+    tokio::spawn(backup::scheduler(db.clone()));
     tokio::spawn(tracker::run(cfg.mqtt.clone(), cfg.eufymake.clone(), db.clone(), live.clone(), meters_changed.clone()));
 
     db.migrate_auth(&cfg.web.username, &cfg.web.password);
