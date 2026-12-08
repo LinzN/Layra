@@ -193,9 +193,28 @@ Artikel sind feste Produkte oder Leistungen mit Preis: Shop-Artikel, Versand, De
 - **Details**: stehen klein darunter (z. B. „PLA, Farbe nach Wahl“).
 - **Verkaufspreis** und **Kosten** (nur für deine Gewinnübersicht).
 - **Auf Lager**: wie viele fertig gedruckte Stück du davon hast.
+- **Versandart**: wie der Artikel verschickt wird (siehe Versandarten). Fügst du den Artikel einem Auftrag hinzu, kommt der Versand automatisch als Position dazu, bei eBay ist es der Versand des Angebots.
 - **Archiviert**: der Artikel bleibt erhalten, wird aber nicht mehr zur Auswahl angeboten.
 
 Mit **+ Auftrag** in der Artikelliste fügst du ihn direkt einem Auftrag hinzu. Ändern oder Löschen eines Artikels ändert keine bestehenden Aufträge oder Rechnungen.
+
+### Versandarten
+
+Unter **Artikel → Versandarten** legst du fest, wie du verschickst und was es kostet, zum Beispiel „DHL Paket“ für 5,49 € oder „Großbrief“ für 1,80 €.
+
+- **Name**: steht als zweite Zeile unter „Versand“ auf Angebot und Rechnung.
+- **Preis für Käufer**: 0 € heißt kostenloser Versand.
+- **Porto, deine Kosten**: was dich der Versand kostet, nur für die Gewinnübersicht.
+- **↑** und **↓** ändern die Reihenfolge in den Auswahllisten. **Archiviert** blendet eine Versandart aus, ohne sie zu löschen. Löschen geht erst, wenn kein Artikel sie mehr nutzt.
+
+Ist eBay verbunden, kommen dazu:
+
+- **Versandrichtlinie**: Standard ist „Layra legt sie an und hält sie aktuell“. Layra legt bei eBay eine Versandrichtlinie „Layra: Name“ an und ändert sie, wenn du Preis, Versandservice oder Tage änderst. Alle Angebote mit dieser Versandart haben dann sofort den neuen Versand. Du kannst stattdessen auch eine deiner eigenen eBay-Versandrichtlinien wählen.
+- **Versandservice bei eBay**: zum Beispiel DHL Paket oder Hermes Paket. Layra lädt die Liste von eBay.
+- **Je weiteres Stück**: kauft jemand mehrere Stück, zahlt er für jedes weitere diesen Betrag. 0 € heißt, der Versand wird nur einmal berechnet.
+- **Versand innerhalb**: Tage bis zum Versand (eBay-Bearbeitungszeit).
+
+Die Spalte **eBay** zeigt, ob die Richtlinie aktuell ist. Meldet eBay fehlende Berechtigung, trenne die eBay-Verbindung und verbinde neu. Artikel und Aufträge ohne Versandart nutzen bei eBay die Standard-Versandrichtlinie aus Einstellungen → eBay.
 
 ### Lagerbestand fertiger Teile
 
@@ -270,7 +289,7 @@ Rechts stehen die Positionen. Du kannst hinzufügen:
 | + Manueller Druck | einen Druck von Hand eintragen (siehe oben) und direkt als Position übernehmen. Leerer Preis = Preisvorschlag |
 | + Artikel … | einen Artikel aus der Artikelliste übernehmen |
 | + Rabatt | Rabatt in Prozent der Zwischensumme oder als fester Betrag, wird als Position mit negativem Betrag eingetragen |
-| + Versand | freie Position mit „Versand“ vorausgefüllt |
+| + Versand … | Versandart wählen: setzt die Versandposition mit Preis und Porto (eine vorhandene Versandposition wird ersetzt). „frei eingeben …“ öffnet eine freie Position mit „Versand“ vorausgefüllt |
 
 **Beschreibung**: Die erste Zeile ist der Artikel und steht fett auf der Rechnung. Weitere Zeilen stehen klein darunter (Farbe, Material, Maße).
 
@@ -342,7 +361,7 @@ Unter **E-Mails** siehst du jede Mail, die Layra zu diesem Auftrag verschickt ha
 
 Ist eBay eingerichtet (Einstellungen → eBay), hat jeder Auftrag eine Karte **eBay**. **Bei eBay einstellen** legt ein Sofort-Kaufen-Angebot mit Menge 1 an, Titel zum Beispiel „Reserviert für Erika Musterfrau: Kamera Halter v2“.
 
-- **Preis**: Summe der Positionen. Versand-Positionen (Beschreibung beginnt mit „Versand“) bleiben draußen, den Versand berechnet eBay über deine Versandrichtlinie.
+- **Preis**: Summe der Positionen. Versand-Positionen (Beschreibung beginnt mit „Versand“) bleiben draußen, den Versand berechnet eBay über die Versandrichtlinie. Hast du den Versand mit **+ Versand …** als Versandart eingetragen, nimmt das Angebot deren Richtlinie, sonst die Standard-Versandrichtlinie.
 - **Bilder**: Fotos (JPG, PNG, WebP) aus den **Dateien** des Auftrags, höchstens 12. Ohne Foto nimmt Layra eine Vorschau der ersten 3D-Datei (STL, 3MF, OBJ, AMF), ohne beides dein Logo.
 - **Beschreibung**: die Positionen, der Hinweis, dass das Angebot für diesen Kunden reserviert ist, und bei Kleinunternehmern der Satz zu § 19 UStG.
 - **Link kopieren** und **Beenden**. Ändert sich der Preis im Auftrag, erscheint **Neu einstellen**: Das alte Angebot wird beendet, ein neues eingestellt.
@@ -355,7 +374,7 @@ Wichtig: eBay kennt keine privaten Angebote nur für einen Käufer. Das Angebot 
 
 ### eBay-Bestellungen
 
-Layra holt alle 10 Minuten neue eBay-Bestellungen (sofort: Einstellungen → eBay → **Bestellungen jetzt abrufen**). Jede bezahlte Bestellung wird ein Auftrag mit dem Etikett **eBay**, Status **offen**, Anschrift des Käufers und den Positionen (Artikel aus Layra mit Name, Details und Kosten, dazu der Versand). In der Auftragsliste findest du sie unter dem Filter **eBay**.
+Layra holt alle 10 Minuten neue eBay-Bestellungen (sofort: Einstellungen → eBay → **Bestellungen jetzt abrufen**). Jede bezahlte Bestellung wird ein Auftrag mit dem Etikett **eBay**, Status **offen**, Anschrift des Käufers und den Positionen (Artikel aus Layra mit Name, Details und Kosten, dazu der Versand, benannt nach der Versandart des Artikels und mit deren Porto als Kosten). In der Auftragsliste findest du sie unter dem Filter **eBay**.
 
 - Kauft ein Kunde sein **Custom-Angebot** („Reserviert für …“), legt Layra keinen neuen Auftrag an, sondern setzt den bestehenden auf **offen** und übernimmt die Lieferanschrift.
 - In der Karte **eBay-Bestellung** meldest du den Versand: Versanddienst wählen, Sendungsnummer eintragen, **Versand an eBay melden**. Der Käufer sieht die Sendungsverfolgung bei eBay, der Auftrag geht auf **fertig**.
@@ -552,7 +571,7 @@ In Layra unter **Einstellungen → eBay**:
 
 - **Umgebung** (Live oder Sandbox), **App ID**, **Cert ID** und **RuName** eintragen und **Speichern**.
 - **Mit eBay verbinden**: Ein neuer Tab öffnet eBay. Anmelden und zustimmen. Danach landest du auf der Seite aus Schritt 4. Kopiere die **ganze Adresse** aus der Adresszeile (sie enthält `code=…`) in das Feld in Layra und klicke **Verbinden**. Der Code gilt nur 5 Minuten. Die Verbindung hält 18 Monate, danach einfach neu verbinden.
-- **Richtlinien laden**, die drei Richtlinien auswählen.
+- **Richtlinien laden**, die drei Richtlinien auswählen. Die **Standard-Versandrichtlinie** gilt nur für Artikel und Aufträge ohne Versandart, sonst nimmt Layra die Richtlinie der Versandart.
 - Nur in der **Sandbox**: Neue Sandbox-Testbenutzer haben keine Geschäftsrichtlinien, und die Sandbox-Seiten von eBay dafür funktionieren nicht zuverlässig. **Sandbox-Richtlinien anlegen** schaltet die Richtlinien für den verbundenen Testbenutzer frei, legt je eine Test-Richtlinie für Zahlung, Rücknahme und Versand an (sofern noch keine da ist) und wählt sie aus. Meldet eBay fehlende Berechtigung, trenne die Verbindung und verbinde neu (Verbindungen vor Layra 2.16.2 dürfen keine Richtlinien anlegen).
 - **Kategorie-Nr.**: die eBay-Kategorie für deine Custom-Drucke. Du findest die Nummer, wenn du auf eBay.de in die Kategorie gehst (Zahl in der Adresse) oder beim Einstellen eines Artikels.
 - **Artikelstandort**: PLZ, Ort und Land, von wo du versendest.

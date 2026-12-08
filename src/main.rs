@@ -22,6 +22,7 @@ mod mail;
 mod orders;
 mod preview;
 mod pdf;
+mod shipping;
 mod shop;
 mod sql;
 mod status;

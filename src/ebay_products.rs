@@ -474,13 +474,20 @@ async fn sync_inner(db: &Db, product_id: i64, e: &mut EbayProduct) -> DbResult<(
         return Ok(());
     }
     let s = db.ebay_settings();
-    let mut missing: Vec<&str> = s.missing().into_iter().filter(|m| !m.starts_with("Kategorie") || e.category_id.is_empty()).collect();
+    let has_method = db.product_shipping(product_id).and_then(|id| db.shipping_method(id).ok().flatten()).is_some();
+    let mut missing: Vec<&str> = s
+        .missing()
+        .into_iter()
+        .filter(|m| !m.starts_with("Kategorie") || e.category_id.is_empty())
+        .filter(|m| !(has_method && *m == crate::ebay::NO_SHIPPING_POLICY))
+        .collect();
     if p.price <= 0.0 {
         missing.push("Preis über 0 €");
     }
     if !missing.is_empty() {
         return Err(format!("Für eBay fehlt noch: {}", missing.join(", ")));
     }
+    let fulfillment = crate::shipping::policy_for_product(db, product_id).await?;
     let api = Api::new(db).await?;
     api.ensure_location().await?;
     if e.sku.is_empty() {
@@ -541,7 +548,7 @@ async fn sync_inner(db: &Db, product_id: i64, e: &mut EbayProduct) -> DbResult<(
         "listingPolicies": {
             "paymentPolicyId": s.payment_policy,
             "returnPolicyId": s.return_policy,
-            "fulfillmentPolicyId": s.fulfillment_policy,
+            "fulfillmentPolicyId": fulfillment,
         },
         "merchantLocationKey": LOCATION_KEY,
         "pricingSummary": { "price": { "value": format!("{:.2}", p.price), "currency": "EUR" } },

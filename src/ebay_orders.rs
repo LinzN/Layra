@@ -362,7 +362,20 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
         }
         let shipping = amount(o, "/pricingSummary/deliveryCost");
         if shipping > 0.0 {
-            db.add_item(oid, &ItemInput { job_id: None, description: "Versand".into(), quantity: Some(1.0), unit_price: shipping, cost: 0.0 })?;
+            // named after the shipping method of the (first) article, with its postage as cost
+            let method = items
+                .iter()
+                .filter_map(|l| product_id(s(l, "/sku")))
+                .find_map(|pid| products.iter().find(|p| p.id == pid).and_then(|p| p.shipping_id))
+                .and_then(|sid| db.shipping_method(sid).ok().flatten());
+            let (description, cost) = match &method {
+                Some(m) => (m.item_text(), m.cost),
+                None => ("Versand".to_string(), 0.0),
+            };
+            db.add_item(oid, &ItemInput { job_id: None, description, quantity: Some(1.0), unit_price: shipping, cost })?;
+            if let Some(m) = method {
+                db.set_order_shipping(oid, Some(m.id))?;
+            }
         }
         db.set_order_status(oid, if cancelled { "storniert" } else { "offen" })?;
         oid
