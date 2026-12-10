@@ -586,6 +586,7 @@ impl Db {
             ("ebay_products", "pushed", "TEXT NOT NULL DEFAULT ''"),
             ("ebay_orders", "payment_method", "TEXT NOT NULL DEFAULT ''"),
             ("ebay_orders", "invoice_id", "INTEGER"),
+            ("ebay_orders", "fee", "REAL"),
         ]
         .into_iter()
         .chain(crate::orders::MIGRATIONS.iter().copied())

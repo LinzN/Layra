@@ -338,7 +338,7 @@ Rechts stehen die Positionen. Du kannst hinzufügen:
 
 Mit **↑** und **↓** änderst du die Reihenfolge, **Bearbeiten** ändert Text, Menge, Preis und Kosten, **Entfernen** nimmt die Position heraus (der Druck selbst bleibt erhalten und ist wieder frei).
 
-Unten siehst du **Kosten**, **Gewinn** und **Summe** des Auftrags. Kosten stehen nie auf Angebot oder Rechnung.
+Unten siehst du **Kosten**, **Gewinn** und **Summe** des Auftrags. Bei eBay-Bestellungen und laufenden eBay-Angeboten steht dazwischen **eBay-Gebühren**, die Layra vom Gewinn abzieht (mit „~“ geschätzt, sonst wie von eBay berechnet; siehe Einstellungen → eBay). Kosten und Gebühren stehen nie auf Angebot oder Rechnung.
 
 ### Rabattcodes
 
@@ -424,6 +424,7 @@ Layra holt alle 10 Minuten neue eBay-Bestellungen (sofort: Einstellungen → eBa
 - Wird die Bestellung auf eBay storniert, setzt Layra den Auftrag auf **storniert** (außer er ist schon abgerechnet).
 - **Rechnung**: Layra schreibt zu jeder eBay-Bestellung automatisch eine Rechnung mit der Zahlungsart aus eBay (z. B. „Zahlungsart: PayPal (über eBay)“). Ist die Zahlung schon da (PayPal, Kreditkarte …), steht die Rechnung gleich auf **bezahlt**, mit dem Zahlungsdatum von eBay. Bei Überweisung bleibt sie **offen** („Die Zahlung ist noch offen“), bis eBay den Zahlungseingang meldet, dann setzt Layra sie auf bezahlt. Wird die Bestellung storniert, wird auch die Rechnung storniert. Die Karte zeigt einen Link zur Rechnung. Abschalten kannst du das unter Einstellungen → eBay.
 - **eBay-Gutscheine**: Hat der Käufer einen Gutschein oder Rabatt von eBay genutzt, übernimmt Layra ihn als Position „eBay-Rabatt: Name“, damit Auftrag und Rechnung zum bezahlten Betrag passen. War es ein Gutschein, den Layra aus einem Rabattcode angelegt hat, steht der Code am Auftrag und die Bestellung zählt beim Code mit (siehe Rabattcodes bei eBay).
+- **eBay-Gebühren**: Layra zieht Verkaufsprovision und Fixgebühr der Bestellung vom Gewinn ab, in der Auftragsliste unter Kosten („davon eBay“). Bis eBay die Gebühren der Bestellung meldet, sind sie mit den Werten aus Einstellungen → eBay geschätzt (mit „~“), danach nimmt Layra die echten. Bei stornierten Bestellungen rechnet Layra keine Gebühren (eBay schreibt sie gut). Die Gebühren erscheinen nie auf der Rechnung.
 - Der Auftrag bleibt bis zum Versand in **offen**, damit du siehst, was noch zu drucken und zu verschicken ist. Meldest du den Versand, geht er auf **abgerechnet** (ohne Rechnung auf **fertig**).
 
 ### Kopieren und Löschen
@@ -629,7 +630,13 @@ In Layra unter **Einstellungen → eBay**:
 
 Unter der Karte steht, wann Layra zuletzt Bestellungen und Verkäufe abgerufen hat (alle 10 Minuten). **Bestellungen jetzt abrufen** holt sie sofort.
 
-Bedenke: Jedes eingestellte Angebot ist ein normales eBay-Angebot, es können die üblichen eBay-Gebühren anfallen.
+**eBay-Gebühren (nur intern)**: Damit der Gewinn stimmt, zieht Layra die eBay-Gebühren in Aufträgen und Artikeln ab. Sie stehen nie auf einer Rechnung.
+
+- **Verkäuferkonto**: *gewerblich* setzt die eBay.de-Gebühren seit 1. Juli 2026 ein: **14 %** Verkaufsprovision auf den Gesamtbetrag inkl. Versand (z. B. Verschiedenes, Bastel- & Künstlerbedarf, Möbel & Wohnen; Garten & Terrasse und Heimwerker 13 %) plus **0,35 €** je Bestellung, über 10 € **0,45 €**. *privat* setzt alles auf 0, private Verkäufer in Deutschland zahlen keine Verkaufsgebühren.
+- Die Werte kannst du ändern, zum Beispiel wenn deine Kategorie einen anderen Satz hat oder eBay die Gebühren ändert. Darunter siehst du, was eine Bestellung über 20 € kosten würde.
+- eBay.de berechnet Verkäufern in Deutschland die Gebühren inkl. Umsatzsteuer, du trägst also die Beträge von eBay ein, ohne etwas aufzuschlagen.
+- Bei eBay-Bestellungen nimmt Layra die echten Gebühren, sobald eBay sie mit der Bestellung meldet. Angebotsgebühren, Zusatzoptionen und Auslandsgebühren rechnet Layra nicht mit.
+- In der Artikelliste zeigt die Spalte **Gewinn** bei Artikeln auf eBay den Gewinn nach den geschätzten Gebühren (auf Preis + Versandart).
 
 ### KI-Texte
 
@@ -682,6 +689,8 @@ Im Auftrag **+ Manueller Druck**, Drucker eintippen, Zeit und Gramm eintragen, S
 **Preisvorschlag**: (Filament + Strom + Verschleiß) × (1 + Marge).
 
 **Kalkulator** zusätzlich: Fehldruck-Puffer (Prozent auf Filament, Strom und Verschleiß), Arbeitszeit × Stundensatz und Extras, danach die Marge.
+
+**Gewinn eines Auftrags**: Summe − Kosten der Positionen − eBay-Gebühren (nur bei eBay-Bestellungen und laufenden eBay-Angeboten: Provision in % auf den Gesamtbetrag inkl. Versand + Fixgebühr je Bestellung, oder die echten Gebühren von eBay).
 
 Alle Preise sind ohne Umsatzsteuer (Kleinunternehmerregelung).
 
