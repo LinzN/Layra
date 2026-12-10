@@ -1063,8 +1063,8 @@ views.orders = async () => {
       <tbody>${orders.map((o) => `<tr data-order="${o.order.id}" style="cursor:pointer">
         <td><strong>${o.number}</strong></td><td>${o.order.source === "shop" ? `<span class="badge" title="aus dem Shop">Shop</span> ` : o.order.source === "ebay" ? `<span class="badge b-run" title="eBay-Bestellung">eBay</span> ` : ""}${esc(o.order.title) || `<span class="muted">–</span>`}${o.order.discount_code ? ` ${codeBadge(o.order.discount_code)}` : ""}</td>
         <td>${esc(o.order.customer_name) || `<span class="muted">–</span>`}</td><td>${badge(orderStatus, o.order.status)}</td>
-        <td class="num">${o.items}</td><td class="num">${eur(o.total)}</td><td class="num muted">${eur(o.cost)}</td>
-        <td class="num" style="color:${o.total - o.cost < 0 ? "var(--bad)" : "inherit"}">${eur(o.total - o.cost)}</td><td class="small">${dt(o.order.created)}</td></tr>`).join("")}</tbody></table>`
+        <td class="num">${o.items}</td><td class="num">${eur(o.total)}</td><td class="num muted"${o.fees ? ` title="Herstellung ${eur(o.cost)} + eBay-Gebühren ${eur(o.fees.amount)}${o.fees.estimated ? " (geschätzt)" : ""}"` : ""}>${eur(o.cost + (o.fees ? o.fees.amount : 0))}${o.fees && o.fees.amount ? `<div class="small">davon eBay ${o.fees.estimated ? "~" : ""}${eur(o.fees.amount)}</div>` : ""}</td>
+        <td class="num" style="color:${o.profit < 0 ? "var(--bad)" : "inherit"}">${eur(o.profit)}</td><td class="small">${dt(o.order.created)}</td></tr>`).join("")}</tbody></table>`
       : `<div class="empty">Noch keine Aufträge. Lege einen an oder füge unter „Drucke“ einen Druck einem neuen Auftrag hinzu.</div>`}
     </div>`;
   $("#codes").onclick = () => (location.hash = "#discounts");
@@ -1285,7 +1285,7 @@ views.order = async (id) => {
             <td class="num">${p.item.discount ? "" : `<button class="ghost" data-edit="${p.item.id}">Bearbeiten</button>`}<button class="ghost danger" data-rm="${p.item.id}">Entfernen</button></td></tr>`).join("")}
           </tbody></table>
           <div class="row" style="justify-content:flex-end;gap:24px;margin-top:12px;font-variant-numeric:tabular-nums">
-            <span class="muted">Kosten ${eur(o.cost)}</span><span class="muted">Gewinn <strong style="color:${o.total - o.cost < 0 ? "var(--bad)" : "var(--ok)"}">${eur(o.total - o.cost)}</strong></span>
+            <span class="muted">Kosten ${eur(o.cost)}</span>${o.fees ? `<span class="muted" title="${o.fees.estimated ? `Geschätzt mit den Gebühren aus Einstellungen → eBay${o.fees.source === "angebot" ? " auf den Angebotspreis, falls der Kunde bei eBay kauft" : ""}. Sobald eBay die echten Gebühren meldet, nimmt Layra diese.` : "Wie von eBay berechnet"}. Nur intern, steht nicht auf der Rechnung.">eBay-Gebühren ${o.fees.estimated ? "~" : ""}${eur(o.fees.amount)}</span>` : ""}<span class="muted">Gewinn <strong style="color:${o.profit < 0 ? "var(--bad)" : "var(--ok)"}">${eur(o.profit)}</strong></span>
             <span style="font-size:16px">Summe <strong>${eur(o.total)}</strong></span></div>`
           : `<div class="empty">Noch keine Positionen. Füge einen erfassten Druck oder eine freie Position (z. B. Versand) hinzu.</div>`}
         </div>
@@ -1833,7 +1833,7 @@ views.products = async () => {
     ${products.length ? `<table><thead><tr><th>Name</th><th>Details</th><th class="num">Preis</th><th class="num">Kosten</th><th class="num">Gewinn</th>${sh.methods.length ? "<th>Versand</th>" : ""}<th class="num" title="Fertig gedruckte Teile">Auf Lager</th>${ebayOn ? "<th>eBay</th>" : ""}<th></th></tr></thead><tbody>
       ${products.map((p) => `<tr style="${p.archived ? "opacity:.55" : ""}"><td>${prodThumb(p)}<strong>${esc(p.name)}</strong>${p.archived ? ` <span class="badge">archiviert</span>` : ""}${varSummary(p)}</td>
         <td class="small muted" style="white-space:pre-line">${esc(p.description)}</td><td class="num">${priceText(p)}</td><td class="num muted">${eur(p.cost)}</td>
-        <td class="num">${eur(p.price - p.cost)}</td>
+        <td class="num"${p.ebay_fee ? ` title="Bei Verkauf über eBay: ${eur(p.price)} − Kosten ${eur(p.cost)} − eBay-Gebühren ~${eur(p.ebay_fee)} (auf Preis + Versand)"` : ""}>${eur(p.price - p.cost - (p.ebay_fee || 0))}${p.ebay_fee ? `<div class="small muted">nach eBay ~${eur(p.ebay_fee)}</div>` : ""}</td>
         ${sh.methods.length ? `<td class="small">${p.shipping_id && shipName(p.shipping_id) ? esc(shipName(p.shipping_id)) : `<span class="muted">–</span>`}</td>` : ""}
         <td class="num" style="white-space:nowrap"><button class="ghost icon" data-stock="${p.id}" data-d="-1" title="1 Stück ausbuchen" ${p.stock ? "" : "disabled"}>−</button><strong style="display:inline-block;min-width:2.2em;text-align:center">${p.stock}</strong><button class="ghost icon" data-stock="${p.id}" data-d="1" title="1 Stück einlagern">+</button></td>
         ${ebayOn ? `<td>${p.ebay && (p.ebay.enabled || p.ebay.status) ? `${p.ebay.url && p.ebay.status === "aktiv" ? `<a href="${esc(p.ebay.url)}" target="_blank" rel="noopener">${ebayBadge(p.ebay)}</a>` : ebayBadge(p.ebay) || `<span class="badge">nicht eingestellt</span>`}${p.ebay.sold ? `<div class="small muted">${p.ebay.sold} verkauft</div>` : ""}` : ""}</td>` : ""}
@@ -2248,6 +2248,16 @@ views.settings = async () => {
         </div>
         <div style="margin-top:10px;display:grid;gap:6px"><label class="small"><input type="checkbox" name="exclude_shipping" ${eb.exclude_shipping ? "checked" : ""}> Versand-Positionen nicht in den eBay-Preis (der Versand kommt aus der Versandrichtlinie)</label>
           <label class="small"><input type="checkbox" name="auto_invoice" ${eb.auto_invoice ? "checked" : ""}> Für jede eBay-Bestellung automatisch eine Rechnung schreiben (mit Zahlungsart; bezahlt, sobald eBay die Zahlung meldet)</label></div>
+        <h3 style="margin-top:16px">eBay-Gebühren (nur intern)</h3>
+        <div class="small muted" style="margin-bottom:10px">Layra zieht die eBay-Gebühren in Aufträgen und Artikeln vom Gewinn ab. Sie stehen nie auf einer Rechnung. Bei eBay-Bestellungen nimmt Layra die echten Gebühren, sobald eBay sie meldet, sonst schätzt sie sie mit diesen Werten auf den Gesamtbetrag inkl. Versand. eBay.de berechnet Verkäufern in Deutschland die Gebühren inkl. Umsatzsteuer.</div>
+        <div class="form">
+          <label class="f">Verkäuferkonto<select name="fee_seller">${[["gewerblich", "gewerblich"], ["privat", "privat (keine Verkaufsgebühren)"]].map(([k, t]) => `<option value="${k}" ${eb.fee_seller === k ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+          <label class="f" title="Gewerblich seit 1.7.2026: 14 % z. B. für Verschiedenes, Bastel- & Künstlerbedarf, Möbel & Wohnen; 13 % Garten & Terrasse, Heimwerker">Verkaufsprovision (%)<input type="number" name="fee_percent" min="0" max="100" step="0.1" value="${eb.fee_percent}"></label>
+          <label class="f">Fixgebühr je Bestellung (€)<input type="number" name="fee_fixed" min="0" step="0.01" value="${eb.fee_fixed}"></label>
+          <label class="f">… über (€)<input type="number" name="fee_fixed_limit" min="0" step="0.01" value="${eb.fee_fixed_limit}"></label>
+          <label class="f">Fixgebühr darüber (€)<input type="number" name="fee_fixed_high" min="0" step="0.01" value="${eb.fee_fixed_high}"></label>
+        </div>
+        <div class="small muted" style="margin-top:6px">Beispiel: Bestellung über 20 € (inkl. Versand) kostet <span id="feeex"></span> Gebühren.</div>
         ${eb.connected ? `<div class="small muted" style="margin-top:10px">Bestellungen und Verkäufe holt Layra alle 10 Minuten von eBay${eb.orders_checked ? `, zuletzt ${dt(eb.orders_checked)}` : ""}.</div>` : ""}
         <div class="row" style="margin-top:14px"><button type="button" id="ebpol" ${eb.connected ? "" : "disabled"}>Richtlinien laden</button>${eb.connected && eb.sandbox ? `<button type="button" id="ebsbpol" title="Nur Sandbox: schaltet die Geschäftsrichtlinien frei und legt je eine Test-Richtlinie an">Sandbox-Richtlinien anlegen</button>` : ""}${eb.connected ? `<button type="button" id="ebsync">Bestellungen jetzt abrufen</button>` : ""}<span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
       </form>
@@ -2386,8 +2396,21 @@ views.settings = async () => {
     const o = {};
     for (const el of $("#ebayf").elements) { if (!el.name) continue; o[el.name] = el.type === "checkbox" ? el.checked : el.value.trim(); }
     o.sandbox = o.sandbox === "1"; o.country = (o.country || "DE").toUpperCase();
+    for (const k of ["fee_percent", "fee_fixed", "fee_fixed_high", "fee_fixed_limit"]) o[k] = +o[k] || 0;
     return o;
   };
+  const feeEx = () => {
+    const f = $("#ebayf").elements, t = 20;
+    $("#feeex").textContent = eur(t * (+f.fee_percent.value || 0) / 100 + (t > (+f.fee_fixed_limit.value || 0) ? +f.fee_fixed_high.value || 0 : +f.fee_fixed.value || 0));
+  };
+  for (const k of ["fee_percent", "fee_fixed", "fee_fixed_high", "fee_fixed_limit"]) $("#ebayf").elements[k].oninput = feeEx;
+  $("#ebayf").elements.fee_seller.onchange = (e) => {
+    // eBay.de: private sellers in Germany pay no sales fees, business sellers 14 % + 0,35/0,45 €
+    const v = e.target.value === "privat" ? [0, 0, 0, 10] : [14, 0.35, 0.45, 10], f = $("#ebayf").elements;
+    [f.fee_percent.value, f.fee_fixed.value, f.fee_fixed_high.value, f.fee_fixed_limit.value] = v;
+    feeEx();
+  };
+  feeEx();
   $("#aif").onsubmit = async (e) => {
     e.preventDefault();
     const o = {};

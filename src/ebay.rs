@@ -85,7 +85,22 @@ pub struct EbaySettings {
     pub exclude_shipping: bool,
     /// Write an invoice for every eBay order (paid or open, as eBay reports it).
     pub auto_invoice: bool,
+    /// eBay fees, only for the profit overview (never on an invoice): "gewerblich" or "privat".
+    pub fee_seller: String,
+    /// Sales commission in percent of the order total (incl. shipping), as eBay charges it.
+    pub fee_percent: f64,
+    /// Fixed fee per order up to `fee_fixed_limit` …
+    pub fee_fixed: f64,
+    /// … and above it.
+    pub fee_fixed_high: f64,
+    pub fee_fixed_limit: f64,
 }
+
+/// eBay.de fees for business sellers since 1 July 2026 (incl. German VAT, which eBay
+/// charges to sellers in Germany): 14 % for most categories (Verschiedenes, Bastel- &
+/// Künstlerbedarf, Möbel & Wohnen …) on the total incl. shipping, plus 0.35 € per order,
+/// 0.45 € above 10 €. Private sellers in Germany pay no sales fees.
+pub const FEE_BUSINESS: (f64, f64, f64, f64) = (14.0, 0.35, 0.45, 10.0);
 
 impl Default for EbaySettings {
     fn default() -> Self {
@@ -109,6 +124,11 @@ impl Default for EbaySettings {
             auto: AUTO_MAIL.into(),
             exclude_shipping: true,
             auto_invoice: true,
+            fee_seller: "gewerblich".into(),
+            fee_percent: FEE_BUSINESS.0,
+            fee_fixed: FEE_BUSINESS.1,
+            fee_fixed_high: FEE_BUSINESS.2,
+            fee_fixed_limit: FEE_BUSINESS.3,
         }
     }
 }
@@ -142,6 +162,15 @@ impl EbaySettings {
     }
     pub fn ready(&self) -> bool {
         self.missing().is_empty()
+    }
+    /// Estimated eBay fees for an order of this total (incl. shipping), for the profit
+    /// overview. Layra takes the real fee from eBay once the order reports it.
+    pub fn estimate_fee(&self, total: f64) -> f64 {
+        if !total.is_finite() || total <= 0.0 {
+            return 0.0;
+        }
+        let fixed = if total > self.fee_fixed_limit { self.fee_fixed_high } else { self.fee_fixed };
+        crate::orders::round2(total * self.fee_percent / 100.0 + fixed)
     }
     /// For the browser: without secrets.
     pub fn public(&self) -> Value {
@@ -277,6 +306,15 @@ impl Db {
         if s.marketplace.trim().is_empty() {
             s.marketplace = "EBAY_DE".into();
         }
+        if s.fee_seller != "privat" {
+            s.fee_seller = "gewerblich".into();
+        }
+        for v in [&mut s.fee_percent, &mut s.fee_fixed, &mut s.fee_fixed_high, &mut s.fee_fixed_limit] {
+            if !v.is_finite() || *v < 0.0 {
+                *v = 0.0;
+            }
+        }
+        s.fee_percent = s.fee_percent.min(100.0);
         self.write_ebay(&s)
     }
 

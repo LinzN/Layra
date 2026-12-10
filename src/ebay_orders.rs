@@ -4,7 +4,7 @@
 
 use crate::db::{now, Db, DbResult};
 use crate::ebay::Api;
-use crate::orders::{ItemInput, OrderInput};
+use crate::orders::{round2, ItemInput, OrderInput};
 use crate::sql::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -62,6 +62,18 @@ pub struct EbayOrder {
     pub tracking: String,
     pub shipped: String,
     pub created: String,
+    /// The fees eBay charged for the order (totalMarketplaceFee), once eBay reports them.
+    pub fee: Option<f64>,
+}
+
+/// eBay fees of an order, for the profit overview (never printed on an invoice).
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct OrderFees {
+    pub amount: f64,
+    /// true: estimated from the fee settings, false: as eBay charged it.
+    pub estimated: bool,
+    /// "bestellung" (sold on eBay) or "angebot" (custom listing still running).
+    pub source: &'static str,
 }
 
 impl Db {
@@ -69,7 +81,7 @@ impl Db {
         self.c()
             .query_row(
                 "SELECT ebay_order_id, order_id, buyer, total, payment, fulfillment, cancelled, carrier, tracking, shipped, created,
-                        payment_method, invoice_id
+                        payment_method, invoice_id, fee
                  FROM ebay_orders WHERE order_id = ?1 ORDER BY created DESC LIMIT 1",
                 params![order_id],
                 |r| {
@@ -87,12 +99,31 @@ impl Db {
                         created: r.get(10)?,
                         payment_method: r.get(11)?,
                         invoice_id: r.get(12)?,
+                        fee: r.get(13)?,
                     })
                 },
             )
             .optional()
             .ok()
             .flatten()
+    }
+
+    /// eBay fees of an order: the real ones once eBay reports them, else estimated from the
+    /// settings on the eBay total (incl. shipping). A running custom listing is estimated on
+    /// its price. None for orders that have nothing to do with eBay.
+    pub fn order_fees(&self, order_id: i64, settings: &crate::ebay::EbaySettings) -> Option<OrderFees> {
+        if let Some(e) = self.ebay_order_for(order_id) {
+            if e.cancelled {
+                // eBay credits the fees of a cancelled order
+                return Some(OrderFees { amount: 0.0, estimated: e.fee.is_none(), source: "bestellung" });
+            }
+            return Some(match e.fee {
+                Some(f) => OrderFees { amount: round2(f), estimated: false, source: "bestellung" },
+                None => OrderFees { amount: settings.estimate_fee(e.total), estimated: true, source: "bestellung" },
+            });
+        }
+        let l = self.ebay_listing(order_id).filter(|l| l.status == "aktiv")?;
+        Some(OrderFees { amount: settings.estimate_fee(l.price), estimated: true, source: "angebot" })
     }
 
     /// (Layra order, fulfillment, cancelled, payment, invoice)
@@ -253,6 +284,8 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
     let cancelled = matches!(s(o, "/cancelStatus/cancelState"), "CANCELED" | "CANCELLED");
     let buyer = s(o, "/buyer/username").to_string();
     let total = amount(o, "/pricingSummary/total");
+    // what eBay charged (commission + fixed fee); missing until eBay has calculated it
+    let fee = Some(amount(o, "/totalMarketplaceFee")).filter(|f| *f > 0.0);
     let items = o.get("lineItems").and_then(Value::as_array).cloned().unwrap_or_default();
     let line_items: Vec<Value> = items.iter().map(|l| json!({ "lineItemId": l.get("lineItemId"), "quantity": l.get("quantity") })).collect();
 
@@ -261,6 +294,11 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
     let auto_invoice = db.ebay_settings().auto_invoice;
 
     if let Some((order_id, old_ful, old_cancel, old_pay, invoice)) = db.ebay_order_known(&id)? {
+        if let Some(f) = fee {
+            db.c()
+                .execute("UPDATE ebay_orders SET fee = ?2 WHERE ebay_order_id = ?1 AND (fee IS NULL OR fee != ?2)", params![id, f])
+                .map_err(err)?;
+        }
         if old_ful == fulfillment && old_cancel == cancelled && old_pay == payment {
             return Ok(None);
         }
@@ -393,9 +431,9 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
     db.c()
         .execute(
             "INSERT INTO ebay_orders (ebay_order_id, order_id, buyer, total, payment, fulfillment, cancelled, line_items, created, updated,
-                                      payment_method, invoice_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11)",
-            params![id, order_id, buyer, total, payment, fulfillment, cancelled as i64, Value::Array(line_items).to_string(), t, method, invoice],
+                                      payment_method, invoice_id, fee)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11, ?12)",
+            params![id, order_id, buyer, total, payment, fulfillment, cancelled as i64, Value::Array(line_items).to_string(), t, method, invoice, fee],
         )
         .map_err(err)?;
     tracing::info!("eBay: Bestellung {id} von {buyer} → Auftrag A-{order_id}");
@@ -538,6 +576,33 @@ mod tests {
         assert!((total - 15.91).abs() < 0.005, "{total}");
         let d = db.discount_codes().unwrap().remove(0);
         assert_eq!((d.uses, d.given), (1, 1.38), "the eBay order counts for the Layra code");
+    }
+
+    #[test]
+    fn fees_are_estimated_until_ebay_reports_them() {
+        let db = Db::open_memory();
+        let settings = db.ebay_settings();
+        // business seller defaults: 14 % + 0.45 € above 10 €, 0.35 € up to 10 €
+        assert_eq!(settings.estimate_fee(17.29), 2.87);
+        assert_eq!(settings.estimate_fee(8.0), 1.47);
+        assert_eq!(settings.estimate_fee(0.0), 0.0);
+        let oid = import(&db, &order("6-6", "x", "PENDING")).unwrap().unwrap();
+        let f = db.order_fees(oid, &settings).unwrap();
+        assert_eq!((f.amount, f.estimated), (2.87, true));
+        // eBay calculated the fee: the real one wins, and it is never on the invoice
+        let mut o = order("6-6", "x", "PAID");
+        o["totalMarketplaceFee"] = json!({ "value": "2.71", "currency": "EUR" });
+        import(&db, &o).unwrap();
+        let f = db.order_fees(oid, &settings).unwrap();
+        assert_eq!((f.amount, f.estimated), (2.71, false));
+        let inv = db.invoices().unwrap().into_iter().find(|i| i.order_id == Some(oid)).unwrap();
+        assert!(inv.items.iter().all(|i| !i.description.contains("Gebühr")));
+        // private seller: no fees
+        let privat = crate::ebay::EbaySettings { fee_seller: "privat".into(), fee_percent: 0.0, fee_fixed: 0.0, fee_fixed_high: 0.0, ..settings };
+        assert_eq!(privat.estimate_fee(17.29), 0.0);
+        // orders without eBay have no fees
+        let plain = db.create_order(&OrderInput { title: "Shop".into(), ..Default::default() }).unwrap();
+        assert!(db.order_fees(plain, &db.ebay_settings()).is_none());
     }
 
     #[test]

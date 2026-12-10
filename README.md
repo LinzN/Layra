@@ -36,6 +36,9 @@ Snapmaker U1 ──► snapmaker2mqtt ──► MQTT broker ──► Layra ─�
   (buyer address, positions, shipping), a bought custom listing is linked to its order, and shipping with carrier and
   tracking number is reported back (Fulfillment API). Polled every 10 minutes. Each eBay order gets an invoice with the
   eBay payment method, paid right away (PayPal, card …) or open until eBay reports the payment (bank transfer).
+  eBay fees (commission % on the total incl. shipping + fixed fee per order, defaults for German business sellers,
+  editable in Settings → eBay) are deducted from the order and article profit, using eBay's totalMarketplaceFee once
+  reported; internal only, never on an invoice.
 - **Filament types** – templates such as "Elegoo PLA+ Schwarz" (vendor, material, color, weight, price); new spools
   are created from a type with one click, and the type shows how much of it is in stock.
 - **Automatic spool detection** – when a spool is loaded, Layra compares the RFID data of the U1 (type, color,

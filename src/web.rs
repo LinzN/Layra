@@ -823,21 +823,28 @@ async fn calculate(State(st): State<AppState>, Json(req): Json<CalcRequest>) -> 
 
 use crate::orders::{Company, InvoiceInput, ItemInput, OrderInput, ProductInput};
 
-fn order_summary(db: &Db, o: &crate::orders::Order) -> Value {
+/// `cost` is the production cost of the positions, `fees` the eBay fees (internal only,
+/// never on an invoice); the profit is total − cost − fees.
+fn order_summary(db: &Db, ebay: &crate::ebay::EbaySettings, o: &crate::orders::Order) -> Value {
     let items = db.items(o.id).unwrap_or_default();
     let total: f64 = items.iter().map(|i| i.total()).sum();
     let cost: f64 = items.iter().map(|i| i.cost * i.quantity).sum();
+    let fees = db.order_fees(o.id, ebay);
+    let fee = fees.as_ref().map(|f| f.amount).unwrap_or(0.0);
     json!({
         "order": o,
         "number": format!("A-{}", o.id),
         "items": items.len(),
         "total": total,
         "cost": cost,
+        "fees": fees,
+        "profit": crate::orders::round2(total - cost - fee),
     })
 }
 
 async fn list_orders(State(st): State<AppState>) -> ApiResult<Value> {
-    let orders: Vec<Value> = st.db.orders()?.iter().map(|o| order_summary(&st.db, o)).collect();
+    let ebay = st.db.ebay_settings();
+    let orders: Vec<Value> = st.db.orders()?.iter().map(|o| order_summary(&st.db, &ebay, o)).collect();
     Ok(Json(json!({ "orders": orders })))
 }
 
@@ -857,13 +864,13 @@ async fn get_order(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult
         })
         .collect();
     let invoices: Vec<_> = st.db.invoices()?.into_iter().filter(|i| i.order_id == Some(id)).collect();
-    let mut v = order_summary(&st.db, &o);
+    let ebay = st.db.ebay_settings();
+    let mut v = order_summary(&st.db, &ebay, &o);
     v["positions"] = json!(items);
     v["invoices"] = json!(invoices);
     v["files"] = json!(st.db.files(id)?);
     v["mails"] = json!(st.db.mail_log(id)?);
     v["mail_ready"] = json!(st.db.mail_settings().configured());
-    let ebay = st.db.ebay_settings();
     v["ebay"] = json!(st.db.ebay_listing(id));
     v["ebay_ready"] = json!(ebay.ready());
     v["ebay_auto"] = json!(ebay.auto);
@@ -990,17 +997,24 @@ async fn list_customers(State(st): State<AppState>) -> ApiResult<Value> {
 
 async fn list_products(State(st): State<AppState>) -> ApiResult<Value> {
     let ebay = st.db.ebay_products()?;
+    let settings = st.db.ebay_settings();
     let mut products = Vec::new();
     for p in st.db.products()? {
         let mut v = json!(p);
-        v["ebay"] = json!(ebay.iter().find(|e| e.product_id == p.id));
+        let listing = ebay.iter().find(|e| e.product_id == p.id);
+        v["ebay"] = json!(listing);
+        // estimated eBay fees per piece (on price + shipping), for the profit column
+        if listing.is_some_and(|e| e.enabled || e.status == "aktiv") {
+            let shipping = p.shipping_id.and_then(|id| st.db.shipping_method(id).ok().flatten()).map(|m| m.price).unwrap_or(0.0);
+            v["ebay_fee"] = json!(settings.estimate_fee(p.price + shipping));
+        }
         v["images"] = json!(st.db.product_images(p.id)?);
         v["model"] = json!(st.db.product_model(p.id)?);
         v["variant_attrs"] = json!(st.db.variant_attrs(p.id));
         v["variants"] = json!(st.db.variants(p.id)?);
         products.push(v);
     }
-    let s = st.db.ebay_settings();
+    let s = settings;
     Ok(Json(json!({ "products": products, "ebay_connected": s.connected(), "ebay_missing": s.missing() })))
 }
 
