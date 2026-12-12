@@ -70,6 +70,7 @@ Die Oberfläche erreichst du unter `http://<server>:8090`. Beim ersten Aufruf le
 - Weitere Benutzer legst du unter **Einstellungen → Benutzer** an. Dort ändert auch jeder sein Passwort. Nach einer Passwortänderung ist der Benutzer auf allen anderen Geräten abgemeldet.
 - Nach 5 falschen Passwörtern ist der Name für 15 Minuten gesperrt.
 - **Passwort vergessen?** Auf dem Server: `echo 'neues-passwort' | sudo -u layra layra --config /etc/layra/config.yml --set-password niklas`. Gibt es den Namen nicht, wird der Benutzer angelegt.
+- **Neue Einstellungen nach Updates**: Bringt ein Update neue Einträge für die config.yml mit, trägt das Paket sie beim Update selbst mit ihren Standardwerten ein. Deine Werte und Kommentare bleiben. Von Hand geht das mit `sudo layra --config /etc/layra/config.yml --update-config`. Fehlt ein Eintrag, gilt bis dahin der Standardwert.
 - Hattest du früher in der config.yml unter `web` ein Passwort gesetzt, wurde daraus beim Update automatisch dein erster Benutzer. Das Passwort in der config.yml wird danach nicht mehr gebraucht.
 - Läuft Layra hinter einem Reverse-Proxy mit HTTPS, gib `X-Forwarded-Proto` weiter, dann ist das Anmelde-Cookie nur über HTTPS gültig.
 

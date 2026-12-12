@@ -57,5 +57,8 @@ if [ "$1" = "configure" ]; then
         # set up before: make sure role and database exist (e.g. after a PostgreSQL reinstall)
         setup_postgres || echo "layra: PostgreSQL ist nicht erreichbar." >&2
     fi
+
+    # entries added in this version go into the config file (values and comments stay)
+    /usr/bin/layra --config "$CONFIG" --update-config || true
 fi
 #DEBHELPER#

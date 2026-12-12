@@ -205,6 +205,9 @@ sudo nano /etc/layra/config.yml      # MQTT broker
 sudo systemctl restart layra
 ```
 
+Entries added in newer versions are written into an existing config.yml by the package on every update
+(`layra --config FILE --update-config`; values and comments stay, `postgres` is left to the package).
+
 The `.deb` packages are also attached to every [release](https://github.com/LinzN/Layra/releases)
 (`sudo apt install ./layra_<version>-1_amd64.deb`). Development builds of `main` are in the `dev` suite, see
 [packaging/apt/README.md](packaging/apt/README.md).
