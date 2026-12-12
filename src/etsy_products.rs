@@ -187,8 +187,9 @@ pub fn plain_text(text: &str) -> String {
         .join("\n")
 }
 
-/// Title, description and tags of an article on Etsy.
-pub fn texts(db: &Db, p: &Product, e: &EtsyProduct) -> (String, String, Vec<String>) {
+/// Title and description of an article on Etsy as written in Layra (description with "## "
+/// headings and "- " lists), before the additions for Etsy.
+pub fn source_texts(db: &Db, p: &Product, e: &EtsyProduct) -> (String, String) {
     let ebay = db.ebay_product(p.id).ok().flatten();
     let pick = |own: &str, from_ebay: Option<&str>, fallback: &str| -> String {
         if !own.trim().is_empty() {
@@ -200,7 +201,13 @@ pub fn texts(db: &Db, p: &Product, e: &EtsyProduct) -> (String, String, Vec<Stri
         }
     };
     let title: String = pick(&e.title, ebay.as_ref().map(|x| x.title.as_str()), &p.name).chars().take(140).collect();
-    let mut d = plain_text(&pick(&e.description, ebay.as_ref().map(|x| x.description.as_str()), &p.description));
+    (title, pick(&e.description, ebay.as_ref().map(|x| x.description.as_str()), &p.description))
+}
+
+/// Title, description and tags of an article on Etsy.
+pub fn texts(db: &Db, p: &Product, e: &EtsyProduct) -> (String, String, Vec<String>) {
+    let (title, source) = source_texts(db, p, e);
+    let mut d = plain_text(&source);
     if d.trim().is_empty() {
         d = title.clone();
     }
@@ -213,6 +220,48 @@ pub fn texts(db: &Db, p: &Product, e: &EtsyProduct) -> (String, String, Vec<Stri
     }
     let s = db.etsy_settings();
     (title, d, tags(&e.tags, &s.tags).into_iter().take(13).collect())
+}
+
+/// For the shop website (shop token): the articles Layra keeps online on Etsy, with text, price,
+/// variants and the keys of their pictures (load them with [`shop_image`]). Newest article first.
+pub fn shop_catalog(db: &Db) -> DbResult<Value> {
+    let s = db.etsy_settings();
+    let products = db.products()?;
+    let mut list: Vec<EtsyProduct> = db.etsy_products()?.into_iter().filter(|e| e.status == "aktiv" && !e.listing_id.is_empty()).collect();
+    list.sort_by_key(|e| std::cmp::Reverse(e.product_id));
+    let mut items = Vec::new();
+    for e in list {
+        let Some(p) = products.iter().find(|p| p.id == e.product_id && !p.archived) else { continue };
+        let (title, description) = source_texts(db, p, &e);
+        let images: Vec<String> = wanted_images(db, p.id)?.into_iter().map(|x| x.0).collect();
+        let variants = db.variants(p.id)?;
+        let options: Vec<Value> = variants
+            .iter()
+            .map(|v| {
+                let image = v.image_id.map(|i| format!("i{i}")).filter(|k| images.contains(k));
+                json!({ "values": v.values, "price": v.price_or(p.price), "stock": v.stock, "image": image })
+            })
+            .collect();
+        let price = if variants.is_empty() { p.price } else { variants.iter().map(|v| v.price_or(p.price)).fold(f64::INFINITY, f64::min) };
+        items.push(json!({
+            "product_id": p.id, "listing_id": e.listing_id, "url": e.url, "title": title, "description": description,
+            "price": price, "currency": "EUR", "stock": p.stock, "attrs": db.variant_attrs(p.id), "variants": options, "images": images,
+        }));
+    }
+    let shop_url = if s.shop_name.is_empty() { String::new() } else { format!("https://www.etsy.com/shop/{}", s.shop_name) };
+    Ok(json!({ "connected": s.connected(), "shop_name": s.shop_name, "shop_url": shop_url, "items": items }))
+}
+
+/// A picture of an article online on Etsy, for the shop website: (data, content type). None when
+/// the article is not on Etsy or the picture does not belong to it (any more).
+pub async fn shop_image(db: &Db, product_id: i64, key: &str) -> DbResult<Option<(Vec<u8>, String)>> {
+    let Some(e) = db.etsy_product(product_id)? else { return Ok(None) };
+    if e.status != "aktiv" || e.listing_id.is_empty() {
+        return Ok(None);
+    }
+    let Some((_, name, ct)) = wanted_images(db, product_id)?.into_iter().find(|x| x.0 == key) else { return Ok(None) };
+    let data = image_data(db, product_id, key).await?;
+    Ok(Some((data, crate::ebay::image_type(&name, &ct))))
 }
 
 /// Pictures the listing should have: (key, name, content type) in order. The key changes when
@@ -648,12 +697,22 @@ mod tests {
             assert!(l[2].contains("\"quantity\":2") && l[2].contains("LAYRA-P"), "{}", l[2]);
             assert!(l[3].contains("state=active"));
         }
+        // the shop website gets the article with its picture
+        let c = shop_catalog(&db).unwrap();
+        assert_eq!(c["items"].as_array().unwrap().len(), 1);
+        let it = &c["items"][0];
+        assert_eq!((it["title"].as_str(), it["url"].as_str(), it["price"].as_f64()), (Some("Vase"), Some("https://www.etsy.com/listing/111/vase"), Some(9.5)));
+        assert_eq!(it["images"], json!(["logo"]));
+        assert!(shop_image(&db, pid, "logo").await.unwrap().is_some());
+        assert!(shop_image(&db, pid, "i1").await.unwrap().is_none(), "only the article's own pictures");
         // nothing changed: nothing to do
         assert_eq!(refresh_all(&db).await.unwrap(), 0);
         // sold out in Layra (e.g. on eBay): the listing is switched off
         db.set_product_stock(pid, 0, &crate::inventory::Move::new("ebay")).unwrap();
         assert_eq!(refresh_all(&db).await.unwrap(), 1);
         assert_eq!(db.etsy_product(pid).unwrap().unwrap().status, "ausverkauft");
+        assert_eq!(shop_catalog(&db).unwrap()["items"], json!([]), "sold out: not in the shop");
+        assert!(shop_image(&db, pid, "logo").await.unwrap().is_none());
         assert!(log.lock().unwrap().last().unwrap().contains("state=inactive"));
         std::env::remove_var("LAYRA_ETSY_API");
     }
