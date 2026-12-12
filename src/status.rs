@@ -148,20 +148,20 @@ pub async fn check_shop(url: &str, last_seen: Option<String>) -> System {
     let mut text = "online".to_string();
     let demo = v.get("demo").and_then(Value::as_bool) == Some(true);
     if demo {
-        notes.push("Shop zeigt Beispielartikel (eBay-Zugang fehlt).".into());
+        notes.push("Shop zeigt Beispielartikel (weder Layra noch eBay angebunden).".into());
     }
     if let Some(e) = v.get("ebay").filter(|_| !demo) {
         let items = e.get("items").and_then(Value::as_u64).unwrap_or(0);
         match e.get("updated").and_then(Value::as_i64) {
             Some(ts) => {
                 let s = chrono::Utc::now().timestamp() - ts;
-                notes.push(format!("eBay-Artikel abgeglichen {} ({items} Artikel).", ago(s)));
+                notes.push(format!("Artikel abgeglichen {} ({items} Artikel).", ago(s)));
                 if e.get("ok").and_then(Value::as_bool) == Some(false) || s > 3 * 3600 {
                     level = "warn";
-                    text = "online, eBay-Abgleich hängt".into();
+                    text = "online, Artikel-Abgleich hängt".into();
                 }
             }
-            None => notes.push("eBay-Artikel noch nie abgeglichen.".into()),
+            None => notes.push("Artikel noch nie abgeglichen.".into()),
         }
     }
     if let Some(l) = v.get("layra").and_then(Value::as_str) {

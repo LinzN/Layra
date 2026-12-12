@@ -125,6 +125,8 @@ pub fn router(state: AppState) -> Router {
         .route("/products/ebay/refresh", post(refresh_product_ebay))
         .route("/shop/ping", get(shop_ping))
         .route("/shop/listings", get(shop_listings))
+        .route("/shop/etsy", get(shop_etsy))
+        .route("/shop/etsy/images/{product_id}/{key}", get(shop_etsy_image))
         .route("/shop/options", get(shop_options))
         .route("/shop/estimate", post(shop_estimate))
         .route("/shop/discount", post(shop_discount))
@@ -270,6 +272,20 @@ async fn shop_listings(State(st): State<AppState>) -> ApiResult<Value> {
     // Custom offers for single customers: the shop must never show them, even when eBay's search finds them.
     let custom = st.db.ebay_custom_listing_ids()?;
     Ok(Json(json!({ "sandbox": st.db.ebay_settings().sandbox, "items": items, "custom": custom })))
+}
+
+/// For the shop (shop token): the articles Layra keeps online on Etsy, with texts, prices,
+/// variants and picture keys. The shop shows them and links to Etsy for buying.
+async fn shop_etsy(State(st): State<AppState>) -> ApiResult<Value> {
+    Ok(Json(crate::etsy_products::shop_catalog(&st.db)?))
+}
+
+/// For the shop (shop token): a picture of an article online on Etsy.
+async fn shop_etsy_image(State(st): State<AppState>, Path((product_id, key)): Path<(i64, String)>) -> Result<Response, ApiError> {
+    let (data, ct) = crate::etsy_products::shop_image(&st.db, product_id, &key)
+        .await?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Bild nicht gefunden".into()))?;
+    Ok(([(header::CONTENT_TYPE, ct)], data).into_response())
 }
 
 /// Status of MQTT broker, shop and eBay connection for the header of the web UI.

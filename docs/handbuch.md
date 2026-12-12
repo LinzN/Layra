@@ -291,6 +291,8 @@ Ist Etsy verbunden (Einstellungen → Etsy), hat jeder Artikel unten den Haken *
 
 Layra ist bei Etsy die führende Seite: Änderungen machst du in Layra, nicht bei Etsy, sonst überschreibt Layra sie beim nächsten Speichern. Deaktivierst du ein Angebot bei Etsy, übernimmt Layra das (**Etsy beendet**), bis du den Artikel wieder speicherst. Klappt etwas nicht, steht die Meldung beim Artikel (rotes „Etsy Fehler“), und Layra versucht es alle 10 Minuten wieder. Auch Bestandsänderungen durch eBay-Verkäufe gehen so spätestens nach 10 Minuten zu Etsy.
 
+Deine Webseite (Shop) zeigt alle Artikel, die Layra bei Etsy online hält, mit Bildern, Beschreibung, Preis und Varianten. Gekauft wird über den Link auf Etsy. Der Shop holt sie alle 30 Minuten über seinen API-Token, ausverkaufte oder beendete Angebote verschwinden dort beim nächsten Abgleich.
+
 Angebote, die du früher direkt bei Etsy angelegt hast, sieht Layra nicht. Lege sie in Layra an und lösche das alte Angebot bei Etsy.
 
 ### Texte mit KI erstellen
@@ -623,7 +625,7 @@ Alle Konten, die sich an Layra anmelden dürfen, mit der letzten Anmeldung. **+ 
 
 Zugänge für andere Programme, zum Beispiel den Shop:
 
-- **Shop**: darf nur die Shop-Schnittstelle nutzen (Materialien, Richtpreis, Anfragen anlegen, Anfragestatus).
+- **Shop**: darf nur die Shop-Schnittstelle nutzen (Materialien, Richtpreis, Anfragen anlegen, Anfragestatus, Artikel bei eBay und Etsy samt Bildern).
 - **Admin**: darf die ganze Layra-API, wie ein angemeldeter Benutzer. Nur für Programme, denen du voll vertraust.
 
 **+ Token erzeugen**: Name und Berechtigung wählen. Der Token wird **nur einmal** angezeigt, kopiere ihn sofort (Layra speichert nur einen Fingerabdruck). In der Liste siehst du den Anfang des Tokens und wann er zuletzt benutzt wurde. **Widerrufen** sperrt ihn sofort. Programme schicken den Token als `Authorization: Bearer …`.
