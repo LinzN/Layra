@@ -232,6 +232,11 @@ fn enc(s: &str) -> String {
     o
 }
 
+/// Percent-decoding of a query value (also used for Etsy).
+pub(crate) fn url_decode(s: &str) -> String {
+    dec(s)
+}
+
 fn dec(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::new();

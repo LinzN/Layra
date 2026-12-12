@@ -273,6 +273,55 @@ async fn ebay(db: &Db) -> System {
     out
 }
 
+// ---------- Etsy ----------
+
+static ETSY: Mutex<Option<(Instant, String, System)>> = Mutex::new(None);
+static ETSY_SYNC_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn etsy_sync_result(err: Option<String>) {
+    if let Ok(mut e) = ETSY_SYNC_ERROR.lock() {
+        *e = err;
+    }
+}
+
+/// None when Etsy is not set up at all (no dot in the header then).
+async fn etsy(db: &Db) -> Option<System> {
+    let s = db.etsy_settings();
+    if s.keystring.trim().is_empty() {
+        return None;
+    }
+    if !s.connected() {
+        return Some(sys("etsy", "Etsy", "bad", "nicht verbunden", "Schlüssel sind eingetragen, aber Layra ist nicht mit dem Etsy-Shop verbunden: Einstellungen → Etsy → Mit Etsy verbinden."));
+    }
+    let key = format!("{}|{}", s.keystring, s.shop_id);
+    let cached = ETSY.lock().ok().and_then(|c| c.as_ref().filter(|(at, k, _)| *k == key && at.elapsed() < EBAY_TTL).map(|c| c.2.clone()));
+    let mut out = match cached {
+        Some(c) => c,
+        None => {
+            let shop = if s.shop_name.is_empty() { String::new() } else { format!(" mit Shop {}", s.shop_name) };
+            let r = match crate::etsy::access_token(db).await {
+                Err(e) => sys("etsy", "Etsy", "bad", "Anmeldung fehlgeschlagen", format!("Etsy nimmt die gespeicherte Freigabe nicht an: {e}")),
+                Ok(_) => sys("etsy", "Etsy", "ok", "verbunden", format!("Verbunden{shop}. Layra erneuert die Freigabe bei jedem Abgleich.")),
+            };
+            if let Ok(mut c) = ETSY.lock() {
+                *c = Some((Instant::now(), key, r.clone()));
+            }
+            r
+        }
+    };
+    if let Some(checked) = db.setting("etsy_orders_checked").as_deref().and_then(age_secs) {
+        out.detail.push_str(&format!(" Bestellungen zuletzt abgeholt {}.", ago(checked)));
+    }
+    if let Some(e) = ETSY_SYNC_ERROR.lock().ok().and_then(|e| e.clone()) {
+        if out.level == "ok" {
+            out.level = "warn";
+            out.text = "verbunden, Abgleich gestört".into();
+        }
+        out.detail.push_str(&format!(" Letzter Abgleich fehlgeschlagen: {e}"));
+    }
+    Some(out)
+}
+
 /// Status of all systems for GET /api/status. `fresh` checks shop and eBay again right away.
 pub async fn all(db: &Db, fresh: bool) -> Vec<System> {
     if fresh {
@@ -282,9 +331,15 @@ pub async fn all(db: &Db, fresh: bool) -> Vec<System> {
         if let Ok(mut c) = EBAY.lock() {
             *c = None;
         }
+        if let Ok(mut c) = ETSY.lock() {
+            *c = None;
+        }
     }
-    let (shop, ebay) = tokio::join!(shop(db), ebay(db));
-    vec![mqtt(), shop, ebay, crate::backup::status(db)]
+    let (shop, ebay, etsy) = tokio::join!(shop(db), ebay(db), etsy(db));
+    let mut out = vec![mqtt(), shop, ebay];
+    out.extend(etsy);
+    out.push(crate::backup::status(db));
+    out
 }
 
 #[cfg(test)]
