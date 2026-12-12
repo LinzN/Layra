@@ -146,6 +146,15 @@ pub fn router(state: AppState) -> Router {
         .route("/orders/{id}/ebay/end", post(end_order_ebay))
         .route("/orders/{id}/ebay/ship", post(ship_order_ebay))
         .route("/ebay/orders/sync", post(sync_ebay_orders))
+        .route("/etsy-settings", get(get_etsy_settings).put(put_etsy_settings))
+        .route("/etsy/consent", get(etsy_consent))
+        .route("/etsy/connect", post(etsy_connect))
+        .route("/etsy/disconnect", post(etsy_disconnect))
+        .route("/etsy/shop-data", get(etsy_shop_data))
+        .route("/etsy/taxonomy", get(etsy_taxonomy))
+        .route("/etsy/orders/sync", post(sync_etsy_orders))
+        .route("/products/{id}/etsy", put(put_product_etsy).post(sync_product_etsy))
+        .route("/orders/{id}/etsy/ship", post(ship_order_etsy))
         .route("/orders/{id}/files", post(upload_file).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
         .route("/files/{id}", get(download_file).delete(delete_file))
         .route("/files/{id}/preview", get(file_preview))
@@ -168,6 +177,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(|| async { Html(INDEX_HTML) }))
         .route("/login", get(|| async { Html(LOGIN_HTML) }))
+        .route("/etsy/callback", get(etsy_callback))
         .nest("/api", api)
         .layer(middleware::from_fn_with_state(state.clone(), require_login))
         .with_state(state)
@@ -875,6 +885,7 @@ async fn get_order(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult
     v["ebay_ready"] = json!(ebay.ready());
     v["ebay_auto"] = json!(ebay.auto);
     v["ebay_order"] = json!(st.db.ebay_order_for(id));
+    v["etsy_order"] = json!(st.db.etsy_order_for(id));
     v["carriers"] = json!(crate::ebay_orders::CARRIERS.iter().map(|(k, n)| json!({ "code": k, "name": n })).collect::<Vec<_>>());
     v["ebay_price"] = json!(crate::ebay::texts(&ebay, &st.db, &o).ok().map(|t| t.2));
     Ok(Json(v))
@@ -997,12 +1008,14 @@ async fn list_customers(State(st): State<AppState>) -> ApiResult<Value> {
 
 async fn list_products(State(st): State<AppState>) -> ApiResult<Value> {
     let ebay = st.db.ebay_products()?;
+    let etsy = st.db.etsy_products()?;
     let settings = st.db.ebay_settings();
     let mut products = Vec::new();
     for p in st.db.products()? {
         let mut v = json!(p);
         let listing = ebay.iter().find(|e| e.product_id == p.id);
         v["ebay"] = json!(listing);
+        v["etsy"] = json!(etsy.iter().find(|e| e.product_id == p.id));
         // estimated eBay fees per piece (on price + shipping), for the profit column
         if listing.is_some_and(|e| e.enabled || e.status == "aktiv") {
             let shipping = p.shipping_id.and_then(|id| st.db.shipping_method(id).ok().flatten()).map(|m| m.price).unwrap_or(0.0);
@@ -1015,12 +1028,17 @@ async fn list_products(State(st): State<AppState>) -> ApiResult<Value> {
         products.push(v);
     }
     let s = settings;
-    Ok(Json(json!({ "products": products, "ebay_connected": s.connected(), "ebay_missing": s.missing() })))
+    let es = st.db.etsy_settings();
+    Ok(Json(json!({ "products": products, "ebay_connected": s.connected(), "ebay_missing": s.missing(), "etsy_connected": es.connected(), "etsy_missing": es.missing() })))
 }
 
 /// Pushes an article to eBay if it is (or was) listed there. Returns the error, if any:
 /// saving the article itself has worked.
 async fn sync_if_listed(db: &Db, id: i64) -> Option<String> {
+    // Etsy follows too; its error stays with the article (badge, retried every 10 minutes)
+    if let Some(e) = crate::etsy_products::sync_if_listed(db, id).await {
+        tracing::warn!("Etsy: Artikel {id}: {e}");
+    }
     let e = db.ebay_product(id).ok().flatten()?;
     if !e.enabled && e.status != "aktiv" {
         return None;
@@ -1363,7 +1381,18 @@ async fn update_product(State(st): State<AppState>, Path(id): Path<i64>, Json(p)
     st.db.update_product(id, &p)?;
     // price, text or archiving go to eBay right away
     let error = sync_if_listed(&st.db, id).await;
-    Ok(Json(json!({ "ok": true, "ebay_error": error })))
+    let etsy_error = st.db.etsy_product(id)?.map(|e| e.error).filter(|e| !e.is_empty());
+    Ok(Json(json!({ "ok": true, "ebay_error": error, "etsy_error": etsy_error })))
+}
+
+async fn put_product_etsy(State(st): State<AppState>, Path(id): Path<i64>, Json(e): Json<crate::etsy_products::EtsyProductInput>) -> ApiResult<Value> {
+    st.db.set_etsy_product(id, &e)?;
+    let error = crate::etsy_products::sync_if_listed(&st.db, id).await;
+    Ok(Json(json!({ "etsy": st.db.etsy_product(id)?, "etsy_error": error })))
+}
+
+async fn sync_product_etsy(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    Ok(Json(json!(crate::etsy_products::sync(&st.db, id).await?)))
 }
 
 #[derive(Deserialize)]
@@ -1393,6 +1422,7 @@ struct InventoryQuery {
 /// Finished prints on stock with their value, plus the latest changes.
 async fn inventory(State(st): State<AppState>, Query(q): Query<InventoryQuery>) -> ApiResult<Value> {
     let ebay = st.db.ebay_products()?;
+    let etsy = st.db.etsy_products()?;
     let mut items = Vec::new();
     let (mut pieces, mut cost, mut value) = (0, 0.0, 0.0);
     for p in st.db.products()? {
@@ -1410,6 +1440,7 @@ async fn inventory(State(st): State<AppState>, Query(q): Query<InventoryQuery>) 
         v["variant_attrs"] = json!(st.db.variant_attrs(p.id));
         v["variants"] = json!(variants);
         v["ebay"] = json!(ebay.iter().find(|e| e.product_id == p.id));
+        v["etsy"] = json!(etsy.iter().find(|e| e.product_id == p.id));
         v["images"] = json!(st.db.product_images(p.id)?);
         v["model"] = json!(st.db.product_model(p.id)?);
         items.push(v);
@@ -1451,6 +1482,15 @@ async fn put_product_variants(State(st): State<AppState>, Path(id): Path<i64>, J
 }
 
 async fn delete_product(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    if let Some(e) = st.db.etsy_product(id)? {
+        if e.status == "aktiv" {
+            st.db.set_etsy_product(id, &crate::etsy_products::EtsyProductInput { enabled: false, ..Default::default() })?;
+            crate::etsy_products::sync(&st.db, id)
+                .await
+                .map_err(|err| format!("Das Etsy-Angebot ließ sich nicht deaktivieren, der Artikel bleibt: {err}"))?;
+        }
+        st.db.delete_etsy_product(id)?;
+    }
     if let Some(e) = st.db.ebay_product(id)? {
         if e.status == "aktiv" {
             st.db.set_ebay_product(id, &crate::ebay_products::EbayProductInput { enabled: false, ..Default::default() })?;
@@ -2288,6 +2328,82 @@ async fn sync_ebay_orders(State(st): State<AppState>) -> ApiResult<Value> {
     let changed = crate::ebay_orders::sync(&st.db).await?;
     let products = crate::ebay_products::refresh_all(&st.db).await.unwrap_or(0);
     Ok(Json(json!({ "changed": changed, "products": products })))
+}
+
+// ---------- Etsy ----------
+
+async fn get_etsy_settings(State(st): State<AppState>) -> ApiResult<Value> {
+    let mut v = st.db.etsy_settings().public();
+    v["orders_checked"] = json!(st.db.setting("etsy_orders_checked"));
+    Ok(Json(v))
+}
+
+async fn put_etsy_settings(State(st): State<AppState>, Json(s): Json<crate::etsy::EtsySettings>) -> ApiResult<Value> {
+    st.db.save_etsy_settings(s)?;
+    Ok(Json(st.db.etsy_settings().public()))
+}
+
+async fn etsy_consent(State(st): State<AppState>) -> ApiResult<Value> {
+    Ok(Json(json!({ "url": crate::etsy::consent_url(&st.db)? })))
+}
+
+async fn etsy_connect(State(st): State<AppState>, Json(c): Json<EbayCode>) -> ApiResult<Value> {
+    let (code, state) = crate::etsy::extract_code(&c.code).ok_or_else(|| bad("Kein Code gefunden – füge die ganze Adresse ein, auf der Etsy dich gelandet hat"))?;
+    crate::etsy::connect(&st.db, &code, state.as_deref()).await?;
+    Ok(Json(st.db.etsy_settings().public()))
+}
+
+#[derive(Deserialize)]
+struct EtsyCallback {
+    #[serde(default)]
+    code: String,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    error_description: String,
+}
+
+/// Etsy redirects here when the callback URL points at Layra itself.
+async fn etsy_callback(State(st): State<AppState>, Query(q): Query<EtsyCallback>) -> Response {
+    let result = if q.code.is_empty() {
+        Err(if q.error_description.is_empty() { "Etsy hat keinen Code geschickt".to_string() } else { q.error_description })
+    } else {
+        crate::etsy::connect(&st.db, &q.code, Some(&q.state)).await
+    };
+    let msg = match result {
+        Ok(()) => "ok".to_string(),
+        Err(e) => e,
+    };
+    axum::response::Redirect::to(&format!("/#settings?etsy={}", crate::etsy::query_enc(&msg))).into_response()
+}
+
+async fn etsy_disconnect(State(st): State<AppState>) -> ApiResult<Value> {
+    crate::etsy::disconnect(&st.db)?;
+    Ok(Json(st.db.etsy_settings().public()))
+}
+
+async fn etsy_shop_data(State(st): State<AppState>) -> ApiResult<Value> {
+    Ok(Json(crate::etsy::shop_data(&st.db).await?))
+}
+
+#[derive(Deserialize)]
+struct TaxonomyQuery {
+    #[serde(default)]
+    q: String,
+}
+
+async fn etsy_taxonomy(State(st): State<AppState>, Query(q): Query<TaxonomyQuery>) -> ApiResult<Value> {
+    Ok(Json(json!({ "results": crate::etsy::taxonomy(&st.db, &q.q).await? })))
+}
+
+async fn sync_etsy_orders(State(st): State<AppState>) -> ApiResult<Value> {
+    let changed = crate::etsy_orders::sync(&st.db).await?;
+    let products = crate::etsy_products::refresh_all(&st.db).await.unwrap_or(0);
+    Ok(Json(json!({ "changed": changed, "products": products })))
+}
+
+async fn ship_order_etsy(State(st): State<AppState>, Path(id): Path<i64>, Json(s): Json<crate::etsy_orders::ShipInput>) -> ApiResult<Value> {
+    Ok(Json(json!(crate::etsy_orders::ship(&st.db, id, &s).await?)))
 }
 
 async fn end_order_ebay(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {

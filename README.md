@@ -39,6 +39,13 @@ Snapmaker U1 ──► snapmaker2mqtt ──► MQTT broker ──► Layra ─�
   eBay fees (commission % on the total incl. shipping + fixed fee per order, defaults for German business sellers,
   editable in Settings → eBay) are deducted from the order and article profit, using eBay's totalMarketplaceFee once
   reported; internal only, never on an invoice.
+- **Etsy shop** (Open API v3, OAuth 2.0 with PKCE) – articles marked "bei Etsy anbieten" become Etsy listings with
+  stock, price, text (plain), tags, up to 10 pictures and variants (custom variations 513/514, full grid, missing
+  combinations switched off); Layra is the master and re-pushes changed or failed articles every 10 minutes, stock 0
+  deactivates the listing. Paid Etsy orders (receipts) become Layra orders with invoice (paid), lower the stock (eBay
+  follows) and shipping with tracking is reported back. Etsy reports no fees per order: they are estimated from
+  Settings → Etsy (6.5 % transaction, 4 % + 0.30 € payment processing, listing fee per piece, VAT on Etsy fees).
+  Tests use env `LAYRA_ETSY_API` → mock server.
 - **Filament types** – templates such as "Elegoo PLA+ Schwarz" (vendor, material, color, weight, price); new spools
   are created from a type with one click, and the type shows how much of it is in stock.
 - **Automatic spool detection** – when a spool is loaded, Layra compares the RFID data of the U1 (type, color,
@@ -309,6 +316,13 @@ All data is available as JSON under `/api` (same login as the web UI):
 | `POST /api/products/ebay/refresh`  | read sales / stock back from eBay                    |
 | `POST /api/ebay/orders/sync`       | fetch eBay orders now                                |
 | `POST /api/orders/{id}/ebay/ship`  | `{"carrier":"DHL","tracking":"…"}` report shipping to eBay |
+| `GET/PUT /api/etsy-settings`       | Etsy keys, shop, defaults and fees (no secrets returned) |
+| `GET /api/etsy/consent`, `POST /api/etsy/connect` | Etsy consent URL (stores the PKCE verifier) / exchange the code (`{"code": "<callback url or code>"}`); `GET /etsy/callback` finishes it when the callback URL points at Layra |
+| `GET /api/etsy/shop-data`          | shipping profiles, return policies, processing profiles of the shop |
+| `GET /api/etsy/taxonomy?q=`        | search Etsy's seller categories                      |
+| `PUT/POST /api/products/{id}/etsy` | Etsy settings of an article and sync / sync now      |
+| `POST /api/etsy/orders/sync`       | fetch Etsy orders now and sync the articles          |
+| `POST /api/orders/{id}/etsy/ship`  | `{"carrier":"DHL","tracking":"…"}` report shipping to Etsy |
 | `POST /api/auth/login`, `/logout`, `GET /api/auth/me` | session login (cookie) |
 | `GET/POST /api/users`, `PUT /api/users/{id}/password`, `DELETE /api/users/{id}` | user accounts |
 | `GET/POST /api/tokens`, `DELETE /api/tokens/{id}` | API tokens (`{"name","scope":"shop"|"admin"}`, the token is returned once) |

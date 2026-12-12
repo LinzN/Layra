@@ -72,8 +72,10 @@ pub struct OrderFees {
     pub amount: f64,
     /// true: estimated from the fee settings, false: as eBay charged it.
     pub estimated: bool,
-    /// "bestellung" (sold on eBay) or "angebot" (custom listing still running).
+    /// "bestellung" (sold on eBay/Etsy) or "angebot" (custom listing still running).
     pub source: &'static str,
+    /// "ebay" or "etsy".
+    pub platform: &'static str,
 }
 
 impl Db {
@@ -112,18 +114,23 @@ impl Db {
     /// settings on the eBay total (incl. shipping). A running custom listing is estimated on
     /// its price. None for orders that have nothing to do with eBay.
     pub fn order_fees(&self, order_id: i64, settings: &crate::ebay::EbaySettings) -> Option<OrderFees> {
+        if let Some(e) = self.etsy_order_for(order_id) {
+            // Etsy reports no fees per order: always estimated (cancelled: credited)
+            let amount = if e.cancelled { 0.0 } else { self.etsy_settings().estimate_fee(e.total, e.pieces) };
+            return Some(OrderFees { amount, estimated: true, source: "bestellung", platform: "etsy" });
+        }
         if let Some(e) = self.ebay_order_for(order_id) {
             if e.cancelled {
                 // eBay credits the fees of a cancelled order
-                return Some(OrderFees { amount: 0.0, estimated: e.fee.is_none(), source: "bestellung" });
+                return Some(OrderFees { amount: 0.0, estimated: e.fee.is_none(), source: "bestellung", platform: "ebay" });
             }
             return Some(match e.fee {
-                Some(f) => OrderFees { amount: round2(f), estimated: false, source: "bestellung" },
-                None => OrderFees { amount: settings.estimate_fee(e.total), estimated: true, source: "bestellung" },
+                Some(f) => OrderFees { amount: round2(f), estimated: false, source: "bestellung", platform: "ebay" },
+                None => OrderFees { amount: settings.estimate_fee(e.total), estimated: true, source: "bestellung", platform: "ebay" },
             });
         }
         let l = self.ebay_listing(order_id).filter(|l| l.status == "aktiv")?;
-        Some(OrderFees { amount: settings.estimate_fee(l.price), estimated: true, source: "angebot" })
+        Some(OrderFees { amount: settings.estimate_fee(l.price), estimated: true, source: "angebot", platform: "ebay" })
     }
 
     /// (Layra order, fulfillment, cancelled, payment, invoice)

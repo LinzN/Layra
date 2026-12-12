@@ -24,7 +24,7 @@ Die Oberfläche hat diese Bereiche (oben in der Leiste):
 
 ### Systemstatus
 
-Rechts oben in der Leiste zeigen vier Punkte, ob alles läuft:
+Rechts oben in der Leiste zeigen vier Punkte (mit Etsy fünf), ob alles läuft:
 
 | Punkt | Grün | Gelb | Rot | Grau |
 | --- | --- | --- | --- | --- |
@@ -32,6 +32,7 @@ Rechts oben in der Leiste zeigen vier Punkte, ob alles läuft:
 | **Shop** | Shop ist erreichbar (Layra fragt jede Minute `health.php` ab) | Shop läuft, erreicht aber Layra nicht oder der eBay-Abgleich des Shops hängt | Shop nicht erreichbar | keine Shop-Adresse eingetragen |
 | **Backup** | letztes Backup ist aktuell | automatische Backups aus, noch keins gemacht, das letzte ist zu alt oder die Kopie außer Haus ging nicht | letztes Backup fehlgeschlagen | – |
 | **eBay** | Konto verbunden, Freigabe gültig | Freigabe läuft in weniger als 30 Tagen ab oder der letzte Abgleich ist fehlgeschlagen | nicht verbunden, Freigabe abgelaufen oder von eBay abgelehnt | eBay nicht eingerichtet |
+| **Etsy** | Shop verbunden | der letzte Abgleich ist fehlgeschlagen | nicht verbunden oder Freigabe von Etsy abgelehnt | erscheint erst, wenn ein Etsy-Schlüssel eingetragen ist |
 
 Ein Klick auf einen Punkt öffnet die Details (oben steht auch, welche Datenbank Layra nutzt): seit wann, welche Adresse, was eBay meldet, wann der Shop sich zuletzt bei Layra gemeldet hat. **Erneut prüfen** fragt Shop und eBay sofort neu ab. Ist Layra selbst nicht erreichbar (Dienst aus, Netzwerk weg), steht dort rot **Layra nicht erreichbar**.
 
@@ -276,6 +277,22 @@ Ist eBay verbunden (Einstellungen → eBay), hat jeder Artikel unten den Haken *
 - **Varianten**: Hat der Artikel Varianten, stellt Layra ihn als ein Angebot mit Auswahl ein. Jede Variante hat dort ihren eigenen Preis, Bestand und, wenn du eines zugeordnet hast, ihr eigenes Bild. Titel, Beschreibung, Versandart und die übrigen Merkmale gelten für alle. Das Merkmal, in dem sich die Varianten unterscheiden (zum Beispiel `Farbe`), setzt Layra pro Variante, ein gleichnamiges Merkmal unter **Zusätzliche Artikelmerkmale** gilt dann nicht. Bekommt ein Artikel, der schon bei eBay ist, zum ersten Mal Varianten, beendet Layra das bisherige Angebot und stellt ein neues mit Auswahl ein (neue eBay-Nummer). Umgekehrt genauso, wenn du alle Varianten entfernst. Der Shop zeigt Angebote mit Auswahl automatisch mit Auswahlfeld an.
 - **3D-Modell**: Mit **Modell wählen …** hängst du die Druckdatei an den Artikel (STL, 3MF, OBJ oder AMF), mit **oder aus Bibliothek …** nimmst du ein Modell aus der Modell-Bibliothek. Beim Speichern zeichnet Layra daraus ein Vorschaubild (1000 × 1000 px, schräg von vorne oben). Die Farben kommen aus der Datei: bei 3MF aus Bambu Studio, Orca Slicer oder PrusaSlicer die Filamentfarben je Objekt, Teil und bemalter Fläche, sonst die Materialfarben der 3MF; AMF-Materialien und OBJ-Farben ebenso. Eine STL hat keine Farben und erscheint grau. Solange der Artikel keine eigenen Bilder hat, ist diese Vorschau sein Bild: in der Artikelliste, bei eBay und damit im Shop. Sobald du Fotos hochlädst, nimmt Layra nur noch die Fotos. **×** entfernt das Modell, ein Klick auf den Dateinamen lädt es herunter.
 
+### Artikel bei Etsy anbieten
+
+Ist Etsy verbunden (Einstellungen → Etsy), hat jeder Artikel unten den Haken **Bei Etsy anbieten**. Beim Speichern legt Layra das Angebot in deinem Etsy-Shop an und schaltet es online, danach hält Layra es aktuell:
+
+- **Bestand und Preis**: Etsy bietet so viele Stück an, wie unter **Auf Lager** stehen. Bei Bestand 0 deaktiviert Layra das Angebot (**Etsy ausverkauft**), mit neuem Bestand ist es wieder online. Das Wiederaktivieren kostet bei Etsy die Einstellgebühr.
+- **Etsy-Titel** (höchstens 140 Zeichen) und **Etsy-Beschreibung**: leer nimmt Layra den eBay-Titel und die eBay-Beschreibung, sonst Name und Details. Etsy zeigt nur Text: Zeilen mit `## ` werden normale Zeilen, `- ` wird zu „•“. Unten hängt Layra wie bei eBay den Hinweis zu § 19 UStG und deinen Firmennamen an.
+- **Tags**: mit Komma getrennt, zusammen mit den Tags aus den Einstellungen höchstens 13, je höchstens 20 Zeichen. Etsy sucht stark über die Tags, nimm Wörter, nach denen Käufer suchen.
+- **Kategorie-Nr.** und **Versandprofil-Nr.**: leer = aus den Einstellungen.
+- **Bilder**: die ersten 10 Bilder des Artikels, ohne Bilder die Vorschau des 3D-Modells oder dein Logo. Reihenfolge, neue und gelöschte Bilder gleicht Layra ab.
+- **Varianten**: werden bei Etsy zu einer Auswahl (z. B. Farbe) mit eigenem Preis, Bestand und eigener Artikelnummer. Etsy erlaubt höchstens zwei Merkmale (z. B. „Farbe, Größe“). Kombinationen, die es in Layra nicht gibt (z. B. Rot in M), schaltet Layra bei Etsy aus.
+- **Beenden**: Haken weg, Artikel **archivieren** oder **löschen** deaktiviert das Etsy-Angebot. Es bleibt in deinem Shop-Manager unter „Inaktiv“.
+
+Layra ist bei Etsy die führende Seite: Änderungen machst du in Layra, nicht bei Etsy, sonst überschreibt Layra sie beim nächsten Speichern. Deaktivierst du ein Angebot bei Etsy, übernimmt Layra das (**Etsy beendet**), bis du den Artikel wieder speicherst. Klappt etwas nicht, steht die Meldung beim Artikel (rotes „Etsy Fehler“), und Layra versucht es alle 10 Minuten wieder. Auch Bestandsänderungen durch eBay-Verkäufe gehen so spätestens nach 10 Minuten zu Etsy.
+
+Angebote, die du früher direkt bei Etsy angelegt hast, sieht Layra nicht. Lege sie in Layra an und lösche das alte Angebot bei Etsy.
+
 ### Texte mit KI erstellen
 
 Ist unter **Einstellungen → KI-Texte** ein Anbieter eingerichtet, schreibt Layra die Texte auf Knopfdruck:
@@ -414,6 +431,16 @@ Ist eBay eingerichtet (Einstellungen → eBay), hat jeder Auftrag eine Karte **e
 Beim **Angebot per Mail** gibt es den Haken **Bei eBay einstellen und den Link einsetzen**. Er fügt die Zeile „Du kannst es auch direkt auf eBay kaufen …“ in den Text ein. Beim Senden stellt Layra das Angebot ein und setzt den Link an der Stelle `{eBay-Link}` ein.
 
 Wichtig: eBay kennt keine privaten Angebote nur für einen Käufer. Das Angebot ist öffentlich auffindbar, der Titel macht klar, für wen es gedacht ist. Kauft trotzdem jemand anderes, kannst du den Kauf in eBay abbrechen.
+
+### Etsy-Bestellungen
+
+Ist Etsy verbunden, holt Layra alle 10 Minuten die bezahlten Etsy-Bestellungen (sofort: Einstellungen → Etsy → **Bestellungen jetzt abrufen**). Jede wird ein Auftrag mit dem Etikett **Etsy** (Filter **Etsy** in der Auftragsliste), Status **offen**, Anschrift und E-Mail des Käufers und den Positionen: Artikel aus Layra mit Name, Variante, Details und Kosten, ein Etsy-Rabatt (Gutschein oder Aktion) als eigene Position, dazu der Versand, benannt nach der Versandart des Artikels. Hat der Käufer Etsy eine Nachricht mitgegeben, steht sie in der Karte **Nachricht des Käufers**.
+
+- **Bestand**: Die verkauften Stück gehen vom Bestand ab (bei Varianten von der gekauften Variante), im Inventar-Verlauf als „Etsy-Verkauf“. Etsy hat seine eigene Menge schon gesenkt, das eBay-Angebot des Artikels bekommt den neuen Bestand sofort.
+- **Versand**: In der Karte **Etsy-Bestellung** Versanddienst wählen, Sendungsnummer eintragen, **Versand an Etsy melden**. Ohne Sendungsnummer meldet Layra die Bestellung nur als versendet. Der Auftrag geht auf **abgerechnet** (ohne Rechnung auf **fertig**). Hast du den Versand direkt bei Etsy gemeldet, übernimmt Layra das beim nächsten Abgleich.
+- **Rechnung**: Layra schreibt zu jeder Etsy-Bestellung eine Rechnung mit der Zahlungsart („Zahlungsart: Kreditkarte (über Etsy)“), gleich als **bezahlt**, denn Etsy gibt Bestellungen erst nach der Zahlung weiter. Abschalten kannst du das unter Einstellungen → Etsy.
+- **Storno**: Wird die Bestellung bei Etsy storniert oder voll erstattet, setzt Layra Auftrag und Rechnung auf **storniert**. Den Bestand bucht Layra dabei nicht zurück: Lege die Teile selbst wieder ein, wenn sie noch da sind.
+- **Etsy-Gebühren**: Etsy meldet keine Gebühren pro Bestellung. Layra schätzt sie mit den Werten aus Einstellungen → Etsy (Transaktionsgebühr, Zahlungsabwicklung, Einstellgebühr je Stück, Umsatzsteuer auf die Etsy-Gebühren) und zieht sie vom Gewinn ab (immer mit „~“, in der Auftragsliste „davon Etsy“). Sie stehen nie auf der Rechnung. Die genauen Beträge findest du in deiner monatlichen Etsy-Rechnung.
 
 ### eBay-Bestellungen
 
@@ -637,6 +664,29 @@ Unter der Karte steht, wann Layra zuletzt Bestellungen und Verkäufe abgerufen h
 - eBay.de berechnet Verkäufern in Deutschland die Gebühren inkl. Umsatzsteuer, du trägst also die Beträge von eBay ein, ohne etwas aufzuschlagen.
 - Bei eBay-Bestellungen nimmt Layra die echten Gebühren, sobald eBay sie mit der Bestellung meldet. Angebotsgebühren, Zusatzoptionen und Auslandsgebühren rechnet Layra nicht mit.
 - In der Artikelliste zeigt die Spalte **Gewinn** bei Artikeln auf eBay den Gewinn nach den geschätzten Gebühren (auf Preis + Versandart).
+
+### Etsy
+
+Mit Etsy verbunden stellt Layra Artikel in deinen Etsy-Shop (siehe Artikel) und holt die Etsy-Bestellungen ab (siehe Aufträge). Dafür brauchst du einmalig eine eigene Etsy-App:
+
+1. Auf **etsy.com/developers** mit deinem Etsy-Konto anmelden und unter **Your Apps → Create a New App** eine App anlegen (Name z. B. „Layra“, Zweck: eigene Shopverwaltung). Etsy prüft neue Apps, das kann ein paar Tage dauern.
+2. Notiere **Keystring** (API-Key) und **Shared Secret**.
+3. Bei der App unter **Callback URLs** eine https-Adresse eintragen. Ist Layra unter einer eigenen https-Adresse erreichbar, nimm `https://<deine-layra-adresse>/etsy/callback`, dann verbindet Layra sich nach der Anmeldung selbst. Sonst geht jede https-Seite, zum Beispiel `https://mirras-printlab.de/etsy`. Die Seite muss nicht existieren, du kopierst nur die Adresse zurück.
+4. In deinem Etsy-Shop-Manager ein **Versandprofil** und ein **Bearbeitungsprofil** (Bearbeitungszeit) anlegen, falls noch nicht vorhanden, gern auch eine Rückgaberichtlinie.
+
+In Layra unter **Einstellungen → Etsy**:
+
+- **API-Key**, **Shared Secret** und **Callback-URL** (genau wie bei Etsy, Groß- und Kleinschreibung und Schrägstrich am Ende zählen) eintragen und **Speichern**.
+- **Mit Etsy verbinden**: Ein neuer Tab öffnet Etsy. Anmelden und Zugriff erlauben. Zeigt die Callback-URL auf Layra, bist du danach wieder in Layra und verbunden. Sonst kopierst du die **ganze Adresse** aus der Adresszeile (sie enthält `code=…`) in das Feld in Layra und klickst **Verbinden**. Layra merkt sich deinen Shop. Die Verbindung erneuert sich bei jedem Abgleich selbst, solange Layra läuft. War Layra länger als 90 Tage aus, einfach neu verbinden.
+- **Shop-Daten laden**, dann **Versandprofil**, **Rückgaberichtlinie** (optional) und **Bearbeitungsprofil** wählen.
+- **Standard-Kategorie**: **Suchen …** öffnet die Etsy-Kategorien, tippe zum Beispiel „Vase“ und wähle die passende.
+- **Hergestellt von** und **Hergestellt**: Angaben, die Etsy bei jedem Artikel verlangt. Für eigene 3D-Drucke passt „mir“ und „auf Bestellung“.
+- **Tags für alle Artikel**: kommen zu den Tags jedes Artikels dazu.
+- **Für jede Etsy-Bestellung automatisch eine Rechnung schreiben**: siehe Aufträge → Etsy-Bestellungen.
+
+**Etsy-Gebühren (nur intern)**: Etsy meldet keine Gebühren je Bestellung, Layra schätzt sie für den Gewinn. Voreingestellt sind die Werte für Verkäufer in Deutschland (Stand 2026): **6,5 %** Transaktionsgebühr auf den Gesamtbetrag inkl. Versand, Zahlungsabwicklung **4 % + 0,30 €**, Einstellgebühr **0,18 €** (0,20 USD) je verkauftem Stück, weil sich das Angebot nach jedem Verkauf verlängert, und **19 %** Umsatzsteuer auf die Etsy-Gebühren (nicht auf die Zahlungsabwicklung). Die Umsatzsteuer berechnet Etsy, wenn bei Etsy keine USt-IdNr. hinterlegt ist; als Kleinunternehmer kannst du sie nicht als Vorsteuer abziehen. Hast du eine USt-IdNr. bei Etsy hinterlegt, rechnet Etsy ohne Umsatzsteuer ab, du schuldest sie aber selbst ans Finanzamt (Reverse-Charge); dann lass die 19 % stehen. Prüfe die Werte mit deiner ersten Etsy-Rechnung. Die einmalige Einstellgebühr beim ersten Einstellen, Etsy Ads und Offsite Ads rechnet Layra nicht mit.
+
+Unter der Karte steht, wann Layra zuletzt Bestellungen abgeholt hat. **Bestellungen jetzt abrufen** holt sie sofort und gleicht die Artikel ab.
 
 ### KI-Texte
 

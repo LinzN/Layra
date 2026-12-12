@@ -198,7 +198,7 @@ dialog .df { padding: 14px 22px; border-top: 1px solid var(--line); background: 
 .usage { display: flex; align-items: center; gap: 6px; white-space: nowrap; font-size: 13px; }
 @media (max-width: 900px) { .calc { grid-template-columns: 1fr; } .printers { grid-template-columns: 1fr; } .logo .sub { display: none; } }
 @media (max-width: 520px) { .heads { grid-template-columns: 1fr; } .bar { gap: 12px; padding: 0 12px; } main { padding: 14px; } }
-@media (max-width: 440px) { .bar { gap: 8px; } .sys { margin-right: 0; gap: 3px; } .sys button { padding: 3px 6px; } }
+@media (max-width: 440px) { .bar { gap: 8px; } .sys { margin-right: 0; gap: 3px; } .sys button, header.slim .sys button { padding: 6px 5px; } .menubtn #menucur { max-width: 84px; } }
 </style>
 </head>
 <body>
@@ -353,7 +353,14 @@ document.addEventListener("click", (e) => { if (!e.target.closest("header")) set
 $("#nav").addEventListener("click", (e) => { if (e.target.closest("a")) setMenu(false); });
 let timer = null;
 async function route() {
-  const v = (location.hash || "#overview").slice(1);
+  let v = (location.hash || "#overview").slice(1);
+  if (v.startsWith("settings?etsy=")) {
+    // back from Etsy's sign-in (callback URL pointing at Layra)
+    const msg = decodeURIComponent(v.slice(14));
+    history.replaceState(null, "", "#settings");
+    v = "settings";
+    setTimeout(() => toast(msg === "ok" ? "Mit Etsy verbunden" : "Etsy: " + msg, msg !== "ok"), 400);
+  }
   const m = v.match(/^order-(\d+)$/);
   document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.v === (m || v === "discounts" ? "orders" : v === "shipping" ? "products" : v)));
   const cur = document.querySelector("#nav a.active");
@@ -1043,6 +1050,7 @@ views.orders = async () => {
     aktiv: ["In Bearbeitung", (o) => ["offen", "in_arbeit", "fertig"].includes(o.order.status)],
     erledigt: ["Erledigt", (o) => ["abgerechnet", "storniert"].includes(o.order.status)],
     ebay: ["eBay", (o) => o.order.source === "ebay"],
+    etsy: ["Etsy", (o) => o.order.source === "etsy"],
   };
   const g = groups[views.orders.filter] ? views.orders.filter : "alle";
   const code = views.orders.code || "";
@@ -1061,9 +1069,9 @@ views.orders = async () => {
     <div class="card tablewrap">
     ${orders.length ? `<table><thead><tr><th>Nr.</th><th>Titel</th><th>Kunde</th><th>Status</th><th class="num">Positionen</th><th class="num">Summe</th><th class="num">Kosten</th><th class="num">Gewinn</th><th>Angelegt</th></tr></thead>
       <tbody>${orders.map((o) => `<tr data-order="${o.order.id}" style="cursor:pointer">
-        <td><strong>${o.number}</strong></td><td>${o.order.source === "shop" ? `<span class="badge" title="aus dem Shop">Shop</span> ` : o.order.source === "ebay" ? `<span class="badge b-run" title="eBay-Bestellung">eBay</span> ` : ""}${esc(o.order.title) || `<span class="muted">–</span>`}${o.order.discount_code ? ` ${codeBadge(o.order.discount_code)}` : ""}</td>
+        <td><strong>${o.number}</strong></td><td>${o.order.source === "shop" ? `<span class="badge" title="aus dem Shop">Shop</span> ` : o.order.source === "ebay" ? `<span class="badge b-run" title="eBay-Bestellung">eBay</span> ` : o.order.source === "etsy" ? `<span class="badge b-run" title="Etsy-Bestellung">Etsy</span> ` : ""}${esc(o.order.title) || `<span class="muted">–</span>`}${o.order.discount_code ? ` ${codeBadge(o.order.discount_code)}` : ""}</td>
         <td>${esc(o.order.customer_name) || `<span class="muted">–</span>`}</td><td>${badge(orderStatus, o.order.status)}</td>
-        <td class="num">${o.items}</td><td class="num">${eur(o.total)}</td><td class="num muted"${o.fees ? ` title="Herstellung ${eur(o.cost)} + eBay-Gebühren ${eur(o.fees.amount)}${o.fees.estimated ? " (geschätzt)" : ""}"` : ""}>${eur(o.cost + (o.fees ? o.fees.amount : 0))}${o.fees && o.fees.amount ? `<div class="small">davon eBay ${o.fees.estimated ? "~" : ""}${eur(o.fees.amount)}</div>` : ""}</td>
+        <td class="num">${o.items}</td><td class="num">${eur(o.total)}</td><td class="num muted"${o.fees ? ` title="Herstellung ${eur(o.cost)} + ${feeName(o.fees)}-Gebühren ${eur(o.fees.amount)}${o.fees.estimated ? " (geschätzt)" : ""}"` : ""}>${eur(o.cost + (o.fees ? o.fees.amount : 0))}${o.fees && o.fees.amount ? `<div class="small">davon ${feeName(o.fees)} ${o.fees.estimated ? "~" : ""}${eur(o.fees.amount)}</div>` : ""}</td>
         <td class="num" style="color:${o.profit < 0 ? "var(--bad)" : "inherit"}">${eur(o.profit)}</td><td class="small">${dt(o.order.created)}</td></tr>`).join("")}</tbody></table>`
       : `<div class="empty">Noch keine Aufträge. Lege einen an oder füge unter „Drucke“ einen Druck einem neuen Auftrag hinzu.</div>`}
     </div>`;
@@ -1166,6 +1174,23 @@ function ebayOrderCard(e, carriers) {
         <input id="shiptrk" placeholder="Sendungsnummer (optional)" style="flex:1;min-width:180px">
         <button class="primary" id="shipgo">Versand an eBay melden</button></div>
         <div class="small muted" style="margin-top:4px">eBay zeigt dem Käufer dann die Sendungsverfolgung, der Auftrag geht auf „fertig“.</div>`}
+  </div>`;
+}
+
+const feeName = (f) => (f && f.platform === "etsy" ? "Etsy" : "eBay");
+function etsyOrderCard(e, carriers) {
+  const cname = (c) => (carriers.find((x) => x.code === c) || { name: c }).name;
+  return `<div class="card"><div class="row" style="margin-bottom:8px"><h3 style="margin:0">Etsy-Bestellung</h3>
+      <span class="badge ${e.paid ? "b-ok" : "b-warn"}">${e.paid ? "bezahlt" : "Zahlung offen"}</span>${e.cancelled ? `<span class="badge b-bad">storniert</span>` : e.shipped ? `<span class="badge b-ok">versendet</span>` : `<span class="badge b-warn">nicht versendet</span>`}
+      <span class="spacer"></span><a class="small" href="${esc(e.url)}" target="_blank" rel="noopener">bei Etsy öffnen</a></div>
+    <div class="small muted">Bestellung ${esc(e.receipt_id)} · ${esc(e.buyer)} · ${eur(e.total)} inkl. Versand${e.payment_method ? ` · ${esc(e.payment_method)}` : ""} · ${dt(e.created)}</div>
+    ${e.invoice_id ? `<div class="small" style="margin-top:4px"><a href="/api/invoices/${e.invoice_id}/pdf" target="_blank">Rechnung (PDF)</a> – automatisch erstellt, als bezahlt markiert</div>` : ""}
+    ${e.shipped ? `<div style="margin-top:8px">${e.carrier ? `Versand mit ${esc(cname(e.carrier))}` : "Als versendet gemeldet"}${e.tracking ? `, Sendungsnummer <code>${esc(e.tracking)}</code>` : ""}${e.shipped_at ? ` <span class="small muted">(${dt(e.shipped_at)})</span>` : ""}</div>`
+      : e.cancelled ? "" : `<div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
+        <select id="etcar">${carriers.map((c) => `<option value="${c.code}">${esc(c.name)}</option>`).join("")}</select>
+        <input id="ettrk" placeholder="Sendungsnummer (optional)" style="flex:1;min-width:180px">
+        <button class="primary" id="etshipgo">Versand an Etsy melden</button></div>
+        <div class="small muted" style="margin-top:4px">Etsy zeigt dem Käufer dann die Sendungsverfolgung, der Auftrag geht auf „fertig“.</div>`}
   </div>`;
 }
 
@@ -1285,18 +1310,19 @@ views.order = async (id) => {
             <td class="num">${p.item.discount ? "" : `<button class="ghost" data-edit="${p.item.id}">Bearbeiten</button>`}<button class="ghost danger" data-rm="${p.item.id}">Entfernen</button></td></tr>`).join("")}
           </tbody></table>
           <div class="row" style="justify-content:flex-end;gap:24px;margin-top:12px;font-variant-numeric:tabular-nums">
-            <span class="muted">Kosten ${eur(o.cost)}</span>${o.fees ? `<span class="muted" title="${o.fees.estimated ? `Geschätzt mit den Gebühren aus Einstellungen → eBay${o.fees.source === "angebot" ? " auf den Angebotspreis, falls der Kunde bei eBay kauft" : ""}. Sobald eBay die echten Gebühren meldet, nimmt Layra diese.` : "Wie von eBay berechnet"}. Nur intern, steht nicht auf der Rechnung.">eBay-Gebühren ${o.fees.estimated ? "~" : ""}${eur(o.fees.amount)}</span>` : ""}<span class="muted">Gewinn <strong style="color:${o.profit < 0 ? "var(--bad)" : "var(--ok)"}">${eur(o.profit)}</strong></span>
+            <span class="muted">Kosten ${eur(o.cost)}</span>${o.fees ? `<span class="muted" title="${o.fees.estimated ? (o.fees.platform === "etsy" ? "Geschätzt mit den Gebühren aus Einstellungen → Etsy (Transaktion, Zahlungsabwicklung, Einstellgebühr, USt auf Etsy-Gebühren)" : `Geschätzt mit den Gebühren aus Einstellungen → eBay${o.fees.source === "angebot" ? " auf den Angebotspreis, falls der Kunde bei eBay kauft" : ""}. Sobald eBay die echten Gebühren meldet, nimmt Layra diese`) : "Wie von eBay berechnet"}. Nur intern, steht nicht auf der Rechnung.">${feeName(o.fees)}-Gebühren ${o.fees.estimated ? "~" : ""}${eur(o.fees.amount)}</span>` : ""}<span class="muted">Gewinn <strong style="color:${o.profit < 0 ? "var(--bad)" : "var(--ok)"}">${eur(o.profit)}</strong></span>
             <span style="font-size:16px">Summe <strong>${eur(o.total)}</strong></span></div>`
           : `<div class="empty">Noch keine Positionen. Füge einen erfassten Druck oder eine freie Position (z. B. Versand) hinzu.</div>`}
         </div>
-        ${ord.source === "shop" || ord.message ? `<div class="card"><div class="row" style="margin-bottom:8px"><h3 style="margin:0">Anfrage${ord.source === "shop" ? " aus dem Shop" : ""}</h3><span class="spacer"></span>
+        ${ord.source === "shop" || ord.message ? `<div class="card"><div class="row" style="margin-bottom:8px"><h3 style="margin:0">${ord.source === "etsy" ? "Nachricht des Käufers" : `Anfrage${ord.source === "shop" ? " aus dem Shop" : ""}`}</h3><span class="spacer"></span>
             ${ord.status === "anfrage" || ord.status === "angebot" ? `<button id="reqok" title="Auftrag annehmen (Status offen)">Annehmen</button><button class="ghost danger" id="reqno" title="Anfrage ablehnen (Status storniert)">Ablehnen</button>` : ""}</div>
           <div class="small muted" style="margin-bottom:8px">${ord.discount_code ? `Rabattcode <strong>${esc(ord.discount_code)}</strong> · ` : ""}${ord.reference ? `Referenz ${esc(ord.reference)} · ` : ""}Sprache ${ord.language === "en" ? "Englisch" : "Deutsch"} · eingegangen ${dt(ord.created)}</div>
           ${ord.message ? `<div class="msg">${esc(ord.message)}</div>` : `<div class="muted small">Keine Nachricht.</div>`}
           ${ord.status === "anfrage" ? `<div class="small muted" style="margin-top:10px">Der Preis der Position ist der automatische Richtpreis. Prüfe und slice das Modell, passe den Preis an (oder füge den echten Druck hinzu) und schicke dann das Angebot.</div>` : ""}
         </div>` : ""}
         ${o.ebay_order ? ebayOrderCard(o.ebay_order, o.carriers) : ""}
-        ${!o.ebay_order && (o.ebay || (o.ebay_ready && ord.status !== "storniert")) ? ebayCard(o.ebay, o.ebay_ready, ord, o.ebay_price) : ""}
+        ${o.etsy_order ? etsyOrderCard(o.etsy_order, o.carriers) : ""}
+        ${!o.ebay_order && !o.etsy_order && (o.ebay || (o.ebay_ready && ord.status !== "storniert")) ? ebayCard(o.ebay, o.ebay_ready, ord, o.ebay_price) : ""}
         <div class="card"><div class="row" style="margin-bottom:8px"><h3 style="margin:0">Dateien</h3><span class="spacer"></span>
             <select id="filelib" style="max-width:200px;display:none"></select>
             <label class="btn" style="cursor:pointer">Datei hinzufügen<input type="file" id="fileup" multiple style="display:none"></label></div>
@@ -1402,6 +1428,11 @@ views.order = async (id) => {
   if ($("#shipgo")) $("#shipgo").onclick = async (e) => {
     e.target.disabled = true;
     try { await api(`/orders/${id}/ebay/ship`, { method: "POST", body: { carrier: $("#shipcar").value, tracking: $("#shiptrk").value } }); toast("Versand an eBay gemeldet"); } catch { e.target.disabled = false; return; }
+    route();
+  };
+  if ($("#etshipgo")) $("#etshipgo").onclick = async (e) => {
+    e.target.disabled = true;
+    try { await api(`/orders/${id}/etsy/ship`, { method: "POST", body: { carrier: $("#etcar").value, tracking: $("#ettrk").value } }); toast("Versand an Etsy gemeldet"); } catch { e.target.disabled = false; return; }
     route();
   };
   if ($("#ebcopy")) $("#ebcopy").onclick = async () => { try { await navigator.clipboard.writeText(o.ebay.url); toast("Link kopiert"); } catch { toast(o.ebay.url); } };
@@ -1516,13 +1547,24 @@ function priceText(p) {
   return lo === hi ? eur(lo) : `${eur(lo)} – ${eur(hi)}`;
 }
 
-async function productDialog(pr, preset, ebayOn = true) {
+async function productDialog(pr, preset, ebayOn = true, etsyOn = false) {
   const [{ methods: ships }, { models: libModels }] = await Promise.all([api("/shipping-methods"), loadModels()]);
   const v = pr || preset || { name: "", description: "", price: 0, cost: 0, archived: false };
   const shipSel = ships.filter((m) => !m.archived || m.id === v.shipping_id);
   const e = (pr && pr.ebay) || { enabled: false, quantity: 1, title: "", description: "", category_id: "", aspects: "" };
+  const et = (pr && pr.etsy) || { enabled: false, title: "", description: "", tags: "", taxonomy_id: "", shipping_profile_id: "" };
   const imgs = (pr && pr.images) || [];
   const md = pr && pr.model;
+  const etsyBox = etsyOn || et.enabled || et.status ? `
+      <div class="wide" style="border-top:1px solid var(--line);margin-top:6px;padding-top:12px"><label class="small"><input type="checkbox" name="etc" ${et.enabled ? "checked" : ""}> <strong>Bei Etsy anbieten</strong> – Layra stellt den Artikel in deinen Etsy-Shop und hält Preis, Texte, Bilder, Varianten und Bestand aktuell</label></div>
+      <div class="wide form" id="etfields" style="${et.enabled ? "" : "display:none"};padding:0">
+        <label class="f wide">Etsy-Titel<input name="ett" maxlength="140" value="${esc(et.title)}" placeholder="leer = eBay-Titel bzw. Name (max. 140 Zeichen)"></label>
+        <label class="f wide">Etsy-Beschreibung<textarea name="etd" rows="3" placeholder="leer = eBay-Beschreibung bzw. Details. Etsy zeigt nur Text: „## “ wird zur Zeile, „- “ zu „•“">${esc(et.description)}</textarea></label>
+        <label class="f wide">Tags (mit Komma getrennt, max. 13, je 20 Zeichen)<input name="etg" value="${esc(et.tags)}" placeholder="z. B. Kabelhalter, Schreibtisch, Ordnung"></label>
+        <label class="f">Kategorie-Nr.<input name="etx" value="${esc(et.taxonomy_id)}" placeholder="leer = aus Einstellungen"></label>
+        <label class="f">Versandprofil-Nr.<input name="ets" value="${esc(et.shipping_profile_id)}" placeholder="leer = aus Einstellungen"></label>
+        ${et.status ? `<div class="wide small">${etsyBadge(et)} ${et.url ? `<a href="${esc(et.url)}" target="_blank" rel="noopener">${esc(et.url)}</a>` : ""}${et.error ? `<div style="color:var(--bad)">${esc(et.error)}</div>` : ""}</div>` : ""}
+      </div>` : "";
   const ebayBox = ebayOn ? `
       <div class="wide" style="border-top:1px solid var(--line);margin-top:6px;padding-top:12px"><label class="small"><input type="checkbox" name="eb" ${e.enabled ? "checked" : ""}> <strong>Bei eBay anbieten</strong> – Layra stellt den Artikel ein und hält Preis, Texte, Bilder und Bestand aktuell</label></div>
       <div class="wide form" id="ebfields" style="${e.enabled ? "" : "display:none"};padding:0">
@@ -1562,6 +1604,7 @@ async function productDialog(pr, preset, ebayOn = true) {
           <label class="btn" style="cursor:pointer;align-self:center">${md ? "Anderes Modell …" : "Modell wählen …"}<input type="file" name="mdl" accept=".stl,.3mf,.obj,.amf" style="display:none"></label>
           ${libModels.some((m) => m.has_preview) ? `<select name="mlib" style="align-self:center;max-width:220px" title="Modell aus der Bibliothek nehmen">${modelOptions(libModels.filter((m) => m.has_preview), null, "oder aus Bibliothek …")}</select>` : ""}<span class="small muted" id="mdlsel" style="align-self:center"></span></div></div>
       ${ebayBox}
+      ${etsyBox}
     </div>`, [{ label: "Abbrechen" }, { label: "Speichern", cls: "primary", submit: true, action: async () => {
       const f = $("#dlgForm").elements;
       readVars();
@@ -1591,11 +1634,17 @@ async function productDialog(pr, preset, ebayOn = true) {
         errs = r.ebay_error ? [r.ebay_error] : [];
         if (!errs.length && r.ebay && f.eb.checked) toast(r.ebay.status === "aktiv" ? "Artikel gespeichert und bei eBay aktuell" : "Artikel gespeichert");
       }
-      if (errs.length) toast("Gespeichert, aber eBay: " + errs[0], true); else if (!(f.eb && f.eb.checked)) toast("Artikel gespeichert");
+      if (f.etc && (f.etc.checked || (pr && pr.etsy))) {
+        const r = await api(`/products/${id}/etsy`, { method: "PUT", body: { enabled: f.etc.checked, title: f.ett.value, description: f.etd.value, tags: f.etg.value, taxonomy_id: f.etx.value, shipping_profile_id: f.ets.value } });
+        if (r.etsy_error) errs.push("Etsy – " + r.etsy_error);
+        else if (r.etsy && f.etc.checked && !errs.length && !(f.eb && f.eb.checked)) toast(r.etsy.status === "aktiv" ? "Artikel gespeichert und bei Etsy aktuell" : "Artikel gespeichert");
+      }
+      if (errs.length) toast(errs[0].startsWith("Etsy – ") ? "Gespeichert, aber " + errs[0] : "Gespeichert, aber eBay: " + errs[0], true); else if (!(f.eb && f.eb.checked) && !(f.etc && f.etc.checked)) toast("Artikel gespeichert");
       if (location.hash === "#products") views.products(); else if (location.hash === "#inventory") views.inventory();
     }}]);
   const f = $("#dlgForm");
   if (f.elements.eb) f.elements.eb.onchange = () => ($("#ebfields").style.display = f.elements.eb.checked ? "" : "none");
+  if (f.elements.etc) f.elements.etc.onchange = () => ($("#etfields").style.display = f.elements.etc.checked ? "" : "none");
   // variants table: one column per name ("Farbe, Größe"), price (empty = article price), stock, picture
   let vrows = ((pr && pr.variants) || []).map((x) => ({ id: x.id, values: [...x.values], price: x.price || "", stock: x.stock, image_id: x.image_id || "" }));
   const vattrs = () => f.elements.vattrs.value.split(/[,;/]/).map((x) => x.trim()).filter(Boolean);
@@ -1703,9 +1752,16 @@ function ebayBadge(e) {
   return t ? `<span class="badge ${c}" ${e.error ? `title="${esc(e.error)}"` : ""}>${t}</span>` : "";
 }
 
+function etsyBadge(e) {
+  const m = { aktiv: ["b-ok", "Etsy online"], beendet: ["", "Etsy beendet"], ausverkauft: ["b-warn", "Etsy ausverkauft"], fehler: ["b-bad", "Etsy Fehler"] };
+  const [c, t] = m[e.status] || ["", ""];
+  return t ? `<span class="badge ${c}" ${e.error ? `title="${esc(e.error)}"` : ""}>${t}</span>` : "";
+}
+const etsyCell = (e) => (e && (e.enabled || e.status) ? (e.url && e.status === "aktiv" ? `<a href="${esc(e.url)}" target="_blank" rel="noopener">${etsyBadge(e)}</a>` : etsyBadge(e) || `<span class="badge">nicht eingestellt</span>`) : "");
+
 // ---------- inventory (finished prints) ----------
 const jobSel = new Set();
-const moveReason = { druck: "Druck eingelagert", manuell: "von Hand", auftrag: "für Auftrag", ebay: "eBay-Verkauf", korrektur: "Bestand geändert" };
+const moveReason = { druck: "Druck eingelagert", manuell: "von Hand", auftrag: "für Auftrag", ebay: "eBay-Verkauf", etsy: "Etsy-Verkauf", korrektur: "Bestand geändert" };
 const signed = (n) => (n > 0 ? "+" : "−") + Math.abs(n);
 function movesTable(moves, withName = true) {
   if (!moves.length) return `<div class="empty">Noch keine Bewegungen.</div>`;
@@ -1793,12 +1849,12 @@ views.inventory = async () => {
       <div class="tile"><div class="k">Verkaufswert</div><div class="v">${eur(r.value)}</div></div>
     </div>
     <div class="card tablewrap">
-    ${items.length ? `<table><thead><tr><th>Artikel</th><th>Lagerort</th><th class="num">Auf Lager</th><th class="num">Kosten/Stk.</th><th class="num">Preis/Stk.</th><th class="num">Wert</th><th>eBay</th><th></th></tr></thead><tbody>
+    ${items.length ? `<table><thead><tr><th>Artikel</th><th>Lagerort</th><th class="num">Auf Lager</th><th class="num">Kosten/Stk.</th><th class="num">Preis/Stk.</th><th class="num">Wert</th><th>Online</th><th></th></tr></thead><tbody>
       ${items.map((p) => `<tr style="${p.archived ? "opacity:.55" : ""}"><td>${prodThumb(p)}<strong>${esc(p.name)}</strong>${p.archived ? ` <span class="badge">archiviert</span>` : ""}${p.description ? `<div class="small muted" style="white-space:pre-line">${esc(p.description)}</div>` : ""}${varSummary(p)}</td>
         <td class="small">${esc(p.location) || `<span class="muted">–</span>`}</td>
         <td class="num" style="white-space:nowrap"><button class="ghost icon" data-iout="${p.id}" title="Ausbuchen" ${p.stock ? "" : "disabled"}>−</button><strong style="display:inline-block;min-width:2.2em;text-align:center">${p.stock}</strong><button class="ghost icon" data-iin="${p.id}" title="Einlagern">+</button></td>
         <td class="num muted">${eur(p.cost)}</td><td class="num">${priceText(p)}</td><td class="num">${eur(hasVar(p) ? p.variants.reduce((a, v) => a + varPrice(p, v) * v.stock, 0) : p.price * p.stock)}</td>
-        <td>${p.ebay && (p.ebay.enabled || p.ebay.status) ? (p.ebay.url && p.ebay.status === "aktiv" ? `<a href="${esc(p.ebay.url)}" target="_blank" rel="noopener">${ebayBadge(p.ebay)}</a>` : ebayBadge(p.ebay)) : `<span class="muted small">–</span>`}</td>
+        <td>${p.ebay && (p.ebay.enabled || p.ebay.status) ? (p.ebay.url && p.ebay.status === "aktiv" ? `<a href="${esc(p.ebay.url)}" target="_blank" rel="noopener">${ebayBadge(p.ebay)}</a>` : ebayBadge(p.ebay)) : p.etsy && (p.etsy.enabled || p.etsy.status) ? "" : `<span class="muted small">–</span>`} ${etsyCell(p.etsy)}</td>
         <td class="num"><button class="ghost" data-ihist="${p.id}">Verlauf</button><button class="ghost" data-iedit="${p.id}">Bearbeiten</button></td></tr>`).join("")}
       </tbody></table>` : `<div class="empty">${r.items.length ? "Gerade liegt nichts auf Lager." : "Noch keine Artikel."} Buche fertige Teile unter <a href="#jobs">Drucke</a> mit <strong>Ins Inventar</strong> ein oder lege einen Artikel mit Bestand an.</div>`}
     </div>
@@ -1807,12 +1863,12 @@ views.inventory = async () => {
   const iq = $("#iq");
   iq.addEventListener("input", () => { invFilter = iq.value; clearTimeout(iq._t); iq._t = setTimeout(async () => { await views.inventory(); const n = $("#iq"); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 250); });
   $("#iall").onchange = (e) => { invAll = e.target.checked; views.inventory(); };
-  $("#inew").onclick = async () => { const r0 = await api("/products"); productDialog(null, null, r0.ebay_connected); };
+  $("#inew").onclick = async () => { const r0 = await api("/products"); productDialog(null, null, r0.ebay_connected, r0.etsy_connected); };
   view.querySelectorAll("[data-iin]").forEach((b) => (b.onclick = () => stockDialog(byId(b.dataset.iin), 1)));
   view.querySelectorAll("[data-iout]").forEach((b) => (b.onclick = () => stockDialog(byId(b.dataset.iout), -1)));
   view.querySelectorAll("[data-iedit]").forEach((b) => (b.onclick = async () => {
     const r0 = await api("/products");
-    productDialog(r0.products.find((p) => p.id === +b.dataset.iedit), null, r0.ebay_connected);
+    productDialog(r0.products.find((p) => p.id === +b.dataset.iedit), null, r0.ebay_connected, r0.etsy_connected);
   }));
   view.querySelectorAll("[data-ihist]").forEach((b) => (b.onclick = async () => {
     const p = byId(b.dataset.ihist);
@@ -1825,25 +1881,26 @@ views.products = async () => {
   const view = $("#view");
   const [r0, sh] = await Promise.all([api("/products"), api("/shipping-methods")]);
   const { products } = r0;
-  const ebayOn = r0.ebay_connected;
+  const ebayOn = r0.ebay_connected, etsyOn = r0.etsy_connected;
   const shipName = (id) => (sh.methods.find((m) => m.id === id) || {}).name;
   view.innerHTML = `
     <div class="head"><div><h2>Artikel</h2><span class="muted small">Feste Produkte und Leistungen (Shop-Artikel, Versand, Design), die du schnell in Aufträge übernimmst</span></div><div class="row"><button id="shipping" title="Versandarten mit Preisen, die du Artikeln und Aufträgen zuordnest">Versandarten</button><button class="primary" id="newprod">+ Neuer Artikel</button></div></div>
     <div class="card tablewrap">
-    ${products.length ? `<table><thead><tr><th>Name</th><th>Details</th><th class="num">Preis</th><th class="num">Kosten</th><th class="num">Gewinn</th>${sh.methods.length ? "<th>Versand</th>" : ""}<th class="num" title="Fertig gedruckte Teile">Auf Lager</th>${ebayOn ? "<th>eBay</th>" : ""}<th></th></tr></thead><tbody>
+    ${products.length ? `<table><thead><tr><th>Name</th><th>Details</th><th class="num">Preis</th><th class="num">Kosten</th><th class="num">Gewinn</th>${sh.methods.length ? "<th>Versand</th>" : ""}<th class="num" title="Fertig gedruckte Teile">Auf Lager</th>${ebayOn ? "<th>eBay</th>" : ""}${etsyOn ? "<th>Etsy</th>" : ""}<th></th></tr></thead><tbody>
       ${products.map((p) => `<tr style="${p.archived ? "opacity:.55" : ""}"><td>${prodThumb(p)}<strong>${esc(p.name)}</strong>${p.archived ? ` <span class="badge">archiviert</span>` : ""}${varSummary(p)}</td>
         <td class="small muted" style="white-space:pre-line">${esc(p.description)}</td><td class="num">${priceText(p)}</td><td class="num muted">${eur(p.cost)}</td>
         <td class="num"${p.ebay_fee ? ` title="Bei Verkauf über eBay: ${eur(p.price)} − Kosten ${eur(p.cost)} − eBay-Gebühren ~${eur(p.ebay_fee)} (auf Preis + Versand)"` : ""}>${eur(p.price - p.cost - (p.ebay_fee || 0))}${p.ebay_fee ? `<div class="small muted">nach eBay ~${eur(p.ebay_fee)}</div>` : ""}</td>
         ${sh.methods.length ? `<td class="small">${p.shipping_id && shipName(p.shipping_id) ? esc(shipName(p.shipping_id)) : `<span class="muted">–</span>`}</td>` : ""}
         <td class="num" style="white-space:nowrap"><button class="ghost icon" data-stock="${p.id}" data-d="-1" title="1 Stück ausbuchen" ${p.stock ? "" : "disabled"}>−</button><strong style="display:inline-block;min-width:2.2em;text-align:center">${p.stock}</strong><button class="ghost icon" data-stock="${p.id}" data-d="1" title="1 Stück einlagern">+</button></td>
         ${ebayOn ? `<td>${p.ebay && (p.ebay.enabled || p.ebay.status) ? `${p.ebay.url && p.ebay.status === "aktiv" ? `<a href="${esc(p.ebay.url)}" target="_blank" rel="noopener">${ebayBadge(p.ebay)}</a>` : ebayBadge(p.ebay) || `<span class="badge">nicht eingestellt</span>`}${p.ebay.sold ? `<div class="small muted">${p.ebay.sold} verkauft</div>` : ""}` : ""}</td>` : ""}
+        ${etsyOn ? `<td>${etsyCell(p.etsy)}</td>` : ""}
         <td class="num"><button class="ghost" data-toord="${p.id}">+ Auftrag</button><button class="ghost" data-pedit="${p.id}">Bearbeiten</button><button class="ghost danger" data-pdel="${p.id}">Löschen</button></td></tr>`).join("")}
       </tbody></table>` : `<div class="empty">Noch keine Artikel. Lege Produkte aus deinem Shop oder feste Leistungen wie Versand an. Im Kalkulator kannst du ein Ergebnis direkt als Artikel speichern.</div>`}
     </div>`;
   const byId = (id) => products.find((p) => p.id === +id);
-  $("#newprod").onclick = () => productDialog(null, null, ebayOn);
+  $("#newprod").onclick = () => productDialog(null, null, ebayOn, etsyOn);
   $("#shipping").onclick = () => (location.hash = "#shipping");
-  view.querySelectorAll("[data-pedit]").forEach((b) => (b.onclick = () => productDialog(byId(b.dataset.pedit), null, ebayOn)));
+  view.querySelectorAll("[data-pedit]").forEach((b) => (b.onclick = () => productDialog(byId(b.dataset.pedit), null, ebayOn, etsyOn)));
   if (ebayOn && products.some((p) => p.ebay && p.ebay.status === "aktiv") && !views.products.refreshed) {
     views.products.refreshed = true;
     api("/products/ebay/refresh", { method: "POST" }).then((r) => { if (r.changed && location.hash === "#products") { toast("eBay-Verkäufe übernommen"); views.products(); } }).catch(() => {}).finally(() => setTimeout(() => (views.products.refreshed = false), 60000));
@@ -2086,7 +2143,7 @@ views.settings = async () => {
   loadStatus();
   const view = $("#view");
   const [{ settings: s, printers }, mats, comp, shop, ms] = await Promise.all([api("/settings"), api("/materials"), api("/company"), api("/shop-settings"), api("/mail-settings")]);
-  const [eb, ai] = await Promise.all([api("/ebay-settings"), api("/ai-settings")]);
+  const [eb, ai, et] = await Promise.all([api("/ebay-settings"), api("/ai-settings"), api("/etsy-settings")]);
   const [{ users }, { tokens }, bk] = await Promise.all([api("/users"), api("/tokens"), api("/backup-settings")]);
   const ml = ms.mail;
   const bs = bk.settings, bst = bk.state;
@@ -2261,6 +2318,41 @@ views.settings = async () => {
         ${eb.connected ? `<div class="small muted" style="margin-top:10px">Bestellungen und Verkäufe holt Layra alle 10 Minuten von eBay${eb.orders_checked ? `, zuletzt ${dt(eb.orders_checked)}` : ""}.</div>` : ""}
         <div class="row" style="margin-top:14px"><button type="button" id="ebpol" ${eb.connected ? "" : "disabled"}>Richtlinien laden</button>${eb.connected && eb.sandbox ? `<button type="button" id="ebsbpol" title="Nur Sandbox: schaltet die Geschäftsrichtlinien frei und legt je eine Test-Richtlinie an">Sandbox-Richtlinien anlegen</button>` : ""}${eb.connected ? `<button type="button" id="ebsync">Bestellungen jetzt abrufen</button>` : ""}<span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
       </form>
+      <form class="card" id="etsyf"><h3>Etsy</h3>
+        <div class="small muted" style="margin-bottom:10px">Layra stellt Artikel mit „Bei Etsy anbieten“ in deinen Etsy-Shop (Preis, Texte, Tags, Bilder, Varianten und Bestand), holt alle 10 Minuten die Etsy-Bestellungen als Auftrag mit Rechnung ab und meldet den Versand an Etsy. Ein Etsy-Verkauf senkt den Bestand, eBay zieht mit. Wie du die Schlüssel bekommst, steht unter Hilfe → Etsy.</div>
+        <div class="row" style="gap:8px;margin-bottom:12px">
+          ${et.connected ? `<span class="badge b-ok">verbunden${et.shop_name ? ` mit ${esc(et.shop_name)}` : ""}</span>` : `<span class="badge">nicht verbunden</span>`}
+          ${et.connected && et.missing.length ? `<span class="badge b-warn">es fehlt: ${esc(et.missing.join(", "))}</span>` : ""}${et.connected && !et.missing.length ? `<span class="badge b-ok">bereit</span>` : ""}
+          <span class="spacer"></span>
+          ${et.connected ? `<button type="button" class="ghost danger" id="etdisc">Trennen</button>` : `<button type="button" id="etconn" ${et.keystring && et.has_secret && et.redirect_uri ? "" : "disabled title=\"Zuerst Schlüssel und Callback-URL eintragen und speichern\""}>Mit Etsy verbinden</button>`}
+        </div>
+        <div class="form">
+          <label class="f">API-Key (Keystring)<input name="keystring" value="${esc(et.keystring)}" autocomplete="off"></label>
+          <label class="f">Shared Secret<input type="password" name="shared_secret" value="" autocomplete="new-password" placeholder="${et.has_secret ? "gespeichert – leer lassen zum Behalten" : ""}"></label>
+          <label class="f wide">Callback-URL (genau so bei Etsy eintragen)<input name="redirect_uri" value="${esc(et.redirect_uri)}" placeholder="${esc(location.origin)}/etsy/callback" title="Etsy leitet nach der Anmeldung hierhin weiter. Zeigt sie auf Layra (https), verbindet Layra sich selbst; sonst kopierst du die Adresse zurück."></label>
+          <label class="f wide">Standard-Kategorie<span class="row" style="gap:8px"><input name="taxonomy_id" value="${esc(et.taxonomy_id)}" placeholder="Nr." style="max-width:110px"><input name="taxonomy_name" value="${esc(et.taxonomy_name)}" readonly placeholder="über „Suchen“ wählen" style="flex:1"><button type="button" id="ettax" ${et.keystring ? "" : "disabled"}>Suchen …</button></span></label>
+          <label class="f">Versandprofil<select name="shipping_profile_id" data-etp="shipping"><option value="${esc(et.shipping_profile_id)}">${esc(et.shipping_profile_id || "– laden –")}</option></select></label>
+          <label class="f">Rückgaberichtlinie<select name="return_policy_id" data-etp="returns"><option value="${esc(et.return_policy_id)}">${esc(et.return_policy_id || "– keine / laden –")}</option></select></label>
+          <label class="f">Bearbeitungsprofil<select name="readiness_state_id" data-etp="readiness"><option value="${esc(et.readiness_state_id)}">${esc(et.readiness_state_id || "– laden –")}</option></select></label>
+          <label class="f">Hergestellt von<select name="who_made">${[["i_did", "mir (ich habe es gemacht)"], ["collective", "einem Mitglied meines Shops"], ["someone_else", "einer anderen Firma oder Person"]].map(([k, t]) => `<option value="${k}" ${et.who_made === k ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+          <label class="f">Hergestellt<select name="when_made">${[["made_to_order", "auf Bestellung"], [et.when_made, et.when_made]].filter(([k], i) => i === 0 || (k && k !== "made_to_order")).map(([k, t]) => `<option value="${esc(k)}" ${et.when_made === k ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>
+          <label class="f wide">Tags für alle Artikel (mit Komma getrennt)<input name="tags" value="${esc(et.tags)}" placeholder="z. B. 3D Druck, Geschenk"></label>
+        </div>
+        <div style="margin-top:10px"><label class="small"><input type="checkbox" name="auto_invoice" ${et.auto_invoice ? "checked" : ""}> Für jede Etsy-Bestellung automatisch eine Rechnung schreiben (mit Zahlungsart, als bezahlt)</label></div>
+        <h3 style="margin-top:16px">Etsy-Gebühren (nur intern)</h3>
+        <div class="small muted" style="margin-bottom:10px">Etsy meldet keine Gebühren pro Bestellung, Layra schätzt sie mit diesen Werten auf den Gesamtbetrag inkl. Versand und zieht sie in Aufträgen vom Gewinn ab. Sie stehen nie auf einer Rechnung. Ohne USt-IdNr. bei Etsy berechnet Etsy Umsatzsteuer auf seine Gebühren (nicht auf die Zahlungsabwicklung).</div>
+        <div class="form">
+          <label class="f">Transaktionsgebühr (%)<input type="number" name="fee_transaction" min="0" step="0.1" value="${et.fee_transaction}"></label>
+          <label class="f">Zahlungsabwicklung (%)<input type="number" name="fee_payment_percent" min="0" step="0.1" value="${et.fee_payment_percent}"></label>
+          <label class="f">… plus je Bestellung (€)<input type="number" name="fee_payment_fixed" min="0" step="0.01" value="${et.fee_payment_fixed}"></label>
+          <label class="f" title="0,20 USD je verkauftem Stück, weil sich das Angebot automatisch verlängert">Einstellgebühr je Stück (€)<input type="number" name="fee_listing" min="0" step="0.01" value="${et.fee_listing}"></label>
+          <label class="f" title="Nur in manchen Ländern, für Deutschland meist 0">Regulierungsgebühr (%)<input type="number" name="fee_regulatory" min="0" step="0.01" value="${et.fee_regulatory}"></label>
+          <label class="f">USt auf Etsy-Gebühren (%)<input type="number" name="fee_vat" min="0" step="1" value="${et.fee_vat}"></label>
+        </div>
+        <div class="small muted" style="margin-top:6px">Beispiel: Bestellung über 20 € (inkl. Versand, 1 Stück) kostet <span id="etfeeex"></span> Gebühren.</div>
+        ${et.connected ? `<div class="small muted" style="margin-top:10px">Bestellungen holt Layra alle 10 Minuten von Etsy${et.orders_checked ? `, zuletzt ${dt(et.orders_checked)}` : ""}.</div>` : ""}
+        <div class="row" style="margin-top:14px"><button type="button" id="etload" ${et.connected ? "" : "disabled"}>Shop-Daten laden</button>${et.connected ? `<button type="button" id="etsync">Bestellungen jetzt abrufen</button>` : ""}<span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
+      </form>
       <form class="card" id="aif"><h3>KI-Texte</h3>
         <div class="small muted" style="margin-bottom:10px">Mit dem Knopf „Beschreibung generieren“ im Artikel schreibt Layra eBay-Titel, eBay-Beschreibung, Artikelmerkmale und Details aus Name, Details und Bildern. Du prüfst den Text und speicherst erst danach. Dafür brauchst du einen API-Schlüssel (OpenAI: platform.openai.com, Claude: console.anthropic.com); ein ChatGPT- oder Claude-Abo reicht nicht. Abgerechnet wird pro Text beim Anbieter.</div>
         <div class="row" style="gap:8px;margin-bottom:12px">${ai.ready ? `<span class="badge b-ok">bereit</span>` : ai.provider === "aus" ? `<span class="badge">aus</span>` : `<span class="badge b-warn">Schlüssel fehlt</span>`}</div>
@@ -2411,6 +2503,68 @@ views.settings = async () => {
     feeEx();
   };
   feeEx();
+  const etsyBody = () => {
+    const o = {};
+    for (const el of $("#etsyf").elements) { if (!el.name) continue; o[el.name] = el.type === "checkbox" ? el.checked : el.value.trim(); }
+    for (const k of ["fee_transaction", "fee_payment_percent", "fee_payment_fixed", "fee_listing", "fee_regulatory", "fee_vat"]) o[k] = +o[k] || 0;
+    return o;
+  };
+  const etFeeEx = () => {
+    const f = $("#etsyf").elements, t = 20;
+    const etsy = (t * ((+f.fee_transaction.value || 0) + (+f.fee_regulatory.value || 0)) / 100 + (+f.fee_listing.value || 0)) * (1 + (+f.fee_vat.value || 0) / 100);
+    $("#etfeeex").textContent = eur(etsy + t * (+f.fee_payment_percent.value || 0) / 100 + (+f.fee_payment_fixed.value || 0));
+  };
+  for (const k of ["fee_transaction", "fee_payment_percent", "fee_payment_fixed", "fee_listing", "fee_regulatory", "fee_vat"]) $("#etsyf").elements[k].oninput = etFeeEx;
+  etFeeEx();
+  $("#etsyf").onsubmit = async (e) => { e.preventDefault(); await api("/etsy-settings", { method: "PUT", body: etsyBody() }); toast("Etsy-Einstellungen gespeichert"); loadStatus(true); views.settings(); };
+  if ($("#etconn")) $("#etconn").onclick = async () => {
+    await api("/etsy-settings", { method: "PUT", body: etsyBody() });
+    const { url } = await api("/etsy/consent");
+    window.open(url, "_blank");
+    dialog("Mit Etsy verbinden", `<p>Im neuen Tab meldest du dich bei Etsy an und erlaubst Layra den Zugriff auf deinen Shop.</p>
+      <p class="muted small">Zeigt deine Callback-URL auf Layra, ist die Verbindung danach schon fertig und du kannst dieses Fenster schließen. Sonst kopierst du die komplette Adresse aus der Adresszeile der Seite, auf der Etsy dich gelandet hat (sie enthält <code>code=…</code>), und fügst sie hier ein.</p>
+      <label class="f wide">Adresse oder Code<input name="code" required autocomplete="off"></label>`,
+      [{ label: "Schließen", action: () => views.settings() }, { label: "Verbinden", cls: "primary", submit: true, action: async () => {
+        await api("/etsy/connect", { method: "POST", body: { code: $("#dlgForm").elements.code.value } }); toast("Mit Etsy verbunden"); loadStatus(true); views.settings();
+      }}]);
+  };
+  if ($("#etdisc")) $("#etdisc").onclick = async () => {
+    if (!(await confirmDlg("Etsy trennen?", "Layra kann dann keine Artikel mehr zu Etsy schicken und keine Bestellungen abholen. Bestehende Angebote bleiben bei Etsy.", "Trennen"))) return;
+    await api("/etsy/disconnect", { method: "POST" }); loadStatus(true); views.settings();
+  };
+  if ($("#etsync")) $("#etsync").onclick = async (e) => {
+    e.target.disabled = true;
+    try { const r = await api("/etsy/orders/sync", { method: "POST" }); toast(r.changed ? `${r.changed} Etsy-Bestellung(en) übernommen` : "Keine neuen Etsy-Bestellungen"); } finally { views.settings(); }
+  };
+  const etLoad = async (silent) => {
+    const d = silent ? await fetch("/api/etsy/shop-data").then((r) => (r.ok ? r.json() : null)).catch(() => null) : await api("/etsy/shop-data");
+    if (!d || !$("#etsyf")) return;
+    view.querySelectorAll("select[data-etp]").forEach((sel) => {
+      const list = d[sel.dataset.etp] || [], cur = sel.value;
+      sel.innerHTML = `<option value="">– ${sel.dataset.etp === "returns" ? "keine" : "wählen"} –</option>` + list.map((p) => `<option value="${esc(p.id)}" ${p.id === cur || (list.length === 1 && sel.dataset.etp !== "returns") ? "selected" : ""}>${esc(p.name)}</option>`).join("");
+    });
+    const ok = d.shipping.length && d.readiness.length;
+    if (!silent || !ok) toast(ok ? "Shop-Daten geladen – auswählen und speichern" : "Lege bei Etsy zuerst ein Versandprofil und ein Bearbeitungsprofil an (Shop-Manager → Einstellungen → Versand)", !ok);
+  };
+  $("#etload").onclick = () => etLoad(false);
+  // show names instead of numbers
+  if (et.connected && (et.shipping_profile_id || et.readiness_state_id)) etLoad(true);
+  $("#ettax").onclick = () => {
+    dialog("Etsy-Kategorie suchen", `<label class="f wide">Suchbegriff<input name="q" autocomplete="off" placeholder="z. B. Vase, Halter, Figur"></label><div id="taxres" class="small" style="margin-top:10px;max-height:50vh;overflow:auto"></div>`, [{ label: "Schließen" }]);
+    const q = $("#dlgForm").elements.q;
+    let t;
+    q.oninput = () => { clearTimeout(t); t = setTimeout(async () => {
+      if (q.value.trim().length < 2) { $("#taxres").innerHTML = ""; return; }
+      const { results } = await api("/etsy/taxonomy?q=" + encodeURIComponent(q.value.trim()));
+      $("#taxres").innerHTML = results.length ? results.map((r) => `<div style="padding:4px 0"><button type="button" class="ghost" data-tax="${esc(r.id)}" data-name="${esc(r.name)}">Wählen</button> ${esc(r.name)} <span class="muted">(${esc(r.id)})</span></div>`).join("") : `<span class="muted">Nichts gefunden.</span>`;
+      $("#taxres").querySelectorAll("[data-tax]").forEach((b) => (b.onclick = () => {
+        const f = $("#etsyf").elements; f.taxonomy_id.value = b.dataset.tax; f.taxonomy_name.value = b.dataset.name;
+        $("#dlg").close(); toast("Kategorie gewählt – zum Übernehmen speichern");
+      }));
+    }, 300); };
+    q.onkeydown = (ev) => { if (ev.key === "Enter") ev.preventDefault(); };
+    q.focus();
+  };
   $("#aif").onsubmit = async (e) => {
     e.preventDefault();
     const o = {};
