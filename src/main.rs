@@ -40,7 +40,7 @@ use std::sync::Arc;
 
 fn usage() -> ! {
     eprintln!(
-        "Layra {}\n\nUsage: layra [--config FILE] [--set-password USER]\n\n  --config FILE         config file (default: config.yml, created if missing)\n  --set-password USER   set (or create) a login, reads the password from stdin, then exits\n  --version             print version",
+        "Layra {}\n\nUsage: layra [--config FILE] [--set-password USER] [--update-config]\n\n  --config FILE         config file (default: config.yml, created if missing)\n  --set-password USER   set (or create) a login, reads the password from stdin, then exits\n  --update-config       add entries missing in the config file (after an update), then exit\n  --version             print version",
         env!("CARGO_PKG_VERSION")
     );
     std::process::exit(2);
@@ -56,11 +56,13 @@ async fn main() {
 
     let mut config_path = PathBuf::from("config.yml");
     let mut set_password: Option<String> = None;
+    let mut update_config = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--config" | "-c" => config_path = args.next().map(PathBuf::from).unwrap_or_else(|| usage()),
             "--set-password" => set_password = Some(args.next().unwrap_or_else(|| usage())),
+            "--update-config" => update_config = true,
             "--version" | "-V" => {
                 println!("layra {}", env!("CARGO_PKG_VERSION"));
                 return;
@@ -69,6 +71,17 @@ async fn main() {
         }
     }
 
+    if update_config {
+        match config::Config::update_file(&config_path) {
+            Ok(a) if a.is_empty() => println!("{}: vollständig", config_path.display()),
+            Ok(a) => println!("{}: ergänzt um {}", config_path.display(), a.join(", ")),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let cfg = match config::Config::load_or_create(&config_path) {
         Ok(c) => c,
         Err(e) => {
