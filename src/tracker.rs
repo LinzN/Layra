@@ -81,6 +81,8 @@ pub type Live = Arc<RwLock<HashMap<String, LivePrinter>>>;
 
 /// U1 has 4 toolheads; accept a few more in case of future models.
 const MAX_TOOLHEADS: i64 = 8;
+/// Toolheads of the Snapmaker U1.
+const U1_TOOLHEADS: i64 = 4;
 
 /// Route one MQTT message. `base` is the bridge's base topic.
 #[cfg(test)]
@@ -157,7 +159,7 @@ pub fn handle_message_at(db: &Db, live: &Live, base: &str, topic: &str, payload:
                 due
             };
             if touch {
-                log_err(db.touch_printer(printer, v.get("toolheadCount").and_then(Value::as_i64), Some("snapmaker")));
+                log_err(db.touch_printer(printer, Some(snapmaker_toolheads(&v)), Some("snapmaker")));
             }
             process_state_at(db, printer, &v, now);
         }
@@ -293,6 +295,25 @@ fn ensure_spool(db: &Db, printer: &str, toolhead: i64, v: &Value) {
         tracing::info!("{printer} T{toolhead}: no spool assigned, using spool #{id} from the last print");
         log_err(db.assign(printer, toolhead, Some(id), false));
     }
+}
+
+/// Toolheads of a snapmaker2mqtt printer. The bridge sends no count, and the keys of an
+/// empty toolhead can be missing from a message, so the U1's four are the minimum.
+pub(crate) fn snapmaker_toolheads(v: &Value) -> i64 {
+    if let Some(n) = v.get("toolheadCount").and_then(Value::as_i64) {
+        return n.clamp(1, MAX_TOOLHEADS);
+    }
+    let highest = v
+        .as_object()
+        .map(|m| {
+            m.keys()
+                .filter_map(|k| k.strip_prefix("toolhead")?.chars().next()?.to_digit(10))
+                .map(|d| d as i64 + 1)
+                .max()
+                .unwrap_or(0)
+        })
+        .unwrap_or(0);
+    highest.clamp(U1_TOOLHEADS, MAX_TOOLHEADS)
 }
 
 /// Current chamber heater power in watts, if the printer reports a heater.
@@ -805,6 +826,18 @@ mod tests {
         // two capped gaps (2 x 120 s) + 59 min at 300 W + 1 min at 150 W
         let expected = 2.0 * 300.0 * 120.0 / 3600.0 + 300.0 * 59.0 / 60.0 + 150.0 / 60.0;
         assert!((wh - expected).abs() < 1e-6, "{wh} != {expected}");
+    }
+
+    #[test]
+    fn snapmaker_has_four_toolheads_even_if_keys_are_missing() {
+        assert_eq!(snapmaker_toolheads(&json!({"toolhead0Temperature": 20, "toolhead2Temperature": 20})), 4);
+        assert_eq!(snapmaker_toolheads(&json!({"toolheadCount": 2})), 2);
+        let db = Db::open_memory();
+        let live: Live = Default::default();
+        let mut s = state("idle", 0.0, 0);
+        s.as_object_mut().unwrap().retain(|k, _| !k.starts_with("toolhead3"));
+        handle_message(&db, &live, "snapmaker2mqtt", "snapmaker2mqtt/u1/state", s.to_string().as_bytes());
+        assert_eq!(db.printer("u1").unwrap().unwrap().toolheads, Some(4));
     }
 
     #[test]
