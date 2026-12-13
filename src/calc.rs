@@ -151,6 +151,13 @@ pub struct CalcRequest {
     pub power_w: Option<f64>,
     /// Average power of a chamber heater during the print (0 / none = no heater).
     pub heater_w: Option<f64>,
+    /// Printer the print is planned on (for the learned power; empty = any).
+    pub printer: Option<String>,
+    /// Main material (for the learned power).
+    pub material: Option<String>,
+    /// Heater power learned from earlier prints, used when `heater_w` is none.
+    #[serde(skip)]
+    pub learned_heater_w: Option<f64>,
 }
 
 impl Default for CalcRequest {
@@ -164,6 +171,9 @@ impl Default for CalcRequest {
             quantity: 1,
             power_w: None,
             heater_w: None,
+            printer: None,
+            material: None,
+            learned_heater_w: None,
         }
     }
 }
@@ -183,6 +193,13 @@ pub struct CalcResult {
     pub price: f64,
     pub cost_per_piece: f64,
     pub price_per_piece: f64,
+    /// Printer power used for the electricity, in W.
+    pub printer_w: f64,
+    /// Chamber heater power used, in W.
+    pub heater_w: f64,
+    /// Where the printer power comes from (empty = settings, else learned basis).
+    pub printer_basis: String,
+    pub heater_basis: String,
 }
 
 /// Quote calculator: like a tracked job plus labor, extras and failure surcharge.
@@ -191,7 +208,9 @@ pub fn calculate(req: &CalcRequest, s: &Settings) -> CalcResult {
     let (filament_grams, filament) = req.filaments.iter().fold((0.0, 0.0), |(g, c), f| {
         (g + f.grams, c + f.grams * f.price_per_kg / 1000.0)
     });
-    let power = req.power_w.unwrap_or(s.default_power_w) + req.heater_w.unwrap_or(0.0).max(0.0);
+    let printer_w = req.power_w.unwrap_or(s.default_power_w).max(0.0);
+    let heater_w = req.heater_w.or(req.learned_heater_w).unwrap_or(0.0).max(0.0);
+    let power = printer_w + heater_w;
     let energy_kwh = power / 1000.0 * hours;
     let electricity = energy_kwh * s.electricity_price_kwh;
     let wear = s.wear_per_hour() * hours;
@@ -217,6 +236,10 @@ pub fn calculate(req: &CalcRequest, s: &Settings) -> CalcResult {
         price,
         cost_per_piece: total_cost / qty,
         price_per_piece: price / qty,
+        printer_w,
+        heater_w,
+        printer_basis: String::new(),
+        heater_basis: String::new(),
     }
 }
 
@@ -277,6 +300,7 @@ mod tests {
             quantity: 2,
             power_w: None,
             heater_w: None,
+            ..CalcRequest::default()
         };
         let r = calculate(&req, &s);
         approx(r.filament, 3.0);

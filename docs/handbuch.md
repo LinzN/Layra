@@ -187,13 +187,28 @@ Unter **Modelle** liegt deine Modell-Bibliothek: alle STL-, 3MF-, OBJ- und AMF-D
 
 Mit dem Kalkulator rechnest du einen Preis für einen Druck aus, **bevor** du druckst, z. B. für eine Kundenanfrage.
 
-1. **Bezeichnung**, Druckdauer aus dem Slicer, **Stück pro Druck**, Arbeitszeit (Nacharbeit, Verpacken), Extras (Magnete, Schrauben …) und optional die mittlere Leistung der Bauraumheizung.
+1. **Bezeichnung**, Druckdauer aus dem Slicer, **Stück pro Druck**, Arbeitszeit (Nacharbeit, Verpacken), Extras (Magnete, Schrauben …), auf welchem **Drucker** und mit welchem **Material** gedruckt wird (ohne Auswahl gilt das Material der ersten gewählten Spule). Das Feld **Bauraumheizung Ø (W)** bleibt leer, dann rechnet Layra mit dem gelernten Wert. 0 heißt ohne Heizung, eine Zahl gilt fest.
 2. **Filament**: Spule wählen (dann gilt ihr Preis) oder frei mit Preis pro kg, dazu die Grammzahl aus dem Slicer.
 
 Rechts siehst du Filament, Strom, Verschleiß, einen Fehldruck-Puffer, Arbeitszeit, Extras, die Selbstkosten, die Marge und den **Verkaufspreis** (bei mehreren Stück auch pro Stück).
 
 - **Zu Auftrag hinzufügen** legt das Ergebnis als Position in einen Auftrag (Menge = Stückzahl, Preis = Preis pro Stück, Kosten werden für die Gewinnübersicht mitgenommen).
 - **Als Artikel speichern** legt daraus einen Artikel an, den du immer wieder verkaufen kannst.
+
+### Gelernter Stromverbrauch
+
+Ein Material wird immer mit ähnlichen Temperaturen gedruckt, nur die Druckzeit ändert sich. Deshalb lernt Layra aus gemessenen Drucken, wie viel Leistung ein Drucker mit einem Material im Schnitt braucht. Gezählt werden fertige Drucke ab 15 Minuten, deren Strom ein Messgerät gemessen hat (siehe **Einstellungen → Strommessgeräte**). Der Druckerwert kommt vom Messgerät des Druckers, der Heizungswert vom eigenen Messgerät der Bauraumheizung. Hängt die Heizung an der Druckersteckdose, zieht Layra sie ab, wenn sie ein eigenes Messgerät hat.
+
+Ab **3 Drucken** nimmt Layra den Durchschnitt (Wattstunden ÷ Druckstunden der letzten 500 Drucke) statt der eingetragenen Leistung, und zwar in dieser Reihenfolge:
+
+1. Drucker und Material, z. B. Snapmaker U1 mit PETG
+2. das Material auf allen Druckern
+3. der Drucker über alle Materialien
+4. die eingetragene Leistung des Druckers, sonst die Ø Leistung aus den Einstellungen
+
+Die Heizung lernt Layra nur pro Material (Schritt 1 und 2), weil sie bei PLA meist aus ist und bei PETG oder ABS läuft. Unter dem Strom im Ergebnis steht, welche Leistung verwendet wurde und woher sie kommt, z. B. „Drucker Ø 140 W (gelernt: Snapmaker U1, PETG, 3 Drucke)“. Die Tabelle **Gelernter Stromverbrauch** unten im Kalkulator zeigt alle gelernten Werte.
+
+Die Preisschätzung im Shop (Druckservice) nutzt dieselben Werte für das gewählte Material, über alle Drucker.
 
 ## Inventar
 

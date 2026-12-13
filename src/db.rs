@@ -312,6 +312,18 @@ pub struct Job {
     pub manual: bool,
 }
 
+/// A finished print with measured energy (for the learned power, see `power_stats`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MeasuredJob {
+    pub id: i64,
+    pub printer: String,
+    pub seconds: f64,
+    pub meter_wh: Option<f64>,
+    pub heater_wh: f64,
+    /// `heater_wh` comes from the heater's own meter (not from the estimate).
+    pub heater_measured: bool,
+}
+
 /// A print entered by hand, e.g. from a printer without MQTT or from before Layra.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
@@ -598,6 +610,7 @@ impl Db {
             ("printers", "heater_meter_energy_unit", "TEXT NOT NULL DEFAULT 'kWh'"),
             ("jobs", "meter_wh", "REAL"),
             ("jobs", "manual", "INTEGER NOT NULL DEFAULT 0"),
+            ("jobs", "heater_measured", "INTEGER NOT NULL DEFAULT 0"),
             ("printers", "toolheads", "INTEGER"),
             ("printers", "source", "TEXT NOT NULL DEFAULT ''"),
             ("printers", "position", "INTEGER NOT NULL DEFAULT 0"),
@@ -1213,10 +1226,59 @@ impl Db {
         Ok(())
     }
 
+    /// Finished prints (not manual) of at least `min_seconds` with measured energy, newest first.
+    pub fn measured_jobs(&self, min_seconds: f64, limit: usize) -> DbResult<Vec<MeasuredJob>> {
+        let c = self.c();
+        let mut st = c
+            .prepare(
+                "SELECT id, printer, print_duration, meter_wh, heater_wh, heater_measured FROM jobs
+                 WHERE status != 'running' AND manual = 0 AND print_duration >= ?1
+                   AND (meter_wh IS NOT NULL OR heater_measured = 1)
+                 ORDER BY id DESC LIMIT ?2",
+            )
+            .map_err(err)?;
+        let rows = st
+            .query_map(params![min_seconds, limit as i64], |r| {
+                Ok(MeasuredJob {
+                    id: r.get(0)?,
+                    printer: r.get(1)?,
+                    seconds: r.get(2)?,
+                    meter_wh: r.get(3)?,
+                    heater_wh: r.get(4)?,
+                    heater_measured: r.get::<_, i64>(5)? != 0,
+                })
+            })
+            .map_err(err)?;
+        rows.collect::<Result<_, _>>().map_err(err)
+    }
+
+    /// Material with the most grams per job (only jobs with spools).
+    pub fn job_main_materials(&self) -> DbResult<std::collections::BTreeMap<i64, String>> {
+        let c = self.c();
+        let mut st = c
+            .prepare(
+                "SELECT u.job_id, s.material, SUM(u.grams) FROM job_usage u JOIN spools s ON s.id = u.spool_id
+                 GROUP BY u.job_id, s.material",
+            )
+            .map_err(err)?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, f64>(2)?))).map_err(err)?;
+        let mut best: std::collections::BTreeMap<i64, (String, f64)> = Default::default();
+        for row in rows {
+            let (id, mat, g) = row.map_err(err)?;
+            if best.get(&id).is_none_or(|(_, bg)| g > *bg) {
+                best.insert(id, (mat, g));
+            }
+        }
+        Ok(best.into_iter().map(|(k, (m, _))| (k, m)).collect())
+    }
+
     /// Add chamber heater energy measured by the heater's own power meter.
     pub fn add_heater_meter_energy(&self, id: i64, wh: f64) -> DbResult<()> {
         self.c()
-            .execute("UPDATE jobs SET heater_wh = heater_wh + ?1 WHERE id = ?2", params![wh.max(0.0), id])
+            .execute(
+                "UPDATE jobs SET heater_wh = heater_wh + ?1, heater_measured = 1 WHERE id = ?2",
+                params![wh.max(0.0), id],
+            )
             .map_err(err)?;
         Ok(())
     }

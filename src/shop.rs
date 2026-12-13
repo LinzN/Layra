@@ -193,6 +193,7 @@ pub fn estimate(
     materials: &[Material],
     shop: &ShopSettings,
     settings: &calc::Settings,
+    learned: &crate::power_stats::Guess,
 ) -> Result<Estimate, String> {
     if !(r.volume_mm3.is_finite() && r.volume_mm3 > 0.0) {
         return Err("Das Modell hat kein Volumen".into());
@@ -236,8 +237,11 @@ pub fn estimate(
             labor_minutes: shop.labor_minutes,
             extras: 0.0,
             quantity: qty,
-            power_w: None,
+            // learned from measured prints of this material, else the settings
+            power_w: learned.printer_w,
             heater_w: None,
+            learned_heater_w: learned.heater_w,
+            ..CalcRequest::default()
         },
         settings,
     );
@@ -295,7 +299,7 @@ mod tests {
             quality: "standard".into(),
             quantity: 2,
         };
-        let e = estimate(&req, &spools, &mats, &shop, &db.settings()).unwrap();
+        let e = estimate(&req, &spools, &mats, &shop, &db.settings(), &Default::default()).unwrap();
         // shell 2880 mm³ + 15 % of 5120 → 3648 mm³ → 4.52 g
         assert!((e.grams - 4.52).abs() < 0.01, "{e:?}");
         assert!(e.fits && e.available && !e.binding);
@@ -304,8 +308,8 @@ mod tests {
         assert!((e.price_per_piece * 2.0 - e.price).abs() < 0.02);
 
         let big = EstimateRequest { size_mm: [300.0, 10.0, 10.0], ..req.clone() };
-        assert!(!estimate(&big, &spools, &mats, &shop, &db.settings()).unwrap().fits);
-        assert!(estimate(&EstimateRequest { material: "Holz".into(), ..req.clone() }, &spools, &mats, &shop, &db.settings()).is_err());
-        assert!(estimate(&EstimateRequest { quality: "ultra".into(), ..req }, &spools, &mats, &shop, &db.settings()).is_err());
+        assert!(!estimate(&big, &spools, &mats, &shop, &db.settings(), &Default::default()).unwrap().fits);
+        assert!(estimate(&EstimateRequest { material: "Holz".into(), ..req.clone() }, &spools, &mats, &shop, &db.settings(), &Default::default()).is_err());
+        assert!(estimate(&EstimateRequest { quality: "ultra".into(), ..req }, &spools, &mats, &shop, &db.settings(), &Default::default()).is_err());
     }
 }

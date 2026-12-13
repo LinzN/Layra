@@ -2140,9 +2140,12 @@ views.help = async () => {
 };
 
 // ---------- calculator ----------
-let calcState = { name: "", hours: 2, minutes: 0, filaments: [{ spool_id: "", grams: 50, price_per_kg: 20 }], labor_minutes: 10, extras: 0, quantity: 1, heater_w: 0 };
+let calcState = { name: "", hours: 2, minutes: 0, filaments: [{ spool_id: "", grams: 50, price_per_kg: 20 }], labor_minutes: 10, extras: 0, quantity: 1, heater_w: "", printer: "", material: "" };
 views.calc = async () => {
   await loadSpools();
+  const [{ printers: cprinters }, cmats, pstats] = await Promise.all([api("/settings"), api("/materials"), api("/power-stats")]);
+  // material: chosen by hand, else from the first filament with a spool
+  const autoMat = () => { const sp = c.filaments.map((f) => spoolCache.find((x) => String(x.id) === String(f.spool_id))).find(Boolean); return sp ? sp.material : ""; };
   const view = $("#view");
   const c = calcState;
   view.innerHTML = `
@@ -2156,7 +2159,9 @@ views.calc = async () => {
           <label class="f">Stück pro Druck<input type="number" min="1" step="1" data-k="quantity" value="${c.quantity}"></label>
           <label class="f">Arbeitszeit (min)<input type="number" min="0" step="1" data-k="labor_minutes" value="${c.labor_minutes}"></label>
           <label class="f">Extras (€)<input type="number" min="0" step="0.1" data-k="extras" value="${c.extras}"></label>
-          <label class="f">Bauraumheizung Ø (W)<input type="number" min="0" step="10" data-k="heater_w" value="${c.heater_w}" title="0 = ohne Heizung"></label>
+          <label class="f">Drucker<select data-s="printer"><option value="">beliebig</option>${cprinters.map((p) => `<option value="${esc(p.name)}" ${p.name === c.printer ? "selected" : ""}>${esc(p.display_name || p.name)}</option>`).join("")}</select></label>
+          <label class="f">Material<select data-s="material"><option value="">${autoMat() ? "aus Spule (" + esc(autoMat()) + ")" : "–"}</option>${cmats.map((m) => `<option ${m.name === c.material ? "selected" : ""}>${esc(m.name)}</option>`).join("")}</select></label>
+          <label class="f">Bauraumheizung Ø (W)<input type="number" min="0" step="10" data-h value="${c.heater_w}" placeholder="automatisch" title="leer = aus früheren Drucken gelernt, 0 = ohne Heizung"></label>
         </div></div>
         <div class="card"><h3>Filament</h3>
           <table><thead><tr><th>Spule / Material</th><th class="num">Menge (g)</th><th class="num">€/kg</th><th></th></tr></thead>
@@ -2169,14 +2174,24 @@ views.calc = async () => {
         </div>
       </div>
       <div class="card" id="result"></div>
+    </div>
+    <div class="card" style="margin-top:16px"><h3>Gelernter Stromverbrauch</h3>
+      ${pstats.rows.length ? `<table><thead><tr><th>Drucker</th><th>Material</th><th class="num">Ø Drucker</th><th class="num">Ø Heizung</th></tr></thead><tbody>
+        ${pstats.rows.map((x) => `<tr><td>${esc((cprinters.find((p) => p.name === x.printer) || {}).display_name || x.printer)}</td><td>${esc(x.material)}</td>
+          <td class="num">${x.printer_w != null ? num(x.printer_w, 0) + " W" : `<span class="muted">–</span>`} <span class="small muted">(${x.printer_prints} Drucke)</span></td>
+          <td class="num">${x.heater_w != null ? num(x.heater_w, 0) + " W" : `<span class="muted">–</span>`} <span class="small muted">(${x.heater_prints} Drucke)</span></td></tr>`).join("")}</tbody></table>`
+        : `<div class="muted small">Noch keine gemessenen Drucke.</div>`}
+      <div class="small muted" style="margin-top:10px">Layra lernt aus fertigen Drucken ab 15 Minuten, deren Strom ein Messgerät gemessen hat (Drucker bzw. eigenes Messgerät der Bauraumheizung). Ab ${pstats.min_prints} Drucken nimmt der Kalkulator und die Preisschätzung im Shop den Durchschnitt statt der eingetragenen Leistung: erst für Drucker und Material, dann für das Material auf allen Druckern, dann für den Drucker. Die Heizung wird nur pro Material gelernt.</div>
     </div>`;
   const recalc = async () => {
-    const body = { ...c, filaments: c.filaments.map((f) => ({ grams: +f.grams || 0, price_per_kg: +f.price_per_kg || 0 })) };
+    const body = { ...c, heater_w: c.heater_w === "" ? null : +c.heater_w, printer: c.printer || null, material: c.material || autoMat() || null,
+      filaments: c.filaments.map((f) => ({ grams: +f.grams || 0, price_per_kg: +f.price_per_kg || 0 })) };
     const r = await api("/calculate", { method: "POST", body });
     const row = (k, v, hint = "") => `<div class="result-row" title="${hint}"><span>${k}</span><span>${v}</span></div>`;
     $("#result").innerHTML = `<h3>Ergebnis</h3>
       ${row("Filament (" + grams(r.filament_grams) + ")", eur(r.filament))}
-      ${row("Strom (" + num(r.energy_kwh, 2) + " kWh" + (c.heater_w > 0 ? " inkl. Heizung" : "") + ")", eur(r.electricity))}
+      ${row("Strom (" + num(r.energy_kwh, 2) + " kWh" + (r.heater_w > 0 ? " inkl. Heizung" : "") + ")", eur(r.electricity))}
+      <div class="small muted" style="margin:-2px 0 6px">Drucker Ø ${num(r.printer_w, 0)} W ${r.printer_basis ? `<span title="Durchschnitt gemessener Drucke">(gelernt: ${esc(r.printer_basis)})</span>` : "(Einstellungen)"}${r.heater_w > 0 || r.heater_basis ? ` · Heizung Ø ${num(r.heater_w, 0)} W ${r.heater_basis ? `<span title="Durchschnitt gemessener Drucke">(gelernt: ${esc(r.heater_basis)})</span>` : "(eingegeben)"}` : ""}</div>
       ${row("Verschleiß Drucker", eur(r.wear))}
       ${row("Fehldruck-Puffer", eur(r.failure), "Aufschlag auf Filament, Strom und Verschleiß")}
       ${row("Arbeitszeit", eur(r.labor))}
@@ -2186,7 +2201,7 @@ views.calc = async () => {
       <div class="price"><div class="small muted">Verkaufspreis</div><div class="v">${eur(r.price)}</div>
         ${c.quantity > 1 ? `<div class="small">${eur(r.price_per_piece)} / Stück · Selbstkosten ${eur(r.cost_per_piece)} / Stück</div>` : ""}</div>
       <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap"><button class="primary" id="c2order">Zu Auftrag hinzufügen</button><button id="c2prod">Als Artikel speichern</button></div>
-      <div class="small muted" style="margin-top:10px">Strompreis, Leistung, Verschleiß, Stundensatz und Marge kommen aus den Einstellungen. Kleinunternehmer gem. § 19 UStG – ohne USt.</div>`;
+      <div class="small muted" style="margin-top:10px">Strompreis, Verschleiß, Stundensatz und Marge kommen aus den Einstellungen, die Leistung aus gemessenen Drucken oder den Einstellungen. Kleinunternehmer gem. § 19 UStG – ohne USt.</div>`;
     const desc = () => (c.name.trim() || "3D-Druck") + "\n" + c.filaments.map((f) => { const sp = spoolCache.find((x) => String(x.id) === String(f.spool_id)); return sp ? sp.label : ""; }).filter(Boolean).join(", ");
     $("#c2order").onclick = () => pickOrder("Kalkulation zu Auftrag hinzufügen", `<p class="muted">${esc(c.name || "3D-Druck")} · ${c.quantity} × ${eur(r.price_per_piece)}</p>`,
       (oid) => api(`/orders/${oid}/items`, { method: "POST", body: { description: desc().trim(), quantity: c.quantity, unit_price: Math.round(r.price_per_piece * 100) / 100, cost: r.cost_per_piece } }), c.name);
@@ -2194,6 +2209,8 @@ views.calc = async () => {
   };
   view.querySelectorAll("[data-k]").forEach((el) => (el.oninput = () => { c[el.dataset.k] = +el.value; recalc(); }));
   view.querySelectorAll("[data-t]").forEach((el) => (el.oninput = () => { c[el.dataset.t] = el.value; }));
+  view.querySelectorAll("[data-s]").forEach((el) => (el.onchange = () => { c[el.dataset.s] = el.value; recalc(); }));
+  $("[data-h]", view).oninput = (e) => { c.heater_w = e.target.value; recalc(); };
   view.querySelectorAll("[data-fi]").forEach((el) => (el.oninput = el.onchange = () => {
     const f = c.filaments[+el.dataset.fi];
     if (el.dataset.fk === "spool_id") {
