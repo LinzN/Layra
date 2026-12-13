@@ -26,6 +26,7 @@ mod mail;
 mod orders;
 mod preview;
 mod pdf;
+mod power_stats;
 mod shipping;
 mod shop;
 mod sql;

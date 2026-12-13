@@ -80,6 +80,7 @@ pub fn router(state: AppState) -> Router {
         .route("/printers/{name}", put(update_printer).delete(delete_printer))
         .route("/printer-order", put(order_printers))
         .route("/calculate", post(calculate))
+        .route("/power-stats", get(power_stats))
         .route("/orders", get(list_orders).post(create_order))
         .route("/orders/{id}", get(get_order).put(update_order).delete(delete_order))
         .route("/orders/{id}/items", post(add_item))
@@ -854,7 +855,13 @@ async fn delete_printer(State(st): State<AppState>, Path(name): Path<String>) ->
 }
 
 async fn calculate(State(st): State<AppState>, Json(req): Json<CalcRequest>) -> ApiResult<calc::CalcResult> {
-    Ok(Json(calc::calculate(&req, &st.db.settings())))
+    Ok(Json(crate::power_stats::calculate(&st.db, &req, &st.db.settings())))
+}
+
+/// Learned power per printer and material (Kalkulator).
+async fn power_stats(State(st): State<AppState>) -> ApiResult<Value> {
+    let s = crate::power_stats::stats(&st.db);
+    Ok(Json(json!({ "rows": s.rows, "by_material": s.by_material, "by_printer": s.by_printer, "min_prints": crate::power_stats::MIN_PRINTS })))
 }
 
 // ---------- orders & invoices ----------
@@ -1899,7 +1906,8 @@ async fn shop_options(State(st): State<AppState>) -> ApiResult<Value> {
 }
 
 fn run_estimate(db: &Db, r: &crate::shop::EstimateRequest) -> Result<crate::shop::Estimate, String> {
-    crate::shop::estimate(r, &db.spools(false)?, &db.materials()?, &db.shop_settings(), &db.settings())
+    let learned = crate::power_stats::stats(db).lookup(None, Some(&r.material));
+    crate::shop::estimate(r, &db.spools(false)?, &db.materials()?, &db.shop_settings(), &db.settings(), &learned)
 }
 
 async fn shop_estimate(State(st): State<AppState>, Json(r): Json<crate::shop::EstimateRequest>) -> ApiResult<Value> {
