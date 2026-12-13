@@ -596,13 +596,19 @@ async fn overview(State(st): State<AppState>) -> ApiResult<Value> {
         // number of toolheads: live state, else as stored (also while the printer is off and
         // after a restart of Layra), else as many as were used so far, else 4 (Snapmaker U1)
         let stored = st.db.printer(&name).ok().flatten();
-        let heads = state
-            .get("toolheadCount")
-            .and_then(Value::as_i64)
-            .or(stored.as_ref().and_then(|p| p.toolheads))
-            .or_else(|| st.db.toolheads_used(&name))
-            .unwrap_or(4)
-            .clamp(1, 8);
+        // a Snapmaker (snapmaker2mqtt sends no count) always has the U1's four
+        let snapmaker = state.get("source").and_then(Value::as_str).unwrap_or_else(|| {
+            stored.as_ref().map(|p| p.source.as_str()).filter(|s| !s.is_empty()).unwrap_or("snapmaker")
+        }) == "snapmaker";
+        let heads = if snapmaker && state.is_object() {
+            Some(crate::tracker::snapmaker_toolheads(&state))
+        } else {
+            state.get("toolheadCount").and_then(Value::as_i64)
+        }
+        .or(stored.as_ref().and_then(|p| p.toolheads))
+        .or_else(|| if snapmaker { Some(4) } else { st.db.toolheads_used(&name) })
+        .unwrap_or(4)
+        .clamp(1, 8);
         for t in 0..heads {
             let loaded = state.get(format!("toolhead{t}FilamentLoaded")).and_then(Value::as_bool);
             let assigned = assignments.iter().find(|a| a.printer == name && a.toolhead == t);
