@@ -32,6 +32,8 @@ pub struct Sample {
     pub printer_wh: Option<f64>,
     /// Energy of the chamber heater, `None` = not measured (estimate or no heater meter).
     pub heater_wh: Option<f64>,
+    /// Printed with the active cover.
+    pub cover: bool,
 }
 
 /// Learned average for one group.
@@ -79,15 +81,15 @@ impl Acc {
     }
 }
 
-/// Averages per printer, per material and per printer + material.
+/// Group of prints: printer, material and active cover, each `None` = any.
+type Key = (Option<String>, Option<String>, Option<bool>);
+
+/// Averages per printer, material and cover, and their combinations.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Stats {
-    pub by_printer: BTreeMap<String, Learned>,
-    pub by_material: BTreeMap<String, Learned>,
-    /// Key "printer\u{1f}material".
     #[serde(skip)]
-    pub by_both: BTreeMap<String, Learned>,
-    /// For the UI: one row per printer + material.
+    groups: BTreeMap<Key, Learned>,
+    /// For the UI: one row per printer + material + cover.
     pub rows: Vec<Row>,
 }
 
@@ -95,67 +97,74 @@ pub struct Stats {
 pub struct Row {
     pub printer: String,
     pub material: String,
+    pub cover: bool,
     #[serde(flatten)]
     pub learned: Learned,
 }
 
-fn key(printer: &str, material: &str) -> String {
-    format!("{printer}\u{1f}{}", material.to_uppercase())
-}
-
 impl Stats {
     pub fn from_samples(samples: &[Sample]) -> Self {
-        let mut p: BTreeMap<String, Acc> = BTreeMap::new();
-        let mut m: BTreeMap<String, Acc> = BTreeMap::new();
-        let mut b: BTreeMap<(String, String), Acc> = BTreeMap::new();
+        let mut acc: BTreeMap<Key, Acc> = BTreeMap::new();
         for s in samples {
-            p.entry(s.printer.clone()).or_default().add(s);
-            if !s.material.is_empty() {
-                let mat = s.material.to_uppercase();
-                m.entry(mat.clone()).or_default().add(s);
-                b.entry((s.printer.clone(), mat)).or_default().add(s);
+            let mat = (!s.material.is_empty()).then(|| s.material.to_uppercase());
+            // every sample counts for each combination of "this value" and "any"
+            for p in [Some(s.printer.clone()), None] {
+                for m in [mat.clone(), None].into_iter().collect::<std::collections::BTreeSet<_>>() {
+                    for c in [Some(s.cover), None] {
+                        acc.entry((p.clone(), m.clone(), c)).or_default().add(s);
+                    }
+                }
             }
         }
-        Stats {
-            by_printer: p.iter().map(|(k, a)| (k.clone(), a.learned())).collect(),
-            by_material: m.iter().map(|(k, a)| (k.clone(), a.learned())).collect(),
-            by_both: b.iter().map(|((pr, mat), a)| (key(pr, mat), a.learned())).collect(),
-            rows: b
-                .iter()
-                .map(|((pr, mat), a)| Row { printer: pr.clone(), material: mat.clone(), learned: a.learned() })
-                .collect(),
-        }
+        let rows = acc
+            .iter()
+            .filter_map(|((p, m, c), a)| {
+                Some(Row { printer: p.clone()?, material: m.clone()?, cover: (*c)?, learned: a.learned() })
+            })
+            .collect();
+        Stats { groups: acc.iter().map(|(k, a)| (k.clone(), a.learned())).collect(), rows }
     }
 
     /// Best learned printer power and chamber heater power for a print.
-    /// Each value comes with a short German description of its basis.
-    pub fn lookup(&self, printer: Option<&str>, material: Option<&str>) -> Guess {
-        let printer = printer.map(str::trim).filter(|s| !s.is_empty());
+    /// `cover`: printed with the active cover (`None` = any). Each value comes with a
+    /// short German description of its basis.
+    pub fn lookup(&self, printer: Option<&str>, material: Option<&str>, cover: Option<bool>) -> Guess {
+        let printer = printer.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
         let material = material.map(str::trim).filter(|s| !s.is_empty()).map(str::to_uppercase);
-        let mut cands: Vec<(String, &Learned)> = Vec::new();
-        if let (Some(p), Some(m)) = (printer, material.as_deref()) {
-            if let Some(l) = self.by_both.get(&key(p, m)) {
-                cands.push((format!("{p}, {m}"), l));
-            }
+        let suffix = match cover {
+            Some(true) => ", mit Cover",
+            Some(false) => "",
+            None => "",
+        };
+        // (key, description, usable for the heater)
+        let mut order: Vec<(Key, String, bool)> = Vec::new();
+        if let (Some(p), Some(m)) = (&printer, &material) {
+            order.push(((Some(p.clone()), Some(m.clone()), cover), format!("{p}, {m}{suffix}"), true));
         }
-        if let Some(m) = material.as_deref() {
-            if let Some(l) = self.by_material.get(m) {
-                cands.push((m.to_string(), l));
-            }
+        if let Some(m) = &material {
+            order.push(((None, Some(m.clone()), cover), format!("{m}{suffix}"), true));
         }
-        if let Some(p) = printer {
-            if let Some(l) = self.by_printer.get(p) {
-                cands.push((p.to_string(), l));
-            }
+        if let Some(p) = &printer {
+            // the heater depends on the material (PLA: off, ABS: hot), never on the printer alone
+            order.push(((Some(p.clone()), None, cover), format!("{p}{suffix}"), false));
         }
         let mut g = Guess::default();
-        if let Some((basis, l)) = cands.iter().find(|(_, l)| l.printer_w.is_some()) {
+        if let Some((l, basis)) = order.iter().find_map(|(k, b, _)| self.groups.get(k).filter(|l| l.printer_w.is_some()).map(|l| (l, b))) {
             g.printer_w = l.printer_w;
             g.printer_basis = format!("{basis}, {} Drucke", l.printer_prints);
         }
-        // the heater depends on the material (PLA: off, ABS: hot), never on the printer alone
-        let n = cands.len() - usize::from(printer.is_some() && self.by_printer.contains_key(printer.unwrap_or("")));
-        if let Some((basis, l)) = cands[..n].iter().find(|(_, l)| l.heater_w.is_some()) {
+        // the heater barely depends on the cover: without data for this cover setting, take any
+        let mut heater_order: Vec<(Key, String)> = order.iter().filter(|(_, _, h)| *h).map(|(k, b, _)| (k.clone(), b.clone())).collect();
+        if cover.is_some() {
+            let any: Vec<(Key, String)> = heater_order
+                .iter()
+                .map(|((p, m, _), b)| ((p.clone(), m.clone(), None), b.trim_end_matches(suffix).to_string()))
+                .collect();
+            heater_order.extend(any);
+        }
+        if let Some((l, basis)) =
+            heater_order.iter().find_map(|(k, b)| self.groups.get(k).filter(|l| l.heater_w.is_some()).map(|l| (l, b)))
+        {
             g.heater_w = l.heater_w;
             g.heater_basis = format!("{basis}, {} Drucke", l.heater_prints);
         }
@@ -189,7 +198,14 @@ pub fn samples(db: &Db) -> DbResult<Vec<Sample>> {
                 Some(m) if includes => heater_wh.map(|h| (m - h).max(0.0)),
                 m => m,
             };
-            Sample { material: materials.get(&j.id).cloned().unwrap_or_default(), printer: j.printer, hours, printer_wh, heater_wh }
+            Sample {
+                material: materials.get(&j.id).cloned().unwrap_or_default(),
+                printer: j.printer,
+                hours,
+                printer_wh,
+                heater_wh,
+                cover: j.cover,
+            }
         })
         .collect())
 }
@@ -198,15 +214,23 @@ pub fn samples(db: &Db) -> DbResult<Vec<Sample>> {
 /// A power given in the request wins; the printer's own configured power comes next only
 /// when nothing was learned.
 pub fn calculate(db: &Db, req: &crate::calc::CalcRequest, settings: &crate::calc::Settings) -> crate::calc::CalcResult {
-    let g = stats(db).lookup(req.printer.as_deref(), req.material.as_deref());
+    let printer = req.printer.as_deref().and_then(|p| db.printer(p).ok().flatten());
+    // with a printer chosen and no answer, its current cover setting counts
+    let cover = req.cover.or(printer.as_ref().map(|p| p.cover));
+    let g = stats(db).lookup(req.printer.as_deref(), req.material.as_deref(), cover);
     let mut r = req.clone();
     let mut printer_basis = String::new();
     if r.power_w.is_none() {
         if let Some(w) = g.printer_w {
             r.power_w = Some(w);
             printer_basis = g.printer_basis.clone();
-        } else if let Some(p) = req.printer.as_deref().and_then(|p| db.printer(p).ok().flatten()) {
-            r.power_w = p.power_w;
+        } else if let Some(p) = &printer {
+            // configured power plus the cover's extra power
+            let cover_w = if cover == Some(true) { p.cover_w.unwrap_or(0.0) } else { 0.0 };
+            r.power_w = Some(p.power_w.unwrap_or(settings.default_power_w) + cover_w);
+            if cover_w > 0.0 {
+                printer_basis = format!("Einstellungen + Cover {cover_w:.0} W");
+            }
         }
     }
     let mut heater_basis = String::new();
@@ -218,7 +242,7 @@ pub fn calculate(db: &Db, req: &crate::calc::CalcRequest, settings: &crate::calc
     }
     let mut res = crate::calc::calculate(&r, settings);
     // show the printer's display name instead of its topic name
-    let shown = |b: String| match req.printer.as_deref().and_then(|p| db.printer(p).ok().flatten()) {
+    let shown = |b: String| match printer.clone() {
         Some(p) if !p.display_name.is_empty() => match b.strip_prefix(&format!("{},", p.name)) {
             Some(rest) => format!("{},{rest}", p.display_name),
             None => b,
@@ -245,7 +269,7 @@ mod tests {
     use super::*;
 
     fn s(printer: &str, material: &str, hours: f64, p: Option<f64>, h: Option<f64>) -> Sample {
-        Sample { printer: printer.into(), material: material.into(), hours, printer_wh: p, heater_wh: h }
+        Sample { printer: printer.into(), material: material.into(), hours, printer_wh: p, heater_wh: h, cover: false }
     }
 
     #[test]
@@ -271,7 +295,7 @@ mod tests {
         db.add_meter_energy(id, 50.0).unwrap();
         db.finish_job(id, "finished").unwrap();
         let st = stats(&db);
-        let g = st.lookup(Some("u1"), Some("petg"));
+        let g = st.lookup(Some("u1"), Some("petg"), None);
         // 3 × (700 − 400) Wh / 6 h = 150 W, heater 1200 Wh / 6 h = 200 W
         assert!((g.printer_w.unwrap() - 150.0).abs() < 1e-6, "{g:?}");
         assert!((g.heater_w.unwrap() - 200.0).abs() < 1e-6, "{g:?}");
@@ -287,6 +311,36 @@ mod tests {
     }
 
     #[test]
+    fn cover_is_learned_separately() {
+        let db = Db::open_memory();
+        db.update_printer("u1", "U1", Some(150.0), None, &Default::default(), &Default::default()).unwrap();
+        let wh = |id: i64, w: f64| {
+            db.update_job_progress(id, 0.0, 3600.0, Some(0)).unwrap();
+            db.add_meter_energy(id, w).unwrap();
+            db.finish_job(id, "finished").unwrap();
+        };
+        for _ in 0..3 {
+            let id = db.create_job("u1", "a.gcode", Some(0)).unwrap();
+            wh(id, 120.0);
+        }
+        db.set_printer_cover("u1", true, Some(40.0)).unwrap();
+        let id = db.create_job("u1", "b.gcode", Some(0)).unwrap();
+        assert!(db.job(id).unwrap().unwrap().cover, "new jobs take the printer's cover");
+        wh(id, 170.0);
+        let st = stats(&db);
+        assert!((st.lookup(Some("u1"), None, Some(false)).printer_w.unwrap() - 120.0).abs() < 1e-9);
+        // with cover: only one print yet → nothing learned, the calculator adds the cover power
+        assert_eq!(st.lookup(Some("u1"), None, Some(true)).printer_w, None);
+        let req = crate::calc::CalcRequest { hours: 1.0, printer: Some("u1".into()), ..Default::default() };
+        let r = calculate(&db, &req, &crate::calc::Settings::default());
+        assert!((r.printer_w - 190.0).abs() < 1e-9, "{r:?}");
+        assert_eq!(r.printer_basis, "Einstellungen + Cover 40 W");
+        let r = calculate(&db, &crate::calc::CalcRequest { cover: Some(false), ..req }, &crate::calc::Settings::default());
+        assert!((r.printer_w - 120.0).abs() < 1e-9, "{r:?}");
+        assert_eq!(r.printer_basis, "U1, 3 Drucke");
+    }
+
+    #[test]
     fn averages_and_fallbacks() {
         let samples = vec![
             s("u1", "PETG", 2.0, Some(260.0), Some(400.0)),
@@ -298,18 +352,18 @@ mod tests {
         ];
         let st = Stats::from_samples(&samples);
         // printer + material, weighted by time: 910 Wh / 7 h = 130 W, heater 1400 / 7 = 200 W
-        let g = st.lookup(Some("u1"), Some("PETG"));
+        let g = st.lookup(Some("u1"), Some("PETG"), None);
         assert!((g.printer_w.unwrap() - 130.0).abs() < 1e-9);
         assert!((g.heater_w.unwrap() - 200.0).abs() < 1e-9);
         assert_eq!(g.printer_basis, "u1, PETG, 3 Drucke");
         // u1 + PLA has only 2 prints → material over all printers: 750 Wh / 6 h = 125 W
-        let g = st.lookup(Some("u1"), Some("pla"));
+        let g = st.lookup(Some("u1"), Some("pla"), None);
         assert!((g.printer_w.unwrap() - 125.0).abs() < 1e-9);
         assert_eq!(g.printer_basis, "PLA, 3 Drucke");
         // heater for PLA: only one measured print → nothing learned (not the printer's average)
         assert_eq!(g.heater_w, None);
         // unknown everything → nothing learned
-        assert_eq!(st.lookup(Some("x"), Some("ABS")), Guess::default());
-        assert_eq!(st.lookup(None, None), Guess::default());
+        assert_eq!(st.lookup(Some("x"), Some("ABS"), None), Guess::default());
+        assert_eq!(st.lookup(None, None, None), Guess::default());
     }
 }

@@ -187,7 +187,7 @@ Unter **Modelle** liegt deine Modell-Bibliothek: alle STL-, 3MF-, OBJ- und AMF-D
 
 Mit dem Kalkulator rechnest du einen Preis für einen Druck aus, **bevor** du druckst, z. B. für eine Kundenanfrage.
 
-1. **Bezeichnung**, Druckdauer aus dem Slicer, **Stück pro Druck**, Arbeitszeit (Nacharbeit, Verpacken), Extras (Magnete, Schrauben …), auf welchem **Drucker** und mit welchem **Material** gedruckt wird (ohne Auswahl gilt das Material der ersten gewählten Spule). Das Feld **Bauraumheizung Ø (W)** bleibt leer, dann rechnet Layra mit dem gelernten Wert. 0 heißt ohne Heizung, eine Zahl gilt fest.
+1. **Bezeichnung**, Druckdauer aus dem Slicer, **Stück pro Druck**, Arbeitszeit (Nacharbeit, Verpacken), Extras (Magnete, Schrauben …), auf welchem **Drucker**, mit welchem **Material** und ob mit **aktivem Cover** gedruckt wird (Standard: wie beim Drucker eingestellt) (ohne Auswahl gilt das Material der ersten gewählten Spule). Das Feld **Bauraumheizung Ø (W)** bleibt leer, dann rechnet Layra mit dem gelernten Wert. 0 heißt ohne Heizung, eine Zahl gilt fest.
 2. **Filament**: Spule wählen (dann gilt ihr Preis) oder frei mit Preis pro kg, dazu die Grammzahl aus dem Slicer.
 
 Rechts siehst du Filament, Strom, Verschleiß, einen Fehldruck-Puffer, Arbeitszeit, Extras, die Selbstkosten, die Marge und den **Verkaufspreis** (bei mehreren Stück auch pro Stück).
@@ -206,7 +206,7 @@ Ab **3 Drucken** nimmt Layra den Durchschnitt (Wattstunden ÷ Druckstunden der l
 3. der Drucker über alle Materialien
 4. die eingetragene Leistung des Druckers, sonst die Ø Leistung aus den Einstellungen
 
-Die Heizung lernt Layra nur pro Material (Schritt 1 und 2), weil sie bei PLA meist aus ist und bei PETG oder ABS läuft. Unter dem Strom im Ergebnis steht, welche Leistung verwendet wurde und woher sie kommt, z. B. „Drucker Ø 140 W (gelernt: Snapmaker U1, PETG, 3 Drucke)“. Die Tabelle **Gelernter Stromverbrauch** unten im Kalkulator zeigt alle gelernten Werte.
+Drucke mit und ohne aktives Cover lernt Layra getrennt, weil das Cover mehr Strom braucht. Gibt es mit Cover noch keine 3 gemessenen Drucke, nimmt Layra die eingetragene Leistung plus die Cover-Leistung. Die Heizung lernt Layra nur pro Material (Schritt 1 und 2), weil sie bei PLA meist aus ist und bei PETG oder ABS läuft. Unter dem Strom im Ergebnis steht, welche Leistung verwendet wurde und woher sie kommt, z. B. „Drucker Ø 140 W (gelernt: Snapmaker U1, PETG, 3 Drucke)“. Die Tabelle **Gelernter Stromverbrauch** unten im Kalkulator zeigt alle gelernten Werte.
 
 Die Preisschätzung im Shop (Druckservice) nutzt dieselben Werte für das gewählte Material, über alle Drucker.
 
@@ -568,6 +568,8 @@ Der Kunde kann den Stand seiner Anfrage im Shop mit Auftragsnummer und E-Mail-Ad
 ### Drucker
 
 Drucker erscheinen automatisch, sobald sie Daten senden. Du kannst ihnen einen **Anzeigenamen**, eine eigene **Leistung** und die **Nennleistung einer Bauraumheizung** geben. Ein Drucker, den es nicht mehr gibt, lässt sich entfernen (die Drucke bleiben).
+
+**Aktives Cover**: Hat der Drucker ein aktives Cover eingebaut (z. B. das Gehäuse beim Snapmaker), setze den Haken, solange es eingebaut ist. snapmaker2mqtt meldet das Cover nicht, deshalb stellst du es hier ein. Jeder neue Druck merkt sich, ob er mit Cover lief. In der Liste **Drucke** steht dann „Cover“, und über **Notiz** kannst du es für einen einzelnen Druck nachträglich ändern. Unter **Cover (W)** trägst du ein, wie viel Leistung das Cover zusätzlich braucht. Diesen Wert rechnet Layra nur bei Drucken ohne Messgerät dazu, ein Messgerät misst das Cover ohnehin mit. In der Übersicht zeigt die Druckerkarte ein „Cover“-Abzeichen.
 
 Mit den Pfeilen **↑** und **↓** in der Spalte **Reihenfolge** legst du fest, in welcher Reihenfolge die Drucker in der Übersicht erscheinen. Die Änderung gilt sofort. Neue Drucker kommen ans Ende.
 

@@ -240,6 +240,10 @@ pub struct Printer {
     pub source: String,
     /// Place in the overview (set by the user), then by name.
     pub position: i64,
+    /// An active cover (enclosure with electronics, e.g. Snapmaker) is installed.
+    pub cover: bool,
+    /// Extra power of the cover in W, added to the estimate (meters measure it anyway).
+    pub cover_w: Option<f64>,
 }
 
 /// Power meter of a printer, read from any MQTT topic (Tasmota, Shelly, Zigbee2MQTT, …).
@@ -310,6 +314,8 @@ pub struct Job {
     pub meter_wh: Option<f64>,
     /// Entered by hand (not tracked over MQTT).
     pub manual: bool,
+    /// Printed with the active cover (enclosure) of the printer.
+    pub cover: bool,
 }
 
 /// A finished print with measured energy (for the learned power, see `power_stats`).
@@ -322,6 +328,7 @@ pub struct MeasuredJob {
     pub heater_wh: f64,
     /// `heater_wh` comes from the heater's own meter (not from the estimate).
     pub heater_measured: bool,
+    pub cover: bool,
 }
 
 /// A print entered by hand, e.g. from a printer without MQTT or from before Layra.
@@ -407,15 +414,16 @@ fn row_job(r: &crate::sql::Row) -> crate::sql::Result<Job> {
         last_sample: r.get(11)?,
         meter_wh: r.get(12)?,
         manual: r.get::<_, i64>(13)? != 0,
+        cover: r.get::<_, i64>(14)? != 0,
     })
 }
 
 const JOB_COLS: &str =
-    "id, printer, filename, status, started, ended, print_duration, last_used_mm, active_toolhead, note, heater_wh, last_sample, meter_wh, manual";
+    "id, printer, filename, status, started, ended, print_duration, last_used_mm, active_toolhead, note, heater_wh, last_sample, meter_wh, manual, cover";
 
 const PRINTER_COLS: &str = "name, display_name, power_w, last_seen, heater_w, meter_topic, meter_power_key, \
      meter_energy_key, meter_energy_unit, meter_includes_heater, toolheads, source, position, \
-     heater_meter_topic, heater_meter_power_key, heater_meter_energy_key, heater_meter_energy_unit";
+     heater_meter_topic, heater_meter_power_key, heater_meter_energy_key, heater_meter_energy_unit, cover, cover_w";
 
 fn row_printer(r: &crate::sql::Row) -> crate::sql::Result<Printer> {
     Ok(Printer {
@@ -441,6 +449,8 @@ fn row_printer(r: &crate::sql::Row) -> crate::sql::Result<Printer> {
             energy_unit: r.get(16)?,
             includes_heater: false,
         },
+        cover: r.get::<_, i64>(17)? != 0,
+        cover_w: r.get(18)?,
     })
 }
 
@@ -611,6 +621,9 @@ impl Db {
             ("jobs", "meter_wh", "REAL"),
             ("jobs", "manual", "INTEGER NOT NULL DEFAULT 0"),
             ("jobs", "heater_measured", "INTEGER NOT NULL DEFAULT 0"),
+            ("jobs", "cover", "INTEGER NOT NULL DEFAULT 0"),
+            ("printers", "cover", "INTEGER NOT NULL DEFAULT 0"),
+            ("printers", "cover_w", "REAL"),
             ("printers", "toolheads", "INTEGER"),
             ("printers", "source", "TEXT NOT NULL DEFAULT ''"),
             ("printers", "position", "INTEGER NOT NULL DEFAULT 0"),
@@ -970,6 +983,23 @@ impl Db {
         Ok(())
     }
 
+    /// Active cover of a printer (applies to prints started from now on).
+    pub fn set_printer_cover(&self, name: &str, cover: bool, cover_w: Option<f64>) -> DbResult<()> {
+        self.c()
+            .execute(
+                "UPDATE printers SET cover = ?2, cover_w = ?3 WHERE name = ?1",
+                params![name, cover as i64, cover_w.filter(|w| *w > 0.0)],
+            )
+            .map_err(err)?;
+        Ok(())
+    }
+
+    /// Change whether a print ran with the active cover (wrongly set at the start).
+    pub fn set_job_cover(&self, id: i64, cover: bool) -> DbResult<()> {
+        self.c().execute("UPDATE jobs SET cover = ?2 WHERE id = ?1", params![id, cover as i64]).map_err(err)?;
+        Ok(())
+    }
+
     pub fn delete_printer(&self, name: &str) -> DbResult<()> {
         let c = self.c();
         c.execute("DELETE FROM assignments WHERE printer = ?1", params![name]).map_err(err)?;
@@ -1185,7 +1215,8 @@ impl Db {
     pub fn create_job(&self, printer: &str, filename: &str, toolhead: Option<i64>) -> DbResult<i64> {
         let c = self.c();
         c.execute(
-            "INSERT INTO jobs (printer, filename, status, started, active_toolhead) VALUES (?1, ?2, 'running', ?3, ?4)",
+            "INSERT INTO jobs (printer, filename, status, started, active_toolhead, cover)
+             VALUES (?1, ?2, 'running', ?3, ?4, COALESCE((SELECT cover FROM printers WHERE name = ?1), 0))",
             params![printer, filename, now(), toolhead],
         )
         .map_err(err)?;
@@ -1231,7 +1262,7 @@ impl Db {
         let c = self.c();
         let mut st = c
             .prepare(
-                "SELECT id, printer, print_duration, meter_wh, heater_wh, heater_measured FROM jobs
+                "SELECT id, printer, print_duration, meter_wh, heater_wh, heater_measured, cover FROM jobs
                  WHERE status != 'running' AND manual = 0 AND print_duration >= ?1
                    AND (meter_wh IS NOT NULL OR heater_measured = 1)
                  ORDER BY id DESC LIMIT ?2",
@@ -1246,6 +1277,7 @@ impl Db {
                     meter_wh: r.get(3)?,
                     heater_wh: r.get(4)?,
                     heater_measured: r.get::<_, i64>(5)? != 0,
+                    cover: r.get::<_, i64>(6)? != 0,
                 })
             })
             .map_err(err)?;

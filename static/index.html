@@ -438,6 +438,7 @@ function printerCard(p) {
       <h3 style="margin:0">${esc(p.display_name)}</h3>
       ${p.display_name !== p.name ? `<span class="muted small">${esc(p.name)}</span>` : ""}
       ${p.source === "ankermake" ? `<span class="badge" title="über eufymake2mqtt">AnkerMake</span>` : p.source === "snapmaker" ? `<span class="badge" title="über snapmaker2mqtt">Snapmaker</span>` : ""}
+      ${p.cover ? `<span class="badge" title="aktives Cover eingebaut (Einstellungen → Drucker)">Cover</span>` : ""}
       ${!p.online && p.source === "ankermake" ? `<span class="small muted">ausgeschaltet${p.seconds_since_update != null ? " · zuletzt vor " + dur(p.seconds_since_update) : ""}</span>` : ""}
       <span class="spacer"></span>${badge(printStateBadge, s.printState)}
     </div>
@@ -764,7 +765,7 @@ views.jobs = async () => {
         <td><input type="checkbox" data-jsel="${j.id}" ${jobSel.has(j.id) ? "checked" : ""} title="Auswählen"></td>
         <td class="small">${dt(j.started)}</td>
         <td>${esc(j.printer_name)}</td>
-        <td style="max-width:260px"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(j.filename)}">${j.manual ? `<span class="badge" title="von Hand eingetragen">manuell</span> ` : ""}${esc(j.filename) || "–"}</div>${j.model_id ? `<a class="mchip" href="#models" data-jmodel="${j.id}" title="Modell aus der Bibliothek – klicken zum Ändern">${j.model_preview ? `<img src="/api/models/${j.model_id}/preview" alt="" loading="lazy">` : "▣"}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(j.model_name)}</span></a>` : ""}${j.note ? `<div class="small muted">${esc(j.note)}</div>` : ""}</td>
+        <td style="max-width:260px"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(j.filename)}">${j.manual ? `<span class="badge" title="von Hand eingetragen">manuell</span> ` : ""}${j.cover ? `<span class="badge" title="mit aktivem Cover gedruckt">Cover</span> ` : ""}${esc(j.filename) || "–"}</div>${j.model_id ? `<a class="mchip" href="#models" data-jmodel="${j.id}" title="Modell aus der Bibliothek – klicken zum Ändern">${j.model_preview ? `<img src="/api/models/${j.model_id}/preview" alt="" loading="lazy">` : "▣"}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(j.model_name)}</span></a>` : ""}${j.note ? `<div class="small muted">${esc(j.note)}</div>` : ""}</td>
         <td>${badge(statusBadge, j.status)}</td>
         <td class="num">${dur(j.print_duration)}</td>
         <td>${j.usages.map((u) => `<div class="usage">
@@ -798,8 +799,10 @@ views.jobs = async () => {
   }));
   view.querySelectorAll("[data-note]").forEach((b) => (b.onclick = () => {
     const j = byId(b.dataset.note);
-    dialog("Notiz", `<input name="note" style="width:100%" placeholder="z. B. Kunde, Auftrag, Rechnung" value="${esc(j.note)}">`, [{ label: "Abbrechen" }, { label: "Speichern", cls: "primary", submit: true, action: async () => {
-      await api(`/jobs/${j.id}`, { method: "PUT", body: { note: $("#dlgForm").elements.note.value } }); views.jobs();
+    dialog("Notiz", `<input name="note" style="width:100%" placeholder="z. B. Kunde, Auftrag, Rechnung" value="${esc(j.note)}">
+      ${j.manual ? "" : `<label class="row small" style="margin-top:10px;gap:6px"><input type="checkbox" name="cover" ${j.cover ? "checked" : ""}> mit aktivem Cover gedruckt</label>`}`, [{ label: "Abbrechen" }, { label: "Speichern", cls: "primary", submit: true, action: async () => {
+      const f = $("#dlgForm").elements;
+      await api(`/jobs/${j.id}`, { method: "PUT", body: { note: f.note.value, cover: f.cover ? f.cover.checked : null } }); views.jobs();
     }}]);
   }));
   view.querySelectorAll("[data-toorder]").forEach((b) => (b.onclick = () => addJobToOrder(byId(b.dataset.toorder))));
@@ -2140,7 +2143,7 @@ views.help = async () => {
 };
 
 // ---------- calculator ----------
-let calcState = { name: "", hours: 2, minutes: 0, filaments: [{ spool_id: "", grams: 50, price_per_kg: 20 }], labor_minutes: 10, extras: 0, quantity: 1, heater_w: "", printer: "", material: "" };
+let calcState = { name: "", hours: 2, minutes: 0, filaments: [{ spool_id: "", grams: 50, price_per_kg: 20 }], labor_minutes: 10, extras: 0, quantity: 1, heater_w: "", printer: "", material: "", cover: null };
 views.calc = async () => {
   await loadSpools();
   const [{ printers: cprinters }, cmats, pstats] = await Promise.all([api("/settings"), api("/materials"), api("/power-stats")]);
@@ -2161,6 +2164,7 @@ views.calc = async () => {
           <label class="f">Extras (€)<input type="number" min="0" step="0.1" data-k="extras" value="${c.extras}"></label>
           <label class="f">Drucker<select data-s="printer"><option value="">beliebig</option>${cprinters.map((p) => `<option value="${esc(p.name)}" ${p.name === c.printer ? "selected" : ""}>${esc(p.display_name || p.name)}</option>`).join("")}</select></label>
           <label class="f">Material<select data-s="material"><option value="">${autoMat() ? "aus Spule (" + esc(autoMat()) + ")" : "–"}</option>${cmats.map((m) => `<option ${m.name === c.material ? "selected" : ""}>${esc(m.name)}</option>`).join("")}</select></label>
+          <label class="f">Aktives Cover<select data-cv><option value="">${(() => { const pr = cprinters.find((p) => p.name === c.printer); return pr ? "wie Drucker (" + (pr.cover ? "mit" : "ohne") + ")" : "egal"; })()}</option><option value="1" ${c.cover === true ? "selected" : ""}>mit Cover</option><option value="0" ${c.cover === false ? "selected" : ""}>ohne Cover</option></select></label>
           <label class="f">Bauraumheizung Ø (W)<input type="number" min="0" step="10" data-h value="${c.heater_w}" placeholder="automatisch" title="leer = aus früheren Drucken gelernt, 0 = ohne Heizung"></label>
         </div></div>
         <div class="card"><h3>Filament</h3>
@@ -2176,12 +2180,12 @@ views.calc = async () => {
       <div class="card" id="result"></div>
     </div>
     <div class="card" style="margin-top:16px"><h3>Gelernter Stromverbrauch</h3>
-      ${pstats.rows.length ? `<table><thead><tr><th>Drucker</th><th>Material</th><th class="num">Ø Drucker</th><th class="num">Ø Heizung</th></tr></thead><tbody>
-        ${pstats.rows.map((x) => `<tr><td>${esc((cprinters.find((p) => p.name === x.printer) || {}).display_name || x.printer)}</td><td>${esc(x.material)}</td>
+      ${pstats.rows.length ? `<table><thead><tr><th>Drucker</th><th>Material</th><th>Cover</th><th class="num">Ø Drucker</th><th class="num">Ø Heizung</th></tr></thead><tbody>
+        ${pstats.rows.map((x) => `<tr><td>${esc((cprinters.find((p) => p.name === x.printer) || {}).display_name || x.printer)}</td><td>${esc(x.material)}</td><td>${x.cover ? "mit" : "ohne"}</td>
           <td class="num">${x.printer_w != null ? num(x.printer_w, 0) + " W" : `<span class="muted">–</span>`} <span class="small muted">(${x.printer_prints} Drucke)</span></td>
           <td class="num">${x.heater_w != null ? num(x.heater_w, 0) + " W" : `<span class="muted">–</span>`} <span class="small muted">(${x.heater_prints} Drucke)</span></td></tr>`).join("")}</tbody></table>`
         : `<div class="muted small">Noch keine gemessenen Drucke.</div>`}
-      <div class="small muted" style="margin-top:10px">Layra lernt aus fertigen Drucken ab 15 Minuten, deren Strom ein Messgerät gemessen hat (Drucker bzw. eigenes Messgerät der Bauraumheizung). Ab ${pstats.min_prints} Drucken nimmt der Kalkulator und die Preisschätzung im Shop den Durchschnitt statt der eingetragenen Leistung: erst für Drucker und Material, dann für das Material auf allen Druckern, dann für den Drucker. Die Heizung wird nur pro Material gelernt.</div>
+      <div class="small muted" style="margin-top:10px">Layra lernt aus fertigen Drucken ab 15 Minuten, deren Strom ein Messgerät gemessen hat (Drucker bzw. eigenes Messgerät der Bauraumheizung). Ab ${pstats.min_prints} Drucken nimmt der Kalkulator und die Preisschätzung im Shop den Durchschnitt statt der eingetragenen Leistung: erst für Drucker und Material, dann für das Material auf allen Druckern, dann für den Drucker. Die Heizung wird nur pro Material gelernt. Drucke mit und ohne aktives Cover zählen getrennt.</div>
     </div>`;
   const recalc = async () => {
     const body = { ...c, heater_w: c.heater_w === "" ? null : +c.heater_w, printer: c.printer || null, material: c.material || autoMat() || null,
@@ -2191,7 +2195,7 @@ views.calc = async () => {
     $("#result").innerHTML = `<h3>Ergebnis</h3>
       ${row("Filament (" + grams(r.filament_grams) + ")", eur(r.filament))}
       ${row("Strom (" + num(r.energy_kwh, 2) + " kWh" + (r.heater_w > 0 ? " inkl. Heizung" : "") + ")", eur(r.electricity))}
-      <div class="small muted" style="margin:-2px 0 6px">Drucker Ø ${num(r.printer_w, 0)} W ${r.printer_basis ? `<span title="Durchschnitt gemessener Drucke">(gelernt: ${esc(r.printer_basis)})</span>` : "(Einstellungen)"}${r.heater_w > 0 || r.heater_basis ? ` · Heizung Ø ${num(r.heater_w, 0)} W ${r.heater_basis ? `<span title="Durchschnitt gemessener Drucke">(gelernt: ${esc(r.heater_basis)})</span>` : "(eingegeben)"}` : ""}</div>
+      <div class="small muted" style="margin:-2px 0 6px">Drucker Ø ${num(r.printer_w, 0)} W ${r.printer_basis.startsWith("Einstellungen") ? `(${esc(r.printer_basis)})` : r.printer_basis ? `<span title="Durchschnitt gemessener Drucke">(gelernt: ${esc(r.printer_basis)})</span>` : "(Einstellungen)"}${r.heater_w > 0 || r.heater_basis ? ` · Heizung Ø ${num(r.heater_w, 0)} W ${r.heater_basis ? `<span title="Durchschnitt gemessener Drucke">(gelernt: ${esc(r.heater_basis)})</span>` : "(eingegeben)"}` : ""}</div>
       ${row("Verschleiß Drucker", eur(r.wear))}
       ${row("Fehldruck-Puffer", eur(r.failure), "Aufschlag auf Filament, Strom und Verschleiß")}
       ${row("Arbeitszeit", eur(r.labor))}
@@ -2209,8 +2213,9 @@ views.calc = async () => {
   };
   view.querySelectorAll("[data-k]").forEach((el) => (el.oninput = () => { c[el.dataset.k] = +el.value; recalc(); }));
   view.querySelectorAll("[data-t]").forEach((el) => (el.oninput = () => { c[el.dataset.t] = el.value; }));
-  view.querySelectorAll("[data-s]").forEach((el) => (el.onchange = () => { c[el.dataset.s] = el.value; recalc(); }));
+  view.querySelectorAll("[data-s]").forEach((el) => (el.onchange = () => { c[el.dataset.s] = el.value; if (el.dataset.s === "printer") views.calc(); else recalc(); }));
   $("[data-h]", view).oninput = (e) => { c.heater_w = e.target.value; recalc(); };
+  $("[data-cv]", view).onchange = (e) => { c.cover = e.target.value === "" ? null : e.target.value === "1"; recalc(); };
   view.querySelectorAll("[data-fi]").forEach((el) => (el.oninput = el.onchange = () => {
     const f = c.filaments[+el.dataset.fi];
     if (el.dataset.fk === "spool_id") {
@@ -2471,17 +2476,19 @@ views.settings = async () => {
         <div class="row" style="margin-top:12px"><span class="spacer"></span><button type="button" id="tnew">+ Token erzeugen</button></div>
       </div>
       <div class="card"><h3>Drucker</h3>
-        ${printers.length ? `<table><thead><tr><th title="Reihenfolge in der Übersicht">Reihenfolge</th><th>Topic-Name</th><th>Anzeigename</th><th class="num">Leistung (W)</th><th class="num" title="Nennleistung, falls die Heizung keine Watt meldet">Bauraumheizung (W)</th><th>Zuletzt gesehen</th><th></th></tr></thead><tbody>
+        ${printers.length ? `<table><thead><tr><th title="Reihenfolge in der Übersicht">Reihenfolge</th><th>Topic-Name</th><th>Anzeigename</th><th class="num">Leistung (W)</th><th class="num" title="Nennleistung, falls die Heizung keine Watt meldet">Bauraumheizung (W)</th><th title="Aktives Cover (Gehäuse mit Elektronik) eingebaut">Aktives Cover</th><th class="num" title="Zusätzliche Leistung des Covers für die Schätzung (ein Messgerät misst es ohnehin mit)">Cover (W)</th><th>Zuletzt gesehen</th><th></th></tr></thead><tbody>
         ${printers.map((p, i) => `<tr data-p="${esc(p.name)}">
           <td style="white-space:nowrap"><button type="button" class="ghost icon" data-pmove="-1" title="weiter nach oben" ${i ? "" : "disabled"}>↑</button><button type="button" class="ghost icon" data-pmove="1" title="weiter nach unten" ${i < printers.length - 1 ? "" : "disabled"}>↓</button></td>
           <td><code>${esc(p.name)}</code></td>
           <td><input name="dn" value="${esc(p.display_name)}" style="width:100%"></td>
           <td class="num"><input type="number" name="pw" min="0" step="1" style="width:100px" placeholder="${s.default_power_w}" value="${p.power_w ?? ""}"></td>
           <td class="num"><input type="number" name="hw" min="0" step="1" style="width:100px" placeholder="keine" value="${p.heater_w ?? ""}"></td>
+          <td style="text-align:center"><input type="checkbox" name="cv" ${p.cover ? "checked" : ""}></td>
+          <td class="num"><input type="number" name="cw" min="0" step="1" style="width:90px" placeholder="0" value="${p.cover_w ?? ""}"></td>
           <td class="small muted">${dt(p.last_seen)}</td>
           <td class="num"><button class="ghost" data-save>Speichern</button><button class="ghost danger" data-delp>Entfernen</button></td></tr>`).join("")}
         </tbody></table>` : `<div class="muted">Drucker erscheinen automatisch, sobald snapmaker2mqtt Daten sendet.</div>`}
-        <div class="small muted" style="margin-top:10px">Bauraumheizung (z. B. Panda Breath): Meldet snapmaker2mqtt im State <code>chamberHeaterPower</code> (W), wird dieser Wert verwendet. Bei nur <code>chamberHeaterOn</code> rechnet Layra mit der hier eingetragenen Nennleistung. Ein eigenes Messgerät der Heizung (unten bei den Strommessgeräten) hat Vorrang.</div>
+        <div class="small muted" style="margin-top:10px">Bauraumheizung (z. B. Panda Breath): Meldet snapmaker2mqtt im State <code>chamberHeaterPower</code> (W), wird dieser Wert verwendet. Bei nur <code>chamberHeaterOn</code> rechnet Layra mit der hier eingetragenen Nennleistung. Ein eigenes Messgerät der Heizung (unten bei den Strommessgeräten) hat Vorrang. <strong>Aktives Cover</strong> (z. B. beim Snapmaker): Haken setzen, solange es eingebaut ist. Jeder neue Druck merkt sich das, so lernt Layra den Verbrauch mit und ohne Cover getrennt. Die Cover-Leistung wird nur zur Schätzung addiert, ein Messgerät misst sie ohnehin mit.</div>
       </div>
       ${printers.length ? `<div class="card"><h3>Strommessgeräte (MQTT)</h3>
         <table><thead><tr><th>Drucker</th><th>Vorlage</th><th>Topic</th><th title="Pfad im JSON, leer = Nachricht ist nur die Zahl">Feld Leistung (W)</th><th title="Optionaler Energiezähler, genauer als die Leistung">Feld Zähler</th><th>Einheit</th><th title="Hängt die Bauraumheizung an derselben Steckdose wie der Drucker?">inkl. Heizung</th><th></th></tr></thead><tbody>
@@ -2762,9 +2769,9 @@ views.settings = async () => {
   async function savePrinter(name) {
     const tr = view.querySelector(`tr[data-p="${CSS.escape(name)}"]`);
     const mr = view.querySelector(`tr[data-meter="${CSS.escape(name)}"][data-kind=printer]`), hr = view.querySelector(`tr[data-meter="${CSS.escape(name)}"][data-kind=heater]`);
-    const pw = $("[name=pw]", tr).value, hw = $("[name=hw]", tr).value;
+    const pw = $("[name=pw]", tr).value, hw = $("[name=hw]", tr).value, cw = $("[name=cw]", tr).value;
     const read = (r) => ({ topic: $("[name=mt]", r).value.trim(), power_key: $("[name=mp]", r).value.trim(), energy_key: $("[name=me]", r).value.trim(), energy_unit: $("[name=mu]", r).value, includes_heater: !!$("[name=mh]", r)?.checked });
-    await api(`/printers/${encodeURIComponent(name)}`, { method: "PUT", body: { display_name: $("[name=dn]", tr).value, power_w: pw ? +pw : null, heater_w: hw ? +hw : null, meter: read(mr), heater_meter: read(hr) } });
+    await api(`/printers/${encodeURIComponent(name)}`, { method: "PUT", body: { display_name: $("[name=dn]", tr).value, power_w: pw ? +pw : null, heater_w: hw ? +hw : null, meter: read(mr), heater_meter: read(hr), cover: $("[name=cv]", tr).checked, cover_w: cw ? +cw : null } });
     toast("Drucker gespeichert");
   }
   view.querySelectorAll("tr[data-m]").forEach((tr) => {

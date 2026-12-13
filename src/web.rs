@@ -642,7 +642,9 @@ async fn overview(State(st): State<AppState>) -> ApiResult<Value> {
             "display_name": names.get(&name).cloned().unwrap_or_else(|| name.clone()),
             "heater_w": st.db.printer_heater_power(&name),
             // printer power used for the estimate (own value, else the default)
-            "power_w": stored.as_ref().and_then(|p| p.power_w).unwrap_or(settings.default_power_w),
+            "power_w": stored.as_ref().and_then(|p| p.power_w).unwrap_or(settings.default_power_w)
+                + stored.as_ref().filter(|p| p.cover).and_then(|p| p.cover_w).unwrap_or(0.0),
+            "cover": stored.as_ref().is_some_and(|p| p.cover),
             "meter_includes_heater": stored.as_ref().is_some_and(|p| p.meter.includes_heater),
             "heater_metered": stored.as_ref().is_some_and(|p| !p.heater_meter.topic.is_empty()),
             "online": lp.is_some_and(|l| l.online),
@@ -677,7 +679,8 @@ async fn overview(State(st): State<AppState>) -> ApiResult<Value> {
 /// Costs of a job: measured energy if the printer's meter delivered data, else the estimate.
 fn cost_of(db: &Db, j: &Job, filament: f64, settings: &Settings) -> calc::JobCost {
     let printer = db.printer(&j.printer).ok().flatten();
-    let power = printer.as_ref().and_then(|p| p.power_w).unwrap_or(settings.default_power_w);
+    let cover_w = if j.cover { printer.as_ref().and_then(|p| p.cover_w).unwrap_or(0.0) } else { 0.0 };
+    let power = printer.as_ref().and_then(|p| p.power_w).unwrap_or(settings.default_power_w) + cover_w;
     let metered = j.meter_wh.map(|wh| calc::Metered {
         wh,
         includes_heater: printer.as_ref().is_some_and(|p| p.meter.includes_heater),
@@ -731,6 +734,7 @@ async fn list_jobs(State(st): State<AppState>, Query(q): Query<JobQuery>) -> Api
             "printer_name": names.get(&j.printer).cloned().unwrap_or_else(|| j.printer.clone()),
             "filename": j.filename,
             "manual": j.manual,
+            "cover": j.cover,
             "status": j.status,
             "started": j.started,
             "ended": j.ended,
@@ -750,10 +754,16 @@ async fn list_jobs(State(st): State<AppState>, Query(q): Query<JobQuery>) -> Api
 #[derive(Deserialize)]
 struct JobUpdate {
     note: String,
+    /// Printed with the active cover (left out = unchanged).
+    #[serde(default)]
+    cover: Option<bool>,
 }
 
 async fn update_job(State(st): State<AppState>, Path(id): Path<i64>, Json(u): Json<JobUpdate>) -> ApiResult<Value> {
     st.db.set_job_note(id, &u.note)?;
+    if let Some(c) = u.cover {
+        st.db.set_job_cover(id, c)?;
+    }
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -823,6 +833,11 @@ struct PrinterUpdate {
     /// Own meter of the chamber heater.
     #[serde(default)]
     heater_meter: MeterConfig,
+    /// Active cover installed (left out = unchanged).
+    #[serde(default)]
+    cover: Option<bool>,
+    #[serde(default)]
+    cover_w: Option<f64>,
 }
 
 async fn update_printer(State(st): State<AppState>, Path(name): Path<String>, Json(p): Json<PrinterUpdate>) -> ApiResult<Value> {
@@ -834,6 +849,9 @@ async fn update_printer(State(st): State<AppState>, Path(name): Path<String>, Js
         &p.meter,
         &p.heater_meter,
     )?;
+    if let Some(c) = p.cover {
+        st.db.set_printer_cover(&name, c, p.cover_w)?;
+    }
     st.meters_changed.notify_one();
     Ok(Json(json!({ "ok": true })))
 }
@@ -861,7 +879,7 @@ async fn calculate(State(st): State<AppState>, Json(req): Json<CalcRequest>) -> 
 /// Learned power per printer and material (Kalkulator).
 async fn power_stats(State(st): State<AppState>) -> ApiResult<Value> {
     let s = crate::power_stats::stats(&st.db);
-    Ok(Json(json!({ "rows": s.rows, "by_material": s.by_material, "by_printer": s.by_printer, "min_prints": crate::power_stats::MIN_PRINTS })))
+    Ok(Json(json!({ "rows": s.rows, "min_prints": crate::power_stats::MIN_PRINTS })))
 }
 
 // ---------- orders & invoices ----------
@@ -1906,7 +1924,7 @@ async fn shop_options(State(st): State<AppState>) -> ApiResult<Value> {
 }
 
 fn run_estimate(db: &Db, r: &crate::shop::EstimateRequest) -> Result<crate::shop::Estimate, String> {
-    let learned = crate::power_stats::stats(db).lookup(None, Some(&r.material));
+    let learned = crate::power_stats::stats(db).lookup(None, Some(&r.material), None);
     crate::shop::estimate(r, &db.spools(false)?, &db.materials()?, &db.shop_settings(), &db.settings(), &learned)
 }
 
