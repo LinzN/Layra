@@ -155,6 +155,8 @@ pub struct CalcRequest {
     pub printer: Option<String>,
     /// Main material (for the learned power).
     pub material: Option<String>,
+    /// Printed with the active cover (`None` = as the printer is set up).
+    pub cover: Option<bool>,
     /// Heater power learned from earlier prints, used when `heater_w` is none.
     #[serde(skip)]
     pub learned_heater_w: Option<f64>,
@@ -173,6 +175,7 @@ impl Default for CalcRequest {
             heater_w: None,
             printer: None,
             material: None,
+            cover: None,
             learned_heater_w: None,
         }
     }
