@@ -640,7 +640,8 @@ async fn overview(State(st): State<AppState>) -> ApiResult<Value> {
             "name": name,
             "display_name": names.get(&name).cloned().unwrap_or_else(|| name.clone()),
             "heater_w": st.db.printer_heater_power(&name),
-            "meter_includes_heater": st.db.printer(&name).ok().flatten().is_some_and(|p| p.meter.includes_heater),
+            "meter_includes_heater": stored.as_ref().is_some_and(|p| p.meter.includes_heater),
+            "heater_metered": stored.as_ref().is_some_and(|p| !p.heater_meter.topic.is_empty()),
             "online": lp.is_some_and(|l| l.online),
             "source": state.get("source").cloned().unwrap_or_else(|| {
                 json!(stored.as_ref().map(|p| p.source.as_str()).filter(|s| !s.is_empty()).unwrap_or("snapmaker"))
@@ -658,6 +659,10 @@ async fn overview(State(st): State<AppState>) -> ApiResult<Value> {
             "meter": lp.filter(|l| l.meter_updated.is_some()).map(|l| json!({
                 "power_w": l.meter_power,
                 "seconds_since_update": l.meter_updated.map(|t| t.elapsed().as_secs()),
+            })),
+            "heater_meter": lp.filter(|l| l.heater_meter_updated.is_some()).map(|l| json!({
+                "power_w": l.heater_meter_power,
+                "seconds_since_update": l.heater_meter_updated.map(|t| t.elapsed().as_secs()),
             })),
         }));
     }
@@ -812,6 +817,9 @@ struct PrinterUpdate {
     heater_w: Option<f64>,
     #[serde(default)]
     meter: MeterConfig,
+    /// Own meter of the chamber heater.
+    #[serde(default)]
+    heater_meter: MeterConfig,
 }
 
 async fn update_printer(State(st): State<AppState>, Path(name): Path<String>, Json(p): Json<PrinterUpdate>) -> ApiResult<Value> {
@@ -821,6 +829,7 @@ async fn update_printer(State(st): State<AppState>, Path(name): Path<String>, Js
         p.power_w.filter(|w| *w > 0.0),
         p.heater_w.filter(|w| *w > 0.0),
         &p.meter,
+        &p.heater_meter,
     )?;
     st.meters_changed.notify_one();
     Ok(Json(json!({ "ok": true })))

@@ -558,7 +558,29 @@ Mit den Pfeilen **↑** und **↓** in der Spalte **Reihenfolge** legst du fest,
 
 ### Strommessgeräte
 
-Statt die Leistung zu schätzen, kann Layra den echten Verbrauch einer smarten Steckdose nehmen (Tasmota, Shelly, Zigbee2MQTT). Wähle pro Drucker eine **Vorlage**, ersetze im Topic den Gerätenamen und speichere. Gezählt wird nur, solange ein Druck läuft. Hängt die Bauraumheizung an derselben Steckdose, setze den Haken **inkl. Heizung**.
+Statt die Leistung zu schätzen, kann Layra den echten Verbrauch einer smarten Steckdose nehmen (Tasmota, Shelly, Zigbee2MQTT). Wähle pro Drucker eine **Vorlage**, ersetze im Topic den Gerätenamen und speichere. Gezählt wird nur, solange ein Druck läuft.
+
+Unter jedem Drucker steht eine zweite Zeile **↳ Bauraumheizung**. Hat die Heizung (z. B. Panda Breath) ein eigenes Messgerät, trägst du es dort ein. Dann zählt Layra den gemessenen Verbrauch der Heizung statt der Nennleistung, und die Karte in der Übersicht zeigt die Watt der Heizung. Es gibt drei Fälle:
+
+| Aufbau | Was du einträgst |
+|---|---|
+| Drucker und Heizung an einer gemeinsamen Steckdose | Messgerät beim Drucker, Haken **inkl. Heizung** |
+| Drucker und Heizung je mit eigenem Messgerät | beide Zeilen ausfüllen, Haken **inkl. Heizung** weg |
+| Nur die Heizung hat ein Messgerät | nur die Zeile **Bauraumheizung**, der Drucker läuft weiter mit der geschätzten Leistung |
+
+Dasselbe Messgerät darf nicht in beiden Zeilen stehen, sonst würde die Heizung doppelt zählen. Layra lehnt das beim Speichern ab.
+
+**Vorlagen**
+
+| Vorlage | Topic | Feld Leistung | Feld Zähler | Einheit |
+|---|---|---|---|---|
+| Tasmota | `tele/GERÄT/SENSOR` | `ENERGY.Power` | `ENERGY.Total` | kWh |
+| Shelly Gen2+ (Plus Plug, Plus 1PM …) | `GERÄT/status/switch:0` | `apower` | `aenergy.total` | Wh |
+| Shelly PM Mini Gen3 | `GERÄT/status/pm1:0` | `apower` | `aenergy.total` | Wh |
+| Shelly Gen1 | `shellies/GERÄT/relay/0/power` | (ganze Nachricht) | – | kWh |
+| Zigbee2MQTT | `zigbee2mqtt/GERÄT` | `power` | `energy` | kWh |
+
+Bei Shellys ab Gen2 (auch dem PM Mini Gen3) ist `GERÄT` das MQTT-Präfix aus den MQTT-Einstellungen des Shelly, standardmäßig seine Geräte-ID (z. B. `shellypmminig3-a0b1c2d3e4f5`). Damit der Shelly seine Werte überhaupt schickt, musst du dort **Generic status update over MQTT** einschalten. Er sendet dann bei jeder spürbaren Änderung die Leistung in W (`apower`) und den Zählerstand in Wh (`aenergy.total`).
 
 ### Materialien
 
@@ -741,7 +763,7 @@ Im Auftrag **+ Manueller Druck**, Drucker eintippen, Zeit und Gramm eintragen, S
 
 **Filament**: verbrauchte Gramm × Preis pro Gramm der Spule (Kaufpreis ÷ Nettogewicht). Snapmaker melden den Verbrauch in Millimetern, Layra rechnet mit Durchmesser und Materialdichte in Gramm um.
 
-**Strom**: Leistung des Druckers × Druckzeit × Strompreis, plus Bauraumheizung. Mit Strommessgerät der gemessene Verbrauch.
+**Strom**: Leistung des Druckers × Druckzeit × Strompreis, plus Bauraumheizung. Mit Strommessgerät der gemessene Verbrauch. Die Heizung zählt mit ihrem eigenen Messgerät, sonst mit der gemeldeten oder der eingetragenen Nennleistung.
 
 **Verschleiß**: (Anschaffungspreis ÷ Lebensdauer + Wartung pro Stunde) × Druckzeit.
 
