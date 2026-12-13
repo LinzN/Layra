@@ -458,23 +458,41 @@ function printerCard(p) {
 }
 
 function heaterLine(s, p) {
-  if (s.chamberHeaterOn == null && s.chamberHeaterPower == null) return "";
-  const on = s.chamberHeaterOn ?? (s.chamberHeaterPower > 0);
+  const hm = p.heater_meter;
+  if (s.chamberHeaterOn == null && s.chamberHeaterPower == null && !hm) return "";
+  const on = s.chamberHeaterOn ?? (s.chamberHeaterPower != null ? s.chamberHeaterPower > 0 : (hm.power_w || 0) > 5);
+  const stale = hm && hm.seconds_since_update > 1200;
   const temp = s.chamberHeaterTemperature ?? s.cavityTemperature;
   return `<div class="row small" style="margin-top:8px">
     <span class="badge ${on ? "b-warn" : ""}">Bauraumheizung ${on ? "an" : "aus"}</span>
     ${temp != null ? `<span>${num(temp, 0)} °C${s.chamberHeaterTarget ? " / " + num(s.chamberHeaterTarget, 0) + " °C" : ""}</span>` : ""}
-    ${s.chamberHeaterPower != null ? `<span class="muted">· ${num(s.chamberHeaterPower, 0)} W</span>` : ""}
-    ${s.chamberHeaterPower == null && !p.heater_w && !p.meter_includes_heater ? `<a class="small" href="#settings" title="Ohne Nennleistung zählt die Heizung nicht zu den Stromkosten">Nennleistung eintragen</a>` : ""}
+    ${hm ? `<span class="badge ${stale ? "" : "b-ok"}" title="eigenes Messgerät der Heizung${stale ? " – seit " + dur(hm.seconds_since_update) + " keine Daten" : ""}">⚡ ${hm.power_w != null ? num(hm.power_w, 0) + " W" : "Zähler"}</span>`
+      : s.chamberHeaterPower != null ? `<span class="muted">· ${num(s.chamberHeaterPower, 0)} W</span>` : ""}
+    ${p.job && p.job.cost.heater_kwh > 0 ? `<span class="muted">· dieser Druck ${num(p.job.cost.heater_kwh, 3)} kWh</span>` : ""}
+    ${s.chamberHeaterPower == null && !p.heater_w && !p.meter_includes_heater && !p.heater_metered ? `<a class="small" href="#settings" title="Ohne Nennleistung zählt die Heizung nicht zu den Stromkosten">Nennleistung eintragen</a>` : ""}
   </div>`;
 }
 
 const meterPresets = {
   "Tasmota": { topic: "tele/GERÄT/SENSOR", power: "ENERGY.Power", energy: "ENERGY.Total", unit: "kWh" },
-  "Shelly Gen2+": { topic: "GERÄT/status/switch:0", power: "apower", energy: "aenergy.total", unit: "Wh" },
+  "Shelly Gen2+": { topic: "GERÄT/status/switch:0", power: "apower", energy: "aenergy.total", unit: "Wh", hint: "Im Shelly unter Einstellungen → MQTT „Generic status update over MQTT“ einschalten" },
+  "Shelly PM Mini Gen3": { topic: "GERÄT/status/pm1:0", power: "apower", energy: "aenergy.total", unit: "Wh", hint: "GERÄT = MQTT-Präfix des Shelly (Standard: Geräte-ID, z. B. shellypmminig3-…). Im Shelly unter Einstellungen → MQTT „Generic status update over MQTT“ einschalten" },
   "Shelly Gen1": { topic: "shellies/GERÄT/relay/0/power", power: "", energy: "", unit: "kWh" },
   "Zigbee2MQTT": { topic: "zigbee2mqtt/GERÄT", power: "power", energy: "energy", unit: "kWh" },
 };
+
+function meterRow(p, kind) {
+  const heater = kind === "heater", m = heater ? p.heater_meter : p.meter;
+  return `<tr data-meter="${esc(p.name)}" data-kind="${kind}">
+    <td>${heater ? `<span class="muted">↳ Bauraumheizung</span>` : esc(p.display_name || p.name)}</td>
+    <td><select name="preset" style="width:170px"><option value="">–</option>${Object.keys(meterPresets).map((k) => `<option>${k}</option>`).join("")}</select></td>
+    <td><input name="mt" value="${esc(m.topic)}" placeholder="${heater ? "kein eigenes Messgerät" : "kein Messgerät"}" style="width:100%;min-width:180px"></td>
+    <td><input name="mp" value="${esc(m.power_key)}" placeholder="(ganze Nachricht)" style="width:130px"></td>
+    <td><input name="me" value="${esc(m.energy_key)}" placeholder="keiner" style="width:130px"></td>
+    <td><select name="mu"><option ${m.energy_unit !== "Wh" ? "selected" : ""}>kWh</option><option ${m.energy_unit === "Wh" ? "selected" : ""}>Wh</option></select></td>
+    <td style="text-align:center">${heater ? "" : `<input type="checkbox" name="mh" ${m.includes_heater ? "checked" : ""}>`}</td>
+    <td class="num"><button class="ghost" data-save>Speichern</button></td></tr>`;
+}
 
 function meterLine(p) {
   if (!p.meter) return "";
@@ -2422,21 +2440,13 @@ views.settings = async () => {
           <td class="small muted">${dt(p.last_seen)}</td>
           <td class="num"><button class="ghost" data-save>Speichern</button><button class="ghost danger" data-delp>Entfernen</button></td></tr>`).join("")}
         </tbody></table>` : `<div class="muted">Drucker erscheinen automatisch, sobald snapmaker2mqtt Daten sendet.</div>`}
-        <div class="small muted" style="margin-top:10px">Bauraumheizung (z. B. Panda Breath): Meldet snapmaker2mqtt im State <code>chamberHeaterPower</code> (W), wird dieser Wert verwendet. Bei nur <code>chamberHeaterOn</code> rechnet Layra mit der hier eingetragenen Nennleistung.</div>
+        <div class="small muted" style="margin-top:10px">Bauraumheizung (z. B. Panda Breath): Meldet snapmaker2mqtt im State <code>chamberHeaterPower</code> (W), wird dieser Wert verwendet. Bei nur <code>chamberHeaterOn</code> rechnet Layra mit der hier eingetragenen Nennleistung. Ein eigenes Messgerät der Heizung (unten bei den Strommessgeräten) hat Vorrang.</div>
       </div>
       ${printers.length ? `<div class="card"><h3>Strommessgeräte (MQTT)</h3>
-        <table><thead><tr><th>Drucker</th><th>Vorlage</th><th>Topic</th><th title="Pfad im JSON, leer = Nachricht ist nur die Zahl">Feld Leistung (W)</th><th title="Optionaler Energiezähler, genauer als die Leistung">Feld Zähler</th><th>Einheit</th><th title="Hängt die Bauraumheizung an derselben Steckdose?">inkl. Heizung</th><th></th></tr></thead><tbody>
-        ${printers.map((p) => `<tr data-meter="${esc(p.name)}">
-          <td>${esc(p.display_name || p.name)}</td>
-          <td><select name="preset" style="width:130px"><option value="">–</option>${Object.keys(meterPresets).map((k) => `<option>${k}</option>`).join("")}</select></td>
-          <td><input name="mt" value="${esc(p.meter.topic)}" placeholder="kein Messgerät" style="width:100%;min-width:180px"></td>
-          <td><input name="mp" value="${esc(p.meter.power_key)}" placeholder="(ganze Nachricht)" style="width:130px"></td>
-          <td><input name="me" value="${esc(p.meter.energy_key)}" placeholder="keiner" style="width:130px"></td>
-          <td><select name="mu"><option ${p.meter.energy_unit !== "Wh" ? "selected" : ""}>kWh</option><option ${p.meter.energy_unit === "Wh" ? "selected" : ""}>Wh</option></select></td>
-          <td style="text-align:center"><input type="checkbox" name="mh" ${p.meter.includes_heater ? "checked" : ""}></td>
-          <td class="num"><button class="ghost" data-save>Speichern</button></td></tr>`).join("")}
+        <table><thead><tr><th>Drucker</th><th>Vorlage</th><th>Topic</th><th title="Pfad im JSON, leer = Nachricht ist nur die Zahl">Feld Leistung (W)</th><th title="Optionaler Energiezähler, genauer als die Leistung">Feld Zähler</th><th>Einheit</th><th title="Hängt die Bauraumheizung an derselben Steckdose wie der Drucker?">inkl. Heizung</th><th></th></tr></thead><tbody>
+        ${printers.map((p) => meterRow(p, "printer") + meterRow(p, "heater")).join("")}
         </tbody></table>
-        <div class="small muted" style="margin-top:10px">Mit einem Strommessgerät (z. B. Smart-Steckdose mit Tasmota, Shelly oder Zigbee2MQTT) rechnet Layra mit dem gemessenen Verbrauch statt mit der geschätzten Leistung. Gezählt wird nur, solange ein Druck läuft. Ist ein Zähler-Feld angegeben, nimmt Layra dessen Differenz, sonst die Leistung über die Zeit. Die Vorlage füllt die Felder aus, im Topic musst du nur noch den Gerätenamen ersetzen. Hängt die Bauraumheizung an derselben Steckdose, setze den Haken, damit sie nicht doppelt zählt.</div>
+        <div class="small muted" style="margin-top:10px">Mit einem Strommessgerät (z. B. Smart-Steckdose mit Tasmota, Shelly oder Zigbee2MQTT) rechnet Layra mit dem gemessenen Verbrauch statt mit der geschätzten Leistung. Gezählt wird nur, solange ein Druck läuft. Ist ein Zähler-Feld angegeben, nimmt Layra dessen Differenz, sonst die Leistung über die Zeit. Die Vorlage füllt die Felder aus, im Topic musst du nur noch den Gerätenamen ersetzen. Hängt die Bauraumheizung an derselben Steckdose, setze den Haken, damit sie nicht doppelt zählt. Hat die Heizung ein eigenes Messgerät, trag es in der Zeile „Bauraumheizung“ ein: dann zählt ihr gemessener Verbrauch statt der Nennleistung.</div>
       </div>` : ""}
       <div class="card"><h3>Materialien (Dichte für die Umrechnung mm → g)</h3>
         <table><thead><tr><th>Material</th><th class="num">Dichte (g/cm³)</th><th></th></tr></thead><tbody>
@@ -2704,14 +2714,16 @@ views.settings = async () => {
       const p = meterPresets[e.target.value]; if (!p) return;
       $("[name=mt]", tr).value = p.topic; $("[name=mp]", tr).value = p.power; $("[name=me]", tr).value = p.energy; $("[name=mu]", tr).value = p.unit;
       $("[name=mt]", tr).focus();
+      if (p.hint) toast(p.hint);
     };
     $("[data-save]", tr).onclick = () => savePrinter(name);
   });
   async function savePrinter(name) {
-    const tr = view.querySelector(`tr[data-p="${CSS.escape(name)}"]`), mr = view.querySelector(`tr[data-meter="${CSS.escape(name)}"]`);
+    const tr = view.querySelector(`tr[data-p="${CSS.escape(name)}"]`);
+    const mr = view.querySelector(`tr[data-meter="${CSS.escape(name)}"][data-kind=printer]`), hr = view.querySelector(`tr[data-meter="${CSS.escape(name)}"][data-kind=heater]`);
     const pw = $("[name=pw]", tr).value, hw = $("[name=hw]", tr).value;
-    const meter = { topic: $("[name=mt]", mr).value.trim(), power_key: $("[name=mp]", mr).value.trim(), energy_key: $("[name=me]", mr).value.trim(), energy_unit: $("[name=mu]", mr).value, includes_heater: $("[name=mh]", mr).checked };
-    await api(`/printers/${encodeURIComponent(name)}`, { method: "PUT", body: { display_name: $("[name=dn]", tr).value, power_w: pw ? +pw : null, heater_w: hw ? +hw : null, meter } });
+    const read = (r) => ({ topic: $("[name=mt]", r).value.trim(), power_key: $("[name=mp]", r).value.trim(), energy_key: $("[name=me]", r).value.trim(), energy_unit: $("[name=mu]", r).value, includes_heater: !!$("[name=mh]", r)?.checked });
+    await api(`/printers/${encodeURIComponent(name)}`, { method: "PUT", body: { display_name: $("[name=dn]", tr).value, power_w: pw ? +pw : null, heater_w: hw ? +hw : null, meter: read(mr), heater_meter: read(hr) } });
     toast("Drucker gespeichert");
   }
   view.querySelectorAll("tr[data-m]").forEach((tr) => {

@@ -37,6 +37,19 @@ pub struct LivePrinter {
     pub meter_power: Option<f64>,
     pub meter_updated: Option<Instant>,
     meter_prev: Option<MeterSample>,
+    /// Last power reading of the chamber heater's own power meter.
+    pub heater_meter_power: Option<f64>,
+    pub heater_meter_updated: Option<Instant>,
+    heater_meter_prev: Option<MeterSample>,
+}
+
+/// Which meter of a printer a message belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MeterKind {
+    /// The printer's meter (smart plug of the printer).
+    Printer,
+    /// The own meter of the chamber heater.
+    Heater,
 }
 
 impl LivePrinter {
@@ -49,6 +62,9 @@ impl LivePrinter {
             meter_power: None,
             meter_updated: None,
             meter_prev: None,
+            heater_meter_power: None,
+            heater_meter_updated: None,
+            heater_meter_prev: None,
         }
     }
 }
@@ -86,7 +102,12 @@ pub fn handle_message_at(db: &Db, live: &Live, base: &str, topic: &str, payload:
     match db.printers_with_meter(topic) {
         Ok(printers) if !printers.is_empty() => {
             for p in &printers {
-                process_meter_at(db, live, p, payload, now);
+                if p.meter.topic == topic {
+                    process_meter_at(db, live, p, MeterKind::Printer, payload, now);
+                }
+                if p.heater_meter.topic == topic {
+                    process_meter_at(db, live, p, MeterKind::Heater, payload, now);
+                }
             }
             return;
         }
@@ -116,7 +137,7 @@ pub fn handle_message_at(db: &Db, live: &Live, base: &str, topic: &str, payload:
             // through the printer's own state (`chamberHeater*`).
             if v.get("printState").is_none() {
                 let mut l = live.write().unwrap_or_else(|p| p.into_inner());
-                if l.get(printer).is_some_and(|e| e.meter_updated.is_none()) {
+                if l.get(printer).is_some_and(|e| e.meter_updated.is_none() && e.heater_meter_updated.is_none()) {
                     l.remove(printer);
                 }
                 return;
@@ -326,7 +347,9 @@ fn track(db: &Db, printer: &str, v: &Value, now: f64) -> Result<(), String> {
                 // only what goes beyond the highest value so far is booked
             }
             db.update_job_progress(job.id, last, duration, toolhead)?;
-            if let Some(w) = heater_power(db, printer, v) {
+            // with an own meter of the heater, its energy is booked by process_meter_at
+            let heater_metered = db.printer(printer)?.is_some_and(|p| !p.heater_meter.topic.is_empty());
+            if let Some(w) = heater_power(db, printer, v).filter(|_| !heater_metered) {
                 let dt = job.last_sample.map_or(0.0, |t| (now - t).clamp(0.0, MAX_SAMPLE_GAP_S));
                 db.add_heater_energy(job.id, w * dt / 3600.0, now)?;
             }
@@ -420,10 +443,13 @@ pub fn read_number(payload: &str, path: &str) -> Option<f64> {
     .filter(|x| x.is_finite())
 }
 
-/// Process one message of a printer's power meter.
-pub fn process_meter_at(db: &Db, live: &Live, printer: &Printer, payload: &[u8], now: f64) {
+/// Process one message of a printer's power meter or of its chamber heater's meter.
+pub fn process_meter_at(db: &Db, live: &Live, printer: &Printer, kind: MeterKind, payload: &[u8], now: f64) {
     let text = String::from_utf8_lossy(payload);
-    let m = &printer.meter;
+    let m = match kind {
+        MeterKind::Printer => &printer.meter,
+        MeterKind::Heater => &printer.heater_meter,
+    };
     let power = if m.power_key.trim().is_empty() && !m.energy_key.trim().is_empty() {
         None
     } else {
@@ -442,12 +468,16 @@ pub fn process_meter_at(db: &Db, live: &Live, printer: &Printer, payload: &[u8],
     let prev = {
         let mut l = live.write().unwrap_or_else(|p| p.into_inner());
         let e = l.entry(printer.name.clone()).or_insert_with(|| LivePrinter::new(false));
+        let (power_slot, updated, prev_slot) = match kind {
+            MeterKind::Printer => (&mut e.meter_power, &mut e.meter_updated, &mut e.meter_prev),
+            MeterKind::Heater => (&mut e.heater_meter_power, &mut e.heater_meter_updated, &mut e.heater_meter_prev),
+        };
         if power.is_some() {
-            e.meter_power = power;
+            *power_slot = power;
         }
-        e.meter_updated = Some(Instant::now());
-        let prev = e.meter_prev;
-        e.meter_prev = Some(MeterSample {
+        *updated = Some(Instant::now());
+        let prev = *prev_slot;
+        *prev_slot = Some(MeterSample {
             time: now,
             // keep the last known power when a message only carries the counter
             power_w: power.or(prev.and_then(|p| p.power_w)),
@@ -467,7 +497,11 @@ pub fn process_meter_at(db: &Db, live: &Live, printer: &Printer, payload: &[u8],
     };
     match db.running_job(&printer.name) {
         Ok(Some(job)) => {
-            if let Err(e) = db.add_meter_energy(job.id, wh) {
+            let res = match kind {
+                MeterKind::Printer => db.add_meter_energy(job.id, wh),
+                MeterKind::Heater => db.add_heater_meter_energy(job.id, wh),
+            };
+            if let Err(e) = res {
                 tracing::error!("database: {e}");
             }
         }
@@ -755,7 +789,7 @@ mod tests {
     #[test]
     fn chamber_heater_energy() {
         let db = Db::open_memory();
-        db.update_printer("u1", "U1", None, Some(300.0), &Default::default()).unwrap();
+        db.update_printer("u1", "U1", None, Some(300.0), &Default::default(), &Default::default()).unwrap();
         let mut s = state("printing", 0.0, 0);
         s["chamberHeaterOn"] = json!(true);
         process_state_at(&db, "u1", &s, 1000.0);
@@ -793,7 +827,7 @@ mod tests {
             energy_unit: "kWh".into(),
             includes_heater,
         };
-        db.update_printer("u1", "U1", None, None, &meter).unwrap();
+        db.update_printer("u1", "U1", None, None, &meter, &Default::default()).unwrap();
         db.printer("u1").unwrap().unwrap()
     }
 
@@ -824,17 +858,58 @@ mod tests {
         let p = meter_printer(&db, "ENERGY.Total", true);
         let msg = |w: f64, kwh: f64| format!(r#"{{"ENERGY":{{"Power":{w},"Total":{kwh}}}}}"#);
         process_state(&db, "u1", &state("printing", 0.0, 0));
-        process_meter_at(&db, &live, &p, msg(150.0, 10.000).as_bytes(), 0.0);
-        process_meter_at(&db, &live, &p, msg(150.0, 10.150).as_bytes(), 3600.0); // +150 Wh
-        process_meter_at(&db, &live, &p, msg(150.0, 0.010).as_bytes(), 3700.0); // reset → ignored
-        process_meter_at(&db, &live, &p, msg(150.0, 0.060).as_bytes(), 99_000.0); // +50 Wh, any gap
+        process_meter_at(&db, &live, &p, MeterKind::Printer, msg(150.0, 10.000).as_bytes(), 0.0);
+        process_meter_at(&db, &live, &p, MeterKind::Printer, msg(150.0, 10.150).as_bytes(), 3600.0); // +150 Wh
+        process_meter_at(&db, &live, &p, MeterKind::Printer, msg(150.0, 0.010).as_bytes(), 3700.0); // reset → ignored
+        process_meter_at(&db, &live, &p, MeterKind::Printer, msg(150.0, 0.060).as_bytes(), 99_000.0); // +50 Wh, any gap
         let job = db.running_job("u1").unwrap().unwrap();
         assert!((job.meter_wh.unwrap() - 200.0).abs() < 1e-6, "{:?}", job.meter_wh);
         // after the job nothing is booked
         process_state(&db, "u1", &state("complete", 0.0, 0));
-        process_meter_at(&db, &live, &p, msg(150.0, 0.500).as_bytes(), 100_000.0);
+        process_meter_at(&db, &live, &p, MeterKind::Printer, msg(150.0, 0.500).as_bytes(), 100_000.0);
         let job = &db.jobs(1).unwrap()[0];
         assert!((job.meter_wh.unwrap() - 200.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn heater_meter_replaces_heater_estimate() {
+        use crate::db::MeterConfig;
+        let db = Db::open_memory();
+        let live: Live = Default::default();
+        let base = "snapmaker2mqtt";
+        let printer_meter = MeterConfig {
+            topic: "shelly-u1/status/pm1:0".into(),
+            power_key: "apower".into(),
+            energy_key: "aenergy.total".into(),
+            energy_unit: "Wh".into(),
+            includes_heater: false,
+        };
+        let heater_meter = MeterConfig { topic: "shelly-panda/status/pm1:0".into(), ..printer_meter.clone() };
+        // same device for both is refused (that is what "inkl. Heizung" is for)
+        assert!(db.update_printer("u1", "U1", None, Some(300.0), &printer_meter, &printer_meter).is_err());
+        db.update_printer("u1", "U1", None, Some(300.0), &printer_meter, &heater_meter).unwrap();
+        let mut topics = db.meter_topics().unwrap();
+        topics.sort();
+        assert_eq!(topics, vec!["shelly-panda/status/pm1:0", "shelly-u1/status/pm1:0"]);
+
+        let shelly = |w: f64, wh: f64| format!(r#"{{"id":0,"voltage":230.1,"apower":{w},"aenergy":{{"total":{wh},"by_minute":[0,0,0]}}}}"#);
+        let mut s = state("printing", 0.0, 0);
+        s["chamberHeaterOn"] = json!(true);
+        handle_message_at(&db, &live, base, "snapmaker2mqtt/u1/state", s.to_string().as_bytes(), 0.0);
+        handle_message_at(&db, &live, base, "shelly-panda/status/pm1:0", shelly(250.0, 1000.0).as_bytes(), 10.0);
+        handle_message_at(&db, &live, base, "shelly-u1/status/pm1:0", shelly(120.0, 5000.0).as_bytes(), 10.0);
+        for i in 1..=60 {
+            // the estimate (300 W while chamberHeaterOn) must not be booked
+            handle_message_at(&db, &live, base, "snapmaker2mqtt/u1/state", s.to_string().as_bytes(), i as f64 * 60.0);
+        }
+        handle_message_at(&db, &live, base, "shelly-panda/status/pm1:0", shelly(250.0, 1250.0).as_bytes(), 3610.0);
+        handle_message_at(&db, &live, base, "shelly-u1/status/pm1:0", shelly(120.0, 5120.0).as_bytes(), 3610.0);
+        let job = db.running_job("u1").unwrap().unwrap();
+        assert!((job.heater_wh - 250.0).abs() < 1e-6, "{}", job.heater_wh);
+        assert!((job.meter_wh.unwrap() - 120.0).abs() < 1e-6, "{:?}", job.meter_wh);
+        let l = live.read().unwrap();
+        assert_eq!(l["u1"].heater_meter_power, Some(250.0));
+        assert_eq!(l["u1"].meter_power, Some(120.0));
     }
 
     #[test]

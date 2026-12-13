@@ -70,7 +70,11 @@ CREATE TABLE IF NOT EXISTS printers (
     meter_power_key       TEXT NOT NULL DEFAULT '',
     meter_energy_key      TEXT NOT NULL DEFAULT '',
     meter_energy_unit     TEXT NOT NULL DEFAULT 'kWh',
-    meter_includes_heater INTEGER NOT NULL DEFAULT 0
+    meter_includes_heater INTEGER NOT NULL DEFAULT 0,
+    heater_meter_topic       TEXT NOT NULL DEFAULT '',
+    heater_meter_power_key   TEXT NOT NULL DEFAULT '',
+    heater_meter_energy_key  TEXT NOT NULL DEFAULT '',
+    heater_meter_energy_unit TEXT NOT NULL DEFAULT 'kWh'
 );
 CREATE TABLE IF NOT EXISTS assignments (
     printer  TEXT NOT NULL,
@@ -227,6 +231,9 @@ pub struct Printer {
     pub heater_w: Option<f64>,
     /// Optional power meter (smart plug) of this printer.
     pub meter: MeterConfig,
+    /// Optional own power meter of the chamber heater (e.g. Panda Breath on a Shelly).
+    /// Replaces the heater's estimate (`chamberHeaterOn` × rated power); `includes_heater` is unused.
+    pub heater_meter: MeterConfig,
     /// Number of toolheads, as last reported (known also while the printer is off).
     pub toolheads: Option<i64>,
     /// Bridge the printer comes from ("snapmaker", "ankermake").
@@ -395,7 +402,8 @@ const JOB_COLS: &str =
     "id, printer, filename, status, started, ended, print_duration, last_used_mm, active_toolhead, note, heater_wh, last_sample, meter_wh, manual";
 
 const PRINTER_COLS: &str = "name, display_name, power_w, last_seen, heater_w, meter_topic, meter_power_key, \
-     meter_energy_key, meter_energy_unit, meter_includes_heater, toolheads, source, position";
+     meter_energy_key, meter_energy_unit, meter_includes_heater, toolheads, source, position, \
+     heater_meter_topic, heater_meter_power_key, heater_meter_energy_key, heater_meter_energy_unit";
 
 fn row_printer(r: &crate::sql::Row) -> crate::sql::Result<Printer> {
     Ok(Printer {
@@ -414,6 +422,13 @@ fn row_printer(r: &crate::sql::Row) -> crate::sql::Result<Printer> {
         toolheads: r.get(10)?,
         source: r.get(11)?,
         position: r.get(12)?,
+        heater_meter: MeterConfig {
+            topic: r.get(13)?,
+            power_key: r.get(14)?,
+            energy_key: r.get(15)?,
+            energy_unit: r.get(16)?,
+            includes_heater: false,
+        },
     })
 }
 
@@ -577,6 +592,10 @@ impl Db {
             ("printers", "meter_energy_key", "TEXT NOT NULL DEFAULT ''"),
             ("printers", "meter_energy_unit", "TEXT NOT NULL DEFAULT 'kWh'"),
             ("printers", "meter_includes_heater", "INTEGER NOT NULL DEFAULT 0"),
+            ("printers", "heater_meter_topic", "TEXT NOT NULL DEFAULT ''"),
+            ("printers", "heater_meter_power_key", "TEXT NOT NULL DEFAULT ''"),
+            ("printers", "heater_meter_energy_key", "TEXT NOT NULL DEFAULT ''"),
+            ("printers", "heater_meter_energy_unit", "TEXT NOT NULL DEFAULT 'kWh'"),
             ("jobs", "meter_wh", "REAL"),
             ("jobs", "manual", "INTEGER NOT NULL DEFAULT 0"),
             ("printers", "toolheads", "INTEGER"),
@@ -846,7 +865,9 @@ impl Db {
     pub fn printers_with_meter(&self, topic: &str) -> DbResult<Vec<Printer>> {
         let c = self.c();
         let mut st = c
-            .prepare(&format!("SELECT {PRINTER_COLS} FROM printers WHERE meter_topic = ?1 AND meter_topic != ''"))
+            .prepare(&format!(
+                "SELECT {PRINTER_COLS} FROM printers WHERE ?1 != '' AND (meter_topic = ?1 OR heater_meter_topic = ?1)"
+            ))
             .map_err(err)?;
         let rows = st.query_map(params![topic], row_printer).map_err(err)?;
         rows.collect::<Result<_, _>>().map_err(err)
@@ -856,7 +877,10 @@ impl Db {
     pub fn meter_topics(&self) -> DbResult<Vec<String>> {
         let c = self.c();
         let mut st = c
-            .prepare("SELECT DISTINCT meter_topic FROM printers WHERE meter_topic != '' ORDER BY meter_topic")
+            .prepare(
+                "SELECT t FROM (SELECT meter_topic AS t FROM printers UNION SELECT heater_meter_topic AS t FROM printers) m \
+                 WHERE t != '' ORDER BY t",
+            )
             .map_err(err)?;
         let rows = st.query_map([], |r| r.get(0)).map_err(err)?;
         rows.collect::<Result<_, _>>().map_err(err)
@@ -889,19 +913,30 @@ impl Db {
         power_w: Option<f64>,
         heater_w: Option<f64>,
         meter: &MeterConfig,
+        heater_meter: &MeterConfig,
     ) -> DbResult<()> {
         meter.validate()?;
+        heater_meter.validate()?;
+        if !heater_meter.topic.trim().is_empty() && heater_meter.topic.trim() == meter.topic.trim() {
+            return Err("Heizung und Drucker haben dasselbe Messgerät: trag es nur beim Drucker ein und setze „inkl. Heizung“".into());
+        }
         let unit = if meter.energy_unit == "Wh" { "Wh" } else { "kWh" };
+        let heater_unit = if heater_meter.energy_unit == "Wh" { "Wh" } else { "kWh" };
         self.c()
             .execute(
                 "INSERT INTO printers (name, display_name, power_w, heater_w, meter_topic, meter_power_key,
-                     meter_energy_key, meter_energy_unit, meter_includes_heater)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                     meter_energy_key, meter_energy_unit, meter_includes_heater, heater_meter_topic,
+                     heater_meter_power_key, heater_meter_energy_key, heater_meter_energy_unit)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                  ON CONFLICT(name) DO UPDATE SET display_name = excluded.display_name,
                      power_w = excluded.power_w, heater_w = excluded.heater_w,
                      meter_topic = excluded.meter_topic, meter_power_key = excluded.meter_power_key,
                      meter_energy_key = excluded.meter_energy_key, meter_energy_unit = excluded.meter_energy_unit,
-                     meter_includes_heater = excluded.meter_includes_heater",
+                     meter_includes_heater = excluded.meter_includes_heater,
+                     heater_meter_topic = excluded.heater_meter_topic,
+                     heater_meter_power_key = excluded.heater_meter_power_key,
+                     heater_meter_energy_key = excluded.heater_meter_energy_key,
+                     heater_meter_energy_unit = excluded.heater_meter_energy_unit",
                 params![
                     name,
                     display_name.trim(),
@@ -911,7 +946,11 @@ impl Db {
                     meter.power_key.trim(),
                     meter.energy_key.trim(),
                     unit,
-                    meter.includes_heater as i64
+                    meter.includes_heater as i64,
+                    heater_meter.topic.trim(),
+                    heater_meter.power_key.trim(),
+                    heater_meter.energy_key.trim(),
+                    heater_unit
                 ],
             )
             .map_err(err)?;
@@ -1170,6 +1209,14 @@ impl Db {
                 "UPDATE jobs SET meter_wh = COALESCE(meter_wh, 0) + ?1 WHERE id = ?2",
                 params![wh.max(0.0), id],
             )
+            .map_err(err)?;
+        Ok(())
+    }
+
+    /// Add chamber heater energy measured by the heater's own power meter.
+    pub fn add_heater_meter_energy(&self, id: i64, wh: f64) -> DbResult<()> {
+        self.c()
+            .execute("UPDATE jobs SET heater_wh = heater_wh + ?1 WHERE id = ?2", params![wh.max(0.0), id])
             .map_err(err)?;
         Ok(())
     }
