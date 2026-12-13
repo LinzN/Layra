@@ -149,6 +149,7 @@ pub fn router(state: AppState) -> Router {
         .route("/orders/{id}/ebay/ship", post(ship_order_ebay))
         .route("/ebay/orders/sync", post(sync_ebay_orders))
         .route("/etsy-settings", get(get_etsy_settings).put(put_etsy_settings))
+        .route("/fees", get(get_fees))
         .route("/etsy/consent", get(etsy_consent))
         .route("/etsy/connect", post(etsy_connect))
         .route("/etsy/disconnect", post(etsy_disconnect))
@@ -2347,6 +2348,17 @@ async fn sync_ebay_orders(State(st): State<AppState>) -> ApiResult<Value> {
 }
 
 // ---------- Etsy ----------
+
+/// Fee settings of the marketplaces, for the fee preview in the article dialog.
+async fn get_fees(State(st): State<AppState>) -> ApiResult<Value> {
+    let e = st.db.ebay_settings();
+    let t = st.db.etsy_settings();
+    Ok(Json(json!({
+        "ebay": { "percent": e.fee_percent, "fixed": e.fee_fixed, "fixed_high": e.fee_fixed_high, "fixed_limit": e.fee_fixed_limit },
+        "etsy": { "transaction": t.fee_transaction, "payment_percent": t.fee_payment_percent, "payment_fixed": t.fee_payment_fixed,
+                  "listing": t.fee_listing, "regulatory": t.fee_regulatory, "vat": t.fee_vat },
+    })))
+}
 
 async fn get_etsy_settings(State(st): State<AppState>) -> ApiResult<Value> {
     let mut v = st.db.etsy_settings().public();

@@ -1548,7 +1548,7 @@ function priceText(p) {
 }
 
 async function productDialog(pr, preset, ebayOn = true, etsyOn = false) {
-  const [{ methods: ships }, { models: libModels }] = await Promise.all([api("/shipping-methods"), loadModels()]);
+  const [{ methods: ships }, { models: libModels }, fees] = await Promise.all([api("/shipping-methods"), loadModels(), api("/fees")]);
   const v = pr || preset || { name: "", description: "", price: 0, cost: 0, archived: false };
   const shipSel = ships.filter((m) => !m.archived || m.id === v.shipping_id);
   const e = (pr && pr.ebay) || { enabled: false, quantity: 1, title: "", description: "", category_id: "", aspects: "" };
@@ -1585,6 +1585,7 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false) {
       <label class="f">Lagerort<input name="l" value="${esc(v.location || "")}" placeholder="z. B. Regal 2, Kiste A"></label>
       <label class="f wide">Versandart<span class="row" style="gap:8px"><select name="sh" style="flex:1" title="Versandarten legst du unter Artikel → Versandarten an"><option value="0">– keine –</option>${shipSel.map((m) => `<option value="${m.id}" ${m.id === v.shipping_id ? "selected" : ""}>${esc(m.name)} · ${m.price > 0 ? eur(m.price) : "kostenlos"}</option>`).join("")}</select></span>
         <span class="small muted">${ebayOn ? "Gilt bei eBay als Versand des Angebots und kommt" : "Kommt"} automatisch als Position in den Auftrag, wenn du den Artikel hinzufügst.</span></label>
+      <div class="f wide" id="feeprev"></div>
       <div class="f wide" style="border-top:1px solid var(--line);margin-top:6px;padding-top:12px"><strong>Varianten</strong> <span class="small muted">(z. B. Farben mit eigenem Preis, Bestand und Bild${ebayOn ? ". Bei eBay wird daraus ein Angebot mit Auswahl" : ""})</span>
         <label class="f" style="margin-top:6px;max-width:320px">Unterscheiden sich in<input name="vattrs" value="${esc(((pr && pr.variant_attrs) || []).join(", "))}" placeholder="z. B. Farbe oder Farbe, Größe"></label>
         <div class="tablewrap" id="varwrap"></div>
@@ -1644,9 +1645,37 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false) {
     }}]);
   const f = $("#dlgForm");
   if (f.elements.eb) f.elements.eb.onchange = () => ($("#ebfields").style.display = f.elements.eb.checked ? "" : "none");
-  if (f.elements.etc) f.elements.etc.onchange = () => ($("#etfields").style.display = f.elements.etc.checked ? "" : "none");
+  if (f.elements.etc) f.elements.etc.onchange = () => { $("#etfields").style.display = f.elements.etc.checked ? "" : "none"; feePreview(); };
+  // what stays per piece after the marketplace fees, live while typing
+  const feePreview = () => {
+    const el = f.elements, box = $("#feeprev");
+    if (!box) return;
+    const price = +el.p.value || 0, cost = +el.c.value || 0, ship = ships.find((m) => m.id === +el.sh.value);
+    const sp = ship ? ship.price : 0, porto = ship ? ship.cost : 0, total = price + sp;
+    const r2 = (x) => Math.round(x * 100) / 100;
+    const rows = [];
+    const row = (name, fee, detail) => rows.push(`<tr><td>${name}</td><td class="num">${eur(total)}</td><td class="num"${detail ? ` title="${esc(detail)}"` : ""}>${fee ? "−" + eur(fee) : "–"}</td><td class="num">${porto ? "−" + eur(porto) : "–"}</td><td class="num">${cost ? "−" + eur(cost) : "–"}</td>
+      <td class="num"><strong style="color:${total - fee - porto - cost < 0 ? "var(--bad)" : "var(--ok)"}">${eur(r2(total - fee - porto - cost))}</strong></td></tr>${detail ? `<tr><td colspan="6" class="small muted" style="padding-top:0;border-top:0">${esc(detail)}</td></tr>` : ""}`);
+    row("Direkt (Shop, Auftrag)", 0, "");
+    const showEtsy = etsyOn || (el.etc && el.etc.checked), showEbay = ebayOn || (el.eb && el.eb.checked);
+    if (showEtsy && total > 0) {
+      const t = fees.etsy, tr = total * (t.transaction + t.regulatory) / 100, vat = (tr + t.listing) * t.vat / 100, pay = total * t.payment_percent / 100 + t.payment_fixed;
+      row("Etsy", r2(tr + t.listing + vat + pay), `Transaktion ${eur(r2(tr))} · Zahlungsabwicklung ${eur(r2(pay))} · Einstellgebühr ${eur(t.listing)} je Stück (beim Einstellen fällig, bei mehr Bestand verlängert jeder Verkauf für weitere ${eur(t.listing)}) · USt auf Etsy-Gebühren ${eur(r2(vat))}`);
+    }
+    if (showEbay && total > 0) {
+      const e = fees.ebay, pct = total * e.percent / 100, fix = total > e.fixed_limit ? e.fixed_high : e.fixed;
+      row("eBay", r2(pct + fix), `Provision ${num(e.percent, 1)} % ${eur(r2(pct))} · Fixgebühr ${eur(fix)} je Bestellung`);
+    }
+    if (!showEtsy && !showEbay) { box.innerHTML = ""; return; }
+    box.innerHTML = `<span>Was pro Stück übrig bleibt <span class="small muted">(Vorschau${vrows.length ? " zum Grundpreis" : ""}${ship ? `, mit Versand ${esc(ship.name)}` : ", ohne Versandart"}; Gebühren geschätzt mit den Werten aus den Einstellungen)</span></span>
+      <div style="overflow-x:auto;max-width:100%"><table class="nostack" style="margin-top:4px"><thead><tr><th></th><th class="num">Kunde zahlt</th><th class="num">Gebühren</th><th class="num">Porto</th><th class="num">Herstellung</th><th class="num">Bleibt</th></tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
+  };
+  for (const k of ["p", "c"]) f.elements[k].addEventListener("input", feePreview);
+  f.elements.sh.addEventListener("change", feePreview);
+  if (f.elements.eb) f.elements.eb.addEventListener("change", feePreview);
   // variants table: one column per name ("Farbe, Größe"), price (empty = article price), stock, picture
   let vrows = ((pr && pr.variants) || []).map((x) => ({ id: x.id, values: [...x.values], price: x.price || "", stock: x.stock, image_id: x.image_id || "" }));
+  feePreview();
   const vattrs = () => f.elements.vattrs.value.split(/[,;/]/).map((x) => x.trim()).filter(Boolean);
   const readVars = () => {
     $("#varwrap").querySelectorAll("tr[data-vrow]").forEach((tr) => {
