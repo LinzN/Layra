@@ -99,7 +99,7 @@ Darunter hat jeder Drucker eine Karte mit Status (druckt, pausiert, bereit, aus)
 
 Ein Drucker zeigt immer nur so viele Druckköpfe, wie er hat, auch wenn er ausgeschaltet ist (AnkerMake: einer, Snapmaker U1: vier). Neben dem Namen steht, über welche Anbindung er kommt: **Snapmaker** oder **AnkerMake**.
 
-Ist eine Bauraumheizung (Panda Breath) oder ein Strommessgerät eingerichtet, zeigt die Karte deren Werte mit an.
+Ist eine Bauraumheizung (Panda Breath) oder ein Strommessgerät eingerichtet, zeigt die Karte deren Werte mit an. Die Zeile mit dem ⚡ zeigt die aktuelle Leistung: **Drucker**, **Heizung** und **Gesamt** getrennt, dahinter den Verbrauch des laufenden Drucks in kWh. Werte mit einem Messgerät sind gemessen, Werte mit **ca.** sind geschätzt (eingetragene Leistung des Druckers bzw. Nennleistung der Heizung). Hängen Drucker und Heizung an einer gemeinsamen Steckdose, ist der Druckerwert die Messung abzüglich der Heizung. Ein grünes ⚡ heißt, dass mindestens ein Messgerät aktuelle Daten liefert.
 
 ## Lager
 

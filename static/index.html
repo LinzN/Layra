@@ -452,7 +452,7 @@ function printerCard(p) {
         ${job ? `<span>${grams(job.grams)} · bisher ${eur(job.cost.total)}</span>` : ""}
       </div>` : `<div class="small muted" style="margin-top:6px">${[s.toolhead0Temperature != null && p.source === "ankermake" ? `Düse ${num(s.toolhead0Temperature, 0)} °C` : "", s.bedTemperature != null ? `Bett ${num(s.bedTemperature, 0)} °C` : "", p.last_job ? "letzter Druck " + (p.last_job === "complete" ? "fertig" : "abgebrochen") : ""].filter(Boolean).join(" · ")}</div>`}
     ${heaterLine(s, p)}
-    ${meterLine(p)}
+    ${powerLine(s, p)}
     <div class="heads">${p.toolheads.map((t) => headCard(p, t, s.activeToolhead)).join("")}</div>
   </div>`;
 }
@@ -461,14 +461,10 @@ function heaterLine(s, p) {
   const hm = p.heater_meter;
   if (s.chamberHeaterOn == null && s.chamberHeaterPower == null && !hm) return "";
   const on = s.chamberHeaterOn ?? (s.chamberHeaterPower != null ? s.chamberHeaterPower > 0 : (hm.power_w || 0) > 5);
-  const stale = hm && hm.seconds_since_update > 1200;
   const temp = s.chamberHeaterTemperature ?? s.cavityTemperature;
   return `<div class="row small" style="margin-top:8px">
     <span class="badge ${on ? "b-warn" : ""}">Bauraumheizung ${on ? "an" : "aus"}</span>
     ${temp != null ? `<span>${num(temp, 0)} °C${s.chamberHeaterTarget ? " / " + num(s.chamberHeaterTarget, 0) + " °C" : ""}</span>` : ""}
-    ${hm ? `<span class="badge ${stale ? "" : "b-ok"}" title="eigenes Messgerät der Heizung${stale ? " – seit " + dur(hm.seconds_since_update) + " keine Daten" : ""}">⚡ ${hm.power_w != null ? num(hm.power_w, 0) + " W" : "Zähler"}</span>`
-      : s.chamberHeaterPower != null ? `<span class="muted">· ${num(s.chamberHeaterPower, 0)} W</span>` : ""}
-    ${p.job && p.job.cost.heater_kwh > 0 ? `<span class="muted">· dieser Druck ${num(p.job.cost.heater_kwh, 3)} kWh</span>` : ""}
     ${s.chamberHeaterPower == null && !p.heater_w && !p.meter_includes_heater && !p.heater_metered ? `<a class="small" href="#settings" title="Ohne Nennleistung zählt die Heizung nicht zu den Stromkosten">Nennleistung eintragen</a>` : ""}
   </div>`;
 }
@@ -494,13 +490,41 @@ function meterRow(p, kind) {
     <td class="num"><button class="ghost" data-save>Speichern</button></td></tr>`;
 }
 
-function meterLine(p) {
-  if (!p.meter) return "";
-  const m = p.meter, stale = m.seconds_since_update > 1200;
-  const kwh = p.job && p.job.cost.measured ? ` · dieser Druck ${num(p.job.cost.energy_kwh, 3)} kWh` : "";
-  return `<div class="row small" style="margin-top:8px">
-    <span class="badge ${stale ? "" : "b-ok"}" title="Strommessgerät${stale ? " – seit " + dur(m.seconds_since_update) + " keine Daten" : ""}">⚡ ${m.power_w != null ? num(m.power_w, 0) + " W" : "Zähler"}</span>
-    <span class="muted">gemessen${kwh}</span>
+// Current power of a printer card: printer and chamber heater separately plus the total.
+// Measured where a meter delivers data, otherwise estimated ("ca.").
+function powerLine(s, p) {
+  const fresh = (m) => m && m.power_w != null && m.seconds_since_update <= 1200;
+  const pm = fresh(p.meter) ? p.meter : null, hm = fresh(p.heater_meter) ? p.heater_meter : null;
+  const hasHeater = hm || s.chamberHeaterOn != null || s.chamberHeaterPower != null;
+  if (!pm && !hm && !hasHeater && !p.meter) return "";
+  const active = ["printing", "paused"].includes(s.printState);
+  // heater: own meter, else reported watts, else rated power while on
+  let heater = null, heaterMeasured = false;
+  if (hm) { heater = hm.power_w; heaterMeasured = true; }
+  else if (s.chamberHeaterPower != null) { heater = s.chamberHeaterPower; heaterMeasured = true; }
+  else if (s.chamberHeaterOn != null) heater = s.chamberHeaterOn ? (p.heater_w || 0) : 0;
+  // printer: meter (minus the heater if it hangs on the same plug), else the estimate while printing
+  let printer = null, printerMeasured = false;
+  if (pm) {
+    printer = p.meter_includes_heater && heater != null ? Math.max(0, pm.power_w - heater) : pm.power_w;
+    printerMeasured = !p.meter_includes_heater || heater == null || heaterMeasured;
+  } else if (active) printer = p.power_w;
+  const w = (v, measured) => v == null ? "–" : (measured ? "" : "ca. ") + num(v, 0) + " W";
+  const parts = [];
+  if (printer != null || pm) parts.push(`<span title="${printerMeasured ? "gemessen" : "geschätzt aus der eingetragenen Leistung"}">Drucker <strong>${w(printer, printerMeasured)}</strong></span>`);
+  if (hasHeater) parts.push(`<span title="${heaterMeasured ? "gemessen" : "Nennleistung"}">Heizung <strong>${w(heater, heaterMeasured)}</strong></span>`);
+  if (parts.length > 1 && printer != null && heater != null) {
+    const total = pm && p.meter_includes_heater ? pm.power_w : printer + heater;
+    parts.push(`<span>Gesamt <strong>${w(total, printerMeasured && heaterMeasured || (pm && p.meter_includes_heater))}</strong></span>`);
+  }
+  if (!parts.length) return "";
+  const c = p.job && p.job.cost;
+  const kwh = c && c.energy_kwh > 0 ? `<span class="muted">· dieser Druck ${num(c.energy_kwh, 3)} kWh${c.heater_kwh > 0 ? " (Heizung " + num(c.heater_kwh, 3) + ")" : ""}</span>` : "";
+  const staleMeter = [[p.meter, "Drucker"], [p.heater_meter, "Heizung"]].filter(([m]) => m && m.seconds_since_update > 1200)
+    .map(([m, n]) => `Messgerät ${n}: seit ${dur(m.seconds_since_update)} keine Daten`).join(", ");
+  return `<div class="row small" style="margin-top:8px;flex-wrap:wrap;gap:4px 10px">
+    <span class="badge ${pm || hm ? "b-ok" : ""}" title="${staleMeter || (pm || hm ? "Strommessgerät" : "geschätzt")}">⚡</span>
+    ${parts.join('<span class="muted">·</span>')}${kwh}
   </div>`;
 }
 

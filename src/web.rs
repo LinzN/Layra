@@ -640,6 +640,8 @@ async fn overview(State(st): State<AppState>) -> ApiResult<Value> {
             "name": name,
             "display_name": names.get(&name).cloned().unwrap_or_else(|| name.clone()),
             "heater_w": st.db.printer_heater_power(&name),
+            // printer power used for the estimate (own value, else the default)
+            "power_w": stored.as_ref().and_then(|p| p.power_w).unwrap_or(settings.default_power_w),
             "meter_includes_heater": stored.as_ref().is_some_and(|p| p.meter.includes_heater),
             "heater_metered": stored.as_ref().is_some_and(|p| !p.heater_meter.topic.is_empty()),
             "online": lp.is_some_and(|l| l.online),
