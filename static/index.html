@@ -544,7 +544,7 @@ function powerLine(s, p) {
 function headCard(p, t, activeTh) {
   const sp = t.spool;
   const anker = p.source === "ankermake";
-  const rfid = anker ? "Spule von Hand wählen" : t.loaded ? [t.vendor, t.type, t.subtype].filter(Boolean).join(" ") : "leer";
+  const rfid = anker ? "Spule von Hand wählen" : t.loaded ? [t.vendor, t.type, t.subtype].filter(Boolean).join(" ") || "unbekanntes Filament" : "leer";
   return `<div class="head-card ${activeTh === t.index && p.state.printState === "printing" ? "active" : ""}">
     <div class="row">
       <span class="sw lg" style="background:${t.loaded ? colorOf(t.color) : anker && sp ? esc(sp.color_hex) : "transparent"};${t.loaded || (anker && sp) ? "" : "border-style:dashed"}"></span>
