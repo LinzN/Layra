@@ -374,7 +374,7 @@ async function route() {
     setTimeout(() => toast(msg === "ok" ? "Mit Etsy verbunden" : "Etsy: " + msg, msg !== "ok"), 400);
   }
   const m = v.match(/^order-(\d+)$/);
-  document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.v === (m || v === "discounts" ? "orders" : v === "shipping" ? "products" : v)));
+  document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.v === (m || v === "discounts" ? "orders" : v === "shipping" ? "products" : v === "dryers" ? "stock" : v)));
   const cur = document.querySelector("#nav a.active");
   $("#menucur").textContent = cur ? cur.firstChild.textContent.trim() : "Menü";
   setMenu(false);
@@ -412,7 +412,7 @@ function spoolOptions(selected, filterType, forSlot = false) {
 views.overview = async () => {
   const view = $("#view");
   const render = async () => {
-    const [ov, st, jobs] = await Promise.all([api("/overview"), loadSpools(), api("/jobs?limit=500")]);
+    const [ov, st, jobs, dry] = await Promise.all([api("/overview"), loadSpools(), api("/jobs?limit=500"), loadDryers().catch(() => ({ dryers: [] }))]);
     if (location.hash && location.hash !== "#overview") return;
     if (document.activeElement && document.activeElement.tagName === "SELECT" && view.contains(document.activeElement)) return;
     const now = new Date();
@@ -428,7 +428,8 @@ views.overview = async () => {
         <div class="tile"><div class="k">Kosten diesen Monat</div><div class="v">${eur(month.reduce((a, j) => a + j.cost.total, 0))}</div></div>
       </div>
       ${ov.printers.length ? `<div class="printers">${ov.printers.map(printerCard).join("")}</div>`
-        : `<div class="card empty">Noch kein Drucker gesehen.<br><span class="small">Layra wartet auf Nachrichten von snapmaker2mqtt – prüfe die MQTT-Einstellungen in <code>config.yml</code>.</span></div>`}`;
+        : `<div class="card empty">Noch kein Drucker gesehen.<br><span class="small">Layra wartet auf Nachrichten von snapmaker2mqtt – prüfe die MQTT-Einstellungen in <code>config.yml</code>.</span></div>`}
+      ${dry.dryers.length ? `<div class="printers" style="margin-top:16px">${dry.dryers.map((d) => `<a href="#dryers" style="color:inherit;text-decoration:none">${dryerCard(d, false)}</a>`).join("")}</div>` : ""}`;
     view.querySelectorAll("select[data-assign]").forEach((sel) => sel.addEventListener("change", async () => {
       const [printer, th] = sel.dataset.assign.split("|");
       const r = await api("/assign", { method: "POST", body: { printer, toolhead: +th, spool_id: sel.value ? +sel.value : null } });
@@ -562,7 +563,9 @@ function headCard(p, t, activeTh) {
 let showArchived = false, stockFilter = "", showTypes = false;
 views.stock = async () => {
   const view = $("#view");
-  const [r, types] = await Promise.all([loadSpools(showArchived), api("/filament-types")]);
+  const [r, types, dry] = await Promise.all([loadSpools(showArchived), api("/filament-types"), loadDryers().catch(() => ({ dryers: [], spools_dried: {} }))]);
+  const inDryer = {};
+  for (const d of dry.dryers) if (d.running) for (const id of d.running.spool_ids) inDryer[id] = d.name;
   const s = r.summary;
   const f = stockFilter.toLowerCase();
   const list = r.spools.filter((x) => !f || [x.label, x.location, x.note, x.color_name].join(" ").toLowerCase().includes(f));
@@ -572,6 +575,7 @@ views.stock = async () => {
         <input id="q" placeholder="Suchen …" value="${esc(stockFilter)}" style="width:200px">
         <label class="row small muted"><input type="checkbox" id="arch" ${showArchived ? "checked" : ""}> Archivierte</label>
         <button id="types" class="${showTypes ? "active" : ""}">Filamenttypen (${types.length})</button>
+        <button id="dryers" title="Filamenttrockner und Trocknungen">Trockner</button>
         <button class="primary" id="add">+ Spule einpflegen</button>
       </div>
     </div>
@@ -591,8 +595,9 @@ views.stock = async () => {
         <td class="num">${eur(x.price_per_kg)}</td>
         <td class="num">${eur(x.remaining_value)}</td>
         <td>${x.assigned ? `<span class="badge b-run">${esc(x.assigned.printer_name)} · T${x.assigned.toolhead + 1}</span>` : ""}
+            ${inDryer[x.id] ? `<span class="badge b-run" title="trocknet gerade">${esc(inDryer[x.id])}</span>` : ""}
             ${x.archived ? `<span class="badge">archiviert</span>` : ""}${x.low && !x.archived ? ` <span class="badge b-warn">fast leer</span>` : ""}
-            <div class="small muted">${esc(x.location)}</div></td>
+            <div class="small muted">${esc(x.location)}</div>${dry.spools_dried[x.id] && !inDryer[x.id] ? `<div class="small muted">getrocknet ${agoDays(dry.spools_dried[x.id])}</div>` : ""}</td>
         <td class="num">
           <button class="ghost" data-weigh="${x.id}" title="Restgewicht korrigieren">Wiegen</button>
           <button class="ghost" data-edit="${x.id}">Bearbeiten</button>
@@ -604,6 +609,7 @@ views.stock = async () => {
   $("#arch").onchange = (e) => { showArchived = e.target.checked; views.stock(); };
   $("#add").onclick = () => spoolDialog(null, null, types);
   $("#types").onclick = () => { showTypes = !showTypes; views.stock(); };
+  $("#dryers").onclick = () => (location.hash = "#dryers");
   if ($("#addType")) $("#addType").onclick = () => typeDialog(null);
   view.querySelectorAll("[data-tedit]").forEach((b) => (b.onclick = () => typeDialog(types.find((t) => t.id === +b.dataset.tedit))));
   view.querySelectorAll("[data-tspool]").forEach((b) => (b.onclick = () => spoolDialog(null, types.find((t) => t.id === +b.dataset.tspool), types)));
@@ -2102,6 +2108,197 @@ async function shipDialog(m) {
     }}]);
   const f = $("#dlgForm").elements;
   if (f.mode) f.mode.onchange = () => ($("#shauto").style.display = f.mode.value === "auto" ? "" : "none");
+  return done;
+}
+
+// ---------- dryers ----------
+const dryerModels = {
+  "Sunlu FilaDryer S4": { slots: 4, max_temp: 70, hint: "4 Spulen bis 1 kg, 35 bis 70 °C, Nennleistung 320 W. Die Heizung taktet, im Mittel braucht er deutlich weniger. Mit Messgerät lernt Layra den echten Durchschnitt." },
+};
+// Usual drying temperature (°C) and time (h) per material.
+const dryRecipes = { PLA: [50, 6], "PLA+": [50, 6], PETG: [65, 6], TPU: [55, 8], ABS: [70, 6], ASA: [70, 6], PA: [80, 12], PC: [80, 8], PVA: [55, 8], HIPS: [65, 6] };
+const agoDays = (iso) => { const d = (Date.now() - new Date(iso)) / 86400000; return d < 1 ? "heute" : d < 2 ? "gestern" : `vor ${Math.floor(d)} Tagen`; };
+let dryerData = null;
+async function loadDryers() { dryerData = await api("/dryers"); return dryerData; }
+const spoolById = (id) => spoolCache.find((s) => s.id === id);
+const spoolChip = (id) => { const s = spoolById(id); return s ? `<span class="chip small" style="display:inline-flex;align-items:center;gap:6px" title="${esc(s.label)}"><span class="sw" style="background:${esc(s.color_hex)}"></span>${esc(s.label)}</span>` : `<span class="chip small muted">Spule #${id}</span>`; };
+
+function dryerCard(d, full) {
+  const r = d.running;
+  const fresh = d.meter.topic && d.meter_seconds != null && d.meter_seconds <= 1200;
+  const left = r && r.minutes ? r.minutes * 60 - r.seconds : null;
+  const slots = Array.from({ length: d.slots }, (_, i) => d.spool_ids[i]);
+  return `<div class="card">
+    <div class="row">
+      <span class="dot ${r ? "on" : ""}" title="${r ? "trocknet" : "aus"}"></span>
+      <h3 style="margin:0">${esc(d.name)}</h3>${d.model && d.model !== d.name ? `<span class="muted small">${esc(d.model)}</span>` : ""}
+      <span class="badge" title="Filamenttrockner">Trockner</span>
+      <span class="spacer"></span>${r ? `<span class="badge b-run">trocknet</span>` : `<span class="badge">aus</span>`}
+    </div>
+    ${r ? `<div class="row small" style="margin-top:8px;flex-wrap:wrap;gap:4px 10px">
+        <span>seit ${dur(r.seconds)}</span>${left != null ? `<span>· noch ${dur(Math.max(0, left))}</span>` : ""}${r.temperature ? `<span>· ${num(r.temperature, 0)} °C</span>` : ""}
+        <span class="spacer"></span><span>${num(r.energy_wh / 1000, 3)} kWh · ${eur(r.cost)}${r.measured ? "" : ` <span class="muted" title="geschätzt mit ${num(d.estimate_w, 0)} W">(ca.)</span>`}</span>
+      </div>${left != null ? `<div class="progress"><div style="width:${Math.min(100, r.seconds / (r.minutes * 60) * 100)}%"></div></div>` : ""}` : ""}
+    ${d.meter.topic ? `<div class="row small" style="margin-top:8px"><span class="badge ${fresh ? "b-ok" : ""}" title="${fresh ? "Strommessgerät" : d.meter_seconds != null ? `Messgerät: seit ${dur(d.meter_seconds)} keine Daten` : "Messgerät: noch keine Daten"}">⚡</span>
+      <span>${fresh && d.meter_power != null ? `<strong>${num(d.meter_power, 0)} W</strong>` : `<span class="muted">${d.meter_seconds != null ? "seit " + dur(d.meter_seconds) + " keine Daten" : "noch keine Daten vom Messgerät"}</span>`}</span></div>` : ""}
+    <div class="heads">${slots.map((id, i) => { const s = id != null ? spoolById(id) : null; return `<div class="head-card"><div class="row">
+      <span class="sw lg" style="background:${s ? esc(s.color_hex) : "transparent"};${s ? "" : "border-style:dashed"}"></span>
+      <div style="min-width:0"><div><strong>${i + 1}</strong> <span class="muted small">${s ? grams(s.remaining_g) : id != null ? "#" + id : "frei"}</span></div>
+      <div class="small ${s ? "" : "muted"}" title="${s ? esc(s.label) : ""}">${s ? esc(s.label) : id != null ? "Spule nicht im Lager" : "–"}</div></div></div></div>`; }).join("")}</div>
+    ${full ? `<div class="row" style="margin-top:12px;flex-wrap:wrap">
+      ${r ? `<button class="primary" data-dstop="${d.id}">Beenden</button><button data-drun="${r.id}">Trocknung bearbeiten</button>` : `<button class="primary" data-dstart="${d.id}">Trocknung starten</button>`}
+      <span class="spacer"></span><button class="ghost" data-dedit="${d.id}">Trockner bearbeiten</button></div>` : ""}
+  </div>`;
+}
+
+views.dryers = async () => {
+  const view = $("#view");
+  const [data, , hist] = await Promise.all([loadDryers(), loadSpools(), api("/dryer-runs?limit=300")]);
+  const { dryers, summary: s } = data;
+  const name = (id) => (dryers.find((d) => d.id === id) || {}).name || "–";
+  view.innerHTML = `
+    <div class="head"><div class="row"><a href="#stock" class="small" style="text-decoration:none">← Lager</a><h2 style="margin-left:8px">Trockner</h2></div>
+      <div class="row">${dryers.length ? `<button id="dback" title="Eine Trocknung von früher erfassen">Trocknung nachtragen</button>` : ""}<button class="primary" id="dnew">+ Trockner</button></div></div>
+    <div class="tiles">
+      <div class="tile"><div class="k">Trocknungen diesen Monat</div><div class="v">${s.month_runs}</div></div>
+      <div class="tile"><div class="k">Strom diesen Monat</div><div class="v">${num(s.month_kwh, 2)} kWh</div></div>
+      <div class="tile"><div class="k">Kosten diesen Monat</div><div class="v">${eur(s.month_cost)}</div></div>
+      <div class="tile"><div class="k">Kosten dieses Jahr</div><div class="v">${eur(s.year_cost)}</div></div>
+    </div>
+    ${dryers.length ? `<div class="printers">${dryers.map((d) => dryerCard(d, true)).join("")}</div>`
+      : `<div class="card empty">Noch kein Trockner. Lege mit „+ Trockner“ z. B. deinen Sunlu FilaDryer S4 an.</div>`}
+    ${dryers.length > 1 ? `<div class="card" style="margin-top:16px"><h3>Reihenfolge</h3><table class="nostack"><tbody>${dryers.map((d, i) => `<tr><td style="white-space:nowrap;width:1%"><button class="ghost icon" data-dmove="${d.id}" data-d="-1" ${i ? "" : "disabled"}>↑</button><button class="ghost icon" data-dmove="${d.id}" data-d="1" ${i < dryers.length - 1 ? "" : "disabled"}>↓</button></td><td>${esc(d.name)}</td></tr>`).join("")}</tbody></table></div>` : ""}
+    <div class="card tablewrap" style="margin-top:16px"><h3 style="padding:14px 20px 0;margin:0">Verlauf</h3>
+    ${hist.runs.length ? `<table><thead><tr><th>Start</th><th>Trockner</th><th class="num">Dauer</th><th class="num">Temp.</th><th>Spulen</th><th class="num">Strom</th><th class="num">Kosten</th><th></th></tr></thead>
+      <tbody>${hist.runs.map((r) => `<tr>
+        <td>${dt(r.started)}${r.auto ? ` <span class="badge" title="vom Messgerät erkannt">auto</span>` : ""}${r.ended ? "" : ` <span class="badge b-run">läuft</span>`}${r.note ? `<div class="small muted">${esc(r.note)}</div>` : ""}</td>
+        <td>${esc(name(r.dryer_id))}</td>
+        <td class="num">${dur(r.seconds)}</td>
+        <td class="num">${r.temperature ? num(r.temperature, 0) + " °C" : "–"}</td>
+        <td><div class="row" style="flex-wrap:wrap;gap:4px">${r.spool_ids.map(spoolChip).join("") || `<span class="muted small">keine</span>`}</div></td>
+        <td class="num">${num(r.energy_wh / 1000, 3)} kWh<div class="small muted">${r.measured ? "gemessen" : "geschätzt"}</div></td>
+        <td class="num">${eur(r.cost)}</td>
+        <td class="num"><button class="ghost" data-drun="${r.id}">Bearbeiten</button><button class="ghost danger" data-drdel="${r.id}">Löschen</button></td></tr>`).join("")}</tbody></table>`
+      : `<div class="empty">Noch keine Trocknungen.</div>`}
+    </div>
+    <p class="small muted">Mit Strommessgerät startet und endet eine Trocknung von selbst, sobald der Trockner Strom zieht (ab ${num(15, 0)} W) bzw. 10 Minuten aus ist; sie übernimmt die Spulen der letzten Trocknung. Ohne Messgerät startest du sie hier, nach der eingestellten Dauer endet sie von selbst. Die Kosten rechnet Layra mit dem Strompreis aus den Einstellungen.</p>`;
+  const runOf = (id) => hist.runs.find((r) => r.id === id) || dryers.map((d) => d.running).find((r) => r && r.id === id);
+  $("#dnew").onclick = () => dryerDialog(null);
+  if ($("#dback")) $("#dback").onclick = () => runDialog(dryers[0], null, true);
+  view.querySelectorAll("[data-dedit]").forEach((b) => (b.onclick = () => dryerDialog(dryers.find((d) => d.id === +b.dataset.dedit))));
+  view.querySelectorAll("[data-dstart]").forEach((b) => (b.onclick = () => runDialog(dryers.find((d) => d.id === +b.dataset.dstart), null)));
+  view.querySelectorAll("[data-drun]").forEach((b) => (b.onclick = () => { const r = runOf(+b.dataset.drun); runDialog(dryers.find((d) => d.id === r.dryer_id), r); }));
+  view.querySelectorAll("[data-dstop]").forEach((b) => (b.onclick = async () => { await api(`/dryers/${b.dataset.dstop}/stop`, { method: "POST" }); toast("Trocknung beendet"); views.dryers(); }));
+  view.querySelectorAll("[data-drdel]").forEach((b) => (b.onclick = async () => {
+    if (!(await confirmDlg("Trocknung löschen?", "Die Trocknung und ihre Stromkosten werden gelöscht."))) return;
+    await api(`/dryer-runs/${b.dataset.drdel}`, { method: "DELETE" }); toast("Trocknung gelöscht"); views.dryers();
+  }));
+  view.querySelectorAll("[data-dmove]").forEach((b) => (b.onclick = async () => {
+    const ids = dryers.map((d) => d.id), i = ids.indexOf(+b.dataset.dmove), j = i + +b.dataset.d;
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+    await api("/dryer-order", { method: "PUT", body: { ids } }); views.dryers();
+  }));
+  timer = setInterval(async () => {
+    if (location.hash !== "#dryers" || $("#dlg").open) return;
+    try { const d = await loadDryers(); if (d.dryers.some((x) => x.running) || dryers.some((x) => x.running)) views.dryers(); } catch { /* ignore */ }
+  }, 30000);
+};
+
+async function dryerDialog(d) {
+  const v = d || { name: "", model: "", slots: 4, power_w: null, max_temp: null, meter: { topic: "", power_key: "", energy_key: "", energy_unit: "kWh" }, note: "", estimate_w: (dryerData && dryerData.default_w) || 150 };
+  const done = dialog(d ? `Trockner ${d.name}` : "Neuer Trockner", `<div class="form">
+      ${d ? "" : `<label class="f wide">Vorlage<select name="tpl"><option value="">– eigener Trockner –</option>${Object.keys(dryerModels).map((k) => `<option>${k}</option>`).join("")}</select></label>`}
+      <label class="f">Name *<input name="name" required maxlength="60" value="${esc(v.name)}" placeholder="z. B. S4"></label>
+      <label class="f">Modell<input name="model" value="${esc(v.model)}" placeholder="z. B. Sunlu FilaDryer S4"></label>
+      <label class="f">Spulenplätze<input type="number" name="slots" min="1" max="16" step="1" required value="${v.slots}"></label>
+      <label class="f">Max. Temperatur (°C)<input type="number" name="max_temp" min="0" max="150" step="1" value="${v.max_temp ?? ""}" placeholder="unbekannt"></label>
+      <label class="f" title="Durchschnittliche Leistung für die Schätzung, wenn kein Messgerät misst">Ø Leistung (W)<input type="number" name="power_w" min="0" max="5000" step="1" value="${v.power_w ?? ""}" placeholder="${d && d.learned_w ? "gelernt " + Math.round(d.learned_w) : (dryerData && dryerData.default_w) || 150}"></label>
+      <p class="wide small muted" id="dhint" style="margin:0">${d && d.learned_w ? `Aus gemessenen Trocknungen gelernt: Ø ${num(d.learned_w, 0)} W (gilt, wenn das Feld leer ist).` : "Leer lassen: Layra schätzt mit 150 W und lernt den echten Wert, sobald ein Messgerät zwei Trocknungen gemessen hat."}</p>
+      <div class="wide" style="border-top:1px solid var(--line);margin-top:6px;padding-top:12px"><strong class="small">Strommessgerät (optional)</strong></div>
+      <label class="f">Vorlage<select name="preset"><option value="">–</option>${Object.keys(meterPresets).map((k) => `<option>${k}</option>`).join("")}</select></label>
+      <label class="f wide">MQTT-Topic<input name="mt" value="${esc(v.meter.topic)}" placeholder="kein Messgerät"></label>
+      <label class="f">Leistung (JSON-Pfad)<input name="mp" value="${esc(v.meter.power_key)}" placeholder="(ganze Nachricht)"></label>
+      <label class="f">Zähler (JSON-Pfad)<input name="me" value="${esc(v.meter.energy_key)}" placeholder="keiner"></label>
+      <label class="f">Einheit Zähler<select name="mu"><option ${v.meter.energy_unit !== "Wh" ? "selected" : ""}>kWh</option><option ${v.meter.energy_unit === "Wh" ? "selected" : ""}>Wh</option></select></label>
+      <p class="wide small muted" id="mhint" style="margin:0">Mit Messgerät erkennt Layra Trocknungen von selbst und rechnet mit dem gemessenen Verbrauch.</p>
+      <label class="f wide">Notiz<input name="note" value="${esc(v.note)}"></label>
+    </div>`,
+    [...(d ? [{ label: "Löschen", cls: "danger", action: async () => {
+      if (!(await confirmDlg("Trockner löschen?", `„${esc(d.name)}“ und alle seine Trocknungen werden gelöscht.`))) return false;
+      await api(`/dryers/${d.id}`, { method: "DELETE" }); toast("Trockner gelöscht"); views.dryers();
+    } }] : []), { label: "Abbrechen" }, { label: "Speichern", cls: "primary", submit: true, action: async () => {
+      const f = $("#dlgForm").elements;
+      const body = { name: f.name.value, model: f.model.value, slots: Math.round(+f.slots.value || 1), power_w: f.power_w.value ? +f.power_w.value : null,
+        max_temp: f.max_temp.value ? +f.max_temp.value : null, note: f.note.value,
+        meter: { topic: f.mt.value.trim(), power_key: f.mp.value.trim(), energy_key: f.me.value.trim(), energy_unit: f.mu.value } };
+      if (d) await api(`/dryers/${d.id}`, { method: "PUT", body }); else await api("/dryers", { method: "POST", body });
+      toast("Trockner gespeichert"); views.dryers();
+    }}]);
+  const f = $("#dlgForm").elements;
+  if (f.tpl) f.tpl.onchange = () => {
+    const m = dryerModels[f.tpl.value]; if (!m) return;
+    f.model.value = f.tpl.value; if (!f.name.value) f.name.value = f.tpl.value.split(" ").pop();
+    f.slots.value = m.slots; f.max_temp.value = m.max_temp; $("#dhint").textContent = m.hint;
+  };
+  f.preset.onchange = () => {
+    const p = meterPresets[f.preset.value]; if (!p) return;
+    f.mt.value = p.topic; f.mp.value = p.power; f.me.value = p.energy; f.mu.value = p.unit;
+    $("#mhint").textContent = "Ersetze GERÄT im Topic durch den Namen deines Geräts." + (p.hint ? " " + p.hint : "");
+  };
+  return done;
+}
+
+// Start, edit or enter a past drying run.
+async function runDialog(d, r, past = false) {
+  if (!spoolCache.length) await loadSpools();
+  const dryers = (dryerData && dryerData.dryers) || [d];
+  const dried = (dryerData && dryerData.spools_dried) || {};
+  const busy = {};
+  if (!past) for (const x of dryers) if (x.running && (!r || x.running.id !== r.id)) for (const id of x.running.spool_ids) busy[id] = x.name;
+  const cur = r ? r.spool_ids : past ? [] : d.spool_ids;
+  const opts = (sel) => `<option value="">– frei –</option>` + spoolCache.filter((s) => !s.archived || s.id === sel).map((s) =>
+    `<option value="${s.id}" ${s.id === sel ? "selected" : ""} ${busy[s.id] && s.id !== sel ? "disabled" : ""}>${esc(s.label)} · ${grams(s.remaining_g)}${busy[s.id] ? ` · in ${esc(busy[s.id])}` : dried[s.id] ? ` · getrocknet ${agoDays(dried[s.id])}` : ""}</option>`).join("");
+  const slotSel = (n) => Array.from({ length: n }, (_, i) => `<label class="f">Platz ${i + 1}<select name="sp${i}" data-sp>${opts(cur[i] ?? null)}</select></label>`).join("");
+  const localNow = () => { const t = new Date(Date.now() - 6 * 3600e3); t.setMinutes(t.getMinutes() - t.getTimezoneOffset()); return t.toISOString().slice(0, 16); };
+  const title = r ? "Trocknung bearbeiten" : past ? "Trocknung nachtragen" : `Trocknung starten · ${d.name}`;
+  const done = dialog(title, `<div class="form">
+      ${past ? `<label class="f">Trockner<select name="dryer">${dryers.map((x) => `<option value="${x.id}" ${x.id === d.id ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label>
+        <label class="f">Start<input type="datetime-local" name="started" required value="${localNow()}"></label>` : ""}
+      <div class="wide form" id="slots" style="padding:0">${slotSel(d.slots)}</div>
+      <p class="wide small muted" id="rhint" style="margin:0"></p>
+      <label class="f">Temperatur (°C)<input type="number" name="temp" min="0" max="150" step="1" value="${r && r.temperature != null ? r.temperature : ""}"></label>
+      <label class="f" title="${d.meter.topic && !past ? "Mit Messgerät endet die Trocknung, wenn der Trockner ausgeht; die Dauer ist dann nur zur Info" : "Nach dieser Zeit endet die Trocknung von selbst"}">Dauer (Stunden)<input type="number" name="hours" min="0.25" max="336" step="0.25" ${past ? "required" : ""} value="${r && r.minutes ? r.minutes / 60 : ""}" ${r && r.ended ? "disabled" : ""} placeholder="${d.meter.topic ? "bis er ausgeht" : "bis Beenden"}"></label>
+      <label class="f wide">Notiz<input name="note" value="${esc(r ? r.note : "")}"></label>
+    </div>`,
+    [{ label: "Abbrechen" }, { label: r ? "Speichern" : past ? "Nachtragen" : "Starten", cls: "primary", submit: true, action: async () => {
+      const f = $("#dlgForm").elements;
+      const spool_ids = [...document.querySelectorAll("#slots [data-sp]")].map((s) => s.value).filter(Boolean).map(Number);
+      const body = { spool_ids, temperature: f.temp.value ? +f.temp.value : null, minutes: f.hours.value ? Math.round(+f.hours.value * 60) : null, note: f.note.value };
+      if (r) { await api(`/dryer-runs/${r.id}`, { method: "PUT", body }); toast("Trocknung gespeichert"); }
+      else {
+        if (past) body.started = new Date(f.started.value).toISOString();
+        await api(`/dryers/${past ? f.dryer.value : d.id}/start`, { method: "POST", body });
+        toast(past ? "Trocknung nachgetragen" : "Trocknung gestartet");
+      }
+      views.dryers();
+    }}]);
+  const f = $("#dlgForm").elements;
+  const suggest = () => {
+    const mats = [...document.querySelectorAll("#slots [data-sp]")].map((s) => spoolById(+s.value)).filter(Boolean).map((s) => s.material.toUpperCase());
+    const rec = mats.map((m) => [m, dryRecipes[m] || dryRecipes[m.replace(/[^A-Z]/g, "")]]).filter(([, x]) => x);
+    if (!rec.length) { $("#rhint").textContent = ""; return; }
+    const cur = dryers.find((x) => x.id === (f.dryer ? +f.dryer.value : d.id)) || d;
+    let t = Math.min(...rec.map(([, x]) => x[0])); const h = Math.max(...rec.map(([, x]) => x[1]));
+    if (cur.max_temp) t = Math.min(t, cur.max_temp);
+    $("#rhint").textContent = `Üblich: ${[...new Set(rec.map(([m, x]) => `${m} ${x[0]} °C`))].join(", ")} · ${h} h${rec.length > 1 ? " (bei gemischten Spulen die niedrigste Temperatur)" : ""}${cur.max_temp && rec.some(([, x]) => x[0] > cur.max_temp) ? ` · ${esc(cur.name)} schafft höchstens ${cur.max_temp} °C` : ""}`;
+    if (!r) { if (!f.temp.dataset.touched) f.temp.value = t; if (!f.hours.dataset.touched) f.hours.value = h; }
+  };
+  f.temp.oninput = () => (f.temp.dataset.touched = "1");
+  f.hours.oninput = () => (f.hours.dataset.touched = "1");
+  const bind = () => document.querySelectorAll("#slots [data-sp]").forEach((s) => (s.onchange = suggest));
+  bind();
+  if (f.dryer) f.dryer.onchange = () => { const x = dryers.find((y) => y.id === +f.dryer.value); $("#slots").innerHTML = slotSel(x.slots); bind(); suggest(); };
+  suggest();
   return done;
 }
 

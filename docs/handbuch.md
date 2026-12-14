@@ -136,6 +136,23 @@ Weicht der Bestand von der Wirklichkeit ab, klicke bei der Spule auf **Wiegen** 
 
 Leere Spulen setzt du über **Bearbeiten → Status** auf **archiviert (aufgebraucht)**. Sie verschwinden aus den Auswahllisten, die Drucke behalten aber ihre Zuordnung. Mit dem Haken **Archivierte** blendest du sie wieder ein.
 
+### Filamenttrockner
+
+Über den Knopf **Trockner** im Lager kommst du zu deinen Filamenttrocknern (z. B. Sunlu FilaDryer S4). Dort siehst du jeden Trockner mit seinen Spulenplätzen, die laufende Trocknung, den Verlauf aller Trocknungen und oben die Stromkosten des Monats und des Jahres. Läuft eine Trocknung, steht der Trockner auch in der **Übersicht** unter den Druckern, und im Lager hat die Spule ein Abzeichen mit dem Namen des Trockners. Nach der Trocknung steht dort „getrocknet vor … Tagen“.
+
+**Trockner anlegen**: **+ Trockner**, dann bei **Vorlage** z. B. „Sunlu FilaDryer S4“ wählen (4 Spulenplätze, höchstens 70 °C). Für einen anderen Trockner trägst du Name, Spulenplätze und die höchste Temperatur selbst ein.
+
+- **Ø Leistung (W)**: durchschnittlicher Verbrauch für die Schätzung, wenn kein Messgerät misst. Ein Trockner heizt nicht durchgehend, der S4 hat zwar 320 W Nennleistung, braucht im Mittel aber deutlich weniger. Lässt du das Feld leer, schätzt Layra mit 150 W. Hat ein Messgerät mindestens zwei Trocknungen von mindestens 30 Minuten gemessen, nimmt Layra stattdessen den gelernten Durchschnitt.
+- **Strommessgerät (optional)**: genau wie bei den Druckern (siehe Einstellungen → Strommessgeräte), mit denselben Vorlagen, z. B. Shelly PM Mini Gen3.
+
+**Trocknung ohne Messgerät**: Beim Trockner auf **Trocknung starten**, die Spulen auf die Plätze verteilen, Temperatur und Dauer eintragen. Layra schlägt beim Auswählen der Spulen Temperatur und Dauer passend zum Material vor (z. B. PLA 50 °C, PETG 65 °C, je 6 Stunden; bei gemischten Spulen die niedrigste Temperatur, und nie mehr, als der Trockner schafft). Nach der Dauer endet die Trocknung von selbst, mit **Beenden** auch früher. Ohne Dauer läuft sie, bis du sie beendest.
+
+**Trocknung mit Messgerät**: Du musst nichts tun. Zieht der Trockner mehr als 15 W, beginnt eine Trocknung (im Verlauf als **auto** markiert) mit den Spulen der letzten Trocknung. Ist er 10 Minuten aus, endet sie. Liefert das Messgerät 30 Minuten lang nichts mehr, endet eine automatisch gestartete Trocknung mit der letzten Meldung. Sind andere Spulen drin, änderst du sie mit **Trocknung bearbeiten**. Startest du eine Trocknung von Hand, endet sie erst, wenn der Trockner an war und dann ausgeht.
+
+**Trocknung nachtragen**: Für eine Trocknung von früher wählst du Trockner, Start, Spulen und Dauer. Sie wird gleich als beendet gespeichert, mit dem geschätzten Verbrauch.
+
+Gemessene Trocknungen rechnen mit dem echten Verbrauch, alle anderen mit der Ø Leistung (im Verlauf „geschätzt“, in der Karte „ca.“). Die Kosten einer Trocknung rechnet Layra beim Ende mit dem Strompreis aus Einstellungen → Kosten und speichert sie. Ein späterer neuer Strompreis ändert alte Trocknungen also nicht. Die Trocknungskosten stehen für sich; zu den Druckkosten zählt Layra sie nicht.
+
 ## Drucke
 
 Jeder Druck wird automatisch erfasst, sobald ein Drucker über MQTT meldet, dass er druckt. Die Liste zeigt Start, Drucker, Datei, Status, Dauer, das verbrauchte Filament je Druckkopf, die Kosten und den Verkaufspreis-Vorschlag (Kosten plus Marge).
@@ -575,7 +592,7 @@ Mit den Pfeilen **↑** und **↓** in der Spalte **Reihenfolge** legst du fest,
 
 ### Strommessgeräte
 
-Statt die Leistung zu schätzen, kann Layra den echten Verbrauch einer smarten Steckdose nehmen (Tasmota, Shelly, Zigbee2MQTT). Wähle pro Drucker eine **Vorlage**, ersetze im Topic den Gerätenamen und speichere. Gezählt wird nur, solange ein Druck läuft.
+Statt die Leistung zu schätzen, kann Layra den echten Verbrauch einer smarten Steckdose nehmen (Tasmota, Shelly, Zigbee2MQTT). Wähle pro Drucker eine **Vorlage**, ersetze im Topic den Gerätenamen und speichere. Gezählt wird nur, solange ein Druck läuft. Das Messgerät eines Filamenttrockners trägst du beim Trockner ein (Lager → Trockner).
 
 Unter jedem Drucker steht eine zweite Zeile **↳ Bauraumheizung**. Hat die Heizung (z. B. Panda Breath) ein eigenes Messgerät, trägst du es dort ein. Dann zählt Layra den gemessenen Verbrauch der Heizung statt der Nennleistung, und die Karte in der Übersicht zeigt die Watt der Heizung. Es gibt drei Fälle:
 

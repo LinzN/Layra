@@ -101,6 +101,20 @@ pub fn route(db: &Db, live: &Live, base: &str, anker: Option<&str>, topic: &str,
 
 /// Like [`handle_message`] with an explicit receive time (unix seconds).
 pub fn handle_message_at(db: &Db, live: &Live, base: &str, topic: &str, payload: &[u8], now: f64) {
+    match db.dryers_with_meter(topic) {
+        Ok(ids) if !ids.is_empty() => {
+            for id in ids {
+                if let Err(e) = crate::dryers::process_meter_at(db, id, payload, now) {
+                    tracing::error!("database: {e}");
+                }
+            }
+            if db.printers_with_meter(topic).is_ok_and(|p| p.is_empty()) {
+                return;
+            }
+        }
+        Ok(_) => {}
+        Err(e) => tracing::error!("database: {e}"),
+    }
     match db.printers_with_meter(topic) {
         Ok(printers) if !printers.is_empty() => {
             for p in &printers {
