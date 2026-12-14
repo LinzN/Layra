@@ -24,19 +24,19 @@ Die Oberfläche hat diese Bereiche (oben in der Leiste):
 
 ### Systemstatus
 
-Rechts oben in der Leiste zeigen vier Punkte (mit Etsy fünf), ob alles läuft:
+Rechts oben in der Leiste steht die Statusanzeige. Ihr Punkt fasst alles zusammen: grün mit „alles in Ordnung“ (dahinter je ein kleiner Punkt pro System), gelb mit dem Hinweis, rot mit der Störung, zum Beispiel „MQTT: getrennt“. Nicht eingerichtete Systeme (grau) zählen nicht. Ein Klick klappt die Liste aller Systeme auf:
 
-| Punkt | Grün | Gelb | Rot | Grau |
+| System | Grün | Gelb | Rot | Grau |
 | --- | --- | --- | --- | --- |
 | **MQTT** | Verbindung zum MQTT-Broker steht, Druckerdaten kommen an | – | Broker nicht erreichbar | – |
 | **Shop** | Shop ist erreichbar (Layra fragt jede Minute `health.php` ab) | Shop läuft, erreicht aber Layra nicht oder der eBay-Abgleich des Shops hängt | Shop nicht erreichbar | keine Shop-Adresse eingetragen |
 | **Backup** | letztes Backup ist aktuell | automatische Backups aus, noch keins gemacht, das letzte ist zu alt oder die Kopie außer Haus ging nicht | letztes Backup fehlgeschlagen | – |
 | **eBay** | Konto verbunden, Freigabe gültig | Freigabe läuft in weniger als 30 Tagen ab oder der letzte Abgleich ist fehlgeschlagen | nicht verbunden, Freigabe abgelaufen oder von eBay abgelehnt | eBay nicht eingerichtet |
-| **Etsy** | Shop verbunden | der letzte Abgleich ist fehlgeschlagen | nicht verbunden oder Freigabe von Etsy abgelehnt | erscheint erst, wenn ein Etsy-Schlüssel eingetragen ist |
+| **Etsy** | Shop verbunden | der letzte Abgleich ist fehlgeschlagen | nicht verbunden oder Freigabe von Etsy abgelehnt | Etsy nicht eingerichtet |
 
-Ein Klick auf einen Punkt öffnet die Details (oben steht auch, welche Datenbank Layra nutzt): seit wann, welche Adresse, was eBay meldet, wann der Shop sich zuletzt bei Layra gemeldet hat. **Erneut prüfen** fragt Shop und eBay sofort neu ab. Ist Layra selbst nicht erreichbar (Dienst aus, Netzwerk weg), steht dort rot **Layra nicht erreichbar**.
+Ein Klick auf ein System oder **Details** öffnet die Details (oben steht auch, welche Datenbank Layra nutzt): seit wann, welche Adresse, was eBay meldet, wann der Shop sich zuletzt bei Layra gemeldet hat. **Erneut prüfen** fragt Shop und eBay sofort neu ab. Ist Layra selbst nicht erreichbar (Dienst aus, Netzwerk weg), steht dort rot **Layra nicht erreichbar**.
 
-Auf schmalen Bildschirmen siehst du nur die Punkte; der Name steht im Tooltip.
+**Erneut prüfen** gibt es auch direkt in der aufgeklappten Liste. Auf schmalen Bildschirmen zeigt die Anzeige nur den Punkt, die Liste klappt genauso auf. Ein Klick daneben oder Esc schließt sie.
 
 Der typische Weg ist: Spulen ins **Lager**, Drucker drucken (Layra bucht automatisch ab), Drucke in einen **Auftrag** übernehmen, **Rechnung** erstellen, Zahlungseingang markieren.
 

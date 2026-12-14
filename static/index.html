@@ -82,12 +82,23 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-sp
 .printers { display: grid; grid-template-columns: repeat(auto-fit, minmax(480px, 1fr)); gap: 16px; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: #94a3b8; display: inline-block; box-shadow: 0 0 0 3px #f1f5f9; }
 .dot.on { background: #16a34a; box-shadow: 0 0 0 3px #dcfce7; }
-.sys { display: flex; align-items: center; gap: 4px; margin-right: 6px; }
-.sys button { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--panel2); border: 1px solid var(--line); color: var(--muted); cursor: pointer; }
-.sys button:hover { border-color: var(--line2); color: var(--text); }
-.sys .dot { width: 7px; height: 7px; box-shadow: none; }
+.sys { position: relative; display: flex; align-items: center; margin-right: 6px; }
+.sysbtn { display: inline-flex; align-items: center; gap: 7px; padding: 4px 10px 4px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--panel2); border: 1px solid var(--line); color: var(--muted); cursor: pointer; white-space: nowrap; }
+.sysbtn:hover, .sysbtn[aria-expanded="true"] { border-color: var(--line2); color: var(--text); }
+.sysbtn .lbl { color: var(--text); } .sysbtn .chev { font-size: 10px; opacity: .7; }
+.sysbtn .minis { display: inline-flex; gap: 3px; } .sysbtn .minis .dot { width: 6px; height: 6px; }
+.sysbtn.l-warn { border-color: #fde68a; background: #fffbeb; color: #92400e; }
+.sysbtn.l-bad { border-color: #fecaca; color: #991b1b; background: #fef2f2; }
+.sys .dot { width: 8px; height: 8px; box-shadow: none; }
+.syspop { position: absolute; top: calc(100% + 8px); right: 0; z-index: 40; width: min(340px, calc(100vw - 16px)); background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 16px 32px rgba(15,23,42,.14); padding: 6px; }
+.syspop[hidden] { display: none; }
+@media (max-width: 600px) { .syspop { position: fixed; left: 8px; right: 8px; width: auto; top: var(--poptop, 64px); } }
+.syspop .sp-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px 10px; border-bottom: 1px solid var(--line); margin-bottom: 4px; font-size: 13px; }
+.syspop .sp-row { display: grid; grid-template-columns: 12px 64px 1fr; align-items: center; gap: 8px; width: 100%; padding: 8px 10px; border: 0; background: none; border-radius: 8px; text-align: left; cursor: pointer; font-size: 13px; color: var(--text); }
+.syspop .sp-row:hover { background: var(--panel2); }
+.syspop .sp-row .badge { justify-self: start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syspop .sp-foot { display: flex; gap: 6px; justify-content: flex-end; padding: 8px 6px 4px; border-top: 1px solid var(--line); margin-top: 4px; }
 .dot.l-ok { background: #16a34a; } .dot.l-warn { background: #d97706; } .dot.l-bad { background: #dc2626; } .dot.l-off { background: #94a3b8; }
-.sys button.l-bad { border-color: #fecaca; color: #991b1b; background: #fef2f2; }
 .syslist { display: grid; gap: 10px; min-width: min(520px, 80vw); }
 .syslist > div { display: grid; grid-template-columns: 14px 70px 1fr; gap: 4px 10px; align-items: baseline; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); }
 .syslist .dot { box-shadow: none; } .syslist p { grid-column: 3; margin: 0; }
@@ -102,8 +113,7 @@ header.compact nav { display: none; position: absolute; top: 100%; left: 0; righ
 header.compact.open nav { display: flex; }
 header.compact nav a { padding: 12px 24px; border: 0; border-left: 3px solid transparent; font-size: 15px; }
 header.compact nav a.active { border-left-color: var(--accent); background: #f5f8ff; }
-header.slim .logo .sub, header.slim .sys span.t { display: none; }
-header.slim .sys button { padding: 6px 7px; }
+header.slim .logo .sub, header.slim .sysbtn .t, header.slim .sysbtn .minis { display: none; }
 #who { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 600px) {
   #who, .logo .name { display: none; }
@@ -200,7 +210,7 @@ dialog .df { padding: 14px 22px; border-top: 1px solid var(--line); background: 
 .usage .uhead { min-width: 5.5em; font-variant-numeric: tabular-nums; }
 @media (max-width: 900px) { .calc { grid-template-columns: 1fr; } .printers { grid-template-columns: 1fr; } .logo .sub { display: none; } }
 @media (max-width: 520px) { .heads { grid-template-columns: 1fr; } .bar { gap: 12px; padding: 0 12px; } main { padding: 14px; } }
-@media (max-width: 440px) { .bar { gap: 8px; } .sys { margin-right: 0; gap: 3px; } .sys button, header.slim .sys button { padding: 6px 5px; } .menubtn #menucur { max-width: 84px; } }
+@media (max-width: 440px) { .bar { gap: 8px; } .sys { margin-right: 0; gap: 3px; } .sysbtn { padding: 6px 8px; } .sysbtn .lbl { display: none; } .menubtn #menucur { max-width: 84px; } }
 </style>
 </head>
 <body>
@@ -2819,17 +2829,46 @@ async function loadStatus(fresh = false) {
   }
   renderStatus();
 }
+// One status button in the header (overall level + short summary); a click opens a panel
+// with every system, the details dialog is one more click away.
+function statusSummary() {
+  if (sysState.down) return { level: "bad", text: "Layra nicht erreichbar" };
+  const on = sysState.systems.filter((s) => s.level !== "off");
+  const bad = on.filter((s) => s.level === "bad"), warn = on.filter((s) => s.level === "warn");
+  if (bad.length === 1) return { level: "bad", text: `${bad[0].name}: ${bad[0].text}` };
+  if (bad.length) return { level: "bad", text: `${bad.length} Störungen` };
+  if (warn.length === 1) return { level: "warn", text: `${warn[0].name}: ${warn[0].text}` };
+  if (warn.length) return { level: "warn", text: `${warn.length} Hinweise` };
+  return { level: "ok", text: "alles in Ordnung" };
+}
 function renderStatus() {
   const box = $("#sys");
   if (!sysState) return;
-  if (sysState.down) {
-    box.innerHTML = `<button type="button" class="l-bad" title="Layra antwortet nicht: ${esc(sysState.error)}"><span class="dot l-bad"></span><span class="t">Layra nicht erreichbar</span></button>`;
-  } else {
-    box.innerHTML = sysState.systems.map((s) =>
-      `<button type="button" class="${s.level === "bad" ? "l-bad" : ""}" title="${esc(s.name)}: ${esc(s.text)}"><span class="dot l-${s.level}"></span><span class="t">${esc(s.name)}</span></button>`).join("");
-  }
-  box.querySelectorAll("button").forEach((b) => (b.onclick = showStatus));
+  const sum = statusSummary(), open = !!(box.querySelector(".syspop") && !box.querySelector(".syspop").hidden);
+  const minis = sysState.down ? "" : `<span class="minis">${sysState.systems.map((s) => `<span class="dot l-${s.level}" title="${esc(s.name)}"></span>`).join("")}</span>`;
+  box.innerHTML = `<button type="button" class="sysbtn l-${sum.level}" aria-haspopup="true" aria-expanded="${open}" title="Systemstatus: ${esc(sum.text)}">
+      <span class="dot l-${sum.level}"></span><span class="lbl">Status</span><span class="t">${esc(sum.text)}</span>${sum.level === "ok" ? minis : ""}<span class="chev">▾</span></button>
+    <div class="syspop" ${open ? "" : "hidden"}>${statusPanel(sum)}</div>`;
+  const btn = box.querySelector(".sysbtn"), pop = box.querySelector(".syspop");
+  btn.onclick = (e) => { e.stopPropagation(); document.documentElement.style.setProperty("--poptop", Math.round(btn.getBoundingClientRect().bottom + 8) + "px"); pop.hidden = !pop.hidden; btn.setAttribute("aria-expanded", String(!pop.hidden)); };
+  pop.onclick = (e) => e.stopPropagation();
+  pop.querySelectorAll("[data-sysdetail]").forEach((b) => (b.onclick = () => { pop.hidden = true; btn.setAttribute("aria-expanded", "false"); showStatus(); }));
+  const re = pop.querySelector("[data-sysfresh]");
+  if (re) re.onclick = async () => { re.disabled = true; re.textContent = "Prüfe …"; await loadStatus(true); };
 }
+function statusPanel(sum) {
+  const cls = { ok: "b-ok", warn: "b-warn", bad: "b-bad", off: "" };
+  const rows = sysState.down
+    ? `<button type="button" class="sp-row" data-sysdetail><span class="dot l-bad"></span><strong>Layra</strong><span class="badge b-bad">nicht erreichbar</span></button>`
+    : sysState.systems.map((s) => `<button type="button" class="sp-row" data-sysdetail title="${esc(s.detail)}"><span class="dot l-${s.level}"></span><strong>${esc(s.name)}</strong><span class="badge ${cls[s.level]}">${esc(s.text)}</span></button>`).join("");
+  return `<div class="sp-head"><span class="dot l-${sum.level}"></span><strong>Systemstatus</strong><span class="muted">${esc(sum.text)}</span></div>${rows}
+    <div class="sp-foot"><button type="button" class="ghost small" data-sysfresh>Erneut prüfen</button><button type="button" class="small" data-sysdetail>Details</button></div>`;
+}
+document.addEventListener("click", () => {
+  const pop = document.querySelector("#sys .syspop");
+  if (pop && !pop.hidden) { pop.hidden = true; document.querySelector("#sys .sysbtn").setAttribute("aria-expanded", "false"); }
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") document.dispatchEvent(new Event("click")); });
 function statusBody() {
   if (sysState.down) return `<div class="syslist"><div><span class="dot l-bad"></span><strong>Layra</strong><span><span class="badge b-bad">nicht erreichbar</span></span><p class="small muted">Der Browser bekommt keine Antwort von Layra (${esc(sysState.error)}). Läuft der Dienst? <code>systemctl status layra</code></p></div></div>`;
   const cls = { ok: "b-ok", warn: "b-warn", bad: "b-bad", off: "" };

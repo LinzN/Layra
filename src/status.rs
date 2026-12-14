@@ -284,14 +284,13 @@ pub fn etsy_sync_result(err: Option<String>) {
     }
 }
 
-/// None when Etsy is not set up at all (no dot in the header then).
-async fn etsy(db: &Db) -> Option<System> {
+async fn etsy(db: &Db) -> System {
     let s = db.etsy_settings();
     if s.keystring.trim().is_empty() {
-        return None;
+        return sys("etsy", "Etsy", "off", "nicht eingerichtet", "API-Key (Keystring), Shared Secret und Callback-URL unter Einstellungen → Etsy eintragen.");
     }
     if !s.connected() {
-        return Some(sys("etsy", "Etsy", "bad", "nicht verbunden", "Schlüssel sind eingetragen, aber Layra ist nicht mit dem Etsy-Shop verbunden: Einstellungen → Etsy → Mit Etsy verbinden."));
+        return sys("etsy", "Etsy", "bad", "nicht verbunden", "Schlüssel sind eingetragen, aber Layra ist nicht mit dem Etsy-Shop verbunden: Einstellungen → Etsy → Mit Etsy verbinden.");
     }
     let key = format!("{}|{}", s.keystring, s.shop_id);
     let cached = ETSY.lock().ok().and_then(|c| c.as_ref().filter(|(at, k, _)| *k == key && at.elapsed() < EBAY_TTL).map(|c| c.2.clone()));
@@ -301,7 +300,12 @@ async fn etsy(db: &Db) -> Option<System> {
             let shop = if s.shop_name.is_empty() { String::new() } else { format!(" mit Shop {}", s.shop_name) };
             let r = match crate::etsy::access_token(db).await {
                 Err(e) => sys("etsy", "Etsy", "bad", "Anmeldung fehlgeschlagen", format!("Etsy nimmt die gespeicherte Freigabe nicht an: {e}")),
-                Ok(_) => sys("etsy", "Etsy", "ok", "verbunden", format!("Verbunden{shop}. Layra erneuert die Freigabe bei jedem Abgleich.")),
+                Ok(_) => {
+                    // the refresh token is renewed with every token refresh (at least hourly while Layra polls)
+                    let s = db.etsy_settings();
+                    let until = if s.refresh_expires.is_empty() { String::new() } else { format!(", gültig bis {}", local(&s.refresh_expires)) };
+                    sys("etsy", "Etsy", "ok", "verbunden", format!("Shop verbunden{shop}. Layra erneuert die Freigabe bei jedem Abgleich selbst{until}."))
+                }
             };
             if let Ok(mut c) = ETSY.lock() {
                 *c = Some((Instant::now(), key, r.clone()));
@@ -319,7 +323,7 @@ async fn etsy(db: &Db) -> Option<System> {
         }
         out.detail.push_str(&format!(" Letzter Abgleich fehlgeschlagen: {e}"));
     }
-    Some(out)
+    out
 }
 
 /// Status of all systems for GET /api/status. `fresh` checks shop and eBay again right away.
@@ -336,10 +340,7 @@ pub async fn all(db: &Db, fresh: bool) -> Vec<System> {
         }
     }
     let (shop, ebay, etsy) = tokio::join!(shop(db), ebay(db), etsy(db));
-    let mut out = vec![mqtt(), shop, ebay];
-    out.extend(etsy);
-    out.push(crate::backup::status(db));
-    out
+    vec![mqtt(), shop, ebay, etsy, crate::backup::status(db)]
 }
 
 #[cfg(test)]
