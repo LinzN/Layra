@@ -126,7 +126,7 @@ header.slim .sys button { padding: 6px 7px; }
   table.stack td::before { content: attr(data-label); color: var(--muted); font-size: 12px; font-weight: 500; text-align: left; flex: 0 0 auto; max-width: 45%; margin-right: auto; }
   table.stack td select, table.stack td input:not([type=checkbox]) { max-width: 100%; }
   table.stack td .usage { flex-wrap: wrap; justify-content: flex-end; white-space: normal; max-width: 100%; }
-  table.stack td .usage select { width: 100%; }
+  table.stack td .usage select { width: 100% !important; }
   table.stack td:not([data-label])::before, table.stack td[data-label=""]::before { content: none; }
   table.stack td:first-child { font-size: 15px; }
   table.stack td > div { text-align: right; }
@@ -196,6 +196,8 @@ dialog .df { padding: 14px 22px; border-top: 1px solid var(--line); background: 
 .price { text-align: center; margin-top: 16px; padding: 16px; background: var(--accent-soft); border: 1px solid #c7d6fb; border-radius: var(--radius); }
 .price .v { font-size: 30px; font-weight: 700; color: var(--accent); letter-spacing: -.5px; }
 .usage { display: flex; align-items: center; gap: 6px; white-space: nowrap; font-size: 13px; }
+.usage + .usage { margin-top: 4px; }
+.usage .uhead { min-width: 5.5em; font-variant-numeric: tabular-nums; }
 @media (max-width: 900px) { .calc { grid-template-columns: 1fr; } .printers { grid-template-columns: 1fr; } .logo .sub { display: none; } }
 @media (max-width: 520px) { .heads { grid-template-columns: 1fr; } .bar { gap: 12px; padding: 0 12px; } main { padding: 14px; } }
 @media (max-width: 440px) { .bar { gap: 8px; } .sys { margin-right: 0; gap: 3px; } .sys button, header.slim .sys button { padding: 6px 5px; } .menubtn #menucur { max-width: 84px; } }
@@ -770,12 +772,12 @@ views.jobs = async () => {
         <td class="num">${dur(j.print_duration)}</td>
         <td>${j.usages.map((u) => `<div class="usage">
             <span class="sw" style="width:12px;height:12px;background:${u.color_hex ? esc(u.color_hex) : "transparent"};${u.color_hex ? "" : "border-style:dashed"}"></span>
-            T${u.toolhead + 1} · ${grams(u.grams)}
-            ${u.spool_id ? `<span class="muted">${esc(u.spool_label)}</span>` : `<select data-usage="${u.id}" style="padding:2px 4px;font-size:12px">${spoolOptions(null)}</select>`}
+            <span class="uhead">T${u.toolhead + 1} · ${grams(u.grams)}</span>
+            ${u.spool_id ? `<span class="muted">${esc(u.spool_label)}</span>` : `<select data-usage="${u.id}" style="padding:2px 4px;font-size:12px;width:150px">${spoolOptions(null)}</select>`}
             ${u.spool_id ? `<button class="ghost small" data-reassign="${u.id}" title="Andere Spule zuordnen">ändern</button>` : ""}
           </div>`).join("") || `<span class="muted">–</span>`}</td>
         <td class="num" title="Filament ${eur(j.cost.filament)} · Strom ${eur(j.cost.electricity)} (${num(j.cost.energy_kwh, 2)} kWh ${j.cost.measured ? "gemessen, Ø Drucker " + num(j.cost.avg_power_w, 0) + " W" : "geschätzt"}${j.cost.heater_kwh > 0 ? ", davon Bauraumheizung " + num(j.cost.heater_kwh, 2) + " kWh" : ""}) · Verschleiß ${eur(j.cost.wear)}">${eur(j.cost.total)}
-          <div class="small muted">F ${eur(j.cost.filament)} · S ${eur(j.cost.electricity)}${j.cost.measured ? " ⚡" : ""} · V ${eur(j.cost.wear)}</div>${j.cost.heater_kwh > 0 ? `<div class="small muted">inkl. Heizung ${num(j.cost.heater_kwh, 2)} kWh</div>` : ""}</td>
+          <div class="small muted">F ${eur(j.cost.filament)} · S ${eur(j.cost.electricity)}${j.cost.measured ? " ⚡" : ""} · V ${eur(j.cost.wear)}</div>${j.cost.heater_kwh >= 0.005 ? `<div class="small muted">inkl. Heizung ${num(j.cost.heater_kwh, 2)} kWh</div>` : ""}</td>
         <td class="num">${eur(j.cost.suggested_price)}</td>
         <td>${j.order_id ? `<a class="badge b-run" href="#order-${j.order_id}" style="text-decoration:none">A-${j.order_id}</a>` : `<button class="ghost" data-toorder="${j.id}">+ Auftrag</button>`}</td>
         <td class="num">${j.stocked ? `<a class="badge b-ok" href="#inventory" style="text-decoration:none" title="Ins Inventar gebucht">Inventar ${j.stocked}×</a>` : ""}<button class="ghost" data-stockjob="${j.id}" title="Fertige Teile aus diesem Druck ins Inventar buchen">Ins Inventar</button>${j.model_id ? "" : `<button class="ghost" data-jmodel="${j.id}" title="Mit einem Modell aus der Bibliothek verknüpfen">Modell</button>`}<button class="ghost" data-note="${j.id}">Notiz</button><button class="ghost danger" data-del="${j.id}">Löschen</button></td>
