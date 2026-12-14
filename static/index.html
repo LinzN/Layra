@@ -413,6 +413,7 @@ views.overview = async () => {
   const view = $("#view");
   const render = async () => {
     const [ov, st, jobs, dry] = await Promise.all([api("/overview"), loadSpools(), api("/jobs?limit=500"), loadDryers().catch(() => ({ dryers: [] }))]);
+    ovCache = ov;
     if (location.hash && location.hash !== "#overview") return;
     if (document.activeElement && document.activeElement.tagName === "SELECT" && view.contains(document.activeElement)) return;
     const now = new Date();
@@ -542,6 +543,13 @@ function powerLine(s, p) {
   </div>`;
 }
 
+function dryerBadge(printer, th) {
+  const d = ((dryerData && dryerData.dryers) || []).find((x) => x.links.some((l) => l.printer === printer && l.toolhead === th));
+  if (!d) return "";
+  const l = d.links.find((x) => x.printer === printer && x.toolhead === th);
+  return `<div class="small"><span class="badge ${d.running ? "b-run" : ""}" title="gekoppelt mit Platz ${l.slot + 1} von ${esc(d.name)}">${esc(d.name)} · Platz ${l.slot + 1}${d.running ? " · trocknet" : ""}</span></div>`;
+}
+
 function headCard(p, t, activeTh) {
   const sp = t.spool;
   const anker = p.source === "ankermake";
@@ -555,7 +563,7 @@ function headCard(p, t, activeTh) {
       </div>
     </div>
     ${sp ? `<div class="row small"><div style="flex:1">${meter(sp.remaining_pct, sp.low)}</div><span>${grams(sp.remaining_g)}</span>${t.manual ? `<span class="badge" title="manuell zugeordnet">manuell</span>` : `<span class="badge" title="automatisch über RFID">auto</span>`}</div>` : ""}
-    <select data-assign="${esc(p.name)}|${t.index}">${spoolOptions(sp ? sp.id : null, t.type, true)}</select>
+    ${dryerBadge(p.name, t.index)}<select data-assign="${esc(p.name)}|${t.index}">${spoolOptions(sp ? sp.id : null, t.type, true)}</select>
   </div>`;
 }
 
@@ -2118,7 +2126,21 @@ const dryerModels = {
 // Usual drying temperature (°C) and time (h) per material.
 const dryRecipes = { PLA: [50, 6], "PLA+": [50, 6], PETG: [65, 6], TPU: [55, 8], ABS: [70, 6], ASA: [70, 6], PA: [80, 12], PC: [80, 8], PVA: [55, 8], HIPS: [65, 6] };
 const agoDays = (iso) => { const d = (Date.now() - new Date(iso)) / 86400000; return d < 1 ? "heute" : d < 2 ? "gestern" : `vor ${Math.floor(d)} Tagen`; };
-let dryerData = null;
+let dryerData = null, ovCache = null;
+const headOf = (printer, th) => { const p = ((ovCache && ovCache.printers) || []).find((x) => x.name === printer); return [p, p ? p.toolheads.find((t) => t.index === th) : null]; };
+const linkLabel = (l) => { const [p] = headOf(l.printer, l.toolhead); return `${esc(p ? p.display_name : l.printer)} T${l.toolhead + 1}`; };
+// What sits in a dryer place: the spool, or for a coupled place without spool the filament the printer reports.
+function placeInfo(pl) {
+  const s = pl.spool_id != null ? spoolById(pl.spool_id) : null;
+  if (s) return { color: s.color_hex, label: s.label, sub: grams(s.remaining_g), material: s.material };
+  if (pl.spool_id != null) return { color: null, label: "Spule nicht im Lager", sub: "#" + pl.spool_id };
+  if (pl.link) {
+    const [, t] = headOf(pl.link.printer, pl.link.toolhead);
+    if (t && t.loaded) return { color: colorOf(t.color), label: [t.vendor, t.type, t.subtype].filter(Boolean).join(" ") || "unbekanntes Filament", sub: "keine Spule zugeordnet", material: t.type };
+    return { color: null, label: "–", sub: t ? "leer" : "frei" };
+  }
+  return { color: null, label: "–", sub: "frei" };
+}
 async function loadDryers() { dryerData = await api("/dryers"); return dryerData; }
 const spoolById = (id) => spoolCache.find((s) => s.id === id);
 const spoolChip = (id) => { const s = spoolById(id); return s ? `<span class="chip small" style="display:inline-flex;align-items:center;gap:6px" title="${esc(s.label)}"><span class="sw" style="background:${esc(s.color_hex)}"></span>${esc(s.label)}</span>` : `<span class="chip small muted">Spule #${id}</span>`; };
@@ -2127,7 +2149,7 @@ function dryerCard(d, full) {
   const r = d.running;
   const fresh = d.meter.topic && d.meter_seconds != null && d.meter_seconds <= 1200;
   const left = r && r.minutes ? r.minutes * 60 - r.seconds : null;
-  const slots = Array.from({ length: d.slots }, (_, i) => d.spool_ids[i]);
+
   return `<div class="card">
     <div class="row">
       <span class="dot ${r ? "on" : ""}" title="${r ? "trocknet" : "aus"}"></span>
@@ -2141,10 +2163,10 @@ function dryerCard(d, full) {
       </div>${left != null ? `<div class="progress"><div style="width:${Math.min(100, r.seconds / (r.minutes * 60) * 100)}%"></div></div>` : ""}` : ""}
     ${d.meter.topic ? `<div class="row small" style="margin-top:8px"><span class="badge ${fresh ? "b-ok" : ""}" title="${fresh ? "Strommessgerät" : d.meter_seconds != null ? `Messgerät: seit ${dur(d.meter_seconds)} keine Daten` : "Messgerät: noch keine Daten"}">⚡</span>
       <span>${fresh && d.meter_power != null ? `<strong>${num(d.meter_power, 0)} W</strong>` : `<span class="muted">${d.meter_seconds != null ? "seit " + dur(d.meter_seconds) + " keine Daten" : "noch keine Daten vom Messgerät"}</span>`}</span></div>` : ""}
-    <div class="heads">${slots.map((id, i) => { const s = id != null ? spoolById(id) : null; return `<div class="head-card"><div class="row">
-      <span class="sw lg" style="background:${s ? esc(s.color_hex) : "transparent"};${s ? "" : "border-style:dashed"}"></span>
-      <div style="min-width:0"><div><strong>${i + 1}</strong> <span class="muted small">${s ? grams(s.remaining_g) : id != null ? "#" + id : "frei"}</span></div>
-      <div class="small ${s ? "" : "muted"}" title="${s ? esc(s.label) : ""}">${s ? esc(s.label) : id != null ? "Spule nicht im Lager" : "–"}</div></div></div></div>`; }).join("")}</div>
+    <div class="heads">${d.places.map((pl, i) => { const x = placeInfo(pl); return `<div class="head-card"><div class="row">
+      <span class="sw lg" style="background:${x.color ? esc(x.color) : "transparent"};${x.color ? "" : "border-style:dashed"}"></span>
+      <div style="min-width:0"><div><strong>${i + 1}</strong> <span class="muted small">${esc(x.sub)}</span>${pl.link ? ` <span class="badge" title="gekoppelt: die Spule ist die des Druckkopfs">↔ ${linkLabel(pl.link)}</span>` : ""}</div>
+      <div class="small ${x.material ? "" : "muted"}" title="${esc(x.label)}">${esc(x.label)}</div></div></div></div>`; }).join("")}</div>
     ${full ? `<div class="row" style="margin-top:12px;flex-wrap:wrap">
       ${r ? `<button class="primary" data-dstop="${d.id}">Beenden</button><button data-drun="${r.id}">Trocknung bearbeiten</button>` : `<button class="primary" data-dstart="${d.id}">Trocknung starten</button>`}
       <span class="spacer"></span><button class="ghost" data-dedit="${d.id}">Trockner bearbeiten</button></div>` : ""}
@@ -2153,7 +2175,8 @@ function dryerCard(d, full) {
 
 views.dryers = async () => {
   const view = $("#view");
-  const [data, , hist] = await Promise.all([loadDryers(), loadSpools(), api("/dryer-runs?limit=300")]);
+  const [data, , hist, ov] = await Promise.all([loadDryers(), loadSpools(), api("/dryer-runs?limit=300"), api("/overview").catch(() => null)]);
+  if (ov) ovCache = ov;
   const { dryers, summary: s } = data;
   const name = (id) => (dryers.find((d) => d.id === id) || {}).name || "–";
   view.innerHTML = `
@@ -2205,7 +2228,13 @@ views.dryers = async () => {
 };
 
 async function dryerDialog(d) {
-  const v = d || { name: "", model: "", slots: 4, power_w: null, max_temp: null, meter: { topic: "", power_key: "", energy_key: "", energy_unit: "kWh" }, note: "", estimate_w: (dryerData && dryerData.default_w) || 150 };
+  const v = d || { name: "", model: "", slots: 4, power_w: null, max_temp: null, meter: { topic: "", power_key: "", energy_key: "", energy_unit: "kWh" }, note: "", links: [], estimate_w: (dryerData && dryerData.default_w) || 150 };
+  if (!ovCache) ovCache = await api("/overview").catch(() => ({ printers: [] }));
+  const taken = {};
+  for (const x of (dryerData && dryerData.dryers) || []) if (!d || x.id !== d.id) for (const l of x.links) taken[l.printer + "|" + l.toolhead] = x.name;
+  const linkSel = (i, cur) => `<label class="f">Platz ${i + 1}<select name="ln${i}" data-ln="${i}"><option value="">– nicht gekoppelt –</option>${ovCache.printers.flatMap((p) => p.toolheads.map((t) => {
+    const k = p.name + "|" + t.index; return `<option value="${esc(k)}" ${cur === k ? "selected" : ""} ${taken[k] ? "disabled" : ""}>${esc(p.display_name)} T${t.index + 1}${taken[k] ? ` · an ${esc(taken[k])}` : ""}</option>`; })).join("")}</select></label>`;
+  const linksHtml = (n) => Array.from({ length: n }, (_, i) => { const l = v.links.find((x) => x.slot === i); return linkSel(i, l ? l.printer + "|" + l.toolhead : ""); }).join("");
   const done = dialog(d ? `Trockner ${d.name}` : "Neuer Trockner", `<div class="form">
       ${d ? "" : `<label class="f wide">Vorlage<select name="tpl"><option value="">– eigener Trockner –</option>${Object.keys(dryerModels).map((k) => `<option>${k}</option>`).join("")}</select></label>`}
       <label class="f">Name *<input name="name" required maxlength="60" value="${esc(v.name)}" placeholder="z. B. S4"></label>
@@ -2221,6 +2250,9 @@ async function dryerDialog(d) {
       <label class="f">Zähler (JSON-Pfad)<input name="me" value="${esc(v.meter.energy_key)}" placeholder="keiner"></label>
       <label class="f">Einheit Zähler<select name="mu"><option ${v.meter.energy_unit !== "Wh" ? "selected" : ""}>kWh</option><option ${v.meter.energy_unit === "Wh" ? "selected" : ""}>Wh</option></select></label>
       <p class="wide small muted" id="mhint" style="margin:0">Mit Messgerät erkennt Layra Trocknungen von selbst und rechnet mit dem gemessenen Verbrauch.</p>
+      <div class="wide" style="border-top:1px solid var(--line);margin-top:6px;padding-top:12px"><strong class="small">Kopplung mit Druckern (optional)</strong></div>
+      <p class="wide small muted" style="margin:0">Läuft das Filament eines Druckkopfs durch einen Platz des Trockners, koppelst du beide. Der Platz zeigt dann immer die Spule bzw. das Filament, das am Drucker eingestellt ist, und Trocknungen übernehmen es.</p>
+      <div class="wide form" id="dlinks" style="padding:0">${ovCache.printers.length ? linksHtml(v.slots) : `<p class="small muted">Noch kein Drucker bekannt.</p>`}</div>
       <label class="f wide">Notiz<input name="note" value="${esc(v.note)}"></label>
     </div>`,
     [...(d ? [{ label: "Löschen", cls: "danger", action: async () => {
@@ -2230,7 +2262,8 @@ async function dryerDialog(d) {
       const f = $("#dlgForm").elements;
       const body = { name: f.name.value, model: f.model.value, slots: Math.round(+f.slots.value || 1), power_w: f.power_w.value ? +f.power_w.value : null,
         max_temp: f.max_temp.value ? +f.max_temp.value : null, note: f.note.value,
-        meter: { topic: f.mt.value.trim(), power_key: f.mp.value.trim(), energy_key: f.me.value.trim(), energy_unit: f.mu.value } };
+        meter: { topic: f.mt.value.trim(), power_key: f.mp.value.trim(), energy_key: f.me.value.trim(), energy_unit: f.mu.value },
+        links: [...document.querySelectorAll("#dlinks [data-ln]")].filter((x) => x.value && +x.dataset.ln < (+f.slots.value || 1)).map((x) => { const [printer, th] = x.value.split("|"); return { slot: +x.dataset.ln, printer, toolhead: +th }; }) };
       if (d) await api(`/dryers/${d.id}`, { method: "PUT", body }); else await api("/dryers", { method: "POST", body });
       toast("Trockner gespeichert"); views.dryers();
     }}]);
@@ -2238,8 +2271,14 @@ async function dryerDialog(d) {
   if (f.tpl) f.tpl.onchange = () => {
     const m = dryerModels[f.tpl.value]; if (!m) return;
     f.model.value = f.tpl.value; if (!f.name.value) f.name.value = f.tpl.value.split(" ").pop();
-    f.slots.value = m.slots; f.max_temp.value = m.max_temp; $("#dhint").textContent = m.hint;
+    f.slots.value = m.slots; f.max_temp.value = m.max_temp; $("#dhint").textContent = m.hint; relink();
   };
+  const relink = () => {
+    if (!ovCache.printers.length) return;
+    v.links = [...document.querySelectorAll("#dlinks [data-ln]")].filter((x) => x.value).map((x) => { const [printer, th] = x.value.split("|"); return { slot: +x.dataset.ln, printer, toolhead: +th }; });
+    $("#dlinks").innerHTML = linksHtml(Math.max(1, Math.min(16, Math.round(+f.slots.value || 1))));
+  };
+  f.slots.onchange = relink;
   f.preset.onchange = () => {
     const p = meterPresets[f.preset.value]; if (!p) return;
     f.mt.value = p.topic; f.mp.value = p.power; f.me.value = p.energy; f.mu.value = p.unit;
@@ -2255,10 +2294,16 @@ async function runDialog(d, r, past = false) {
   const dried = (dryerData && dryerData.spools_dried) || {};
   const busy = {};
   if (!past) for (const x of dryers) if (x.running && (!r || x.running.id !== r.id)) for (const id of x.running.spool_ids) busy[id] = x.name;
-  const cur = r ? r.spool_ids : past ? [] : d.spool_ids;
+  // coupled places show the toolhead's spool and are changed at the printer
+  const linked = past || (r && r.ended) ? [] : d.links;
+  const coupledIds = past || (r && r.ended) ? [] : d.places.filter((p) => p.link && p.spool_id != null).map((p) => p.spool_id);
+  const cur = (r ? r.spool_ids : past ? [] : d.spool_ids).filter((id) => !coupledIds.includes(id));
   const opts = (sel) => `<option value="">– frei –</option>` + spoolCache.filter((s) => !s.archived || s.id === sel).map((s) =>
     `<option value="${s.id}" ${s.id === sel ? "selected" : ""} ${busy[s.id] && s.id !== sel ? "disabled" : ""}>${esc(s.label)} · ${grams(s.remaining_g)}${busy[s.id] ? ` · in ${esc(busy[s.id])}` : dried[s.id] ? ` · getrocknet ${agoDays(dried[s.id])}` : ""}</option>`).join("");
-  const slotSel = (n) => Array.from({ length: n }, (_, i) => `<label class="f">Platz ${i + 1}<select name="sp${i}" data-sp>${opts(cur[i] ?? null)}</select></label>`).join("");
+  const slotSel = (n, lk = linked) => { let k = 0; return Array.from({ length: n }, (_, i) => {
+    const l = lk.find((x) => x.slot === i);
+    if (l) { const x = placeInfo(d.places[i]); return `<label class="f" title="gekoppelt mit ${linkLabel(l)}: am Drucker ändern">Platz ${i + 1} ↔ ${linkLabel(l)}<select disabled data-coupled="${esc(x.material || "")}"><option>${esc(x.label)}</option></select></label>`; }
+    return `<label class="f">Platz ${i + 1}<select name="sp${i}" data-sp>${opts(cur[k++] ?? null)}</select></label>`; }).join(""); };
   const localNow = () => { const t = new Date(Date.now() - 6 * 3600e3); t.setMinutes(t.getMinutes() - t.getTimezoneOffset()); return t.toISOString().slice(0, 16); };
   const title = r ? "Trocknung bearbeiten" : past ? "Trocknung nachtragen" : `Trocknung starten · ${d.name}`;
   const done = dialog(title, `<div class="form">
@@ -2284,7 +2329,8 @@ async function runDialog(d, r, past = false) {
     }}]);
   const f = $("#dlgForm").elements;
   const suggest = () => {
-    const mats = [...document.querySelectorAll("#slots [data-sp]")].map((s) => spoolById(+s.value)).filter(Boolean).map((s) => s.material.toUpperCase());
+    const mats = [...document.querySelectorAll("#slots [data-sp]")].map((s) => spoolById(+s.value)).filter(Boolean).map((s) => s.material.toUpperCase())
+      .concat([...document.querySelectorAll("#slots [data-coupled]")].map((s) => s.dataset.coupled.toUpperCase()).filter(Boolean));
     const rec = mats.map((m) => [m, dryRecipes[m] || dryRecipes[m.replace(/[^A-Z]/g, "")]]).filter(([, x]) => x);
     if (!rec.length) { $("#rhint").textContent = ""; return; }
     const cur = dryers.find((x) => x.id === (f.dryer ? +f.dryer.value : d.id)) || d;
@@ -2297,7 +2343,7 @@ async function runDialog(d, r, past = false) {
   f.hours.oninput = () => (f.hours.dataset.touched = "1");
   const bind = () => document.querySelectorAll("#slots [data-sp]").forEach((s) => (s.onchange = suggest));
   bind();
-  if (f.dryer) f.dryer.onchange = () => { const x = dryers.find((y) => y.id === +f.dryer.value); $("#slots").innerHTML = slotSel(x.slots); bind(); suggest(); };
+  if (f.dryer) f.dryer.onchange = () => { const x = dryers.find((y) => y.id === +f.dryer.value); $("#slots").innerHTML = slotSel(x.slots, []); bind(); suggest(); };
   suggest();
   return done;
 }

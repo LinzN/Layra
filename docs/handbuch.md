@@ -145,6 +145,14 @@ Leere Spulen setzt du über **Bearbeiten → Status** auf **archiviert (aufgebra
 - **Ø Leistung (W)**: durchschnittlicher Verbrauch für die Schätzung, wenn kein Messgerät misst. Ein Trockner heizt nicht durchgehend, der S4 hat zwar 320 W Nennleistung, braucht im Mittel aber deutlich weniger. Lässt du das Feld leer, schätzt Layra mit 150 W. Hat ein Messgerät mindestens zwei Trocknungen von mindestens 30 Minuten gemessen, nimmt Layra stattdessen den gelernten Durchschnitt.
 - **Strommessgerät (optional)**: genau wie bei den Druckern (siehe Einstellungen → Strommessgeräte), mit denselben Vorlagen, z. B. Shelly PM Mini Gen3.
 
+**Mit Druckern koppeln**: Läuft das Filament eines Druckkopfs durch den Trockner (z. B. je zwei Köpfe beider Snapmaker in den S4), koppelst du unter **Trockner bearbeiten → Kopplung mit Druckern** jeden Platz mit seinem Druckkopf. Dann gilt:
+
+- Der Platz zeigt immer, was am Drucker eingestellt ist: die zugeordnete Spule, oder, wenn keine zugeordnet ist, das Filament, das der Drucker meldet (mit „keine Spule zugeordnet“). Am Platz steht ↔ mit Drucker und Druckkopf.
+- Die Spule eines gekoppelten Platzes änderst du am Drucker (Übersicht), nicht im Trockner. Im Dialog der Trocknung sind diese Plätze deshalb gesperrt.
+- Jede Trocknung übernimmt die Spulen der gekoppelten Druckköpfe. Wird während einer Trocknung am Drucker eine andere Spule eingestellt, kommt sie zur Trocknung dazu.
+- In der Übersicht zeigt der Druckkopf, mit welchem Trocknerplatz er gekoppelt ist und ob der Trockner gerade trocknet.
+- Ein Druckkopf kann nur mit einem Trocknerplatz gekoppelt sein.
+
 **Trocknung ohne Messgerät**: Beim Trockner auf **Trocknung starten**, die Spulen auf die Plätze verteilen, Temperatur und Dauer eintragen. Layra schlägt beim Auswählen der Spulen Temperatur und Dauer passend zum Material vor (z. B. PLA 50 °C, PETG 65 °C, je 6 Stunden; bei gemischten Spulen die niedrigste Temperatur, und nie mehr, als der Trockner schafft). Nach der Dauer endet die Trocknung von selbst, mit **Beenden** auch früher. Ohne Dauer läuft sie, bis du sie beendest.
 
 **Trocknung mit Messgerät**: Du musst nichts tun. Zieht der Trockner mehr als 15 W, beginnt eine Trocknung (im Verlauf als **auto** markiert) mit den Spulen der letzten Trocknung. Ist er 10 Minuten aus, endet sie. Liefert das Messgerät 30 Minuten lang nichts mehr, endet eine automatisch gestartete Trocknung mit der letzten Meldung. Sind andere Spulen drin, änderst du sie mit **Trocknung bearbeiten**. Startest du eine Trocknung von Hand, endet sie erst, wenn der Trockner an war und dann ausgeht.

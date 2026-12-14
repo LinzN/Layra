@@ -122,7 +122,9 @@ hand and it ends after the planned duration; the energy is estimated from the dr
 With a power meter (same fields and templates as for printers) a run starts above 15 W with the spools of the last
 run and ends after 10 minutes below; the measured energy is used and, after two measured runs, the learned average
 replaces the estimate. The cost (energy × electricity price at the end) is stored per run and shown per month/year,
-separately from print costs.
+separately from print costs. A dryer place can be coupled with a printer toolhead whose filament runs through the
+dryer: the place then always shows the toolhead's spool (or the filament the printer reports), runs take those spools
+over, and a spool assigned to the toolhead during a run is added to it.
 
 ### Power meter (optional)
 
