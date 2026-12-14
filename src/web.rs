@@ -70,6 +70,13 @@ pub fn router(state: AppState) -> Router {
         .route("/assign", post(assign))
         .route("/filament-types", get(list_filament_types).post(create_filament_type))
         .route("/filament-types/{id}", put(update_filament_type).delete(delete_filament_type))
+        .route("/dryers", get(list_dryers).post(create_dryer))
+        .route("/dryers/{id}", put(update_dryer).delete(delete_dryer))
+        .route("/dryers/{id}/start", post(start_dryer))
+        .route("/dryers/{id}/stop", post(stop_dryer))
+        .route("/dryer-order", put(order_dryers))
+        .route("/dryer-runs", get(list_dryer_runs))
+        .route("/dryer-runs/{id}", put(update_dryer_run).delete(delete_dryer_run))
         .route("/jobs", get(list_jobs))
         .route("/jobs/manual", post(create_manual_job))
         .route("/jobs/{id}", put(update_job).delete(delete_job))
@@ -1429,6 +1436,72 @@ async fn update_filament_type(State(st): State<AppState>, Path(id): Path<i64>, J
 
 async fn delete_filament_type(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
     st.db.delete_filament_type(id)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn list_dryers(State(st): State<AppState>) -> ApiResult<Value> {
+    Ok(Json(json!({
+        "dryers": st.db.dryers()?,
+        "summary": st.db.dryer_summary()?,
+        "spools_dried": st.db.spools_dried()?,
+        "default_w": crate::dryers::DEFAULT_DRYER_W,
+    })))
+}
+
+#[derive(Deserialize)]
+struct RunQuery {
+    dryer: Option<i64>,
+    limit: Option<i64>,
+}
+
+async fn list_dryer_runs(State(st): State<AppState>, Query(q): Query<RunQuery>) -> ApiResult<Value> {
+    Ok(Json(json!({ "runs": st.db.dryer_runs(q.dryer, q.limit.unwrap_or(200).clamp(1, 10_000))? })))
+}
+
+async fn create_dryer(State(st): State<AppState>, Json(d): Json<crate::dryers::DryerInput>) -> ApiResult<Value> {
+    let id = st.db.create_dryer(&d)?;
+    st.meters_changed.notify_one();
+    Ok(Json(json!({ "id": id })))
+}
+
+async fn update_dryer(State(st): State<AppState>, Path(id): Path<i64>, Json(d): Json<crate::dryers::DryerInput>) -> ApiResult<Value> {
+    st.db.update_dryer(id, &d)?;
+    st.meters_changed.notify_one();
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn delete_dryer(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    st.db.delete_dryer(id)?;
+    st.meters_changed.notify_one();
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct DryerOrder {
+    ids: Vec<i64>,
+}
+
+async fn order_dryers(State(st): State<AppState>, Json(o): Json<DryerOrder>) -> ApiResult<Value> {
+    st.db.set_dryer_order(&o.ids)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn start_dryer(State(st): State<AppState>, Path(id): Path<i64>, Json(r): Json<crate::dryers::RunInput>) -> ApiResult<Value> {
+    Ok(Json(json!({ "id": st.db.start_dryer_run(id, &r)? })))
+}
+
+async fn stop_dryer(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    st.db.stop_dryer(id)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn update_dryer_run(State(st): State<AppState>, Path(id): Path<i64>, Json(r): Json<crate::dryers::RunInput>) -> ApiResult<Value> {
+    st.db.update_dryer_run(id, &r)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn delete_dryer_run(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    st.db.delete_dryer_run(id)?;
     Ok(Json(json!({ "ok": true })))
 }
 

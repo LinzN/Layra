@@ -11,6 +11,7 @@ mod calc;
 mod config;
 mod db;
 mod discounts;
+mod dryers;
 mod ebay;
 mod ebay_coupons;
 mod ebay_orders;
@@ -136,6 +137,7 @@ async fn main() {
     tokio::spawn(ebay_orders::run(db.clone()));
     tokio::spawn(etsy_orders::run(db.clone()));
     tokio::spawn(backup::scheduler(db.clone()));
+    tokio::spawn(dryers::scheduler(db.clone()));
     tokio::spawn(tracker::run(cfg.mqtt.clone(), cfg.eufymake.clone(), db.clone(), live.clone(), meters_changed.clone()));
 
     db.migrate_auth(&cfg.web.username, &cfg.web.password);

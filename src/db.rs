@@ -265,7 +265,7 @@ pub struct MeterConfig {
 }
 
 impl MeterConfig {
-    fn validate(&self) -> DbResult<()> {
+    pub(crate) fn validate(&self) -> DbResult<()> {
         let t = self.topic.trim();
         if t.contains('+') || t.contains('#') {
             return Err("Das Topic des Strommessgeräts darf keine Platzhalter (+, #) enthalten".into());
@@ -604,6 +604,7 @@ impl Db {
         conn.execute_batch(crate::variants::SCHEMA).map_err(err)?;
         conn.execute_batch(crate::etsy_products::SCHEMA).map_err(err)?;
         conn.execute_batch(crate::etsy_orders::SCHEMA).map_err(err)?;
+        conn.execute_batch(crate::dryers::SCHEMA).map_err(err)?;
         // Migrations for databases created by older versions.
         for (table, column, def) in [
             ("printers", "heater_w", "REAL"),
@@ -904,7 +905,8 @@ impl Db {
         let c = self.c();
         let mut st = c
             .prepare(
-                "SELECT t FROM (SELECT meter_topic AS t FROM printers UNION SELECT heater_meter_topic AS t FROM printers) m \
+                "SELECT t FROM (SELECT meter_topic AS t FROM printers UNION SELECT heater_meter_topic AS t FROM printers \
+                 UNION SELECT meter_topic AS t FROM dryers) m \
                  WHERE t != '' ORDER BY t",
             )
             .map_err(err)?;

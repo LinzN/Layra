@@ -114,6 +114,16 @@ While a job runs, the heater power is integrated between state messages (gaps lo
 stored with the job. Its energy is added to the electricity costs and shown separately. The quote calculator has an
 optional average heater power as well.
 
+### Filament dryers (optional)
+
+*Lager → Trockner* manages filament dryers such as the Sunlu FilaDryer S4 (template: 4 spool places, max. 70 °C).
+A drying run lists the spools in the dryer, its temperature and planned duration. Without a meter you start it by
+hand and it ends after the planned duration; the energy is estimated from the dryer's average power (default 150 W).
+With a power meter (same fields and templates as for printers) a run starts above 15 W with the spools of the last
+run and ends after 10 minutes below; the measured energy is used and, after two measured runs, the learned average
+replaces the estimate. The cost (energy × electricity price at the end) is stored per run and shown per month/year,
+separately from print costs.
+
 ### Power meter (optional)
 
 Instead of the estimated printer power, Layra can use the real consumption from a power meter / smart plug that
