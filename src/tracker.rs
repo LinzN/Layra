@@ -130,10 +130,11 @@ pub fn handle_message_at(db: &Db, live: &Live, base: &str, topic: &str, payload:
             e.online = online;
         }
         "state" => {
-            let Ok(v) = serde_json::from_str::<Value>(&text) else {
+            let Ok(mut v) = serde_json::from_str::<Value>(&text) else {
                 tracing::warn!("invalid state JSON from {printer}");
                 return;
             };
+            clean_unknown_filament(&mut v);
             // Printers always report `printState`. Other devices of the bridge, such as a
             // chamber heater (`<base>/<heater>/state`), are not printers: their data arrives
             // through the printer's own state (`chamberHeater*`).
@@ -255,6 +256,10 @@ fn sync_assignments(db: &Db, printer: &str, v: &Value) {
             tracing::info!("{printer} T{t}: loaded filament changed, re-matching");
             log_err(db.assign(printer, t, None, false));
         }
+        if ftype.is_empty() {
+            // unknown spool (no RFID, "NONE"): the spool has to be chosen by hand
+            continue;
+        }
         let q = crate::db::SpoolQuery { ftype, subtype, color, vendor, last_spool: db.last_spool_on(printer, t) };
         match db.match_spool(&q) {
             Ok(Some(id)) => {
@@ -294,6 +299,29 @@ fn ensure_spool(db: &Db, printer: &str, toolhead: i64, v: &Value) {
     if usable && free {
         tracing::info!("{printer} T{toolhead}: no spool assigned, using spool #{id} from the last print");
         log_err(db.assign(printer, toolhead, Some(id), false));
+    }
+}
+
+/// The U1 reports "NONE" as vendor/type of a spool it does not know (no RFID tag, nothing
+/// set on the touchscreen). Such placeholders are dropped, so the filament counts as unknown;
+/// the color of an unknown spool is meaningless too.
+fn clean_unknown_filament(v: &mut Value) {
+    let Some(m) = v.as_object_mut() else { return };
+    let placeholder = |x: &Value| x.as_str().is_some_and(|s| matches!(s.trim().to_ascii_uppercase().as_str(), "" | "NONE" | "NULL" | "UNKNOWN" | "N/A"));
+    for t in 0..MAX_TOOLHEADS {
+        let mut unknown = 0;
+        for k in ["FilamentVendor", "FilamentType", "FilamentSubType"] {
+            let key = format!("toolhead{t}{k}");
+            if m.get(&key).is_some_and(placeholder) {
+                m.remove(&key);
+            }
+            if !m.contains_key(&key) && k != "FilamentSubType" {
+                unknown += 1;
+            }
+        }
+        if unknown == 2 {
+            m.remove(&format!("toolhead{t}FilamentColor"));
+        }
     }
 }
 
@@ -838,6 +866,16 @@ mod tests {
         s.as_object_mut().unwrap().retain(|k, _| !k.starts_with("toolhead3"));
         handle_message(&db, &live, "snapmaker2mqtt", "snapmaker2mqtt/u1/state", s.to_string().as_bytes());
         assert_eq!(db.printer("u1").unwrap().unwrap().toolheads, Some(4));
+    }
+
+    #[test]
+    fn none_placeholders_are_unknown_filament() {
+        let mut v = json!({"toolhead3FilamentLoaded": true, "toolhead3FilamentVendor": "NONE", "toolhead3FilamentType": "NONE",
+            "toolhead3FilamentSubType": "NONE", "toolhead3FilamentColor": "#FFFFFF",
+            "toolhead1FilamentVendor": "Generic", "toolhead1FilamentType": "PLA", "toolhead1FilamentSubType": "NONE", "toolhead1FilamentColor": "#0000FF"});
+        clean_unknown_filament(&mut v);
+        assert_eq!(v, json!({"toolhead3FilamentLoaded": true,
+            "toolhead1FilamentVendor": "Generic", "toolhead1FilamentType": "PLA", "toolhead1FilamentColor": "#0000FF"}));
     }
 
     #[test]
