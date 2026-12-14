@@ -8,6 +8,11 @@
 //! difference (or its power over time); without meter data it is estimated from the dryer's
 //! power. The cost of a finished run is stored with the electricity price of that moment.
 //!
+//! A place of the dryer can be coupled with a toolhead of a printer whose filament runs
+//! through the dryer (e.g. two toolheads of each Snapmaker): the spool in that place is
+//! always the spool assigned to the toolhead, runs take it over, and a spool assigned there
+//! during a run is added to the run.
+//!
 //! The meter's last reading lives in the `dryers` row, so a restart of Layra loses nothing.
 
 use crate::db::{now, Db, DbResult, MeterConfig};
@@ -55,6 +60,13 @@ CREATE TABLE IF NOT EXISTS dryer_runs (
     note        TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS dryer_runs_dryer ON dryer_runs(dryer_id, ended);
+CREATE TABLE IF NOT EXISTS dryer_slots (
+    dryer_id INTEGER NOT NULL,
+    slot     INTEGER NOT NULL,
+    printer  TEXT NOT NULL,
+    toolhead INTEGER NOT NULL,
+    PRIMARY KEY (dryer_id, slot)
+);
 CREATE TABLE IF NOT EXISTS dryer_run_spools (
     run_id   INTEGER NOT NULL,
     spool_id INTEGER NOT NULL,
@@ -87,12 +99,38 @@ pub struct DryerInput {
     pub max_temp: Option<f64>,
     pub meter: MeterConfig,
     pub note: String,
+    /// Places coupled with printer toolheads.
+    pub links: Vec<SlotLink>,
 }
 
 impl Default for DryerInput {
     fn default() -> Self {
-        Self { name: String::new(), model: String::new(), slots: 4, power_w: None, max_temp: None, meter: MeterConfig::default(), note: String::new() }
+        Self {
+            name: String::new(),
+            model: String::new(),
+            slots: 4,
+            power_w: None,
+            max_temp: None,
+            meter: MeterConfig::default(),
+            note: String::new(),
+            links: Vec::new(),
+        }
     }
+}
+
+/// A place of a dryer (0-based) coupled with a printer's toolhead (0-based).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SlotLink {
+    pub slot: i64,
+    pub printer: String,
+    pub toolhead: i64,
+}
+
+/// One place of a dryer: its spool and, if coupled, the toolhead.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Place {
+    pub spool_id: Option<i64>,
+    pub link: Option<SlotLink>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -114,8 +152,11 @@ pub struct Dryer {
     /// Power used for estimates (own value, else learned, else default).
     pub estimate_w: f64,
     pub running: Option<DryerRun>,
-    /// Spools in the dryer: those of the running run, else of the last run.
+    /// Spools in the dryer: coupled places show the toolhead's spool, the others those of
+    /// the running run, else of the last run.
     pub spool_ids: Vec<i64>,
+    pub places: Vec<Place>,
+    pub links: Vec<SlotLink>,
     #[serde(skip)]
     meter_seen: Option<f64>,
     #[serde(skip)]
@@ -208,6 +249,8 @@ fn row_dryer(r: &Row) -> crate::sql::Result<Dryer> {
         estimate_w: DEFAULT_DRYER_W,
         running: None,
         spool_ids: Vec::new(),
+        places: Vec::new(),
+        links: Vec::new(),
     })
 }
 
@@ -249,6 +292,17 @@ fn check(d: &DryerInput) -> DbResult<()> {
     if d.power_w.is_some_and(|w| !(0.0..=5000.0).contains(&w)) || d.max_temp.is_some_and(|t| !(0.0..=150.0).contains(&t)) {
         return Err("Ungültige Werte".into());
     }
+    for (i, l) in d.links.iter().enumerate() {
+        if !(0..d.slots).contains(&l.slot) || !(0..8).contains(&l.toolhead) || l.printer.trim().is_empty() {
+            return Err("Ungültige Kopplung".into());
+        }
+        if d.links[..i].iter().any(|o| o.slot == l.slot) {
+            return Err(format!("Platz {} ist doppelt gekoppelt", l.slot + 1));
+        }
+        if d.links[..i].iter().any(|o| o.printer == l.printer && o.toolhead == l.toolhead) {
+            return Err(format!("{} T{} ist doppelt gekoppelt", l.printer, l.toolhead + 1));
+        }
+    }
     d.meter.validate()
 }
 
@@ -258,6 +312,71 @@ impl Db {
             .query_row(&format!("SELECT {DRYER_COLS} FROM dryers WHERE id = ?1"), params![id], row_dryer)
             .optional()
             .map_err(err)
+    }
+
+    pub fn dryer_links(&self, dryer_id: Option<i64>) -> DbResult<Vec<(i64, SlotLink)>> {
+        let c = self.c();
+        let mut st = c
+            .prepare("SELECT dryer_id, slot, printer, toolhead FROM dryer_slots WHERE ?1 = 0 OR dryer_id = ?1 ORDER BY dryer_id, slot")
+            .map_err(err)?;
+        let rows = st
+            .query_map(params![dryer_id.unwrap_or(0)], |r| Ok((r.get(0)?, SlotLink { slot: r.get(1)?, printer: r.get(2)?, toolhead: r.get(3)? })))
+            .map_err(err)?;
+        rows.collect::<Result<_, _>>().map_err(err)
+    }
+
+    fn set_dryer_links(&self, dryer_id: i64, links: &[SlotLink]) -> DbResult<()> {
+        for l in links {
+            if let Some((other, _)) = self.dryer_links(None)?.into_iter().find(|(d, o)| *d != dryer_id && o.printer == l.printer && o.toolhead == l.toolhead) {
+                let n = self.dryer_raw(other)?.map(|d| d.name).unwrap_or_default();
+                return Err(format!("{} T{} ist schon mit {n} gekoppelt", l.printer, l.toolhead + 1));
+            }
+        }
+        let mut c = self.c();
+        let tx = c.transaction().map_err(err)?;
+        tx.execute("DELETE FROM dryer_slots WHERE dryer_id = ?1", params![dryer_id]).map_err(err)?;
+        for l in links {
+            tx.execute(
+                "INSERT INTO dryer_slots (dryer_id, slot, printer, toolhead) VALUES (?1, ?2, ?3, ?4)",
+                params![dryer_id, l.slot, l.printer.trim(), l.toolhead],
+            )
+            .map_err(err)?;
+        }
+        tx.commit().map_err(err)
+    }
+
+    /// Spools of the coupled places of a dryer (assigned to their toolheads).
+    fn coupled_spools(&self, dryer_id: i64) -> DbResult<Vec<i64>> {
+        let mut out = Vec::new();
+        for (_, l) in self.dryer_links(Some(dryer_id))? {
+            if let Some(a) = self.assignment(&l.printer, l.toolhead)? {
+                out.push(a.spool_id);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Spools that are in no printer's toolhead.
+    fn unassigned(&self, ids: &[i64]) -> DbResult<Vec<i64>> {
+        let assigned: Vec<i64> = self.assignments()?.into_iter().map(|a| a.spool_id).collect();
+        Ok(ids.iter().copied().filter(|id| !assigned.contains(id)).collect())
+    }
+
+    /// A spool was assigned to a toolhead: a running run of the coupled dryer gets it too.
+    pub fn dryer_toolhead_changed(&self, printer: &str, toolhead: i64, spool_id: Option<i64>) -> DbResult<()> {
+        let Some(spool) = spool_id else { return Ok(()) };
+        for (dryer, l) in self.dryer_links(None)? {
+            if l.printer == printer && l.toolhead == toolhead {
+                if let Some(r) = self.running_dryer_run(dryer)? {
+                    let mut ids = self.run_spools(r.id)?;
+                    if !ids.contains(&spool) {
+                        ids.push(spool);
+                        self.set_run_spools(r.id, &ids)?;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn run_spools(&self, run_id: i64) -> DbResult<Vec<i64>> {
@@ -370,13 +489,26 @@ impl Db {
             d.learned_w = learned;
             d.estimate_w = w;
             d.meter_seconds = d.meter_seen.map(|t| (now_s - t).max(0.0));
+            let mut loose = Vec::new();
             if let Some(r) = self.running_dryer_run(d.id)? {
                 let r = self.complete_run(r, w, price, now_s)?;
-                d.spool_ids = r.spool_ids.clone();
+                loose = r.spool_ids.clone();
                 d.running = Some(r);
             } else if let Some(last) = self.dryer_runs(Some(d.id), 1)?.into_iter().next() {
-                d.spool_ids = last.spool_ids;
+                loose = last.spool_ids;
             }
+            // coupled places: the toolhead's spool; the others: spools not in any printer
+            d.links = self.dryer_links(Some(d.id))?.into_iter().map(|(_, l)| l).collect();
+            let mut loose = self.unassigned(&loose)?.into_iter();
+            for slot in 0..d.slots {
+                let link = d.links.iter().find(|l| l.slot == slot).cloned();
+                let spool_id = match &link {
+                    Some(l) => self.assignment(&l.printer, l.toolhead)?.map(|a| a.spool_id),
+                    None => loose.next(),
+                };
+                d.places.push(Place { spool_id, link });
+            }
+            d.spool_ids = d.places.iter().filter_map(|p| p.spool_id).collect();
             out.push(d);
         }
         Ok(out)
@@ -407,7 +539,10 @@ impl Db {
             ],
         )
         .map_err(err)?;
-        Ok(c.last_insert_rowid())
+        let id = c.last_insert_rowid();
+        drop(c);
+        self.set_dryer_links(id, &d.links)?;
+        Ok(id)
     }
 
     pub fn update_dryer(&self, id: i64, d: &DryerInput) -> DbResult<()> {
@@ -434,6 +569,7 @@ impl Db {
                 ],
             )
             .map_err(err)?;
+        self.set_dryer_links(id, &d.links)?;
         if reset {
             self.c()
                 .execute(
@@ -452,6 +588,7 @@ impl Db {
         let tx = c.transaction().map_err(err)?;
         tx.execute("DELETE FROM dryer_run_spools WHERE run_id IN (SELECT id FROM dryer_runs WHERE dryer_id = ?1)", params![id]).map_err(err)?;
         tx.execute("DELETE FROM dryer_runs WHERE dryer_id = ?1", params![id]).map_err(err)?;
+        tx.execute("DELETE FROM dryer_slots WHERE dryer_id = ?1", params![id]).map_err(err)?;
         tx.execute("DELETE FROM dryers WHERE id = ?1", params![id]).map_err(err)?;
         tx.commit().map_err(err)
     }
@@ -523,7 +660,13 @@ impl Db {
         if !past && self.running_dryer_run(dryer_id)?.is_some() {
             return Err(format!("{} trocknet schon", dryer.name));
         }
-        let ids = if past { self.check_spools_exist(&dryer, &dedup(&input.spool_ids))? } else { self.check_run_spools(&dryer, &input.spool_ids, None)? };
+        let ids = if past {
+            self.check_spools_exist(&dryer, &dedup(&input.spool_ids))?
+        } else {
+            // coupled places bring the spools of their toolheads
+            let all: Vec<i64> = input.spool_ids.iter().copied().chain(self.coupled_spools(dryer_id)?).collect();
+            self.check_run_spools(&dryer, &all, None)?
+        };
         let id = {
             let c = self.c();
             c.execute(
@@ -579,7 +722,12 @@ impl Db {
         if input.minutes.is_some_and(|m| !(1..=14 * 24 * 60).contains(&m)) {
             return Err("Dauer: 1 Minute bis 14 Tage".into());
         }
-        let ids = if r.ended.is_some() { self.check_spools_exist(&d, &dedup(&input.spool_ids))? } else { self.check_run_spools(&d, &input.spool_ids, Some(id))? };
+        let ids = if r.ended.is_some() {
+            self.check_spools_exist(&d, &dedup(&input.spool_ids))?
+        } else {
+            let all: Vec<i64> = input.spool_ids.iter().copied().chain(self.coupled_spools(d.id)?).collect();
+            self.check_run_spools(&d, &all, Some(id))?
+        };
         let minutes = if r.ended.is_some() { r.minutes } else { input.minutes };
         self.c()
             .execute(
@@ -691,7 +839,14 @@ pub fn process_meter_at(db: &Db, dryer_id: i64, payload: &[u8], now_s: f64) -> D
         db.c().execute("UPDATE dryers SET idle_since = NULL WHERE id = ?1", params![dryer_id]).map_err(err)?;
         if running.is_none() {
             // the dryer was switched on: new run with the spools of the last run
-            let spools = db.dryer_runs(Some(dryer_id), 1)?.into_iter().next().map(|r| r.spool_ids).unwrap_or_default();
+            let last = db.dryer_runs(Some(dryer_id), 1)?.into_iter().next().map(|r| r.spool_ids).unwrap_or_default();
+            let coupled = db.coupled_spools(dryer_id)?;
+            let mut spools = coupled.clone();
+            for id in db.unassigned(&last)? {
+                if (spools.len() as i64) < d.slots && !spools.contains(&id) {
+                    spools.push(id);
+                }
+            }
             let id = {
                 let c = db.c();
                 c.execute(
@@ -867,6 +1022,36 @@ mod tests {
         tick_at(&db, t + 9000.0 + METER_STALE_S + 1.0).unwrap();
         let r = &db.dryer_runs(Some(id), 10).unwrap()[0];
         assert_eq!(r.ended.as_deref(), Some(iso(t + 9000.0).as_str()));
+    }
+
+    #[test]
+    fn coupled_places_follow_the_printer() {
+        let db = Db::open_memory();
+        let sp = spools(&db, 4);
+        let links = vec![
+            SlotLink { slot: 0, printer: "u1".into(), toolhead: 2 },
+            SlotLink { slot: 1, printer: "u1".into(), toolhead: 3 },
+        ];
+        let id = db.create_dryer(&DryerInput { name: "S4".into(), links: links.clone(), ..Default::default() }).unwrap();
+        let bad = DryerInput { name: "B".into(), links: vec![links[0].clone()], ..Default::default() };
+        assert!(db.create_dryer(&bad).is_err(), "a toolhead belongs to one place only");
+        db.assign("u1", 2, Some(sp[0]), true).unwrap();
+        let d = db.dryers().unwrap().remove(0);
+        assert_eq!(d.places[0].spool_id, Some(sp[0]));
+        assert_eq!(d.places[1].spool_id, None);
+        assert_eq!(d.places[0].link, Some(links[0].clone()));
+        // a run takes the coupled spool plus the chosen one
+        db.start_dryer_run(id, &RunInput { spool_ids: vec![sp[2]], ..Default::default() }).unwrap();
+        let d = db.dryers().unwrap().remove(0);
+        assert_eq!(d.running.as_ref().unwrap().spool_ids, vec![sp[0], sp[2]]);
+        assert_eq!(d.places[2].spool_id, Some(sp[2]));
+        // assigned at the printer during the run → in the run, and shown in its place
+        db.assign("u1", 3, Some(sp[1]), true).unwrap();
+        let d = db.dryers().unwrap().remove(0);
+        assert_eq!(d.running.as_ref().unwrap().spool_ids, vec![sp[0], sp[1], sp[2]]);
+        assert_eq!(d.places[1].spool_id, Some(sp[1]));
+        db.update_dryer(id, &DryerInput { name: "S4".into(), ..Default::default() }).unwrap();
+        assert!(db.dryers().unwrap()[0].links.is_empty());
     }
 
     #[test]

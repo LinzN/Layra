@@ -1071,7 +1071,8 @@ impl Db {
                 .map_err(err)?;
             }
         }
-        Ok(())
+        drop(c);
+        self.dryer_toolhead_changed(printer, toolhead, spool_id)
     }
 
     /// Best spool in the inventory for the filament a printer reports.
