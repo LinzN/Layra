@@ -600,7 +600,7 @@ views.stock = async () => {
         <td><strong>${esc(x.material)}${x.subtype ? " " + esc(x.subtype) : ""}</strong> ${esc(x.color_name)}<div class="small muted">${esc(x.vendor) || "–"} · #${x.id}${x.note ? " · " + esc(x.note) : ""}</div></td>
         <td style="width:140px">${meter(x.remaining_pct, x.low)}</td>
         <td class="num">${grams(x.remaining_g)}<div class="small muted">von ${grams(x.initial_g)}</div></td>
-        <td class="num">${eur(x.price_per_kg)}</td>
+        <td class="num">${eur(x.price_per_kg)}${x.dry_cost_g > 0 ? `<div class="small muted" title="Anteilige Stromkosten der Trocknungen, verteilt auf das Filament, das beim Trocknen noch drauf war">inkl. ${eur(x.dry_cost_g * 1000)} Trocknung</div>` : ""}</td>
         <td class="num">${eur(x.remaining_value)}</td>
         <td>${x.assigned ? `<span class="badge b-run">${esc(x.assigned.printer_name)} · T${x.assigned.toolhead + 1}</span>` : ""}
             ${inDryer[x.id] ? `<span class="badge b-run" title="trocknet gerade">${esc(inDryer[x.id])}</span>` : ""}

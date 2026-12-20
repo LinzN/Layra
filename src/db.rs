@@ -129,13 +129,19 @@ pub struct Spool {
     pub note: String,
     pub archived: bool,
     pub created: String,
+    /// Drying costs spread over the filament that was left at each drying (€ per gram).
+    pub dry_cost_g: f64,
 }
 
 impl Spool {
     pub fn remaining_g(&self) -> f64 {
         (self.initial_g - self.used_g).max(0.0)
     }
+    /// Purchase price per gram plus the drying costs per gram.
     pub fn price_per_g(&self) -> f64 {
+        self.purchase_per_g() + self.dry_cost_g
+    }
+    pub fn purchase_per_g(&self) -> f64 {
         if self.initial_g > 0.0 {
             self.price / self.initial_g
         } else {
@@ -392,11 +398,12 @@ fn row_spool(r: &crate::sql::Row) -> crate::sql::Result<Spool> {
         note: r.get(13)?,
         archived: r.get::<_, i64>(14)? != 0,
         created: r.get(15)?,
+        dry_cost_g: r.get(16)?,
     })
 }
 
 const SPOOL_COLS: &str = "id, material, subtype, vendor, color_name, color_hex, diameter, initial_g, used_g, \
-     price, empty_spool_g, purchased, location, note, archived, created";
+     price, empty_spool_g, purchased, location, note, archived, created, dry_cost_g";
 
 fn row_job(r: &crate::sql::Row) -> crate::sql::Result<Job> {
     Ok(Job {
@@ -620,6 +627,8 @@ impl Db {
             ("printers", "heater_meter_energy_key", "TEXT NOT NULL DEFAULT ''"),
             ("printers", "heater_meter_energy_unit", "TEXT NOT NULL DEFAULT 'kWh'"),
             ("jobs", "meter_wh", "REAL"),
+            ("spools", "dry_cost_g", "REAL NOT NULL DEFAULT 0"),
+            ("dryer_run_spools", "per_g", "REAL"),
             ("jobs", "manual", "INTEGER NOT NULL DEFAULT 0"),
             ("jobs", "heater_measured", "INTEGER NOT NULL DEFAULT 0"),
             ("jobs", "cover", "INTEGER NOT NULL DEFAULT 0"),

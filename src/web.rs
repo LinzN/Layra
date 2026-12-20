@@ -456,7 +456,8 @@ fn spool_view(s: Spool, settings: &Settings, assignments: &[Assignment], names: 
         remaining_g: remaining,
         remaining_pct: if s.initial_g > 0.0 { remaining / s.initial_g * 100.0 } else { 0.0 },
         price_per_kg: s.price_per_g() * 1000.0,
-        remaining_value: remaining * s.price_per_g(),
+        // stock value at purchase price; drying costs go into the prints
+        remaining_value: remaining * s.purchase_per_g(),
         low: !s.archived && remaining < settings.low_stock_g,
         assigned,
         spool: s,

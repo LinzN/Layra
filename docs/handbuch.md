@@ -159,7 +159,9 @@ Leere Spulen setzt du über **Bearbeiten → Status** auf **archiviert (aufgebra
 
 **Trocknung nachtragen**: Für eine Trocknung von früher wählst du Trockner, Start, Spulen und Dauer. Sie wird gleich als beendet gespeichert, mit dem geschätzten Verbrauch.
 
-Gemessene Trocknungen rechnen mit dem echten Verbrauch, alle anderen mit der Ø Leistung (im Verlauf „geschätzt“, in der Karte „ca.“). Die Kosten einer Trocknung rechnet Layra beim Ende mit dem Strompreis aus Einstellungen → Kosten und speichert sie. Ein späterer neuer Strompreis ändert alte Trocknungen also nicht. Die Trocknungskosten stehen für sich; zu den Druckkosten zählt Layra sie nicht.
+Gemessene Trocknungen rechnen mit dem echten Verbrauch, alle anderen mit der Ø Leistung (im Verlauf „geschätzt“, in der Karte „ca.“). Die Kosten einer Trocknung rechnet Layra beim Ende mit dem Strompreis aus Einstellungen → Kosten und speichert sie. Ein späterer neuer Strompreis ändert alte Trocknungen also nicht.
+
+**Trocknungskosten in den Druckkosten**: Endet eine Trocknung, verteilt Layra ihre Kosten zu gleichen Teilen auf die Spulen der Trocknung, und zwar auf das Filament, das zu dem Zeitpunkt noch auf der Spule war. Beispiel: 0,40 € für zwei Spulen mit je 800 g Rest ergibt 0,20 € je Spule, also 0,25 € pro kg. Um diesen Betrag steigt der Preis pro Gramm der Spule, und alle späteren Drucke mit ihr rechnen ihn mit (Drucke von vorher bleiben, wie sie sind). Im Lager steht unter €/kg „inkl. … Trocknung“. Der **Restwert** und der **Lagerwert** bleiben beim Kaufpreis. Änderst du die Spulen einer beendeten Trocknung oder löschst du sie, rechnet Layra die Verteilung neu bzw. nimmt sie zurück.
 
 ## Drucke
 

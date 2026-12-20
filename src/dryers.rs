@@ -584,6 +584,9 @@ impl Db {
 
     /// Deletes the dryer with all its runs.
     pub fn delete_dryer(&self, id: i64) -> DbResult<()> {
+        for r in self.dryer_runs(Some(id), 100_000)? {
+            self.unallocate_run(r.id)?;
+        }
         let mut c = self.c();
         let tx = c.transaction().map_err(err)?;
         tx.execute("DELETE FROM dryer_run_spools WHERE run_id IN (SELECT id FROM dryer_runs WHERE dryer_id = ?1)", params![id]).map_err(err)?;
@@ -700,6 +703,7 @@ impl Db {
         self.c()
             .execute("UPDATE dryer_runs SET ended = ?2, energy_wh = ?3, cost = ?4 WHERE id = ?1", params![id, iso(end), wh, cost])
             .map_err(err)?;
+        self.allocate_run(id)?;
         tracing::info!("{}: Trocknung #{id} beendet, {:.0} Wh", d.name, wh);
         Ok(())
     }
@@ -729,16 +733,73 @@ impl Db {
             self.check_run_spools(&d, &all, Some(id))?
         };
         let minutes = if r.ended.is_some() { r.minutes } else { input.minutes };
+        if r.ended.is_some() {
+            self.unallocate_run(id)?;
+        }
         self.c()
             .execute(
                 "UPDATE dryer_runs SET minutes = ?2, temperature = ?3, note = ?4 WHERE id = ?1",
                 params![id, minutes, input.temperature, input.note.trim()],
             )
             .map_err(err)?;
-        self.set_run_spools(id, &ids)
+        self.set_run_spools(id, &ids)?;
+        self.allocate_run(id)
+    }
+
+    /// Spreads the cost of a finished run over its spools: each spool gets an equal share,
+    /// divided by the filament it had left, on its price per gram (used by later prints).
+    fn allocate_run(&self, run_id: i64) -> DbResult<()> {
+        let Some(r) = self.dryer_run(run_id)? else { return Ok(()) };
+        if r.ended.is_none() {
+            return Ok(());
+        }
+        let ids = self.run_spools(run_id)?;
+        let share = if ids.is_empty() { 0.0 } else { r.cost / ids.len() as f64 };
+        for id in ids {
+            let rem = self.spool(id)?.map(|s| s.remaining_g()).unwrap_or(0.0);
+            let per_g = if rem >= 1.0 { share / rem } else { 0.0 };
+            let c = self.c();
+            c.execute("UPDATE dryer_run_spools SET per_g = ?3 WHERE run_id = ?1 AND spool_id = ?2", params![run_id, id, per_g]).map_err(err)?;
+            c.execute("UPDATE spools SET dry_cost_g = dry_cost_g + ?2 WHERE id = ?1", params![id, per_g]).map_err(err)?;
+        }
+        Ok(())
+    }
+
+    /// Takes the cost of a run off its spools again (before a change or delete).
+    fn unallocate_run(&self, run_id: i64) -> DbResult<()> {
+        let c = self.c();
+        c.execute(
+            "UPDATE spools SET dry_cost_g = MAX(0, dry_cost_g - COALESCE((SELECT per_g FROM dryer_run_spools s WHERE s.run_id = ?1 AND s.spool_id = spools.id), 0))
+             WHERE id IN (SELECT spool_id FROM dryer_run_spools WHERE run_id = ?1)",
+            params![run_id],
+        )
+        .map_err(err)?;
+        c.execute("UPDATE dryer_run_spools SET per_g = NULL WHERE run_id = ?1", params![run_id]).map_err(err)?;
+        Ok(())
+    }
+
+    /// Finished runs from before 2.35 (or whose spools were added later) get their costs spread.
+    pub fn allocate_pending_runs(&self) -> DbResult<()> {
+        let runs: Vec<i64> = {
+            let c = self.c();
+            let mut st = c
+                .prepare(
+                    "SELECT DISTINCT r.id FROM dryer_runs r JOIN dryer_run_spools s ON s.run_id = r.id
+                     WHERE r.ended IS NOT NULL AND s.per_g IS NULL ORDER BY r.id",
+                )
+                .map_err(err)?;
+            let rows = st.query_map([], |r| r.get(0)).map_err(err)?;
+            rows.collect::<Result<_, _>>().map_err(err)?
+        };
+        for id in runs {
+            self.unallocate_run(id)?;
+            self.allocate_run(id)?;
+        }
+        Ok(())
     }
 
     pub fn delete_dryer_run(&self, id: i64) -> DbResult<()> {
+        self.unallocate_run(id)?;
         let mut c = self.c();
         let tx = c.transaction().map_err(err)?;
         tx.execute("DELETE FROM dryer_run_spools WHERE run_id = ?1", params![id]).map_err(err)?;
@@ -879,6 +940,7 @@ pub fn process_meter_at(db: &Db, dryer_id: i64, payload: &[u8], now_s: f64) -> D
 /// Ends runs whose planned time is over (dryers without working meter) and runs of a meter
 /// that stopped sending. Called every minute.
 pub fn tick_at(db: &Db, now_s: f64) -> DbResult<()> {
+    db.allocate_pending_runs()?;
     for d in db.dryers()? {
         let Some(r) = d.running else { continue };
         let meter_fresh = !d.meter.topic.is_empty() && d.meter_seen.is_some_and(|t| now_s - t < METER_STALE_S);
@@ -964,8 +1026,22 @@ mod tests {
         assert!((r.energy_wh - 480.0).abs() < 1e-6);
         assert!((r.cost - 0.48 * 0.35).abs() < 1e-9);
         assert!(db.spools_dried().unwrap().contains_key(&sp[0]));
+        // the cost is spread over both spools (1000 g left each) and raises their price per gram
+        let s0 = db.spool(sp[0]).unwrap().unwrap();
+        assert!((s0.dry_cost_g - r.cost / 2.0 / 1000.0).abs() < 1e-12, "{}", s0.dry_cost_g);
+        assert!((s0.price_per_g() - s0.purchase_per_g() - s0.dry_cost_g).abs() < 1e-12);
+        assert_eq!(db.spool(sp[2]).unwrap().unwrap().dry_cost_g, 0.0);
+        // changing the spools of a finished run moves the cost, deleting it takes it off
+        let run_id = r.id;
+        db.update_dryer_run(run_id, &RunInput { spool_ids: vec![sp[0]], ..Default::default() }).unwrap();
+        assert!((db.spool(sp[0]).unwrap().unwrap().dry_cost_g - r.cost / 1000.0).abs() < 1e-12);
+        assert!(db.spool(sp[1]).unwrap().unwrap().dry_cost_g.abs() < 1e-12);
+        db.delete_dryer_run(run_id).unwrap();
+        assert!(db.spool(sp[0]).unwrap().unwrap().dry_cost_g.abs() < 1e-12);
+        db.start_dryer_run_at(id, &RunInput { spool_ids: vec![sp[3]], minutes: Some(60), started: Some(iso(t0 - 7200.0)), ..Default::default() }, unix_now()).unwrap();
+        assert!(db.spool(sp[3]).unwrap().unwrap().dry_cost_g > 0.0);
         let s = db.dryer_summary().unwrap();
-        assert!(s.year_kwh >= 0.48 - 1e-9);
+        assert!(s.year_kwh >= 0.12 - 1e-9);
         db.delete_dryer(id).unwrap();
         assert!(db.dryer_runs(None, 10).unwrap().is_empty());
     }
