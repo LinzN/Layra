@@ -259,9 +259,12 @@ pub async fn shop_image(db: &Db, product_id: i64, key: &str) -> DbResult<Option<
     if e.status != "aktiv" || e.listing_id.is_empty() {
         return Ok(None);
     }
-    let Some((_, name, ct)) = wanted_images(db, product_id)?.into_iter().find(|x| x.0 == key) else { return Ok(None) };
+    if !wanted_images(db, product_id)?.iter().any(|x| x.0 == key) {
+        return Ok(None);
+    }
     let data = image_data(db, product_id, key).await?;
-    Ok(Some((data, crate::ebay::image_type(&name, &ct))))
+    let ct = crate::ebay::picture_type(&data).unwrap_or("application/octet-stream");
+    Ok(Some((data, ct.into())))
 }
 
 /// Pictures the listing should have: (key, name, content type) in order. The key changes when
@@ -442,7 +445,8 @@ async fn sync_inner(db: &Db, product_id: i64, e: &mut EtsyProduct) -> DbResult<(
             continue;
         }
         let data = image_data(db, product_id, key).await?;
-        let id = api.upload_image(&lid, name, &crate::ebay::image_type(name, ct), data, i + 1).await?;
+        let ct = crate::ebay::picture_type(&data).unwrap_or(ct);
+        let id = api.upload_image(&lid, name, ct, data, i + 1).await?;
         have.push((key.clone(), id));
         e.images = have.clone();
     }

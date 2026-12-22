@@ -1,8 +1,12 @@
 # Layra configuration. Restart after changes: systemctl restart layra
 web:
+  # 0.0.0.0 = reachable from the whole network; 127.0.0.1 if only this machine (shop, proxy) needs it
   bind: 0.0.0.0
   port: 8090
-  # HTTP basic auth – leave the password empty to disable the login
+  # reverse proxies with a public address (those in the own network are recognised without this)
+  trustedProxies: []
+  # only read once: with a password it becomes the first user, otherwise the web interface asks
+  # for one. Users are managed in the settings, a login is always needed.
   username: admin
   password: ''
 mqtt:

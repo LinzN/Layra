@@ -403,7 +403,7 @@ mod tests {
         assert!(generate(&db, &req).await.unwrap_err().contains("Anbieter"));
 
         let id = db.create_product(&crate::orders::ProductInput { name: "Halter".into(), ..Default::default() }).unwrap();
-        db.add_product_image(id, "a.png", "image/png", b"png").unwrap();
+        db.add_product_image(id, "a.png", "image/png", b"\x89PNG\r\n\x1a\n").unwrap();
         db.save_ai_settings(AiSettings { provider: ANTHROPIC.into(), anthropic_key: "ak".into(), ..Default::default() }).unwrap();
         let g = generate(&db, &GenerateRequest { product_id: Some(id), ..req }).await.unwrap();
         assert_eq!((g.title.as_str(), g.aspects.as_str()), ("Wandhalter", "Material: PLA"));

@@ -268,9 +268,9 @@ impl Db {
     }
 
     pub fn add_product_image(&self, product_id: i64, name: &str, content_type: &str, data: &[u8]) -> DbResult<i64> {
-        if !crate::ebay::is_image(name, content_type) {
+        let Some(kind) = crate::ebay::picture_type(data).filter(|_| crate::ebay::is_image(name, content_type)) else {
             return Err(format!("{name} ist kein Bild (JPG, PNG, WebP)"));
-        }
+        };
         if self.product_images(product_id)?.len() >= 12 {
             return Err("Höchstens 12 Bilder pro Artikel".into());
         }
@@ -278,7 +278,7 @@ impl Db {
         c.execute(
             "INSERT INTO product_images (product_id, name, content_type, data, created, position)
              VALUES (?1, ?2, ?3, ?4, ?5, (SELECT COALESCE(MAX(position), 0) + 1 FROM product_images WHERE product_id = ?1))",
-            params![product_id, name, crate::ebay::image_type(name, content_type), data, now()],
+            params![product_id, name, kind, data, now()],
         )
         .map_err(err)?;
         Ok(c.last_insert_rowid())
@@ -1139,9 +1139,10 @@ mod tests {
         assert_eq!(aspects["Farbe"], json!(["Rot"]));
         assert!(db.set_ebay_product(id, &EbayProductInput { quantity: Some(-1), ..Default::default() }).is_err());
         assert!(db.add_product_image(id, "a.stl", "model/stl", b"x").is_err());
-        let img = db.add_product_image(id, "a.jpg", "", b"jpg").unwrap();
+        assert!(db.add_product_image(id, "a.png", "image/svg+xml", b"<svg onload='alert(1)'/>").is_err(), "scripts are no pictures");
+        let img = db.add_product_image(id, "a.png", "image/svg+xml", b"\xff\xd8\xffjpg").unwrap();
         assert_eq!(db.product_images(id).unwrap()[0].content_type, "image/jpeg");
-        let img2 = db.add_product_image(id, "b.png", "", b"png").unwrap();
+        let img2 = db.add_product_image(id, "b.png", "", b"\x89PNG\r\n\x1a\n").unwrap();
         db.set_image_order(id, &[img2, img]).unwrap();
         assert_eq!(db.product_images(id).unwrap().iter().map(|i| i.id).collect::<Vec<_>>(), vec![img2, img]);
         db.delete_product_image(img2).unwrap();
@@ -1274,8 +1275,8 @@ mod tests {
         })
         .unwrap();
         let id = db.create_product(&ProductInput { name: "Vase".into(), price: 9.0, stock: Some(2), ..Default::default() }).unwrap();
-        let img_red = db.add_product_image(id, "rot.jpg", "", b"jpg").unwrap();
-        let img_blue = db.add_product_image(id, "blau.jpg", "", b"jpg").unwrap();
+        let img_red = db.add_product_image(id, "rot.jpg", "", b"GIF89a rot").unwrap();
+        let img_blue = db.add_product_image(id, "blau.jpg", "", b"GIF89a blau").unwrap();
         db.set_ebay_product(id, &EbayProductInput { enabled: true, aspects: "Farbe: Bunt\nMaterial: PLA".into(), ..Default::default() }).unwrap();
         let e = sync(&db, id).await.unwrap();
         assert_eq!((e.status.as_str(), e.listing_id.as_str(), e.group_key.as_str()), ("aktiv", "111", ""));

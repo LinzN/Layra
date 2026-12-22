@@ -242,8 +242,8 @@ fn dec(s: &str) -> String {
     let mut out = Vec::new();
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+        if b[i] == b'%' {
+            if let Some(v) = s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok()) {
                 out.push(v);
                 i += 3;
                 continue;
@@ -701,7 +701,7 @@ fn is_shipping(desc: &str) -> bool {
 /// Preview picture of an order file that is a 3D model (rendered off the async threads).
 pub(crate) async fn model_preview(db: &Db, file_id: i64) -> Option<Vec<u8>> {
     let (f, data) = db.file(file_id).ok().flatten()?;
-    tokio::task::spawn_blocking(move || crate::preview::render(&f.name, &data)).await.ok()?.ok()
+    crate::preview::render_async(f.name, data).await.ok()
 }
 
 pub(crate) fn is_image(name: &str, ct: &str) -> bool {
@@ -709,21 +709,32 @@ pub(crate) fn is_image(name: &str, ct: &str) -> bool {
     ct.starts_with("image/") || [".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic", ".avif"].iter().any(|e| n.ends_with(e))
 }
 
-pub(crate) fn image_type(name: &str, ct: &str) -> String {
-    if ct.starts_with("image/") {
-        return ct.to_string();
+/// Type of a picture by its content, `None` if it is no photo format. Name and type of an upload
+/// can be anything, and an SVG "picture" may contain scripts.
+pub(crate) fn picture_type(d: &[u8]) -> Option<&'static str> {
+    let brand = if d.get(4..8) == Some(b"ftyp") { d.get(8..12).unwrap_or(b"") } else { b"" };
+    Some(match brand {
+        b"avif" | b"avis" => "image/avif",
+        b"heic" | b"heix" | b"heim" | b"heis" | b"hevc" | b"mif1" | b"msf1" => "image/heic",
+        _ if d.starts_with(b"\xff\xd8\xff") => "image/jpeg",
+        _ if d.starts_with(b"\x89PNG\r\n\x1a\n") => "image/png",
+        _ if d.starts_with(b"RIFF") && d.get(8..12) == Some(b"WEBP") => "image/webp",
+        _ if d.starts_with(b"GIF8") => "image/gif",
+        _ if d.starts_with(b"II*\0") || d.starts_with(b"MM\0*") => "image/tiff",
+        _ if d.starts_with(b"BM") => "image/bmp",
+        _ => return None,
+    })
+}
+
+/// Name of the customer for the public listing: first name and first letter of the last name, or
+/// the number of the order if it does not look like a name (anyone can send a request).
+fn public_name(o: &Order) -> String {
+    let words: Vec<&str> = crate::mail::plain_name(&o.customer_name).unwrap_or("").split_whitespace().collect();
+    match words[..] {
+        [] => format!("A-{}", o.id),
+        [name] => name.to_string(),
+        [first, .., last] => format!("{first} {}.", last.chars().next().unwrap_or_default()),
     }
-    let n = name.to_lowercase();
-    if n.ends_with(".png") {
-        "image/png"
-    } else if n.ends_with(".webp") {
-        "image/webp"
-    } else if n.ends_with(".gif") {
-        "image/gif"
-    } else {
-        "image/jpeg"
-    }
-    .into()
 }
 
 /// Title and description of the listing.
@@ -736,20 +747,21 @@ pub fn texts(s: &EbaySettings, db: &Db, o: &Order) -> DbResult<(String, String, 
     }
     let what = o.title.trim().trim_start_matches("Anfrage:").trim();
     let what = if what.is_empty() { "3D-Druck nach Wunsch" } else { what };
+    let customer = public_name(o);
     let mut title = s
         .title
-        .replace("{kunde}", o.customer_name.trim())
+        .replace("{kunde}", &customer)
         .replace("{titel}", what)
         .replace("{nr}", &format!("A-{}", o.id));
     if title.trim().is_empty() {
-        title = format!("Reserviert für {}: {what}", o.customer_name.trim());
+        title = format!("Reserviert für {customer}: {what}");
     }
     let title: String = title.chars().take(80).collect();
     let c = db.company();
     let mut d = format!(
         "<p><b>Individuelles Angebot A-{} für {}.</b> Bitte nur kaufen, wenn es mit uns so abgesprochen ist.</p><ul>",
         o.id,
-        html(o.customer_name.trim())
+        html(&customer)
     );
     for i in &items {
         let mut lines = i.description.lines();
@@ -847,7 +859,9 @@ async fn publish(db: &Db, s: &EbaySettings, o: &Order, l: &mut Listing, title: &
     let mut images = Vec::new();
     for f in db.files(o.id)?.iter().filter(|f| is_image(&f.name, &f.content_type)).take(12) {
         if let Some((f, data)) = db.file(f.id)? {
-            images.push(api.upload_image(&f.name, &image_type(&f.name, &f.content_type), data).await?);
+            if let Some(ct) = picture_type(&data) {
+                images.push(api.upload_image(&f.name, ct, data).await?);
+            }
         }
     }
     // no photo: a preview of the order's 3D model (STL, 3MF …), else the logo
@@ -981,6 +995,17 @@ mod tests {
     }
 
     #[test]
+    fn picture_types_and_odd_urls() {
+        assert_eq!(picture_type(b"\x89PNG\r\n\x1a\nx"), Some("image/png"));
+        assert_eq!(picture_type(b"RIFF1234WEBPVP8 "), Some("image/webp"));
+        assert_eq!(picture_type(b"\0\0\0\x20ftypheic"), Some("image/heic"));
+        for d in [&b"<svg xmlns='http://www.w3.org/2000/svg'/>"[..], b"<html>", b"", b"\0\0\0\x20ftyp"] {
+            assert_eq!(picture_type(d), None);
+        }
+        assert_eq!(url_decode("a%20b%zz%a€%"), "a b%zz%a€%");
+    }
+
+    #[test]
     fn texts_leave_out_shipping() {
         use crate::orders::{ItemInput, OrderInput};
         let db = Db::open_memory();
@@ -993,6 +1018,10 @@ mod tests {
         let (title, desc, price) = texts(&s, &db, &db.order(id).unwrap().unwrap()).unwrap();
         assert_eq!(title, "Reserviert für Max: Halter");
         assert_eq!(price, 15.0);
+        // the listing is public: no full names, and no text that a stranger put into the name field
+        let public = |name: &str| public_name(&Order { customer_name: name.into(), ..db.order(id).unwrap().unwrap() });
+        assert_eq!(public("Max Peter Mustermann"), "Max M.");
+        assert_eq!(public("Gratis auf boese.example"), format!("A-{id}"));
         assert!(desc.contains("2 × 3D-Druck: Halter") && !desc.contains("DHL"));
         assert_eq!(aspects(&EbaySettings { aspects: "Marke: Markenlos\nFarbe: Rot | Blau\nkaputt".into(), ..s })["Farbe"], json!(["Rot", "Blau"]));
     }

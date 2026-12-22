@@ -145,6 +145,21 @@ pub fn options(spools: &[Spool], materials: &[Material], s: &ShopSettings) -> Ve
     out
 }
 
+/// Text of a form field that anyone can fill in: without control characters and characters that
+/// turn the reading direction around (to disguise a file name), at most `max` characters.
+pub fn clean_text(s: &str, max: usize) -> String {
+    let odd = |c: &char| (c.is_control() && !"\n\t".contains(*c)) || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    s.trim().chars().filter(|c| !odd(c)).take(max).collect::<String>().trim().to_string()
+}
+
+/// `clean_text` in one line.
+pub fn clean_line(s: &str, max: usize) -> String {
+    clean_text(&s.split_whitespace().collect::<Vec<_>>().join(" "), max)
+}
+
+/// Most pieces of a part in one request.
+pub const MAX_QUANTITY: u32 = 10_000;
+
 /// Geometry and choice of a part.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -197,6 +212,9 @@ pub fn estimate(
 ) -> Result<Estimate, String> {
     if !(r.volume_mm3.is_finite() && r.volume_mm3 > 0.0) {
         return Err("Das Modell hat kein Volumen".into());
+    }
+    if r.quantity > MAX_QUANTITY {
+        return Err(format!("Höchstens {MAX_QUANTITY} Stück"));
     }
     let material = materials
         .iter()
@@ -310,6 +328,14 @@ mod tests {
         let big = EstimateRequest { size_mm: [300.0, 10.0, 10.0], ..req.clone() };
         assert!(!estimate(&big, &spools, &mats, &shop, &db.settings(), &Default::default()).unwrap().fits);
         assert!(estimate(&EstimateRequest { material: "Holz".into(), ..req.clone() }, &spools, &mats, &shop, &db.settings(), &Default::default()).is_err());
+        assert!(estimate(&EstimateRequest { quantity: MAX_QUANTITY + 1, ..req.clone() }, &spools, &mats, &shop, &db.settings(), &Default::default()).is_err());
         assert!(estimate(&EstimateRequest { quality: "ultra".into(), ..req }, &spools, &mats, &shop, &db.settings(), &Default::default()).is_err());
+    }
+
+    #[test]
+    fn form_fields_are_cleaned() {
+        assert_eq!(clean_line("  Max\r\nBcc: x@y.de\0 \u{202e}Muster ", 100), "Max Bcc: x@y.de Muster");
+        assert_eq!(clean_line(&"ä".repeat(500), 120).chars().count(), 120);
+        assert_eq!(clean_text(" Hallo\r\n\n\tText\u{7} ", 100), "Hallo\n\n\tText");
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "layra"
-version = "2.35.0"
+version = "2.36.0"
 edition = "2021"
 rust-version = "1.85"
 description = "Layra - filament inventory and print cost tracking server for Snapmaker U1 (via snapmaker2mqtt)"
@@ -13,7 +13,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 rumqttc = { version = "0.25", default-features = false }
 rusqlite = { version = "0.43", features = ["bundled", "backup"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = "1.0.157"
 serde_norway = "0.9"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 tracing = "0.1"
@@ -21,7 +21,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 base64 = "0.23"
 png = "0.18"
 miniz_oxide = "0.9"
-lettre = { version = "0.11.25", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls", "ring", "webpki-roots", "hostname"] }
+lettre = { version = "0.11.26", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls", "ring", "webpki-roots", "hostname"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls-webpki-roots"] }
 argon2 = "0.5"
 getrandom = "0.3"

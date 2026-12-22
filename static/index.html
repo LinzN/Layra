@@ -253,7 +253,7 @@ const num = (v, d = 1) => nf(d).format(v || 0);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const dur = (sec) => { sec = Math.max(0, Math.round(sec || 0)); const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60); return h ? `${h} h ${m} min` : `${m} min`; };
 const dt = (iso) => iso ? new Date(iso).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", year: "2-digit", hour: "2-digit", minute: "2-digit" }) : "–";
-const colorOf = (c) => { if (!c) return "#888"; const h = String(c).replace("#", ""); return "#" + h.slice(0, 6); };
+const colorOf = (c) => { if (!c) return "#888"; const h = String(c).replace("#", ""); return "#" + h.replace(/[^0-9a-z]/gi, "").slice(0, 6); };
 
 function toast(msg, err = false) {
   const t = $("#toast"); t.textContent = msg; t.className = "show" + (err ? " err" : "");
@@ -458,10 +458,10 @@ function printerCard(p) {
     </div>
     ${active ? `
       <div class="row" style="margin-top:10px"><strong style="overflow:hidden;text-overflow:ellipsis">${esc(s.filename)}</strong></div>
-      <div class="progress"><div style="width:${s.progress || 0}%"></div></div>
+      <div class="progress"><div style="width:${Number(s.progress) || 0}%"></div></div>
       <div class="row small muted">
         <span>${num(s.progress, 0)} %</span>
-        ${s.totalLayers ? `<span>· Schicht ${s.currentLayer}/${s.totalLayers}</span>` : ""}
+        ${s.totalLayers ? `<span>· Schicht ${esc(s.currentLayer)}/${esc(s.totalLayers)}</span>` : ""}
         ${s.remaining != null ? `<span>· noch ${dur(s.remaining)}</span>` : ""}
         <span class="spacer"></span>
         ${job ? `<span>${grams(job.grams)} · bisher ${eur(job.cost.total)}</span>` : ""}
@@ -1397,7 +1397,7 @@ views.order = async (id) => {
         <div class="card"><div class="row" style="margin-bottom:8px"><h3 style="margin:0">Dateien</h3><span class="spacer"></span>
             <select id="filelib" style="max-width:200px;display:none"></select>
             <label class="btn" style="cursor:pointer">Datei hinzufügen<input type="file" id="fileup" multiple style="display:none"></label></div>
-          ${o.files.length ? `<table><tbody>${o.files.map((f) => `<tr><td>${isModel(f.name) ? `<a href="/api/files/${f.id}/preview" target="_blank" rel="noopener" title="Vorschau"><img class="thumb" src="/api/files/${f.id}/preview" alt="" loading="lazy" onerror="this.parentElement.remove()"></a>` : ""}<a href="/api/files/${f.id}">${esc(f.name)}</a></td><td class="num small muted">${f.size >= 1048576 ? num(f.size / 1048576, 1) + " MB" : num(f.size / 1024, 0) + " KB"}</td><td class="small muted">${dt(f.created)}</td>
+          ${o.files.length ? `<table><tbody>${o.files.map((f) => `<tr><td>${isModel(f.name) ? `<a href="/api/files/${f.id}/preview" target="_blank" rel="noopener" title="Vorschau"><img class="thumb" src="/api/files/${f.id}/preview" alt="" loading="lazy" data-preview></a>` : ""}<a href="/api/files/${f.id}">${esc(f.name)}</a></td><td class="num small muted">${f.size >= 1048576 ? num(f.size / 1048576, 1) + " MB" : num(f.size / 1024, 0) + " KB"}</td><td class="small muted">${dt(f.created)}</td>
             <td class="num">${isModel(f.name) ? `<button class="ghost" data-flib="${f.id}" title="Datei in die Modell-Bibliothek übernehmen">In Bibliothek</button>` : ""}<button class="ghost danger" data-fdel="${f.id}">Löschen</button></td></tr>`).join("")}</tbody></table>`
           : `<div class="muted small">Keine Dateien. Hier landen z. B. die 3D-Dateien aus Shop-Anfragen; du kannst auch Slicer-Projekte ablegen.</div>`}
         </div>
@@ -1530,6 +1530,7 @@ views.order = async (id) => {
       await api(`/models/${sel.value}/order`, { method: "POST", body: { order_id: id } }); toast("Modell in den Auftrag kopiert"); route();
     };
   }).catch(() => {});
+  view.querySelectorAll("[data-preview]").forEach((i) => (i.onerror = () => i.parentElement.remove()));
   view.querySelectorAll("[data-fdel]").forEach((b) => (b.onclick = async () => {
     if (!(await confirmDlg("Datei löschen?", "Die Datei wird aus dem Auftrag entfernt."))) return;
     await api(`/files/${b.dataset.fdel}`, { method: "DELETE" }); route();

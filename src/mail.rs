@@ -226,6 +226,15 @@ pub fn with_ebay_link(body: &str, url: &str, language: &str, price: Option<f64>)
     }
 }
 
+/// The customer's name if it looks like one. The confirmation goes to an address that nobody has
+/// checked: without this, anyone could send texts and links to strangers in the name field.
+pub fn plain_name(name: &str) -> Option<&str> {
+    let name = name.trim();
+    let letters = name.chars().all(|c| c.is_alphabetic() || " .-'’&".contains(c));
+    let address = name.split(' ').any(|w| w.trim_end_matches('.').contains('.'));
+    (!name.is_empty() && name.chars().count() <= 60 && letters && !address).then_some(name)
+}
+
 /// Confirmation to the customer with the non-binding price.
 pub fn request_confirmation(c: &Company, o: &Order, r: &RequestInfo) -> (String, String) {
     let name = if c.name.is_empty() { "uns" } else { &c.name };
@@ -235,14 +244,16 @@ pub fn request_confirmation(c: &Company, o: &Order, r: &RequestInfo) -> (String,
         e.high = crate::orders::round2(e.high - d.amount(e.high));
     }
     let e = &e;
+    let greeting = plain_name(&o.customer_name).map(|n| format!(" {n}")).unwrap_or_default();
+    let file = r.file_name.replace(' ', "_"); // no part of it may look like a web address
     let range = if (e.high - e.low).abs() < 0.01 { money(e.low) } else { format!("{} – {}", money(e.low), money(e.high)) };
     if o.language == "en" {
         let en_money = |v: f64| format!("€{v:.2}");
         let range = if (e.high - e.low).abs() < 0.01 { en_money(e.low) } else { format!("{} – {}", en_money(e.low), en_money(e.high)) };
         let subject = format!("Your request A-{} at {}", o.id, if c.name.is_empty() { "our shop" } else { &c.name });
         let mut body = format!(
-            "Hello {},\n\nthank you for your request! We received it as number A-{}.\n\nFile: {}\nMaterial: {}, colour: {}, quality: {}, quantity: {}\nEstimate: about {:.0} g and {:.1} h printing time per piece\n\nNon-binding guide price: {} (total, plus shipping)\n",
-            o.customer_name, o.id, r.file_name, r.material, r.color, r.quality, r.quantity, e.grams, e.hours, range
+            "Hello{},\n\nthank you for your request! We received it as number A-{}.\n\nFile: {}\nMaterial: {}, colour: {}, quality: {}, quantity: {}\nEstimate: about {:.0} g and {:.1} h printing time per piece\n\nNon-binding guide price: {} (total, plus shipping)\n",
+            greeting, o.id, file, r.material, r.color, r.quality, r.quantity, e.grams, e.hours, range
         );
         if let Some(d) = r.discount {
             body += &format!("Discount code {} ({}) is already deducted.\n", d.code, d.short().replace(',', "."));
@@ -261,8 +272,8 @@ pub fn request_confirmation(c: &Company, o: &Order, r: &RequestInfo) -> (String,
     }
     let subject = format!("Deine Anfrage A-{} bei {}", o.id, name);
     let mut body = format!(
-        "Hallo {},\n\nvielen Dank für deine Anfrage! Wir haben sie unter der Nummer A-{} erhalten.\n\nDatei: {}\nMaterial: {}, Farbe: {}, Qualität: {}, Stückzahl: {}\nGeschätzt: ca. {} g und {} h Druckzeit pro Stück\n\nUnverbindlicher Richtpreis: {} (gesamt, zzgl. Versand)\n",
-        o.customer_name, o.id, r.file_name, r.material, r.color, r.quality, r.quantity, number(e.grams, 0), number(e.hours, 1), range
+        "Hallo{},\n\nvielen Dank für deine Anfrage! Wir haben sie unter der Nummer A-{} erhalten.\n\nDatei: {}\nMaterial: {}, Farbe: {}, Qualität: {}, Stückzahl: {}\nGeschätzt: ca. {} g und {} h Druckzeit pro Stück\n\nUnverbindlicher Richtpreis: {} (gesamt, zzgl. Versand)\n",
+        greeting, o.id, file, r.material, r.color, r.quality, r.quantity, number(e.grams, 0), number(e.hours, 1), range
     );
     if let Some(d) = r.discount {
         body += &format!("Rabattcode {} ({}) ist bereits abgezogen.\n", d.code, d.short());
@@ -307,6 +318,20 @@ pub fn request_notification(o: &Order, r: &RequestInfo) -> (String, String) {
         o.id
     );
     (subject, body)
+}
+
+#[cfg(test)]
+mod name_tests {
+    #[test]
+    fn only_names_are_used_in_automatic_mails() {
+        for n in ["Max Mustermann", "Dr. Jörg-Ole O’Neill", "Müller & Söhne GmbH", "José", "Łukasz Żółć"] {
+            assert_eq!(super::plain_name(n), Some(n));
+        }
+        for n in ["", "https://boese.example/x", "Konto gesperrt boese.example", "www.boese.example", "Ruf an 0900 123", "a@b.de", "Max\nMuster"] {
+            assert_eq!(super::plain_name(n), None, "{n}");
+        }
+        assert_eq!(super::plain_name(&"a".repeat(61)), None);
+    }
 }
 
 #[cfg(test)]

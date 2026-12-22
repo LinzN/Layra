@@ -110,6 +110,7 @@ impl Db {
     /// a `layra.db` that works with either database.
     fn snapshot(&self, to: &Path) -> DbResult<()> {
         let _ = std::fs::remove_file(to);
+        write_private(to, b"").map_err(|e| format!("{} lässt sich nicht anlegen: {e}", to.display()))?;
         let c = self.c();
         if c.is_postgres() {
             let mut dst = crate::sql::Conn::open_sqlite(&to.to_string_lossy()).map_err(|e| e.to_string())?;
@@ -230,6 +231,16 @@ rechnungen/   Alle Rechnungen als PDF, nach Jahr sortiert, und rechnungen.csv al
 info.json     Zeitpunkt und Layra-Version des Backups.\r\n\r\n\
 Das Backup enthält Kundendaten und Zugangsdaten (z. B. eBay, E-Mail). Bitte sicher aufbewahren.\r\n";
 
+/// Writes a file that other users of the machine can't read: it has customer data and logins.
+fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o640);
+    o.open(path)?.write_all(data)
+}
+
 /// Writes one backup file and returns it. `kind` ends up in the name ("" for automatic ones).
 pub fn create(db: &Db, kind: &str) -> Result<BackupFile, String> {
     let s = db.backup_settings();
@@ -274,7 +285,7 @@ pub fn create(db: &Db, kind: &str) -> Result<BackupFile, String> {
         n += 1;
     }
     let part = d.join(format!(".{name}.part"));
-    std::fs::write(&part, &zip).map_err(|e| format!("Backup lässt sich nicht schreiben ({}): {e}", d.display()))?;
+    write_private(&part, &zip).map_err(|e| format!("Backup lässt sich nicht schreiben ({}): {e}", d.display()))?;
     std::fs::rename(&part, d.join(&name)).map_err(|e| e.to_string())?;
     Ok(BackupFile { created: created_of(&name), size: zip.len() as u64, name })
 }
@@ -386,7 +397,7 @@ pub async fn restore(db: Arc<Db>, zip: Vec<u8>) -> Result<String, String> {
         let d = dir(&s);
         std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
         let tmp = d.join(".layra-restore.tmp.db");
-        std::fs::write(&tmp, &data).map_err(|e| e.to_string())?;
+        write_private(&tmp, &data).map_err(|e| e.to_string())?;
         let r = (|| {
             check(&tmp)?;
             let safety = create(&db, "vor-wiederherstellung")?;
@@ -563,6 +574,11 @@ mod tests {
         let file = run(db.clone(), "manuell").await.unwrap();
         assert!(file.name.ends_with("-manuell.zip"));
         let zip = std::fs::read(dir.join("backups").join(&file.name)).unwrap();
+        #[cfg(unix)]
+        {
+            let mode = std::os::unix::fs::MetadataExt::mode(&dir.join("backups").join(&file.name).metadata().unwrap());
+            assert_eq!(mode & 0o007, 0, "not for other users of the machine");
+        }
         let names = crate::zip::names(&zip).unwrap();
         let year = &inv.date[..4];
         assert!(names.contains(&format!("rechnungen/{year}/Rechnung-{}.pdf", inv.number)), "{names:?}");

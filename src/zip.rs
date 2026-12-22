@@ -1,5 +1,7 @@
-//! Minimal ZIP writer and reader (deflate via miniz_oxide) for backups. No ZIP64, so a
-//! single archive stays below 4 GB, which is far more than a Layra database.
+//! Minimal ZIP writer and reader (deflate via miniz_oxide) for backups and 3MF files. No ZIP64,
+//! so a single archive stays below 4 GB, which is far more than a Layra database.
+
+use std::collections::HashMap;
 
 const LOCAL: u32 = 0x0403_4b50;
 const CENTRAL: u32 = 0x0201_4b50;
@@ -161,8 +163,11 @@ fn central(zip: &[u8]) -> Result<Vec<Entry>, String> {
 
 /// Content of one file, `None` if the archive has no such file.
 pub fn read(zip: &[u8], name: &str) -> Result<Option<Vec<u8>>, String> {
-    let Some(e) = central(zip)?.into_iter().find(|e| e.name == name) else { return Ok(None) };
-    let bad = || format!("{name} im ZIP ist beschädigt");
+    central(zip)?.into_iter().find(|e| e.name == name).map(|e| extract(zip, &e)).transpose()
+}
+
+fn extract(zip: &[u8], e: &Entry) -> Result<Vec<u8>, String> {
+    let bad = || format!("{} im ZIP ist beschädigt", e.name);
     let h = e.offset as usize;
     if u32_at(zip, h)? != LOCAL {
         return Err(bad());
@@ -172,12 +177,45 @@ pub fn read(zip: &[u8], name: &str) -> Result<Option<Vec<u8>>, String> {
     let data = match e.method {
         0 => body.to_vec(),
         8 => miniz_oxide::inflate::decompress_to_vec_with_limit(body, e.size as usize).map_err(|_| bad())?,
-        m => return Err(format!("{name}: ZIP-Komprimierung {m} wird nicht unterstützt")),
+        m => return Err(format!("{}: ZIP-Komprimierung {m} wird nicht unterstützt", e.name)),
     };
     if data.len() != e.size as usize || crc32(&data) != e.crc {
         return Err(bad());
     }
-    Ok(Some(data))
+    Ok(data)
+}
+
+/// Reader for archives from customers. A ZIP of one megabyte can unpack to gigabytes and many
+/// names can point to the same data, so everything read together has a limit. Names are found
+/// without regard to case and a leading slash, as in 3MF packages.
+pub struct Reader<'a> {
+    zip: &'a [u8],
+    entries: HashMap<String, Entry>,
+    left: usize,
+}
+
+impl<'a> Reader<'a> {
+    pub fn new(zip: &'a [u8], limit: usize) -> Result<Self, String> {
+        let mut entries = HashMap::new();
+        for e in central(zip)? {
+            entries.entry(Self::key(&e.name)).or_insert(e);
+        }
+        Ok(Self { zip, entries, left: limit })
+    }
+
+    fn key(name: &str) -> String {
+        name.trim_start_matches('/').to_lowercase()
+    }
+
+    /// Content of one file of at most `max` bytes, `None` if the archive has no such file.
+    pub fn read(&mut self, name: &str, max: usize) -> Result<Option<Vec<u8>>, String> {
+        let Some(e) = self.entries.get(&Self::key(name)) else { return Ok(None) };
+        if e.size as usize > max.min(self.left) {
+            return Err(format!("{} ist entpackt zu groß", e.name));
+        }
+        self.left -= e.size as usize;
+        extract(self.zip, e).map(Some)
+    }
 }
 
 #[cfg(test)]
@@ -202,6 +240,17 @@ mod tests {
         broken[40] ^= 0xff;
         assert!(read(&broken, "layra.db").is_err());
         assert!(names(b"kein zip").is_err());
+
+        // limited reader: one file, all files together, and a wrong size in the directory
+        let mut r = Reader::new(&z, big.len() + 5).unwrap();
+        assert!(r.read("layra.db", 100).is_err(), "larger than allowed for one file");
+        assert_eq!(r.read("/Layra.DB", usize::MAX).unwrap().unwrap(), big.as_bytes());
+        assert!(r.read("layra.db", usize::MAX).is_err(), "nothing left for a second time");
+        assert_eq!(r.read("fehlt", usize::MAX).unwrap(), None);
+        let dir = z.windows(4).position(|w| w == CENTRAL.to_le_bytes()).unwrap();
+        let mut lie = z.clone();
+        lie[dir + 24..dir + 28].copy_from_slice(&10u32.to_le_bytes());
+        assert!(Reader::new(&lie, 1000).unwrap().read("layra.db", 1000).is_err());
         // Python's / Info-ZIP's unzip can read it as well
         if let Ok(p) = std::env::var("LAYRA_SAMPLE_ZIP") {
             std::fs::write(p, &z).unwrap();

@@ -508,6 +508,9 @@ pub fn color_distance(a: &str, b: &str) -> f64 {
 
 pub fn normalize_color(c: &str) -> Option<String> {
     let h = c.trim().trim_start_matches('#');
+    if !h.is_ascii() {
+        return None;
+    }
     let h = match h.len() {
         3 => h.chars().flat_map(|c| [c, c]).collect::<String>(),
         6 | 8 => h[..6].to_string(),
@@ -1587,6 +1590,7 @@ mod tests {
         assert_eq!(normalize_color("#F00").as_deref(), Some("#FF0000"));
         assert_eq!(normalize_color("#FF0000FF").as_deref(), Some("#FF0000"));
         assert_eq!(normalize_color("rot"), None);
+        assert_eq!(normalize_color("aaaaa€"), None, "8 bytes, but no 6 characters");
     }
 
     /// An old SQLite database is taken over into an empty PostgreSQL database
@@ -1606,7 +1610,7 @@ mod tests {
         old.add_item(oid, &crate::orders::ItemInput { description: "Vase".into(), unit_price: 12.5, ..Default::default() }).unwrap();
         let inv = old.create_invoice(oid, &Default::default()).unwrap();
         let pid = old.create_product(&crate::orders::ProductInput { name: "Vase".into(), ..Default::default() }).unwrap();
-        old.add_product_image(pid, "a.png", "image/png", &[0, 159, 255, 1]).unwrap();
+        old.add_product_image(pid, "a.png", "image/png", b"\x89PNG\r\n\x1a\n\0\xff").unwrap();
         let before_spool = old.spool(spool).unwrap().unwrap();
         let before_inv = old.invoice(inv).unwrap().unwrap();
         drop(old);
@@ -1624,7 +1628,7 @@ mod tests {
         let oid2 = db.create_order(&crate::orders::OrderInput { customer_name: "Max".into(), ..Default::default() }).unwrap();
         assert_eq!(oid2, oid + 1);
         let img = db.product_images(pid).unwrap()[0].id;
-        assert_eq!(db.product_image(img).unwrap().unwrap().1, vec![0, 159, 255, 1]);
+        assert_eq!(db.product_image(img).unwrap().unwrap().1, b"\x89PNG\r\n\x1a\n\0\xff");
         // second start: nothing imported again
         drop(db);
         let db = Db::open_postgres(&purl, Some(&file_s)).unwrap();

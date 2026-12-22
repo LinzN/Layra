@@ -200,7 +200,7 @@ fn payment_method(o: &Value) -> String {
 fn paid_date(o: &Value) -> Option<String> {
     let d = s(o, "/paymentSummary/payments/0/paymentDate");
     let d = if d.is_empty() { s(o, "/creationDate") } else { d };
-    (d.len() >= 10).then(|| d[..10].to_string())
+    d.get(..10).map(str::to_string)
 }
 
 fn invoice_note(id: &str, method: &str, paid: bool) -> String {

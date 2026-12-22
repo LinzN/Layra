@@ -68,11 +68,12 @@ Die Oberfläche erreichst du unter `http://<server>:8090`. Beim ersten Aufruf le
 
 - Layra hat eine eigene Anmeldeseite. Die Anmeldung bleibt 30 Tage gespeichert, solange du Layra benutzt. Rechts oben steht, wer angemeldet ist, daneben **Abmelden**.
 - Weitere Benutzer legst du unter **Einstellungen → Benutzer** an. Dort ändert auch jeder sein Passwort. Nach einer Passwortänderung ist der Benutzer auf allen anderen Geräten abgemeldet.
-- Nach 5 falschen Passwörtern ist der Name für 15 Minuten gesperrt.
+- Nach 5 falschen Passwörtern ist der Name für 15 Minuten gesperrt, aber nur für die Adresse, von der die Versuche kamen. Wer von außen Passwörter ausprobiert, sperrt dich also nicht aus. Nach 20 Fehlversuchen mit verschiedenen Namen ist die ganze Adresse gesperrt. Jeder Fehlversuch steht mit seiner Adresse im Log (`journalctl -u layra`).
 - **Passwort vergessen?** Auf dem Server: `echo 'neues-passwort' | sudo -u layra layra --config /etc/layra/config.yml --set-password niklas`. Gibt es den Namen nicht, wird der Benutzer angelegt.
 - **Neue Einstellungen nach Updates**: Bringt ein Update neue Einträge für die config.yml mit, trägt das Paket sie beim Update selbst mit ihren Standardwerten ein. Deine Werte und Kommentare bleiben. Von Hand geht das mit `sudo layra --config /etc/layra/config.yml --update-config`. Fehlt ein Eintrag, gilt bis dahin der Standardwert.
 - Hattest du früher in der config.yml unter `web` ein Passwort gesetzt, wurde daraus beim Update automatisch dein erster Benutzer. Das Passwort in der config.yml wird danach nicht mehr gebraucht.
-- Läuft Layra hinter einem Reverse-Proxy mit HTTPS, gib `X-Forwarded-Proto` weiter, dann ist das Anmelde-Cookie nur über HTTPS gültig.
+- **Reverse-Proxy**: Meldest du dich über HTTPS an, gilt das Anmelde-Cookie nur über HTTPS. Die Adresse der Besucher liest Layra aus `X-Forwarded-For`. Apache schickt das von selbst mit, bei nginx gehört `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` dazu. Steht der Proxy nicht in deinem eigenen Netz, trag seine Adresse in der config.yml unter `web` bei `trustedProxies` ein.
+- Brauchen nur der Shop und der Proxy auf demselben Server Zugriff auf Layra, setz in der config.yml unter `web` den Wert `bind: 127.0.0.1`. Dann ist Layra aus dem restlichen Netz nicht direkt erreichbar.
 
 ### Was du zuerst einrichtest
 
@@ -462,7 +463,7 @@ Mit **Angebot per Mail** (erscheint, sobald ein E-Mail-Konto eingerichtet ist) s
 
 ### Dateien
 
-Jeder Auftrag hat einen Bereich **Dateien**. Dort liegen die 3D-Dateien aus Shop-Anfragen (STL, 3MF, OBJ oder AMF), und du kannst mit **Datei hinzufügen** eigene Dateien ablegen (z. B. das Slicer-Projekt oder Fotos). Mit **+ Aus Bibliothek …** kopierst du ein Modell aus der Modell-Bibliothek in den Auftrag, **In Bibliothek** übernimmt eine 3D-Datei des Auftrags in die Bibliothek. Ein Klick auf den Namen lädt die Datei herunter. Vor 3D-Dateien steht ein kleines Vorschaubild in den Farben der Datei; ein Klick darauf zeigt es groß. Die Dateien liegen in der Layra-Datenbank und sind damit in der Datensicherung enthalten.
+Jeder Auftrag hat einen Bereich **Dateien**. Dort liegen die 3D-Dateien aus Shop-Anfragen (STL, 3MF, OBJ oder AMF), und du kannst mit **Datei hinzufügen** eigene Dateien ablegen (z. B. das Slicer-Projekt oder Fotos). Mit **+ Aus Bibliothek …** kopierst du ein Modell aus der Modell-Bibliothek in den Auftrag, **In Bibliothek** übernimmt eine 3D-Datei des Auftrags in die Bibliothek. Ein Klick auf den Namen lädt die Datei herunter. Vor 3D-Dateien steht ein kleines Vorschaubild in den Farben der Datei; ein Klick darauf zeigt es groß. Dateien, die zu groß oder zu aufwendig sind, bekommen kein Vorschaubild. Die Dateien liegen in der Layra-Datenbank und sind damit in der Datensicherung enthalten.
 
 ### E-Mails
 
@@ -470,7 +471,7 @@ Unter **E-Mails** siehst du jede Mail, die Layra zu diesem Auftrag verschickt ha
 
 ### eBay-Angebot
 
-Ist eBay eingerichtet (Einstellungen → eBay), hat jeder Auftrag eine Karte **eBay**. **Bei eBay einstellen** legt ein Sofort-Kaufen-Angebot mit Menge 1 an, Titel zum Beispiel „Reserviert für Erika Musterfrau: Kamera Halter v2“.
+Ist eBay eingerichtet (Einstellungen → eBay), hat jeder Auftrag eine Karte **eBay**. **Bei eBay einstellen** legt ein Sofort-Kaufen-Angebot mit Menge 1 an, Titel zum Beispiel „Reserviert für Erika M.: Kamera Halter v2“. Weil das Angebot öffentlich ist, steht dort nur der Vorname und der erste Buchstabe des Nachnamens.
 
 - **Preis**: Summe der Positionen. Versand-Positionen (Beschreibung beginnt mit „Versand“) bleiben draußen, den Versand berechnet eBay über die Versandrichtlinie. Hast du den Versand mit **+ Versand …** als Versandart eingetragen, nimmt das Angebot deren Richtlinie, sonst die Standard-Versandrichtlinie.
 - **Bilder**: Fotos (JPG, PNG, WebP) aus den **Dateien** des Auftrags, höchstens 12. Ohne Foto nimmt Layra eine Vorschau der ersten 3D-Datei (STL, 3MF, OBJ, AMF), ohne beides dein Logo.
@@ -562,7 +563,7 @@ Kunden können im Shop unter „Eigenes Modell drucken“ eine 3D-Datei hochlade
 2. **Unverbindlicher Preis**: Aus Volumen, Oberfläche und Größe des Modells schätzt Layra Gewicht und Druckzeit und rechnet mit deinem Kalkulator (Spulenpreis, Strom, Verschleiß, Fehldruckquote, Arbeitszeit, Marge) einen Richtpreis. Der Kunde sieht eine Preisspanne (z. B. 7,50 – 10,50 €) und den Hinweis, dass sie unverbindlich ist. Passt das Modell nicht in den Bauraum, sagt der Shop das gleich.
 3. **Rabattcode**: Der Kunde kann einen Rabattcode eingeben (siehe Aufträge → Rabattcodes). Der Shop prüft ihn bei Layra und zeigt den Preis mit Rabatt.
 4. **Anfrage**: Schickt der Kunde die Anfrage ab, legt Layra einen Auftrag mit Status **Anfrage** an, mit Kunde, Nachricht, einer Position zum Richtpreis, dem Rabattcode als eigene Position und der 3D-Datei.
-5. **Mails**: Ist ein E-Mail-Konto eingerichtet, bekommt der Kunde sofort eine Eingangsbestätigung mit Auftragsnummer und unverbindlichem Preis (mit Rabatt, falls ein Code genutzt wurde) (auf Deutsch oder Englisch, je nach Shop-Sprache), und du eine Benachrichtigung mit der 3D-Datei im Anhang. „Antworten“ auf die Benachrichtigung geht direkt an den Kunden.
+5. **Mails**: Ist ein E-Mail-Konto eingerichtet, bekommt der Kunde sofort eine Eingangsbestätigung mit Auftragsnummer und unverbindlichem Preis (mit Rabatt, falls ein Code genutzt wurde) (auf Deutsch oder Englisch, je nach Shop-Sprache), und du eine Benachrichtigung mit der 3D-Datei im Anhang. „Antworten“ auf die Benachrichtigung geht direkt an den Kunden. Mit Namen spricht die Bestätigung den Kunden nur an, wenn das Feld wie ein Name aussieht. So kann niemand über das Formular Werbung oder Links an fremde Adressen verschicken lassen.
 
 Neue Anfragen erkennst du an der roten Zahl bei **Aufträge** und unter dem Filter **Anfragen**.
 
@@ -721,7 +722,7 @@ In Layra unter **Einstellungen → eBay**:
 - Nur in der **Sandbox**: Neue Sandbox-Testbenutzer haben keine Geschäftsrichtlinien, und die Sandbox-Seiten von eBay dafür funktionieren nicht zuverlässig. **Sandbox-Richtlinien anlegen** schaltet die Richtlinien für den verbundenen Testbenutzer frei, legt je eine Test-Richtlinie für Zahlung, Rücknahme und Versand an (sofern noch keine da ist) und wählt sie aus. Meldet eBay fehlende Berechtigung, trenne die Verbindung und verbinde neu (Verbindungen vor Layra 2.16.2 dürfen keine Richtlinien anlegen).
 - **Kategorie-Nr.**: die eBay-Kategorie für deine Custom-Drucke. Du findest die Nummer, wenn du auf eBay.de in die Kategorie gehst (Zahl in der Adresse) oder beim Einstellen eines Artikels.
 - **Artikelstandort**: PLZ, Ort und Land, von wo du versendest.
-- **Titel**: Vorlage mit `{kunde}`, `{titel}` (Auftragstitel ohne „Anfrage:“) und `{nr}` (A-12). eBay erlaubt 80 Zeichen, Layra kürzt.
+- **Titel**: Vorlage mit `{kunde}` (Vorname und erster Buchstabe des Nachnamens), `{titel}` (Auftragstitel ohne „Anfrage:“) und `{nr}` (A-12). eBay erlaubt 80 Zeichen, Layra kürzt.
 - **Artikelmerkmale**: Merkmale, die deine Kategorie verlangt, eins pro Zeile, zum Beispiel `Marke: Markenlos`. Mehrere Werte mit `|` trennen. Fehlt eines, nennt eBay es in der Fehlermeldung beim Einstellen.
 - **Automatisch einstellen**:
   - *nie*: nur mit dem Knopf im Auftrag.

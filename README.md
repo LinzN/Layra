@@ -24,7 +24,8 @@ Snapmaker U1 ──► snapmaker2mqtt ──► MQTT broker ──► Layra ─�
   listing with quantity 1 via the Sell Inventory API (OAuth authorization code grant, business policies, Media API
   for pictures) and the link goes to the customer by mail. Automatically when the quote is mailed or right when a
   shop request arrives; ended when the order is cancelled; a purchase moves the order to "offen".
-- **Login** – own login page with user accounts (Argon2 passwords, 30-day sessions, lockout after 5 failures), first
+- **Login** – own login page with user accounts (Argon2 passwords, 30-day sessions, lockout after 5 failures per
+  address and name, so nobody can lock you out from elsewhere; requests from other websites are refused), first
   admin account created in the browser, `--set-password USER` (password on stdin) for a forgotten password. API tokens
   with scope `shop` (only `/api/shop/`) or `admin` (whole API), shown once and stored as hash, revocable. API
   clients may also use basic auth with a Layra user.
@@ -246,8 +247,9 @@ The service runs as the system user `layra`.
 
 ```yaml
 web:
-  bind: 0.0.0.0
+  bind: 0.0.0.0             # 127.0.0.1 if only this machine (shop, reverse proxy) needs it
   port: 8090
+  trustedProxies: []        # reverse proxies with a public address (own network: recognised without this)
   username: admin
   password: ''              # only read once: becomes the first user (users are managed in the web UI)
 mqtt:
@@ -417,6 +419,7 @@ src/
 ├── invoice.rs   # invoice layout
 ├── pdf/         # minimal PDF writer (core fonts, PNG images)
 ├── auth.rs      # users, sessions, API tokens
+├── guard.rs     # visitor address behind proxies, requests of other websites, security headers
 ├── ebay.rs      # eBay connection and custom-order listings (Sell Inventory API)
 ├── ebay_products.rs # catalog articles on eBay
 ├── ebay_orders.rs   # eBay orders (Fulfillment API)

@@ -5,6 +5,7 @@
 //! - API tokens (Bearer) are for other programs: "shop" tokens may only use /api/shop/,
 //!   "admin" tokens the whole API. Only a hash of each token is stored.
 //! - API clients may also use HTTP basic auth with a Layra user.
+//! - Wrong passwords are counted per address of the visitor, see `check_login`.
 
 use crate::db::{now, Db, DbResult};
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
@@ -12,7 +13,8 @@ use argon2::Argon2;
 use crate::sql::{params, OptionalExtension};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
+use std::net::IpAddr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -95,6 +97,15 @@ pub fn hash_password(pw: &str) -> DbResult<String> {
     Ok(Argon2::default().hash_password(pw.as_bytes(), &salt).map_err(err)?.to_string())
 }
 
+/// Result of a login attempt.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Login {
+    Ok(i64),
+    Wrong,
+    /// Too many wrong passwords, the password was not checked.
+    Locked,
+}
+
 fn verify(pw: &str, hash: &str) -> bool {
     PasswordHash::new(hash).is_ok_and(|h| Argon2::default().verify_password(pw.as_bytes(), &h).is_ok())
 }
@@ -116,31 +127,50 @@ fn check_username(u: &str) -> DbResult<String> {
 
 // ---------- failed logins ----------
 
-static FAILS: Mutex<Option<HashMap<String, (u32, Instant)>>> = Mutex::new(None);
+/// Wrong passwords with the time of the first one, per address and name and per address alone.
+/// Never per name alone: then anyone could keep the owner out with five wrong passwords.
+static FAILS: Mutex<BTreeMap<String, (u32, Instant)>> = Mutex::new(BTreeMap::new());
 const MAX_FAILS: u32 = 5;
+/// From one address with different names.
+const MAX_FAILS_ADDRESS: u32 = 20;
 const LOCK: Duration = Duration::from_secs(15 * 60);
+/// Entries kept in memory.
+const MAX_ENTRIES: usize = 10_000;
 
-/// Too many failed logins for this name (or client) in the last 15 minutes.
-pub fn locked(key: &str) -> bool {
-    let mut g = FAILS.lock().unwrap_or_else(|e| e.into_inner());
-    let m = g.get_or_insert_with(HashMap::new);
-    match m.get(key) {
-        Some((n, t)) if t.elapsed() < LOCK => *n >= MAX_FAILS,
-        Some(_) => {
-            m.remove(key);
-            false
-        }
-        None => false,
-    }
+/// Keys in `FAILS`. One IPv6 line has a whole /64 network of addresses, so that counts as one.
+fn fail_keys(client: IpAddr, username: &str) -> [String; 2] {
+    let address = match client {
+        IpAddr::V4(a) => a.to_string(),
+        IpAddr::V6(a) => a.segments()[..4].iter().map(|s| format!("{s:x}:")).collect(),
+    };
+    let name: String = username.trim().to_lowercase().chars().take(64).collect();
+    [format!("{address} {name}"), address]
 }
 
-fn record(key: &str, ok: bool) {
-    let mut g = FAILS.lock().unwrap_or_else(|e| e.into_inner());
-    let m = g.get_or_insert_with(HashMap::new);
+/// Too many wrong passwords from this address in the last 15 minutes.
+pub fn locked(client: IpAddr, username: &str) -> bool {
+    let fails = FAILS.lock().unwrap_or_else(|e| e.into_inner());
+    let over = |key: &str, max: u32| fails.get(key).is_some_and(|(n, t)| *n >= max && t.elapsed() < LOCK);
+    let [name, address] = fail_keys(client, username);
+    over(&name, MAX_FAILS) || over(&address, MAX_FAILS_ADDRESS)
+}
+
+fn record(client: IpAddr, username: &str, ok: bool) {
+    let mut fails = FAILS.lock().unwrap_or_else(|e| e.into_inner());
+    let [name, address] = fail_keys(client, username);
     if ok {
-        m.remove(key);
-    } else {
-        let e = m.entry(key.to_string()).or_insert((0, Instant::now()));
+        fails.remove(&name);
+        return;
+    }
+    if fails.len() >= MAX_ENTRIES {
+        fails.retain(|_, (_, t)| t.elapsed() < LOCK);
+        while fails.len() >= MAX_ENTRIES {
+            let oldest = fails.iter().min_by_key(|(_, (_, t))| *t).map(|(k, _)| k.clone());
+            fails.remove(&oldest.unwrap_or_default());
+        }
+    }
+    for key in [name, address] {
+        let e = fails.entry(key).or_insert((0, Instant::now()));
         if e.1.elapsed() >= LOCK {
             *e = (0, Instant::now());
         }
@@ -158,8 +188,9 @@ impl Db {
         rows.collect::<Result<_, _>>().map_err(err)
     }
 
+    /// Without users, anyone may create the first one. So a database error means "yes".
     pub fn has_users(&self) -> bool {
-        self.c().query_row("SELECT COUNT(*) FROM users", [], |r| r.get::<_, i64>(0)).unwrap_or(0) > 0
+        self.c().query_row("SELECT COUNT(*) FROM users", [], |r| r.get::<_, i64>(0)).map(|n| n > 0).unwrap_or(true)
     }
 
     pub fn user(&self, id: i64) -> Option<User> {
@@ -167,13 +198,25 @@ impl Db {
     }
 
     pub fn create_user(&self, username: &str, password: &str) -> DbResult<i64> {
+        self.insert_user(username, password, false)?.ok_or_else(|| "Benutzer nicht angelegt".into())
+    }
+
+    /// The first account; `None` if there is one already (also when two try at the same time).
+    pub fn create_first_user(&self, username: &str, password: &str) -> DbResult<Option<i64>> {
+        self.insert_user(username, password, true)
+    }
+
+    fn insert_user(&self, username: &str, password: &str, first: bool) -> DbResult<Option<i64>> {
         let username = check_username(username)?;
         check_password(password)?;
         let hash = hash_password(password)?;
-        let c = self.c();
+        let c = self.c(); // held for both statements
+        if first && c.query_row("SELECT COUNT(*) FROM users", [], |r| r.get::<_, i64>(0)).map_err(err)? > 0 {
+            return Ok(None);
+        }
         c.execute("INSERT INTO users (username, password, created) VALUES (?1, ?2, ?3)", params![username, hash, now()])
             .map_err(|e| if e.to_string().contains("UNIQUE") { format!("{username} gibt es schon") } else { err(e) })?;
-        Ok(c.last_insert_rowid())
+        Ok(Some(c.last_insert_rowid()))
     }
 
     pub fn set_password(&self, id: i64, password: &str) -> DbResult<()> {
@@ -197,11 +240,11 @@ impl Db {
         Ok(())
     }
 
-    /// Checks name and password. `None` for wrong data or a locked name.
-    pub fn check_login(&self, username: &str, password: &str) -> DbResult<Option<i64>> {
-        let key = username.trim().to_lowercase();
-        if locked(&key) {
-            return Err("Zu viele Fehlversuche. Versuche es in 15 Minuten wieder.".into());
+    /// Checks name and password of a login from `client`. After 5 wrong passwords for a name (or
+    /// 20 for several names) from one address, that address has to wait 15 minutes.
+    pub fn check_login(&self, client: IpAddr, username: &str, password: &str) -> DbResult<Login> {
+        if locked(client, username) {
+            return Ok(Login::Locked);
         }
         let row: Option<(i64, String)> = self
             .c()
@@ -216,8 +259,16 @@ impl Db {
                 false
             }
         };
-        record(&key, ok);
-        Ok(if ok { row.map(|r| r.0) } else { None })
+        record(client, username, ok);
+        Ok(match row {
+            Some((id, _)) if ok => Login::Ok(id),
+            row => {
+                // without the name if there is no such user: it may be a password in the wrong field
+                let name = row.map(|_| username.trim()).unwrap_or("(unbekannter Benutzer)");
+                tracing::warn!("Login fehlgeschlagen: {name} von {client}");
+                Login::Wrong
+            }
+        })
     }
 
     /// New session for a user; returns the cookie value.
@@ -360,6 +411,10 @@ impl Db {
 mod tests {
     use super::*;
 
+    fn ip(s: &str) -> IpAddr {
+        s.parse().unwrap()
+    }
+
     #[test]
     fn users_sessions_and_tokens() {
         let db = Db::open_memory();
@@ -367,8 +422,8 @@ mod tests {
         assert!(db.create_user("niklas", "kurz").is_err());
         let id = db.create_user("Niklas", "geheim123").unwrap();
         assert!(db.create_user("niklas", "geheim123").is_err(), "names are unique, case ignored");
-        assert_eq!(db.check_login("niklas", "geheim123").unwrap(), Some(id));
-        assert_eq!(db.check_login("niklas", "falsch").unwrap(), None);
+        assert_eq!(db.check_login(ip("192.0.2.1"), "niklas", "geheim123").unwrap(), Login::Ok(id));
+        assert_eq!(db.check_login(ip("192.0.2.1"), "niklas", "falsch").unwrap(), Login::Wrong);
         let s = db.create_session(id, "test").unwrap();
         assert_eq!(db.session_user(&s), Some(id));
         db.delete_session(&s);
@@ -387,11 +442,43 @@ mod tests {
     #[test]
     fn lockout_after_failures() {
         let db = Db::open_memory();
-        db.create_user("lock", "geheim123").unwrap();
+        let id = db.create_user("lock", "geheim123").unwrap();
+        let bad = ip("192.0.2.66");
         for _ in 0..MAX_FAILS {
-            assert_eq!(db.check_login("lock", "x").unwrap(), None);
+            assert_eq!(db.check_login(bad, "lock", "x").unwrap(), Login::Wrong);
         }
-        assert!(db.check_login("lock", "geheim123").is_err());
+        assert_eq!(db.check_login(bad, " LOCK ", "geheim123").unwrap(), Login::Locked);
+        assert_eq!(db.check_login(ip("192.0.2.2"), "lock", "geheim123").unwrap(), Login::Ok(id), "the owner is not locked out");
+
+        // one address tries many names
+        for i in MAX_FAILS..MAX_FAILS_ADDRESS {
+            record(bad, &format!("name{i}"), false);
+        }
+        assert!(locked(bad, "lock") && locked(bad, "somebody"));
+        assert!(!locked(ip("192.0.2.67"), "somebody"));
+
+        // the other addresses of an IPv6 line do not help
+        for i in 0..MAX_FAILS {
+            record(ip(&format!("2001:db8:1:2::{i}")), "lock", false);
+        }
+        assert!(locked(ip("2001:db8:1:2:3:4:5:6"), "lock"));
+        assert!(!locked(ip("2001:db8:1:3::1"), "lock"));
+        // a correct password starts again
+        record(ip("2001:db8:1:2::9"), "lock", true);
+        assert!(!locked(ip("2001:db8:1:2::1"), "lock"));
+    }
+
+    #[test]
+    fn only_one_first_user() {
+        let db = std::sync::Arc::new(Db::open_memory());
+        let tries: Vec<_> = (0..4)
+            .map(|i| {
+                let db = db.clone();
+                std::thread::spawn(move || db.create_first_user(&format!("user{i}"), "geheim123").unwrap())
+            })
+            .collect();
+        let created = tries.into_iter().filter_map(|t| t.join().unwrap()).count();
+        assert_eq!((created, db.users().unwrap().len()), (1, 1));
     }
 
     #[test]
@@ -402,7 +489,7 @@ mod tests {
         db.save_shop_settings(&shop).unwrap();
         db.migrate_auth("admin", "pw");
         assert_eq!(db.users().unwrap()[0].username, "admin");
-        assert!(db.check_login("admin", "pw").unwrap().is_some());
+        assert!(matches!(db.check_login(ip("192.0.2.1"), "admin", "pw").unwrap(), Login::Ok(_)));
         assert_eq!(db.check_api_token("alt123").map(|t| t.1), Some("shop".into()));
         assert!(db.shop_settings().token.is_empty());
     }

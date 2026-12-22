@@ -15,6 +15,7 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
+UMask=0027
 ReadWritePaths=/var/lib/layra
 
 [Install]

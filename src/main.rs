@@ -20,6 +20,7 @@ mod etsy;
 mod etsy_orders;
 mod etsy_products;
 mod filament_types;
+mod guard;
 mod inventory;
 mod invoice;
 mod library;
@@ -144,7 +145,8 @@ async fn main() {
     if !db.has_users() {
         tracing::warn!("Noch kein Benutzer: öffne die Weboberfläche und lege das Admin-Konto an");
     }
-    let app = web::router(web::AppState { db, live, meters_changed });
+    let proxies = Arc::new(guard::proxies(&cfg.web.trusted_proxies));
+    let app = web::router(web::AppState { db, live, meters_changed, proxies });
     let addr = format!("{}:{}", cfg.web.bind, cfg.web.port);
     let listener = match tokio::net::TcpListener::bind(&addr).await {
         Ok(l) => l,
@@ -168,6 +170,7 @@ async fn main() {
         let _ = tokio::signal::ctrl_c().await;
         tracing::info!("shutting down");
     };
+    let app = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
     if let Err(e) = axum::serve(listener, app).with_graceful_shutdown(shutdown).await {
         eprintln!("server error: {e}");
     }

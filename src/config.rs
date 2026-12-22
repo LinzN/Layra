@@ -24,6 +24,10 @@ pub struct Config {
 pub struct WebConfig {
     pub bind: String,
     pub port: u16,
+    /// Addresses of reverse proxies outside the own network. Only from them (and from private
+    /// addresses) Layra takes the visitor's address in `X-Forwarded-For`.
+    #[serde(rename = "trustedProxies")]
+    pub trusted_proxies: Vec<String>,
     /// Only read once: becomes the first Layra user if there is none yet (users are managed
     /// in the web interface since 2.9).
     pub username: String,
@@ -72,7 +76,7 @@ impl Default for EufyMakeConfig {
 
 impl Default for WebConfig {
     fn default() -> Self {
-        Self { bind: "0.0.0.0".into(), port: 8090, username: "admin".into(), password: String::new() }
+        Self { bind: "0.0.0.0".into(), port: 8090, trusted_proxies: Vec::new(), username: "admin".into(), password: String::new() }
     }
 }
 
@@ -227,7 +231,7 @@ mod tests {
         let (new, added) = cfg.complete_text(text).unwrap().unwrap();
         assert!(added.contains(&"web.username".to_string()) && added.contains(&"mqtt.clientId".to_string()) && added.contains(&"eufymake".to_string()), "{added:?}");
         assert!(!added.iter().any(|a| a == "postgres"), "postgres is left to the package");
-        assert!(new.starts_with("web:\n  bind: 127.0.0.1 # nur lokal\n  port: 9000\n  username: admin\n"), "{new}");
+        assert!(new.starts_with("web:\n  bind: 127.0.0.1 # nur lokal\n  port: 9000\n  trustedProxies: []\n  username: admin\n"), "{new}");
         assert!(new.contains("# eigener Kommentar\n# postgres: \"host=x\"\ndatabase: x.db\n"), "{new}");
         let again: Config = serde_norway::from_str(&new).unwrap();
         assert_eq!((again.web.bind.as_str(), again.web.port, again.mqtt.host.as_str(), again.database.as_str()), ("127.0.0.1", 9000, "broker", "x.db"));

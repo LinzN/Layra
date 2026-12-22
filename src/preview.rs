@@ -5,6 +5,7 @@
 //! is drawn in a neutral grey.
 
 use std::collections::HashMap;
+use std::sync::{Arc, LazyLock};
 
 /// Edge length of the preview in pixels (eBay wants at least 500).
 pub const SIZE: u32 = 1000;
@@ -12,6 +13,17 @@ pub const SIZE: u32 = 1000;
 const SS: u32 = 2;
 /// More triangles than this are not drawn (memory, time).
 const MAX_TRIANGLES: usize = 8_000_000;
+// Customer files are drawn too, and a small file can describe a huge model: a ZIP that unpacks
+// to gigabytes, parts that contain each other, faces that cover the whole picture.
+const MAX_VERTICES: usize = 3 * MAX_TRIANGLES;
+/// Objects, components, build items, materials (each, and again when the model is put together).
+const MAX_PARTS: usize = 100_000;
+/// Everything unpacked from one file together, and one settings file or thumbnail in it.
+const MAX_UNPACKED: usize = 400 * 1024 * 1024;
+const MAX_SETTINGS: usize = 16 * 1024 * 1024;
+/// Rows and pixels visited while drawing (500 times the whole picture).
+const MAX_PIXELS: u64 = 2_000_000_000;
+const TOO_BIG: &str = "Das Modell ist zu groß oder zu verschachtelt für eine Vorschau";
 const NEUTRAL: [u8; 3] = [0x9a, 0xa3, 0xae];
 
 type Rgb = [u8; 3];
@@ -31,6 +43,54 @@ pub fn is_model(name: &str) -> bool {
         .any(|e| n.ends_with(e))
 }
 
+/// What a file may still use up while it is read.
+struct Budget {
+    tris: usize,
+    verts: usize,
+    parts: usize,
+}
+
+impl Budget {
+    fn new() -> Self {
+        Budget {
+            tris: MAX_TRIANGLES,
+            verts: MAX_VERTICES,
+            parts: MAX_PARTS,
+        }
+    }
+}
+
+/// Uses up one of `left`.
+fn take(left: &mut usize) -> Result<(), String> {
+    *left = left.checked_sub(1).ok_or(TOO_BIG)?;
+    Ok(())
+}
+
+/// Adds a triangle that will be drawn.
+fn push(out: &mut Vec<Tri>, t: Tri) -> Result<(), String> {
+    if out.len() >= MAX_TRIANGLES {
+        return Err(format!(
+            "Das Modell hat zu viele Dreiecke für eine Vorschau (mehr als {} Mio.)",
+            MAX_TRIANGLES / 1_000_000
+        ));
+    }
+    out.push(t);
+    Ok(())
+}
+
+/// `render` off the async threads, one model after the other (a big one needs several hundred MB).
+pub async fn render_async(name: String, data: Vec<u8>) -> Result<Vec<u8>, String> {
+    static ONE: LazyLock<Arc<tokio::sync::Semaphore>> =
+        LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(1)));
+    let permit = ONE.clone().acquire_owned().await.map_err(|e| e.to_string())?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit; // held until the drawing is done, also when nobody waits any more
+        render(&name, &data)
+    })
+    .await
+    .map_err(|_| "Die Datei ließ sich nicht zeichnen".to_string())?
+}
+
 /// Draws the model as PNG. Sliced files without geometry (.gcode.3mf) give their own thumbnail.
 pub fn render(name: &str, data: &[u8]) -> Result<Vec<u8>, String> {
     let n = name.to_lowercase();
@@ -40,20 +100,15 @@ pub fn render(name: &str, data: &[u8]) -> Result<Vec<u8>, String> {
     } else if n.ends_with(".amf") {
         (amf(data)?, None)
     } else if n.ends_with(".obj") {
-        (obj(data), None)
+        (obj(data)?, None)
     } else {
         (stl(data)?, None)
     };
     if tris.is_empty() {
         return thumb.ok_or_else(|| "Im Modell sind keine Dreiecke".to_string());
     }
-    if tris.len() > MAX_TRIANGLES {
-        return Err(format!(
-            "Das Modell hat zu viele Dreiecke für eine Vorschau ({} Mio.)",
-            tris.len() / 1_000_000
-        ));
-    }
-    Ok(draw(&tris, SIZE))
+    draw(&tris, SIZE, MAX_PIXELS)
+        .ok_or_else(|| "Das Modell ist zu aufwendig für eine Vorschau".to_string())
 }
 
 // ---------- formats ----------
@@ -75,7 +130,7 @@ fn stl(d: &[u8]) -> Result<Vec<Tri>, String> {
             .any(|w| w.eq_ignore_ascii_case(b"facet"));
     if binary_size == Some(d.len()) || (!ascii && d.len() >= 84) {
         let n = n.min((d.len() - 84) / 50);
-        let mut out = Vec::with_capacity(n);
+        let mut out = Vec::with_capacity(n.min(MAX_TRIANGLES));
         for i in 0..n {
             let o = 84 + i * 50 + 12;
             let v = |k: usize| {
@@ -85,10 +140,13 @@ fn stl(d: &[u8]) -> Result<Vec<Tri>, String> {
                     f32_at(d, o + k * 12 + 8),
                 ]
             };
-            out.push(Tri {
-                p: [v(0), v(1), v(2)],
-                c: NEUTRAL,
-            });
+            push(
+                &mut out,
+                Tri {
+                    p: [v(0), v(1), v(2)],
+                    c: NEUTRAL,
+                },
+            )?;
         }
         return Ok(out);
     }
@@ -109,10 +167,13 @@ fn stl(d: &[u8]) -> Result<Vec<Tri>, String> {
         } else if t.eq_ignore_ascii_case("endfacet") {
             if pts.len() >= 3 {
                 for k in 1..pts.len() - 1 {
-                    out.push(Tri {
-                        p: [pts[0], pts[k], pts[k + 1]],
-                        c: NEUTRAL,
-                    });
+                    push(
+                        &mut out,
+                        Tri {
+                            p: [pts[0], pts[k], pts[k + 1]],
+                            c: NEUTRAL,
+                        },
+                    )?;
                 }
             }
             pts.clear();
@@ -121,7 +182,7 @@ fn stl(d: &[u8]) -> Result<Vec<Tri>, String> {
     Ok(out)
 }
 
-fn obj(d: &[u8]) -> Vec<Tri> {
+fn obj(d: &[u8]) -> Result<Vec<Tri>, String> {
     let text = String::from_utf8_lossy(d);
     let mut verts: Vec<(V3, Option<Rgb>)> = Vec::new();
     let mut out = Vec::new();
@@ -129,7 +190,7 @@ fn obj(d: &[u8]) -> Vec<Tri> {
         let mut it = line.split_ascii_whitespace();
         match it.next() {
             Some("v") => {
-                let n: Vec<f32> = it.filter_map(|x| x.parse().ok()).collect();
+                let n: Vec<f32> = it.filter_map(|x| x.parse().ok()).take(6).collect();
                 if n.len() >= 3 {
                     // "v x y z r g b": vertex colors (0..1) written by many tools
                     let c = (n.len() >= 6).then(|| {
@@ -139,31 +200,37 @@ fn obj(d: &[u8]) -> Vec<Tri> {
                 }
             }
             Some("f") => {
-                let idx: Vec<usize> = it
+                let mut idx = it
                     .filter_map(|t| t.split('/').next()?.parse::<i64>().ok())
                     .filter_map(|i| {
-                        let i = if i < 0 { verts.len() as i64 + i } else { i - 1 };
+                        let i = if i < 0 { (verts.len() as i64).checked_add(i)? } else { i - 1 };
                         (0..verts.len() as i64).contains(&i).then_some(i as usize)
-                    })
-                    .collect();
-                for k in 1..idx.len().saturating_sub(1) {
-                    let t = [idx[0], idx[k], idx[k + 1]];
+                    });
+                let (Some(first), Some(mut last)) = (idx.next(), idx.next()) else {
+                    continue;
+                };
+                for next in idx {
+                    let t = [first, last, next];
+                    last = next;
                     let c = match t.map(|i| verts[i].1) {
                         [Some(a), Some(b), Some(c)] => {
                             [0, 1, 2].map(|j| ((a[j] as u16 + b[j] as u16 + c[j] as u16) / 3) as u8)
                         }
                         _ => NEUTRAL,
                     };
-                    out.push(Tri {
-                        p: t.map(|i| verts[i].0),
-                        c,
-                    });
+                    push(
+                        &mut out,
+                        Tri {
+                            p: t.map(|i| verts[i].0),
+                            c,
+                        },
+                    )?;
                 }
             }
             _ => {}
         }
     }
-    out
+    Ok(out)
 }
 
 fn amf(d: &[u8]) -> Result<Vec<Tri>, String> {
@@ -174,7 +241,9 @@ fn amf(d: &[u8]) -> Result<Vec<Tri>, String> {
             .into_iter()
             .find(|n| !n.ends_with('/'))
             .ok_or("Leere AMF-Datei")?;
-        unzipped = crate::zip::read(d, &name)?.unwrap_or_default();
+        unzipped = crate::zip::Reader::new(d, MAX_UNPACKED)?
+            .read(&name, MAX_UNPACKED)?
+            .unwrap_or_default();
         &unzipped[..]
     } else {
         d
@@ -182,7 +251,8 @@ fn amf(d: &[u8]) -> Result<Vec<Tri>, String> {
     let text = String::from_utf8_lossy(d);
     let mut materials: HashMap<String, Rgb> = HashMap::new();
     let mut out = Vec::new();
-    let mut stack: Vec<String> = Vec::new();
+    let mut budget = Budget::new();
+    let mut stack: Vec<&str> = Vec::new();
     let mut verts: Vec<V3> = Vec::new();
     let mut vert = [0f32; 3];
     let mut color = [0f32; 3];
@@ -208,13 +278,16 @@ fn amf(d: &[u8]) -> Result<Vec<Tri>, String> {
                     _ => {}
                 }
                 if !empty {
-                    stack.push(name.to_string());
+                    if stack.len() >= 64 {
+                        return Err(TOO_BIG.into());
+                    }
+                    stack.push(name);
                 }
             }
             Ev::Text(t) => {
-                let parent = stack.iter().rev().nth(1).map(|s| s.as_str());
+                let parent = stack.iter().rev().nth(1).copied();
                 let v = || t.trim().parse::<f32>().unwrap_or(0.0);
-                match (stack.last().map(|s| s.as_str()), parent) {
+                match (stack.last().copied(), parent) {
                     (Some("x"), Some("coordinates")) => vert[0] = v(),
                     (Some("y"), Some("coordinates")) => vert[1] = v(),
                     (Some("z"), Some("coordinates")) => vert[2] = v(),
@@ -230,12 +303,19 @@ fn amf(d: &[u8]) -> Result<Vec<Tri>, String> {
             Ev::End(name) => {
                 stack.pop();
                 match name {
-                    "vertex" => verts.push(vert),
-                    "triangle" => volume_tris.push(tri),
+                    "vertex" => {
+                        take(&mut budget.verts)?;
+                        verts.push(vert);
+                    }
+                    "triangle" => {
+                        take(&mut budget.tris)?;
+                        volume_tris.push(tri);
+                    }
                     "color" => {
                         let c = color.map(|x| (x.clamp(0.0, 1.0) * 255.0).round() as u8);
-                        match stack.last().map(|s| s.as_str()) {
+                        match stack.last().copied() {
                             Some("material") => {
+                                take(&mut budget.parts)?;
                                 materials.insert(material_id.clone(), c);
                             }
                             Some("object") => object_color = Some(c),
@@ -245,12 +325,15 @@ fn amf(d: &[u8]) -> Result<Vec<Tri>, String> {
                     }
                     "volume" => {
                         let c = volume_color.or(object_color).unwrap_or(NEUTRAL);
-                        for t in &volume_tris {
+                        for t in volume_tris.drain(..) {
                             if t.iter().all(|&i| i < verts.len()) {
-                                out.push(Tri {
-                                    p: t.map(|i| verts[i]),
-                                    c,
-                                });
+                                push(
+                                    &mut out,
+                                    Tri {
+                                        p: t.map(|i| verts[i]),
+                                        c,
+                                    },
+                                )?;
                             }
                         }
                     }
@@ -267,8 +350,9 @@ fn amf(d: &[u8]) -> Result<Vec<Tri>, String> {
 #[derive(Default)]
 struct MeshTri {
     v: [u32; 3],
-    pid: Option<String>,
-    p1: Option<usize>,
+    /// Index into `ModelFile::pids`, plus one (0 = none).
+    pid: u32,
+    p1: Option<u32>,
     /// Filament painted on the face (Bambu/Orca "paint_color", PrusaSlicer "mmu_segmentation").
     paint: u8,
 }
@@ -287,6 +371,8 @@ struct ModelFile {
     objects: HashMap<String, Object>,
     /// basematerials / colorgroup id → colors
     groups: HashMap<String, Vec<Rgb>>,
+    /// Color groups that triangles refer to.
+    pids: Vec<String>,
     build: Vec<(String, [f32; 12])>,
 }
 
@@ -296,7 +382,7 @@ struct Slicer {
     filaments: Vec<Rgb>,
     /// Bambu/Orca: object id or part id → extruder (1-based)
     extruder: HashMap<String, usize>,
-    /// PrusaSlicer: object id → (first triangle, last triangle, extruder)
+    /// PrusaSlicer: object id → (first triangle, last triangle, extruder), in this order
     volumes: HashMap<String, Vec<(usize, usize, usize)>>,
 }
 
@@ -306,6 +392,13 @@ impl Slicer {
             .checked_sub(1)
             .and_then(|i| self.filaments.get(i))
             .copied()
+    }
+
+    /// Extruder of the volume that triangle `i` of an object belongs to.
+    fn volume_extruder(&self, object: &str, i: usize) -> Option<usize> {
+        let v = self.volumes.get(object)?;
+        let before = &v[..v.partition_point(|x| x.0 <= i)];
+        before.last().filter(|x| i <= x.1).map(|x| x.2)
     }
 }
 
@@ -347,10 +440,7 @@ fn then(a: &[f32; 12], b: &[f32; 12]) -> [f32; 12] {
 
 fn hex_color(s: &str) -> Option<Rgb> {
     let h = s.trim().trim_start_matches('#');
-    if h.len() < 6 || !h.is_char_boundary(6) {
-        return None;
-    }
-    let b = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
+    let b = |i: usize| u8::from_str_radix(h.get(i..i + 2)?, 16).ok();
     Some([b(0)?, b(2)?, b(4)?])
 }
 
@@ -394,14 +484,16 @@ fn paint_state(s: &str) -> u8 {
         .0 as u8
 }
 
-fn parse_model(text: &str) -> ModelFile {
+fn parse_model(text: &str, budget: &mut Budget) -> Result<ModelFile, String> {
     let mut m = ModelFile::default();
+    let mut pids: HashMap<&str, u32> = HashMap::new();
     let mut obj: Option<(String, Object)> = None;
     let mut group: Option<String> = None;
     for ev in Xml::new(text) {
         match ev {
             Ev::Start(name, a, _) => match name {
                 "object" => {
+                    take(&mut budget.parts)?;
                     let o = Object {
                         pid: attr(&a, "pid").map(str::to_string),
                         pindex: attr(&a, "pindex").and_then(|x| x.parse().ok()).unwrap_or(0),
@@ -411,20 +503,34 @@ fn parse_model(text: &str) -> ModelFile {
                 }
                 "vertex" => {
                     if let Some((_, o)) = &mut obj {
+                        take(&mut budget.verts)?;
                         let f = |k| attr(&a, k).and_then(|x| x.parse().ok()).unwrap_or(0f32);
                         o.verts.push([f("x"), f("y"), f("z")]);
                     }
                 }
                 "triangle" => {
                     if let Some((_, o)) = &mut obj {
+                        take(&mut budget.tris)?;
                         let v = |k| attr(&a, k).and_then(|x| x.parse().ok()).unwrap_or(u32::MAX);
                         let paint = attr(&a, "paint_color")
                             .or_else(|| attr(&a, "mmu_segmentation"))
                             .map(paint_state)
                             .unwrap_or(0);
+                        let pid = match attr(&a, "pid") {
+                            None => 0,
+                            Some(p) => match pids.get(p) {
+                                Some(&n) => n,
+                                None => {
+                                    take(&mut budget.parts)?;
+                                    m.pids.push(p.to_string());
+                                    pids.insert(p, m.pids.len() as u32);
+                                    m.pids.len() as u32
+                                }
+                            },
+                        };
                         o.tris.push(MeshTri {
                             v: [v("v1"), v("v2"), v("v3")],
-                            pid: attr(&a, "pid").map(str::to_string),
+                            pid,
                             p1: attr(&a, "p1").and_then(|x| x.parse().ok()),
                             paint,
                         });
@@ -432,6 +538,7 @@ fn parse_model(text: &str) -> ModelFile {
                 }
                 "component" => {
                     if let Some((_, o)) = &mut obj {
+                        take(&mut budget.parts)?;
                         let path = attr(&a, "path").map(|p| p.trim_start_matches('/').to_string());
                         o.components.push((
                             path,
@@ -441,12 +548,14 @@ fn parse_model(text: &str) -> ModelFile {
                     }
                 }
                 "basematerials" | "colorgroup" => {
+                    take(&mut budget.parts)?;
                     let id = attr(&a, "id").unwrap_or("").to_string();
                     m.groups.insert(id.clone(), Vec::new());
                     group = Some(id);
                 }
                 "base" | "color" => {
                     if let Some(g) = group.as_ref().and_then(|g| m.groups.get_mut(g)) {
+                        take(&mut budget.verts)?;
                         g.push(
                             attr(&a, "displaycolor")
                                 .or_else(|| attr(&a, "color"))
@@ -455,10 +564,13 @@ fn parse_model(text: &str) -> ModelFile {
                         );
                     }
                 }
-                "item" => m.build.push((
-                    attr(&a, "objectid").unwrap_or("").to_string(),
-                    transform(attr(&a, "transform")),
-                )),
+                "item" => {
+                    take(&mut budget.parts)?;
+                    m.build.push((
+                        attr(&a, "objectid").unwrap_or("").to_string(),
+                        transform(attr(&a, "transform")),
+                    ));
+                }
                 _ => {}
             },
             Ev::End(name) => match name {
@@ -473,28 +585,29 @@ fn parse_model(text: &str) -> ModelFile {
             Ev::Text(_) => {}
         }
     }
-    m
+    Ok(m)
 }
 
-fn slicer(zip: &[u8], names: &[String]) -> Slicer {
+fn slicer(zip: &mut crate::zip::Reader) -> Slicer {
+    #[derive(Default, serde::Deserialize)]
+    struct Project {
+        #[serde(default)]
+        filament_colour: Vec<String>,
+    }
     let mut s = Slicer::default();
-    let file = |n: &str| -> Option<String> {
-        let real = names.iter().find(|x| x.eq_ignore_ascii_case(n))?;
-        crate::zip::read(zip, real)
-            .ok()
-            .flatten()
-            .map(|d| String::from_utf8_lossy(&d).into_owned())
+    let mut file = |n: &str| -> Option<String> {
+        let d = zip.read(n, MAX_SETTINGS).ok().flatten()?;
+        Some(String::from_utf8_lossy(&d).into_owned())
     };
     // filament colors: Bambu Studio / Orca (JSON), PrusaSlicer (INI comments)
-    if let Some(j) = file("Metadata/project_settings.config")
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+    if let Some(p) = file("Metadata/project_settings.config")
+        .and_then(|t| serde_json::from_str::<Project>(&t).ok())
     {
-        if let Some(a) = j["filament_colour"].as_array() {
-            s.filaments = a
-                .iter()
-                .map(|c| c.as_str().and_then(hex_color).unwrap_or(NEUTRAL))
-                .collect();
-        }
+        s.filaments = p
+            .filament_colour
+            .iter()
+            .map(|c| hex_color(c).unwrap_or(NEUTRAL))
+            .collect();
     }
     if let Some(t) = file("Metadata/Slic3r_PE.config") {
         let value = |key: &str| {
@@ -526,7 +639,7 @@ fn slicer(zip: &[u8], names: &[String]) -> Slicer {
         for ev in Xml::new(&t) {
             match ev {
                 Ev::Start(n @ ("object" | "part"), a, empty) => {
-                    if !empty {
+                    if !empty && current.len() < 64 {
                         current.push(format!("{n}:{}", attr(&a, "id").unwrap_or("")));
                     }
                 }
@@ -573,21 +686,21 @@ fn slicer(zip: &[u8], names: &[String]) -> Slicer {
                 _ => {}
             }
         }
+        for v in s.volumes.values_mut() {
+            v.sort_by_key(|x| x.0);
+        }
     }
     s
 }
 
 fn threemf(zip: &[u8]) -> Result<(Vec<Tri>, Option<Vec<u8>>), String> {
-    let names = crate::zip::names(zip).map_err(|_| "Keine gültige 3MF-Datei".to_string())?;
-    let find = |n: &str| {
-        names
-            .iter()
-            .find(|x| x.trim_start_matches('/').eq_ignore_ascii_case(n))
-            .cloned()
-    };
+    let mut zip = crate::zip::Reader::new(zip, MAX_UNPACKED)
+        .map_err(|_| "Keine gültige 3MF-Datei".to_string())?;
     // root model from the package relationships, else the usual place
-    let root = find("_rels/.rels")
-        .and_then(|r| crate::zip::read(zip, &r).ok().flatten())
+    let root = zip
+        .read("_rels/.rels", MAX_SETTINGS)
+        .ok()
+        .flatten()
         .and_then(|d| {
             let t = String::from_utf8_lossy(&d).into_owned();
             Xml::new(&t).find_map(|ev| match ev {
@@ -607,47 +720,28 @@ fn threemf(zip: &[u8]) -> Result<(Vec<Tri>, Option<Vec<u8>>), String> {
         "Metadata/plate_1_small.png",
     ]
     .iter()
-    .find_map(|n| find(n).and_then(|x| crate::zip::read(zip, &x).ok().flatten()))
+    .find_map(|n| zip.read(n, MAX_SETTINGS).ok().flatten())
     .filter(|d| d.starts_with(b"\x89PNG"));
+    let mut budget = Budget::new();
     let mut files: HashMap<String, ModelFile> = HashMap::new();
-    let load = |path: &str, files: &mut HashMap<String, ModelFile>| -> Result<(), String> {
-        let key = path.to_lowercase();
-        if let std::collections::hash_map::Entry::Vacant(slot) = files.entry(key) {
-            let data = match find(path) {
-                Some(real) => crate::zip::read(zip, &real)?.unwrap_or_default(),
-                None => Vec::new(),
-            };
-            slot.insert(parse_model(&String::from_utf8_lossy(&data)));
-        }
-        Ok(())
-    };
-    load(&root, &mut files)?;
     // models in other files (Bambu Studio keeps each object in 3D/Objects/*.model)
-    let mut todo: Vec<String> = files
-        .values()
-        .flat_map(|f| f.objects.values())
-        .flat_map(|o| o.components.iter().filter_map(|c| c.0.clone()))
-        .collect();
-    while let Some(p) = todo.pop() {
-        if !files.contains_key(&p.to_lowercase()) {
-            load(&p, &mut files)?;
-            todo.extend(
-                files[&p.to_lowercase()]
-                    .objects
-                    .values()
-                    .flat_map(|o| o.components.iter().filter_map(|c| c.0.clone())),
-            );
+    let mut todo = vec![root.to_lowercase()];
+    while let Some(path) = todo.pop() {
+        if files.contains_key(&path) {
+            continue;
         }
+        let data = zip.read(&path, MAX_UNPACKED)?.unwrap_or_default();
+        let file = parse_model(&String::from_utf8_lossy(&data), &mut budget)?;
+        let parts = file.objects.values().flat_map(|o| &o.components);
+        todo.extend(parts.filter_map(|c| c.0.as_ref().map(|p| p.to_lowercase())));
+        files.insert(path, file);
     }
-    let s = slicer(zip, &names);
+    let s = slicer(&mut zip);
     let mut out = Vec::new();
+    let mut parts = MAX_PARTS;
     let root_key = root.to_lowercase();
-    let items = files[&root_key].build.clone();
-    for (id, m) in items {
-        emit(&files, &s, &root_key, &id, &m, &id, None, 0, &mut out);
-        if out.len() > MAX_TRIANGLES {
-            break;
-        }
+    for (id, m) in &files[&root_key].build {
+        emit(&files, &s, &root_key, id, m, id, None, 0, &mut parts, &mut out)?;
     }
     Ok((out, thumb))
 }
@@ -662,21 +756,25 @@ fn emit(
     top: &str,
     part: Option<&str>,
     depth: u32,
+    parts: &mut usize,
     out: &mut Vec<Tri>,
-) {
-    let Some(file) = files.get(path) else { return };
+) -> Result<(), String> {
+    // parts can contain each other, so a few lines may stand for billions of them
+    take(parts)?;
+    let Some(file) = files.get(path) else {
+        return Ok(());
+    };
     let Some(o) = file.objects.get(id) else {
-        return;
+        return Ok(());
     };
     if depth > 16 {
-        return;
+        return Ok(());
     }
     let group = |pid: &str, i: usize| file.groups.get(pid).and_then(|g| g.get(i)).copied();
     let object_extruder = part
         .and_then(|p| s.extruder.get(&format!("part:{p}")))
         .or_else(|| s.extruder.get(&format!("object:{top}")))
         .copied();
-    let volumes = s.volumes.get(id);
     for (i, t) in o.tris.iter().enumerate() {
         if t.v.iter().any(|&v| v as usize >= o.verts.len()) {
             continue;
@@ -685,22 +783,21 @@ fn emit(
             .then(|| s.filament(t.paint as usize))
             .flatten()
             .or_else(|| {
-                t.pid
-                    .as_deref()
-                    .and_then(|p| group(p, t.p1.unwrap_or(o.pindex)))
+                let pid = file.pids.get((t.pid as usize).checked_sub(1)?)?;
+                group(pid, t.p1.map(|p| p as usize).unwrap_or(o.pindex))
             })
             .or_else(|| o.pid.as_deref().and_then(|p| group(p, o.pindex)))
             .or_else(|| {
-                let e = volumes
-                    .and_then(|v| v.iter().find(|x| (x.0..=x.1).contains(&i)).map(|x| x.2))
-                    .or(object_extruder)?;
-                s.filament(e)
+                s.filament(s.volume_extruder(id, i).or(object_extruder)?)
             })
             .unwrap_or(NEUTRAL);
-        out.push(Tri {
-            p: t.v.map(|v| apply(m, o.verts[v as usize])),
-            c,
-        });
+        push(
+            out,
+            Tri {
+                p: t.v.map(|v| apply(m, o.verts[v as usize])),
+                c,
+            },
+        )?;
     }
     for (cpath, cid, cm) in &o.components {
         let p = cpath
@@ -716,9 +813,11 @@ fn emit(
             top,
             Some(cid),
             depth + 1,
+            parts,
             out,
-        );
+        )?;
     }
+    Ok(())
 }
 
 // ---------- minimal XML reader ----------
@@ -757,6 +856,14 @@ impl<'a> Xml<'a> {
             .map(|p| self.i + p + end.len())
             .unwrap_or(self.s.len());
     }
+
+    /// Text from `start` to `end`, which is skipped (or to the end of a cut off file).
+    fn until(&mut self, start: usize, end: &str) -> &'a str {
+        let rest = &self.s[start..];
+        let len = rest.find(end);
+        self.i = len.map(|p| start + p + end.len()).unwrap_or(self.s.len());
+        &rest[..len.unwrap_or(rest.len())]
+    }
 }
 
 impl<'a> Iterator for Xml<'a> {
@@ -784,17 +891,11 @@ impl<'a> Iterator for Xml<'a> {
             } else if rest.starts_with("<!--") {
                 self.skip_past("-->");
             } else if rest.starts_with("<![CDATA[") {
-                let start = self.i + 9;
-                self.skip_past("]]>");
-                return Some(Ev::Text(&s[start..self.i.saturating_sub(3).max(start)]));
+                return Some(Ev::Text(self.until(self.i + 9, "]]>")));
             } else if rest.starts_with("<!") {
                 self.skip_past(">");
             } else if rest.starts_with("</") {
-                let start = self.i + 2;
-                self.skip_past(">");
-                return Some(Ev::End(local(
-                    s[start..self.i.saturating_sub(1).max(start)].trim(),
-                )));
+                return Some(Ev::End(local(self.until(self.i + 2, ">").trim())));
             } else {
                 // start tag
                 let mut j = self.i + 1;
@@ -816,7 +917,7 @@ impl<'a> Iterator for Xml<'a> {
                         return Some(Ev::Start(name, attrs, false));
                     }
                     if b[j] == b'/' {
-                        self.i = (j + 2).min(b.len());
+                        self.i = j + 1 + (b.get(j + 1) == Some(&b'>')) as usize;
                         return Some(Ev::Start(name, attrs, true));
                     }
                     let ks = j;
@@ -840,7 +941,9 @@ impl<'a> Iterator for Xml<'a> {
                             .position(|&c| c == q)
                             .map(|p| vs + p)
                             .unwrap_or(b.len());
-                        attrs.push((key, &s[vs..ve]));
+                        if attrs.len() < 64 {
+                            attrs.push((key, &s[vs..ve]));
+                        }
                         j = (ve + 1).min(b.len());
                     } else if ks == j {
                         j += 1; // stray character
@@ -894,7 +997,8 @@ fn background(y: u32, h: u32) -> Rgb {
     })
 }
 
-pub(crate) fn draw(tris: &[Tri], size: u32) -> Vec<u8> {
+/// `None` if it would take more than `budget` rows and pixels.
+fn draw(tris: &[Tri], size: u32, mut budget: u64) -> Option<Vec<u8>> {
     let w = (size * SS) as usize;
     // camera: from the front right, a bit from above (Z is up, as in slicers)
     let (az, el) = (32f32.to_radians(), 28f32.to_radians());
@@ -974,7 +1078,21 @@ pub(crate) fn draw(tris: &[Tri], size: u32) -> Vec<u8> {
             let inv = 1.0 / area;
             for y in by0..=by1 as usize {
                 let py = y as f32 + 0.5;
-                for x in bx0..=bx1 as usize {
+                // part of the row between the edges, with room for rounding in the test below
+                let (mut from, mut to) = (bx0 as f32, bx1 as f32);
+                for (a, b) in [(s[1], s[2]), (s[2], s[0]), (s[0], s[1])] {
+                    let dy = a.1 - b.1;
+                    let x = a.0 + (a.1 - py) / dy * (b.0 - a.0);
+                    let room = 2.0 + 2.0 / dy.abs();
+                    if dy * inv > 0.0 {
+                        from = from.max(x - room);
+                    } else if dy != 0.0 {
+                        to = to.min(x + room);
+                    }
+                }
+                let row = (from.max(0.0) as usize)..((to + 1.0).max(0.0) as usize).min(w);
+                budget = budget.checked_sub(1 + row.len() as u64)?;
+                for x in row {
                     let px = x as f32 + 0.5;
                     let w0 = ((s[1].0 - px) * (s[2].1 - py) - (s[2].0 - px) * (s[1].1 - py)) * inv;
                     let w1 = ((s[2].0 - px) * (s[0].1 - py) - (s[0].0 - px) * (s[2].1 - py)) * inv;
@@ -1056,7 +1174,7 @@ pub(crate) fn draw(tris: &[Tri], size: u32) -> Vec<u8> {
             let _ = wr.write_image_data(&img);
         }
     }
-    png_out
+    Some(png_out)
 }
 
 #[cfg(test)]
@@ -1146,7 +1264,7 @@ mod tests {
     #[test]
     fn obj_with_vertex_colors() {
         let o = "v 0 0 0 1 0 0\nv 1 0 0 1 0 0\nv 1 1 0 1 0 0\nv 0 1 0 1 0 0\nf 1 2 3 4\n";
-        let t = obj(o.as_bytes());
+        let t = obj(o.as_bytes()).unwrap();
         assert_eq!(t.len(), 2);
         assert_eq!(t[0].c, [255, 0, 0]);
     }
@@ -1321,7 +1439,7 @@ mod tests {
         assert_eq!(t[0].p[1], [1.0, 0.0, 0.0]);
 
         // sliced file without mesh: its own thumbnail
-        let thumb = draw(&[], 8);
+        let thumb = draw(&[], 8, 1).unwrap();
         let mut w = crate::zip::Writer::new(
             chrono::NaiveDate::from_ymd_opt(2026, 12, 8)
                 .unwrap()
@@ -1333,5 +1451,83 @@ mod tests {
         w.add("Metadata/plate_1.png", &thumb).unwrap();
         assert_eq!(render("teil.gcode.3mf", &w.finish()).unwrap(), thumb);
         assert!(render("leer.stl", b"nothing").is_err());
+    }
+
+    #[test]
+    fn hostile_files_end_quickly() {
+        let (v, f) = cube([0.0; 3], 10.0);
+        let mesh = mesh_xml(&v, &f, &|_| String::new());
+        let pack = |resources: &str| {
+            let m = format!("<model><resources>{resources}</resources><build><item objectid=\"1\"/></build></model>");
+            zip(&[("3D/3dmodel.model", m)])
+        };
+        // every object contains the next one ten times: a few lines, 10^12 parts
+        let mut nested = String::new();
+        for i in 1..=12 {
+            let c = format!("<component objectid=\"{}\"/>", i + 1).repeat(10);
+            nested += &format!("<object id=\"{i}\"><components>{c}</components></object>");
+        }
+        for last in ["", &mesh] {
+            let z = pack(&format!("{nested}<object id=\"13\">{last}</object>"));
+            assert_eq!(render("x.3mf", &z).unwrap_err(), TOO_BIG);
+        }
+        // an object that contains itself is drawn once per level
+        let own = "<components><component objectid=\"1\"/></components>";
+        let z = pack(&format!("<object id=\"1\">{mesh}{own}</object>"));
+        assert_eq!(threemf(&z).unwrap().0.len(), 17 * 12);
+        // more parts than a real model has
+        let z = pack(&"<object id=\"1\"/>".repeat(MAX_PARTS + 1));
+        assert_eq!(render("x.3mf", &z).unwrap_err(), TOO_BIG);
+        // unpacks to more than allowed
+        let mut r = crate::zip::Reader::new(&z, 1000).unwrap();
+        assert!(r.read("3D/3dmodel.model", MAX_UNPACKED).is_err());
+
+        // AMF: a volume that ends many times counts once, no endless nesting
+        let corners: String = ["<x>0</x>", "<x>1</x>", "<y>1</y>"]
+            .iter()
+            .map(|c| format!("<vertex><coordinates>{c}</coordinates></vertex>"))
+            .collect();
+        let tri = "<triangle><v1>0</v1><v2>1</v2><v3>2</v3></triangle>";
+        let ends = "</volume>".repeat(50);
+        let a = format!("<amf><object><mesh><vertices>{corners}</vertices><volume>{tri}{ends}");
+        assert_eq!(amf(a.as_bytes()).unwrap().len(), 1);
+        assert_eq!(amf("<a>".repeat(100).as_bytes()).unwrap_err(), TOO_BIG);
+
+        // faces that all cover the whole picture
+        let big = Tri {
+            p: [[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [0.0, 0.0, 100.0]],
+            c: NEUTRAL,
+        };
+        assert!(draw(&[big; 10], 100, 1_000_000).is_some());
+        assert!(draw(&[big; 1000], 100, 1_000_000).is_none());
+
+        // cut off or odd texts must not end in the middle of a character
+        for t in ["<a/é>", "</é", "<![CDATA[é", "<é é=\"é", "é", "<a é", "<!é", "<?é"] {
+            Xml::new(t).count();
+        }
+        for c in ["€€", "#€123456", "#12€456", "", "#", "12345"] {
+            assert_eq!(hex_color(c), None, "{c}");
+        }
+        assert_eq!(hex_color("#0A141eFF"), Some([10, 20, 30]));
+    }
+
+    /// Odd settings are skipped, the model is drawn without filament colors.
+    #[test]
+    fn deeply_nested_settings() {
+        let mut j = "1".to_string();
+        for _ in 0..150 {
+            let t = format!("{}{j}{}", "[".repeat(120), "]".repeat(120));
+            let t = t.replace('\\', "\\u005c").replace('"', "\\u0022");
+            j = format!("{{\"$serde_json::private::RawValue\":\"{t}\"}}");
+        }
+        assert!(serde_json::from_str::<serde_json::Value>(&j).is_err());
+        let (v, f) = cube([0.0; 3], 10.0);
+        let mesh = mesh_xml(&v, &f, &|_| String::new());
+        let m = format!("<model><object id=\"1\">{mesh}</object><item objectid=\"1\"/></model>");
+        let z = zip(&[
+            ("3D/3dmodel.model", m),
+            ("Metadata/project_settings.config", j),
+        ]);
+        assert_eq!(threemf(&z).unwrap().0.len(), 12);
     }
 }

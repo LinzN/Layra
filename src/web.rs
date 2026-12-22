@@ -3,10 +3,12 @@
 use crate::filament_types::{FilamentType, FilamentTypeInput};
 use crate::calc::{self, CalcRequest, Settings};
 use crate::db::{Assignment, Db, Job, ManualJob, Material, MeterConfig, Spool, SpoolInput};
-use crate::auth::{self, Caller};
+use crate::auth::{self, Caller, Login};
+use crate::guard;
+use crate::preview::render_async;
 use crate::tracker::Live;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -15,10 +17,12 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::net::IpAddr;
+use std::sync::{Arc, LazyLock};
+use tokio::sync::Semaphore;
 
-const INDEX_HTML: &str = include_str!("../static/index.html");
-const LOGIN_HTML: &str = include_str!("../static/login.html");
+pub(crate) const INDEX_HTML: &str = include_str!("../static/index.html");
+pub(crate) const LOGIN_HTML: &str = include_str!("../static/login.html");
 const HANDBOOK: &str = include_str!("../docs/handbuch.md");
 /// Largest upload (3D files).
 const UPLOAD_LIMIT: usize = 64 * 1024 * 1024;
@@ -31,6 +35,8 @@ pub struct AppState {
     pub live: Live,
     /// Tells the MQTT tracker to (re)subscribe power meter topics.
     pub meters_changed: Arc<tokio::sync::Notify>,
+    /// Reverse proxies outside the own network, see `guard::client_ip`.
+    pub proxies: Arc<Vec<IpAddr>>,
 }
 
 type ApiResult<T> = Result<Json<T>, ApiError>;
@@ -191,6 +197,7 @@ pub fn router(state: AppState) -> Router {
         .route("/etsy/callback", get(etsy_callback))
         .nest("/api", api)
         .layer(middleware::from_fn_with_state(state.clone(), require_login))
+        .layer(middleware::from_fn(guard::headers))
         .with_state(state)
 }
 
@@ -205,8 +212,37 @@ fn bearer(headers: &HeaderMap) -> Option<String> {
     headers.get(header::AUTHORIZATION)?.to_str().ok()?.strip_prefix("Bearer ").map(|t| t.trim().to_string())
 }
 
+/// Address of the visitor, for the handlers.
+#[derive(Clone, Copy)]
+struct Client(IpAddr);
+
+/// Checks name and password. One login at a time and off the async threads: Argon2 is slow on
+/// purpose, and a flood of logins must not slow down everything else.
+async fn password_login(db: &Arc<Db>, client: IpAddr, username: &str, password: &str) -> Result<Option<i64>, ApiError> {
+    static ONE: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(1)));
+    let locked = || ApiError(StatusCode::TOO_MANY_REQUESTS, "Zu viele Fehlversuche. Versuche es in 15 Minuten wieder.".into());
+    let failed = |e: String| {
+        tracing::error!("Login: {e}");
+        ApiError(StatusCode::INTERNAL_SERVER_ERROR, "Die Anmeldung ist gerade nicht möglich".into())
+    };
+    if auth::locked(client, username) {
+        return Err(locked());
+    }
+    let permit = ONE.clone().acquire_owned().await.map_err(|e| failed(e.to_string()))?;
+    let (db, username, password) = (db.clone(), username.to_string(), password.to_string());
+    let login = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        db.check_login(client, &username, &password)
+    });
+    match login.await.map_err(|e| failed(e.to_string()))?.map_err(failed)? {
+        Login::Ok(id) => Ok(Some(id)),
+        Login::Wrong => Ok(None),
+        Login::Locked => Err(locked()),
+    }
+}
+
 /// Who is calling: session cookie, Bearer token or basic auth with a Layra user.
-fn caller(db: &Db, headers: &HeaderMap) -> Result<Option<Caller>, String> {
+async fn caller(db: &Arc<Db>, headers: &HeaderMap, client: IpAddr) -> Result<Option<Caller>, ApiError> {
     if let Some(uid) = cookie(headers, auth::COOKIE).and_then(|t| db.session_user(&t)) {
         return Ok(Some(Caller::User(uid)));
     }
@@ -220,7 +256,7 @@ fn caller(db: &Db, headers: &HeaderMap) -> Result<Option<Caller>, String> {
         .and_then(|b| base64::engine::general_purpose::STANDARD.decode(b.trim()).ok())
         .and_then(|b| String::from_utf8(b).ok());
     if let Some((user, pass)) = basic.as_deref().and_then(|c| c.split_once(':')) {
-        return Ok(db.check_login(user, pass)?.map(Caller::User));
+        return Ok(password_login(db, client, user, pass).await?.map(Caller::User));
     }
     Ok(None)
 }
@@ -229,13 +265,25 @@ const PUBLIC: &[&str] = &["/login", "/api/auth/state", "/api/auth/login", "/api/
 
 async fn require_login(State(st): State<AppState>, headers: HeaderMap, mut req: Request, next: Next) -> Response {
     let path = req.uri().path().to_string();
-    if PUBLIC.contains(&path.as_str()) {
+    let client = guard::client(&req, &st.proxies);
+    req.extensions_mut().insert(Client(client));
+    let public = PUBLIC.contains(&path.as_str());
+    let who = if public {
+        None
+    } else {
+        match caller(&st.db, &headers, client).await {
+            Ok(w) => w,
+            Err(e) => return e.into_response(),
+        }
+    };
+    // tokens are sent by programs; everything else may be a browser that another website controls
+    let writes = !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
+    if writes && !matches!(who, Some(Caller::Token { .. })) && !guard::same_origin(&headers) {
+        return ApiError(StatusCode::FORBIDDEN, "Diese Anfrage kam von einer anderen Webseite".into()).into_response();
+    }
+    if public {
         return next.run(req).await;
     }
-    let who = match caller(&st.db, &headers) {
-        Ok(w) => w,
-        Err(e) => return ApiError(StatusCode::TOO_MANY_REQUESTS, e).into_response(),
-    };
     let allowed = match &who {
         Some(Caller::User(_)) => true,
         Some(Caller::Token { scope, .. }) => scope == "admin" || (scope == "shop" && path.starts_with("/api/shop/")),
@@ -310,8 +358,8 @@ async fn system_status(State(st): State<AppState>, Query(q): Query<BTreeMap<Stri
 // ---------- login, users, tokens ----------
 
 fn session_cookie(headers: &HeaderMap, value: &str, max_age: i64) -> String {
-    let secure = headers.get("x-forwarded-proto").and_then(|h| h.to_str().ok()) == Some("https");
-    format!("{}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{}", auth::COOKIE, if secure { "; Secure" } else { "" })
+    let secure = if guard::https(headers) { "; Secure" } else { "" };
+    format!("{}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{secure}", auth::COOKIE)
 }
 
 async fn auth_state(State(st): State<AppState>) -> ApiResult<Value> {
@@ -330,20 +378,25 @@ fn login_response(st: &AppState, headers: &HeaderMap, uid: i64) -> Result<Respon
     Ok(([(header::SET_COOKIE, session_cookie(headers, &token, auth::SESSION_DAYS * 86400))], Json(json!({ "ok": true }))).into_response())
 }
 
-async fn auth_login(State(st): State<AppState>, headers: HeaderMap, Json(l): Json<LoginInput>) -> Result<Response, ApiError> {
-    match st.db.check_login(&l.username, &l.password) {
-        Ok(Some(uid)) => login_response(&st, &headers, uid),
-        Ok(None) => Err(ApiError(StatusCode::UNAUTHORIZED, "Benutzername oder Passwort falsch".into())),
-        Err(e) => Err(ApiError(StatusCode::TOO_MANY_REQUESTS, e)),
+async fn auth_login(
+    State(st): State<AppState>,
+    axum::Extension(Client(client)): axum::Extension<Client>,
+    headers: HeaderMap,
+    Json(l): Json<LoginInput>,
+) -> Result<Response, ApiError> {
+    match password_login(&st.db, client, &l.username, &l.password).await? {
+        Some(uid) => login_response(&st, &headers, uid),
+        None => Err(ApiError(StatusCode::UNAUTHORIZED, "Benutzername oder Passwort falsch".into())),
     }
 }
 
 /// The first account, only while there is none.
 async fn auth_setup(State(st): State<AppState>, headers: HeaderMap, Json(l): Json<LoginInput>) -> Result<Response, ApiError> {
+    let exists = || ApiError(StatusCode::FORBIDDEN, "Es gibt schon ein Konto. Bitte anmelden.".into());
     if st.db.has_users() {
-        return Err(ApiError(StatusCode::FORBIDDEN, "Es gibt schon ein Konto. Bitte anmelden.".into()));
+        return Err(exists());
     }
-    let uid = st.db.create_user(&l.username, &l.password)?;
+    let uid = st.db.create_first_user(&l.username, &l.password)?.ok_or_else(exists)?;
     login_response(&st, &headers, uid)
 }
 
@@ -1144,11 +1197,6 @@ struct ImageOrder {
     ids: Vec<i64>,
 }
 
-/// Renders a 3D model off the async threads.
-async fn render_model(name: String, data: Vec<u8>) -> Result<Vec<u8>, String> {
-    tokio::task::spawn_blocking(move || crate::preview::render(&name, &data)).await.map_err(|e| e.to_string())?
-}
-
 fn png(data: Vec<u8>) -> Response {
     ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "private, max-age=300")], data).into_response()
 }
@@ -1170,7 +1218,7 @@ async fn upload_product_model(State(st): State<AppState>, Path(id): Path<i64>, m
     if !crate::preview::is_model(&name) {
         return Err(bad(format!("{name} ist kein 3D-Modell (STL, 3MF, OBJ, AMF)")));
     }
-    let preview = render_model(name.clone(), data.clone()).await.map_err(|e| bad(format!("Aus {name} ließ sich keine Vorschau erstellen: {e}")))?;
+    let preview = render_async(name.clone(), data.clone()).await.map_err(|e| bad(format!("Aus {name} ließ sich keine Vorschau erstellen: {e}")))?;
     st.db.set_product_model(id, &name, &ct, &data, &preview)?;
     // the preview only goes to eBay while the article has no pictures of its own
     let error = if st.db.product_images(id)?.is_empty() { sync_if_listed(&st.db, id).await } else { None };
@@ -1198,7 +1246,7 @@ async fn delete_product_model(State(st): State<AppState>, Path(id): Path<i64>) -
 
 /// Renders the preview; an empty picture when the file can't be drawn (it is kept anyway).
 async fn library_preview(name: &str, data: &[u8]) -> Vec<u8> {
-    match render_model(name.to_string(), data.to_vec()).await {
+    match render_async(name.to_string(), data.to_vec()).await {
         Ok(p) => p,
         Err(e) => {
             tracing::warn!("Keine Vorschau für {name}: {e}");
@@ -1391,7 +1439,7 @@ async fn file_preview(State(st): State<AppState>, Path(id): Path<i64>) -> Result
     if !crate::preview::is_model(&f.name) {
         return Err(bad(format!("{} ist kein 3D-Modell", f.name)));
     }
-    Ok(png(render_model(f.name, data).await.map_err(bad)?))
+    Ok(png(render_async(f.name, data).await.map_err(bad)?))
 }
 
 /// Shop: preview picture of an uploaded model (e.g. for the print service form).
@@ -1400,7 +1448,7 @@ async fn shop_preview(mut mp: Multipart) -> Result<Response, ApiError> {
     if !crate::preview::is_model(&name) {
         return Err(bad(format!("{name} ist kein 3D-Modell (STL, 3MF, OBJ, AMF)")));
     }
-    Ok(png(render_model(name, data).await.map_err(bad)?))
+    Ok(png(render_async(name, data).await.map_err(bad)?))
 }
 
 async fn order_product_images(State(st): State<AppState>, Path(id): Path<i64>, Json(o): Json<ImageOrder>) -> ApiResult<Value> {
@@ -1410,8 +1458,10 @@ async fn order_product_images(State(st): State<AppState>, Path(id): Path<i64>, J
 }
 
 async fn get_product_image(State(st): State<AppState>, Path(id): Path<i64>) -> Result<Response, ApiError> {
-    let (img, data, _) = st.db.product_image(id)?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Bild nicht gefunden".into()))?;
-    Ok(([(header::CONTENT_TYPE, img.content_type)], data).into_response())
+    let (_, data, _) = st.db.product_image(id)?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Bild nicht gefunden".into()))?;
+    // by content: the type sent along with an older upload may be anything
+    let ct = crate::ebay::picture_type(&data).unwrap_or("application/octet-stream");
+    Ok(([(header::CONTENT_TYPE, ct)], data).into_response())
 }
 
 async fn delete_product_image(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
@@ -2091,16 +2141,26 @@ async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResul
             _ => {}
         }
     }
-    let r = data.ok_or_else(|| bad("Feld data fehlt"))?;
-    if r.customer.name.trim().is_empty() || !r.customer.email.contains('@') {
-        return Err(bad("Name und E-Mail des Kunden fehlen"));
+    let mut r = data.ok_or_else(|| bad("Feld data fehlt"))?;
+    // anyone can fill in the form of the shop
+    use crate::shop::{clean_line, clean_text};
+    r.customer.name = clean_line(&r.customer.name, 120);
+    r.customer.email = r.customer.email.trim().to_string();
+    r.customer.phone = clean_line(&r.customer.phone, 60);
+    r.customer.address = clean_text(&r.customer.address, 500);
+    r.reference = clean_line(&r.reference, 60);
+    r.message = clean_text(&r.message, 5000);
+    r.discount_code = clean_line(&r.discount_code, 60);
+    r.item.estimate.color = clean_line(&r.item.estimate.color, 60);
+    if r.customer.name.is_empty() || r.customer.email.len() > 254 || r.customer.email.parse::<lettre::Address>().is_err() {
+        return Err(bad("Name oder gültige E-Mail-Adresse des Kunden fehlt"));
     }
     let estimate = run_estimate(&st.db, &r.item.estimate)?;
-    let file_name = if !r.item.file_name.trim().is_empty() {
-        r.item.file_name.trim().to_string()
-    } else {
-        file.as_ref().map(|f| f.0.clone()).unwrap_or_else(|| "Modell".into())
-    };
+    let file_name = [r.item.file_name.as_str(), file.as_ref().map(|f| f.0.as_str()).unwrap_or("")]
+        .iter()
+        .map(|n| clean_line(n.rsplit(['/', '\\']).next().unwrap_or(""), 120))
+        .find(|n| !n.is_empty())
+        .unwrap_or_else(|| "Modell".into());
     let shop = st.db.shop_settings();
     let quality = shop
         .qualities
@@ -2108,7 +2168,7 @@ async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResul
         .find(|q| q.key.eq_ignore_ascii_case(r.item.estimate.quality.trim()))
         .map(|q| q.name.clone())
         .unwrap_or_else(|| r.item.estimate.quality.clone());
-    let color = if r.item.estimate.color.trim().is_empty() { "nach Absprache".to_string() } else { r.item.estimate.color.trim().to_string() };
+    let color = if r.item.estimate.color.is_empty() { "nach Absprache".to_string() } else { r.item.estimate.color.clone() };
     let material = r.item.estimate.material.trim().to_uppercase();
     let qty = r.item.estimate.quantity.max(1);
 

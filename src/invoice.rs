@@ -131,7 +131,12 @@ impl Writer<'_> {
 
 /// Invoice list for the tax office / spreadsheet (oldest first, `;`-separated, UTF-8 with BOM).
 pub fn csv(invoices: &[Invoice]) -> String {
-    let csv_field = |s: &str| format!("\"{}\"", s.replace('"', "\"\"").replace(['\r', '\n'], " "));
+    // Excel runs a text that starts like a formula, and the name may come from a shop request
+    let csv_field = |s: &str| {
+        let text = s.replace('"', "\"\"").replace(['\r', '\n', '\t'], " ");
+        let text = text.trim();
+        format!("\"{}{text}\"", if text.starts_with(['=', '+', '-', '@']) { "'" } else { "" })
+    };
     let amount = |v: f64| format!("{v:.2}").replace('.', ",");
     let mut out = String::from("\u{feff}Rechnungsnummer;Rechnungsdatum;Leistungsdatum;Kunde;Auftrag;Betrag;Status;Fällig;Bezahlt am\r\n");
     for i in invoices.iter().rev() {
@@ -395,6 +400,20 @@ fn prefixed(prefix: &str, v: &str) -> String {
 mod tests {
     use super::*;
     use crate::orders::InvoiceItem;
+
+    #[test]
+    fn names_are_no_formulas_in_the_list() {
+        let db = crate::db::Db::open_memory();
+        for name in ["=HYPERLINK(\"http://x\")", " \t@SUM(1)", "Max \"M\" Muster"] {
+            let o = db.create_order(&crate::orders::OrderInput { customer_name: name.into(), ..Default::default() }).unwrap();
+            db.add_item(o, &crate::orders::ItemInput { description: "Vase".into(), unit_price: 1.0, ..Default::default() }).unwrap();
+            db.create_invoice(o, &Default::default()).unwrap();
+        }
+        let list = csv(&db.invoices().unwrap());
+        for field in [";\"'=HYPERLINK(\"\"http://x\"\")\";", ";\"'@SUM(1)\";", ";\"Max \"\"M\"\" Muster\";"] {
+            assert!(list.contains(field), "{field} in {list}");
+        }
+    }
 
     #[test]
     fn formats() {
