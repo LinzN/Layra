@@ -31,6 +31,7 @@ mod library;
 mod mail;
 mod order_notice;
 mod orders;
+mod parcel;
 mod preview;
 mod pdf;
 mod power_stats;
@@ -174,6 +175,7 @@ async fn main() {
     tokio::spawn(retention::run(db.clone()));
     tokio::spawn(backup::scheduler(db.clone()));
     tokio::spawn(library::redraw_previews(db.clone()));
+    tokio::spawn(parcel::run(db.clone()));
     tokio::spawn(dryers::scheduler(db.clone()));
     tokio::spawn(tracker::run(cfg.mqtt.clone(), cfg.eufymake.clone(), db.clone(), live.clone(), meters_changed.clone()));
 

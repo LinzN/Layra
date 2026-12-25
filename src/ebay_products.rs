@@ -247,6 +247,7 @@ impl Db {
         )
         .map_err(err)?;
         tx.commit().map_err(err)?;
+        crate::parcel::MODEL_CHANGED.notify_one();
         Ok(())
     }
 

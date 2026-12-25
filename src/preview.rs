@@ -99,17 +99,66 @@ pub struct Measure {
     pub size_mm: [f64; 3],
 }
 
-/// Measures a model off the main threads, one at a time (like `render_async`).
-pub async fn measure_async(name: String, data: Vec<u8>) -> Result<Measure, String> {
+/// Reads a model off the main threads, one at a time (like `render_async`).
+async fn read_async<T: Send + 'static>(
+    name: String,
+    data: Vec<u8>,
+    read: fn(&str, &[u8]) -> Result<T, String>,
+) -> Result<T, String> {
     static ONE: LazyLock<Arc<tokio::sync::Semaphore>> =
         LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(1)));
     let permit = ONE.clone().acquire_owned().await.map_err(|e| e.to_string())?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        measure(&name, &data)
+        read(&name, &data)
     })
     .await
     .map_err(|_| "Die Datei ließ sich nicht lesen".to_string())?
+}
+
+pub async fn measure_async(name: String, data: Vec<u8>) -> Result<Measure, String> {
+    read_async(name, data, measure).await
+}
+
+pub async fn parts_async(name: String, data: Vec<u8>) -> Result<Vec<[f64; 3]>, String> {
+    read_async(name, data, parts).await
+}
+
+/// Size of the box around the triangles.
+fn bounds(tris: &[Tri]) -> [f64; 3] {
+    let mut lo = [f64::MAX; 3];
+    let mut hi = [f64::MIN; 3];
+    for p in tris.iter().flat_map(|t| t.p) {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k] as f64);
+            hi[k] = hi[k].max(p[k] as f64);
+        }
+    }
+    [0, 1, 2].map(|k| (hi[k] - lo[k]).max(0.0))
+}
+
+/// Sizes (mm) of the parts in a file: every object on the plates of a 3MF, else the whole model.
+pub fn parts(name: &str, data: &[u8]) -> Result<Vec<[f64; 3]>, String> {
+    let (tris, ends) = if is_3mf(name, data) {
+        let (tris, ends, _) = threemf_objects(data)?;
+        (tris, ends)
+    } else {
+        let tris = triangles(name, data)?.0;
+        let end = tris.len();
+        (tris, vec![end])
+    };
+    let mut from = 0;
+    let mut out = Vec::new();
+    for end in ends {
+        if end > from {
+            out.push(bounds(&tris[from..end]));
+        }
+        from = end;
+    }
+    if out.is_empty() {
+        return Err("Im Modell sind keine Dreiecke".into());
+    }
+    Ok(out)
 }
 
 /// Volume (closed mesh), surface and bounding box of a model.
@@ -119,8 +168,6 @@ pub fn measure(name: &str, data: &[u8]) -> Result<Measure, String> {
         return Err("Im Modell sind keine Dreiecke".into());
     }
     let (mut vol, mut area) = (0.0f64, 0.0f64);
-    let mut lo = [f64::MAX; 3];
-    let mut hi = [f64::MIN; 3];
     for t in &tris {
         let [a, b, c] = t.p.map(|v| v.map(f64::from));
         vol += (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6.0;
@@ -128,20 +175,19 @@ pub fn measure(name: &str, data: &[u8]) -> Result<Measure, String> {
         let w = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
         let x = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
         area += (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt() / 2.0;
-        for p in [a, b, c] {
-            for k in 0..3 {
-                lo[k] = lo[k].min(p[k]);
-                hi[k] = hi[k].max(p[k]);
-            }
-        }
     }
-    Ok(Measure { volume_mm3: vol.abs(), area_mm2: area, size_mm: [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]] })
+    Ok(Measure { volume_mm3: vol.abs(), area_mm2: area, size_mm: bounds(&tris) })
+}
+
+/// A 3MF by its name or, whatever it is called, by its content.
+fn is_3mf(name: &str, data: &[u8]) -> bool {
+    let n = name.to_lowercase();
+    n.ends_with(".3mf") || (data.starts_with(b"PK\x03\x04") && !n.ends_with(".amf"))
 }
 
 fn triangles(name: &str, data: &[u8]) -> Result<(Vec<Tri>, Option<Vec<u8>>), String> {
     let n = name.to_lowercase();
-    let zip = data.starts_with(b"PK\x03\x04");
-    Ok(if n.ends_with(".3mf") || (zip && !n.ends_with(".amf")) {
+    Ok(if is_3mf(name, data) {
         threemf(data)?
     } else if n.ends_with(".amf") {
         (amf(data)?, None)
@@ -154,17 +200,7 @@ fn triangles(name: &str, data: &[u8]) -> Result<(Vec<Tri>, Option<Vec<u8>>), Str
 
 /// Draws the model as PNG. Sliced files without geometry (.gcode.3mf) give their own thumbnail.
 pub fn render(name: &str, data: &[u8]) -> Result<Vec<u8>, String> {
-    let n = name.to_lowercase();
-    let zip = data.starts_with(b"PK\x03\x04");
-    let (tris, thumb) = if n.ends_with(".3mf") || (zip && !n.ends_with(".amf")) {
-        threemf(data)?
-    } else if n.ends_with(".amf") {
-        (amf(data)?, None)
-    } else if n.ends_with(".obj") {
-        (obj(data)?, None)
-    } else {
-        (stl(data)?, None)
-    };
+    let (tris, thumb) = triangles(name, data)?;
     if tris.is_empty() {
         return thumb.ok_or_else(|| "Im Modell sind keine Dreiecke".to_string());
     }
@@ -755,6 +791,13 @@ fn slicer(zip: &mut crate::zip::Reader) -> Slicer {
 }
 
 fn threemf(zip: &[u8]) -> Result<(Vec<Tri>, Option<Vec<u8>>), String> {
+    threemf_objects(zip).map(|(tris, _, thumb)| (tris, thumb))
+}
+
+/// Triangles, where those of each object on the plates end, and the thumbnail.
+type Objects = (Vec<Tri>, Vec<usize>, Option<Vec<u8>>);
+
+fn threemf_objects(zip: &[u8]) -> Result<Objects, String> {
     let mut zip = crate::zip::Reader::new(zip, MAX_UNPACKED)
         .map_err(|_| "Keine gültige 3MF-Datei".to_string())?;
     // root model from the package relationships, else the usual place
@@ -801,10 +844,12 @@ fn threemf(zip: &[u8]) -> Result<(Vec<Tri>, Option<Vec<u8>>), String> {
     let mut out = Vec::new();
     let mut parts = MAX_PARTS;
     let root_key = root.to_lowercase();
+    let mut ends = Vec::new();
     for (id, m) in &files[&root_key].build {
         emit(&files, &s, &root_key, id, m, id, None, 0, &mut parts, &mut out)?;
+        ends.push(out.len());
     }
-    Ok((out, thumb))
+    Ok((out, ends, thumb))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1387,6 +1432,21 @@ mod tests {
         assert_eq!(t[0].p[0], [5.0, 5.0, 0.0], "build transform applied");
         let (_, img) = decode(&render("x.3mf", &z).unwrap());
         assert!(share(&img, 0) > 0.05, "red visible");
+    }
+
+    #[test]
+    fn parts_on_the_plates() {
+        let (v, f) = cube([0.0; 3], 10.0);
+        let mesh = mesh_xml(&v, &f, &|_| String::new());
+        let model = format!(
+            r#"<model unit="millimeter"><resources><object id="1" type="model">{mesh}</object></resources>
+<build><item objectid="1"/><item objectid="1" transform="1 0 0 0 1 0 0 0 1 90 0 0"/><item objectid="1" transform="3 0 0 0 2 0 0 0 1 0 90 0"/></build></model>"#
+        );
+        let z = zip(&[("_rels/.rels", RELS.into()), ("3D/3dmodel.model", model)]);
+        assert_eq!(parts("x.3mf", &z).unwrap(), vec![[10.0; 3], [10.0; 3], [30.0, 20.0, 10.0]]);
+        assert_eq!(measure("x.3mf", &z).unwrap().size_mm, [100.0, 110.0, 10.0], "with the space between them");
+        assert_eq!(parts("x.stl", &binary_stl()).unwrap(), vec![[10.0; 3]]);
+        assert!(parts("x.gcode", b"G28").is_err());
     }
 
     #[test]

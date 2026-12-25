@@ -80,6 +80,10 @@ pub struct ShippingMethod {
     pub ebay_error: String,
     pub archived: bool,
     pub position: i64,
+    /// Weight (g) and size (cm) put in by the owner, 0 = as known for the name.
+    pub max_g: f64,
+    pub max_size: [f64; 3],
+    pub limits: crate::parcel::Limits,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -96,14 +100,19 @@ pub struct ShippingInput {
     /// The seller's own policy when ebay_auto is false.
     pub ebay_policy: String,
     pub archived: bool,
+    pub max_g: f64,
+    pub max_size: [f64; 3],
 }
 
-const COLS: &str = "id, name, price, extra_price, cost, service, handling_days, ebay_auto, ebay_policy, ebay_error, archived, position";
+const COLS: &str = "id, name, price, extra_price, cost, service, handling_days, ebay_auto, ebay_policy, ebay_error, archived, position, max_g, max_l, max_w, max_h";
 
 fn row(r: &crate::sql::Row) -> crate::sql::Result<ShippingMethod> {
+    let name: String = r.get(1)?;
+    let (max_g, max_size) = (r.get(12)?, [r.get(13)?, r.get(14)?, r.get(15)?]);
     Ok(ShippingMethod {
         id: r.get(0)?,
-        name: r.get(1)?,
+        limits: crate::parcel::limits(&name, max_g, max_size),
+        name,
         price: r.get(2)?,
         extra_price: r.get(3)?,
         cost: r.get(4)?,
@@ -114,6 +123,8 @@ fn row(r: &crate::sql::Row) -> crate::sql::Result<ShippingMethod> {
         ebay_error: r.get(9)?,
         archived: r.get::<_, i64>(10)? != 0,
         position: r.get(11)?,
+        max_g,
+        max_size,
     })
 }
 
@@ -138,6 +149,13 @@ fn check(m: &ShippingInput) -> DbResult<()> {
         if !v.is_finite() || v < 0.0 {
             return Err("Ungültiger Preis".into());
         }
+    }
+    if std::iter::once(&m.max_g).chain(&m.max_size).any(|v| !v.is_finite() || *v < 0.0) {
+        return Err("Ungültiges Gewicht oder Maß".into());
+    }
+    let sides = m.max_size.iter().filter(|v| **v > 0.0).count();
+    if sides != 0 && sides != 3 {
+        return Err("Trag beim Höchstmaß alle drei Seiten ein oder keine".into());
     }
     if m.handling_days.is_some_and(|d| !(0..=30).contains(&d)) {
         return Err("Bearbeitungszeit: 0 bis 30 Tage".into());
@@ -167,8 +185,9 @@ impl Db {
         let c = self.c();
         let pos: i64 = c.query_row("SELECT COALESCE(MAX(position), 0) + 1 FROM shipping_methods", [], |r| r.get(0)).map_err(err)?;
         c.execute(
-            "INSERT INTO shipping_methods (name, price, extra_price, cost, service, handling_days, ebay_auto, ebay_policy, archived, position)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            "INSERT INTO shipping_methods (name, price, extra_price, cost, service, handling_days, ebay_auto, ebay_policy, archived, position,
+                max_g, max_l, max_w, max_h)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 m.name.trim(),
                 round2(m.price),
@@ -179,7 +198,11 @@ impl Db {
                 m.ebay_auto.unwrap_or(true) as i64,
                 if m.ebay_auto.unwrap_or(true) { "" } else { m.ebay_policy.trim() },
                 m.archived as i64,
-                pos
+                pos,
+                m.max_g,
+                m.max_size[0],
+                m.max_size[1],
+                m.max_size[2]
             ],
         )
         .map_err(err)?;
@@ -195,7 +218,7 @@ impl Db {
         self.c()
             .execute(
                 "UPDATE shipping_methods SET name = ?1, price = ?2, extra_price = ?3, cost = ?4, service = ?5, handling_days = ?6,
-                 ebay_auto = ?7, ebay_policy = ?8, archived = ?9 WHERE id = ?10",
+                 ebay_auto = ?7, ebay_policy = ?8, archived = ?9, max_g = ?11, max_l = ?12, max_w = ?13, max_h = ?14 WHERE id = ?10",
                 params![
                     m.name.trim(),
                     round2(m.price),
@@ -206,7 +229,11 @@ impl Db {
                     auto as i64,
                     policy,
                     m.archived as i64,
-                    id
+                    id,
+                    m.max_g,
+                    m.max_size[0],
+                    m.max_size[1],
+                    m.max_size[2]
                 ],
             )
             .map_err(err)?;
@@ -638,6 +665,9 @@ mod tests {
             ebay_error: String::new(),
             archived: false,
             position: 1,
+            max_g: 0.0,
+            max_size: [0.0; 3],
+            limits: Default::default(),
         };
         let b = policy_body(&m, "EBAY_DE");
         assert_eq!(b["name"], "Layra: DHL Paket");

@@ -128,6 +128,7 @@ pub fn router(state: AppState) -> Router {
         .route("/products/{id}/variants", put(put_product_variants))
         .route("/shipping-methods", get(list_shipping).post(create_shipping))
         .route("/shipping-methods/services", get(shipping_services))
+        .route("/parcel", post(article_parcel))
         .route("/shipping-methods/ebay-check", get(shipping_ebay_check))
         .route("/shipping-methods/{id}", put(update_shipping).delete(delete_shipping))
         .route("/shipping-order", put(order_shipping))
@@ -1211,7 +1212,12 @@ async fn get_order(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult
     v["carriers"] = json!(crate::ebay_orders::CARRIERS.iter().map(|(k, n)| json!({ "code": k, "name": n })).collect::<Vec<_>>());
     v["ebay_price"] = json!(crate::ebay::texts(&ebay, &st.db, &o).ok().map(|t| t.2));
     v["flow"] = json!(crate::workflow::flow(&st.db, &o)?);
-    v["shipping_id"] = json!(st.db.order_shipping(id));
+    let shipping = st.db.order_shipping(id);
+    v["shipping_id"] = json!(shipping);
+    v["parcel"] = json!(crate::parcel::advise(&st.db, &st.db.order_load(id)?, shipping)?);
+    v["spools"] = json!(crate::workflow::spools_to_load(&st.db, &o)?);
+    let same = crate::workflow::same_parcel(&st.db, &o)?;
+    v["same_parcel"] = json!(same.iter().map(|x| json!({ "id": x.id, "number": crate::orders::order_number(x.id), "title": x.title })).collect::<Vec<_>>());
     // models of ordered articles that have to be printed
     let mut models = Vec::new();
     for i in st.db.items(id)?.iter().filter(|i| i.to_print) {
@@ -1319,18 +1325,51 @@ struct SliceMode {
     mode: String,
 }
 
-/// What sliced files say about an article: pieces, print time, filament, cost and price. Nothing
-/// is stored.
+/// What the files of an article say: pieces, print time, filament, cost and price from the slicer,
+/// the sizes of its parts from the models. Nothing is stored.
 async fn read_slices(State(st): State<AppState>, Query(q): Query<SliceMode>, mut mp: Multipart) -> ApiResult<Value> {
-    let mut files = Vec::new();
+    let (mut files, mut models) = (Vec::new(), Vec::new());
     while let Some(field) = mp.next_field().await.map_err(|e| bad(format!("Upload: {e}")))? {
         let name = field.file_name().unwrap_or("datei").to_string();
         let bytes = field.bytes().await.map_err(|e| bad(format!("Upload: {e}")))?;
-        if let (_, Some(s)) = read_slice(name.clone(), bytes.to_vec()).await? {
-            files.push((name, s));
+        let (data, sliced) = read_slice(name.clone(), bytes.to_vec()).await?;
+        // the same part may be there as project and as STL
+        let part = crate::workflow::part_name(&name).to_lowercase();
+        if crate::preview::is_model(&name) && !models.iter().any(|(n, _)| *n == part) {
+            let sizes = crate::preview::parts_async(name.clone(), data).await.unwrap_or_default();
+            if !sizes.is_empty() {
+                models.push((part, sizes));
+            }
         }
+        files.extend(sliced.map(|s| (name, s)));
     }
-    Ok(Json(json!(crate::article_prints::from_files(&st.db, &files, &q.mode)?)))
+    let read = crate::article_prints::from_files(&st.db, &files, &q.mode)?;
+    if read.as_ref().is_some_and(|f| f.mode != "teile") {
+        models.truncate(1);
+    }
+    let parts: Vec<_> = models.into_iter().flat_map(|(_, sizes)| sizes).collect();
+    let mut v = read.map_or_else(|| json!({ "calc": null }), |f| json!(f));
+    v["parts"] = json!(crate::parcel::grouped(&parts));
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct ArticleParcel {
+    calc: Option<crate::item_calc::ItemCalc>,
+    /// As `read_slices` measured them, left out = those of the article's model.
+    #[serde(default)]
+    parts: Vec<crate::parcel::Goods>,
+    product_id: Option<i64>,
+}
+
+/// Which shipping methods one piece of an article fits.
+async fn article_parcel(State(st): State<AppState>, Json(a): Json<ArticleParcel>) -> ApiResult<crate::parcel::Advice> {
+    let parts = match a.product_id {
+        Some(p) if a.parts.is_empty() => st.db.product_parts(p)?,
+        _ => a.parts,
+    };
+    let load = crate::parcel::article_load(a.calc.as_ref(), &parts, 1);
+    Ok(Json(crate::parcel::advise(&st.db, &load, None)?))
 }
 
 /// Calculates one print of an article again, e.g. with other pieces or postage. Nothing is stored.
@@ -2376,7 +2415,7 @@ async fn list_shipping(State(st): State<AppState>) -> ApiResult<Value> {
         methods.push(v);
     }
     let s = st.db.ebay_settings();
-    Ok(Json(json!({ "methods": methods, "ebay_connected": s.connected(), "default_policy": s.fulfillment_policy })))
+    Ok(Json(json!({ "methods": methods, "ebay_connected": s.connected(), "default_policy": s.fulfillment_policy, "postage": crate::parcel::DHL })))
 }
 
 async fn shipping_ebay_check(State(st): State<AppState>) -> ApiResult<Value> {
@@ -2817,11 +2856,10 @@ async fn shop_options(State(st): State<AppState>) -> ApiResult<Value> {
     })))
 }
 
-/// eBay fees for shop requests: every sale of the print service runs through an eBay listing
-/// (Niklas, 2026-12-25). Shipping is the cheapest shipping method, which the buyer pays on eBay.
-fn shop_fees(db: &Db) -> crate::shop::SaleFees {
-    let shipping = db.cheapest_shipping();
-    crate::shop::SaleFees { fees: db.ebay_settings().channel_fees(), shipping }
+/// What a shop request puts into the parcel.
+fn request_load(r: &crate::shop::EstimateRequest, e: &crate::shop::Estimate) -> crate::parcel::Load {
+    let pieces = r.quantity.max(1);
+    crate::parcel::Load::of(e.grams * pieces as f64, r.size_mm, pieces)
 }
 
 fn run_estimate(db: &Db, r: &crate::shop::EstimateRequest) -> Result<crate::shop::Estimate, String> {
@@ -2829,7 +2867,12 @@ fn run_estimate(db: &Db, r: &crate::shop::EstimateRequest) -> Result<crate::shop
     // print time with the throughput learned from finished prints, where the quality follows it
     let shop = db.shop_settings();
     let shop = crate::throughput::apply(&shop, &crate::throughput::learned(db, &shop));
-    crate::shop::estimate(r, &db.spools(false)?, &db.materials()?, &shop, &db.settings(), &learned, Some(shop_fees(db)))
+    let (spools, materials, settings) = (db.spools(false)?, db.materials()?, db.settings());
+    let estimate = |fees| crate::shop::estimate(r, &spools, &materials, &shop, &settings, &learned, fees);
+    // every request is sold on eBay (Niklas, 2026-12-25), which takes its fees from the shipping,
+    // too: the cheapest method for this size and weight
+    let shipping = db.method_for(&request_load(r, &estimate(None)?)).map_or(0.0, |m| m.price);
+    estimate(Some(crate::shop::SaleFees { fees: db.ebay_settings().channel_fees(), shipping }))
 }
 
 async fn shop_estimate(State(st): State<AppState>, Json(r): Json<crate::shop::EstimateRequest>) -> ApiResult<Value> {
@@ -3031,7 +3074,7 @@ async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResul
         let _ = st.db.save_item_calc(item_id, c);
     }
     // the quote needs the shipping, the owner can choose another method
-    if let Some(m) = st.db.cheapest_method() {
+    if let Some(m) = st.db.method_for(&request_load(&r.item.estimate, &estimate)) {
         st.db.set_order_shipping_item(id, m.id)?;
     }
     if let Some((name, ct, bytes)) = &file {

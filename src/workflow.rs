@@ -506,9 +506,13 @@ impl<'a> Facts<'a> {
         self.tick("nachdruck").is_none() && self.items.iter().filter(|i| is_ware(i)).all(|i| is_article(i) && !i.to_print)
     }
 
+    fn calcs_to_print(&self) -> Vec<ItemCalc> {
+        self.to_print().filter_map(|i| self.calcs.iter().find(|(id, _)| *id == i.id)).map(|(_, c)| c.clone()).collect()
+    }
+
     /// Filament that is missing for what is still to print.
     fn shortage(&self) -> DbResult<Option<String>> {
-        let calcs: Vec<ItemCalc> = self.to_print().filter_map(|i| self.calcs.iter().find(|(id, _)| *id == i.id)).map(|(_, c)| c.clone()).collect();
+        let calcs = self.calcs_to_print();
         if calcs.iter().all(|c| c.filaments.iter().all(|f| f.material.is_empty())) {
             return Ok(None);
         }
@@ -879,6 +883,65 @@ pub fn flow(db: &Db, o: &Order) -> DbResult<Flow> {
     let printing = steps.iter().any(|s| s.key == "drucken" && matches!(s.state, State::Open | State::Problem));
     let warn = if printing { f.shortage()? } else { None };
     Ok(Flow { steps, current, due, warn, prints: f.prints })
+}
+
+/// A spool the order's print needs and where it is.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct SpoolPlace {
+    pub id: i64,
+    pub label: String,
+    pub color: String,
+    /// What the print takes and what is on the spool.
+    pub grams: f64,
+    pub left: f64,
+    /// Printer and head it is in ("Snapmaker U1 T2"), empty if it is in none.
+    pub loaded: String,
+    /// Storage place, empty if none is noted.
+    pub location: String,
+    pub dried: Option<String>,
+}
+
+/// Spools to load for what the order has to print.
+pub fn spools_to_load(db: &Db, o: &Order) -> DbResult<Vec<SpoolPlace>> {
+    let calcs = Facts::load(db, o)?.calcs_to_print();
+    if calcs.iter().all(|c| c.filaments.is_empty()) {
+        return Ok(Vec::new());
+    }
+    let (spools, heads, printers, dried) = (db.spools(false)?, db.assignments()?, db.printers()?, db.spools_dried()?);
+    let loaded: Vec<i64> = heads.iter().map(|a| a.spool_id).collect();
+    let place = |id: i64| {
+        let a = heads.iter().find(|a| a.spool_id == id)?;
+        let name = printers.iter().find(|p| p.name == a.printer).map(|p| p.display_name.trim()).filter(|n| !n.is_empty()).unwrap_or(&a.printer);
+        Some(format!("{name} T{}", a.toolhead + 1))
+    };
+    let show = |(grams, s): (f64, &crate::db::Spool)| SpoolPlace {
+        id: s.id,
+        label: s.label(),
+        color: s.color_hex.clone(),
+        grams,
+        left: s.remaining_g(),
+        loaded: place(s.id).unwrap_or_default(),
+        location: s.location.trim().to_string(),
+        dried: dried.get(&s.id).cloned(),
+    };
+    Ok(crate::slicer::spools_to_load(&calcs, &spools, &loaded).into_iter().map(show).collect())
+}
+
+/// Other orders of the same customer that are sold and not on their way yet: one parcel may do
+/// for all of them.
+pub fn same_parcel(db: &Db, o: &Order) -> DbResult<Vec<Order>> {
+    let key = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    // eBay gives every purchase another mail address
+    let who = |x: &Order| (key(&x.customer_name), key(&x.customer_address));
+    let (mail, me) = (key(&o.customer_email), who(o));
+    let same = |x: &Order| (!mail.is_empty() && key(&x.customer_email) == mail) || (!me.0.is_empty() && !me.1.is_empty() && who(x) == me);
+    let mut out = Vec::new();
+    for x in db.orders()?.into_iter().filter(|x| x.id != o.id && matches!(x.status.as_str(), "offen" | "in_arbeit" | "fertig") && same(x)) {
+        if matches!(flow(db, &x)?.current, "holen" | "drucken" | "packen" | "label" | "versand") {
+            out.push(x);
+        }
+    }
+    Ok(out)
 }
 
 // ---------- what the customer sees ----------
@@ -1833,6 +1896,34 @@ mod tests {
         assert!(state(&db, id).warn.is_some());
         finish(&db, start(&db, "Halter_2.gcode"), "finished");
         assert_eq!(step(&db, id, "drucken").state, State::Done);
+    }
+
+    #[test]
+    fn spools_and_the_second_order_of_a_buyer() {
+        let db = Db::open_memory();
+        let id = request(&db, "Halter");
+        let load = |id: i64| spools_to_load(&db, &db.order(id).unwrap().unwrap()).unwrap();
+        assert!(load(id).is_empty(), "nothing known about it");
+        let pla = crate::item_calc::Filament { grams: 80.0, material: "PLA".into(), color: "#000000".into(), ..Default::default() };
+        db.save_item_calc(db.items(id).unwrap()[0].id, ItemCalc { filaments: vec![pla], ..Default::default() }).unwrap();
+        let input = crate::db::SpoolInput { material: "PLA".into(), color_name: "Schwarz".into(), color_hex: "#000000".into(), initial_g: 500.0, location: "Regal 3".into(), ..Default::default() };
+        let spool = db.create_spools(&input).unwrap()[0];
+        let s = load(id).remove(0);
+        assert_eq!((s.id, s.grams, s.left, s.loaded.as_str(), s.location.as_str()), (spool, 80.0, 500.0, "", "Regal 3"));
+        db.assign("u1", 1, Some(spool), true).unwrap();
+        assert_eq!(load(id)[0].loaded, "u1 T2");
+
+        // two purchases of one buyer, a third at another address
+        let buy = |n: &str, street: &str| {
+            let mut o = purchase(n, "", 19.99);
+            o["fulfillmentStartInstructions"][0]["shippingStep"]["shipTo"]["contactAddress"]["addressLine1"] = json!(street);
+            crate::ebay_orders::import(&db, &o).unwrap().unwrap()
+        };
+        let (a, b, c) = (buy("1-1", "Weg 1"), buy("1-2", "Weg 1"), buy("1-3", "Weg 2"));
+        let same = |id: i64| -> Vec<i64> { same_parcel(&db, &db.order(id).unwrap().unwrap()).unwrap().iter().map(|o| o.id).collect() };
+        assert_eq!((same(a), same(b), same(c)), (vec![b], vec![a], vec![]));
+        tick(&db, b, "versand", true).unwrap();
+        assert!(same(a).is_empty(), "that one is on its way");
     }
 
     #[test]

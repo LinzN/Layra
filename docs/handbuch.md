@@ -308,7 +308,7 @@ Drucke mit und ohne aktives Cover lernt Layra getrennt, weil das Cover mehr Stro
 
 Die Preisschätzung im Shop (Druckservice) nutzt dieselben Werte für das gewählte Material, über alle Drucker.
 
-Weil jeder Verkauf aus dem Druckservice über ein eBay-Angebot läuft, enthält die Preisschätzung im Shop die eBay-Gebühren schon (mit den Sätzen aus Einstellungen → eBay, auf Preis + günstigste Versandart). Die Position im Auftrag und das eBay-Angebot „Reserviert für …“ übernehmen diesen Preis ohne weiteren Aufschlag.
+Weil jeder Verkauf aus dem Druckservice über ein eBay-Angebot läuft, enthält die Preisschätzung im Shop die eBay-Gebühren schon (mit den Sätzen aus Einstellungen → eBay, auf Preis + günstigste Versandart, in die das Teil passt). Die Position im Auftrag und das eBay-Angebot „Reserviert für …“ übernehmen diesen Preis ohne weiteren Aufschlag.
 
 ## Inventar
 
@@ -333,7 +333,7 @@ Artikel sind feste Produkte oder Leistungen mit Preis: Shop-Artikel, Versand, De
 - **Auf Lager**: wie viele fertig gedruckte Stück du davon hast.
 - **Stück je Druck**: so viele bucht Layra ein, wenn ein Druck dieses Artikels fertig ist.
 - **Mindestbestand**: Sind weniger da, steht der Artikel unter **Zu tun** zum Nachdrucken. Mit 0 ist das aus. Bei Varianten gilt die Zahl für jede einzelne.
-- **Versandart**: wie der Artikel verschickt wird (siehe Versandarten). Fügst du den Artikel einem Auftrag hinzu, kommt der Versand automatisch als Position dazu, bei eBay ist es der Versand des Angebots.
+- **Versandart**: wie der Artikel verschickt wird (siehe Versandarten). Darunter steht, wie groß und schwer das Paket etwa wird, und in Rot, wenn es nicht in die Versandart passt. Fügst du den Artikel einem Auftrag hinzu, kommt der Versand automatisch als Position dazu, bei eBay ist es der Versand des Angebots.
 - **Archiviert**: der Artikel bleibt erhalten, wird aber nicht mehr zur Auswahl angeboten.
 - **Varianten**: wenn es den Artikel in mehreren Ausführungen gibt, zum Beispiel in Rot, Blau und Weiß (siehe nächster Abschnitt).
 
@@ -347,9 +347,13 @@ Zieh Druckdatei, 3D-Modell und Fotos auf die Artikelliste oder auf das Feld oben
 - **3D-Modell** (3MF, STL, OBJ, AMF): kommt an den Artikel und liefert das Vorschaubild. Ein geslictes Projekt ist beides, Druckdatei und Modell.
 - **Fotos** (JPG, PNG, WebP): werden die Bilder des Artikels.
 
-Stimmt etwas nicht, klapp **Druckzeit, Filament und Arbeitszeit ändern** auf. Kosten und Preisvorschlag rechnen sofort mit. Ein neuer Artikel übernimmt Arbeitszeit und Versandart vom letzten.
+Stimmt etwas nicht, klapp **Druckzeit, Filament und Arbeitszeit ändern** auf. Kosten und Preisvorschlag rechnen sofort mit. Ein neuer Artikel übernimmt Arbeitszeit, Versandart und den Haken **Bei eBay anbieten** vom letzten. Passt das Paket nicht in diese Versandart, nimmt Layra die günstigste, in die es passt.
 
-Bei mehreren Druckdateien erkennt Layra an Druckzeit und Gewicht, ob sie zusammen ein Stück ergeben (Körper und Sockel) oder derselbe Artikel in anderer Farbe sind. Aus `Box_Rot.gcode` und `Box_Blau.gcode` wird der Artikel „Box“ mit den Varianten Rot und Blau. Liegt Layra falsch, stellst du es unter dem Preisvorschlag um.
+Bei mehreren Druckdateien überlegt Layra, was gemeint ist. Liegt es falsch, stellst du es unter dem Preisvorschlag um:
+
+- **Derselbe Artikel in anderer Farbe**: Druckzeit und Gewicht sind fast gleich. Aus `Box_Rot.gcode` und `Box_Blau.gcode` wird der Artikel „Box“ mit den Varianten Rot und Blau.
+- **Teile, die zusammen ein Stück ergeben**: Die Namen fangen gleich an, zum Beispiel `Dose_Deckel.gcode` und `Dose_Boden.gcode`.
+- **Verschiedene Artikel**: Die Namen haben nichts gemeinsam, zum Beispiel `Vase.gcode` und `Kabelclip.gcode`. Dann öffnet Layra für jede Datei einen eigenen Artikel, nach dem **Speichern** kommt der nächste. Fotos und Modelle kommen zu dem Artikel, mit dessen Namen sie anfangen: `Vase 1.jpg` und `Vase.stl` gehören zur Vase. So legst du viele Artikel in einem Rutsch an.
 
 Bei einem Artikel, der schon da ist, geht dasselbe: Eine neue Druckdatei ändert die Kosten, den Verkaufspreis nur, wenn du beim Vorschlag auf **Übernehmen** klickst. Artikel ohne Druckdatei lernen Druckzeit und Filament aus ihrem ersten Druck.
 
@@ -392,7 +396,13 @@ Unter **Artikel → Versandarten** legst du fest, wie du verschickst und was es 
 - **Name**: steht als zweite Zeile unter „Versand“ auf Angebot und Rechnung.
 - **Preis für Käufer**: 0 € heißt kostenloser Versand.
 - **Porto, deine Kosten**: was dich der Versand kostet, nur für die Gewinnübersicht.
+- **Höchstgewicht** und **Höchstmaß**: was die Versandart höchstens nimmt, mit Verpackung. Bei Päckchen und Paketen von DHL erkennt Layra die Grenzen am Namen, zum Beispiel „DHL Paket 2 kg“. Dann kannst du die Felder leer lassen.
+- **Vorlage**: füllt eine neue Versandart mit Preis und Grenzen von DHL aus (Online-Preise ab Januar 2027). Ein Päckchen M nimmt DHL ab dann nur noch bis 1 kg.
 - **↑** und **↓** ändern die Reihenfolge in den Auswahllisten. **Archiviert** blendet eine Versandart aus, ohne sie zu löschen. Löschen geht erst, wenn kein Artikel sie mehr nutzt.
+
+**Layra wählt die Versandart selbst**, sobald es Größe und Gewicht kennt: bei Shop-Anfragen, bei neuen Artikeln und noch einmal im Schritt **Angebot senden**, wenn die Druckdatei mehr wiegt als geschätzt. Genommen wird die günstigste, in die das Paket passt. Leg deshalb mehrere an, zum Beispiel DHL Päckchen M, Paket 2 kg und Paket 5 kg. Passt keine, nennt Layra das passende Porto von DHL, und **Anlegen und nehmen** macht daraus eine neue Versandart. Der Käufer zahlt dann genau das Porto, ändern kannst du das hier jederzeit.
+
+Das Gewicht kommt aus der Druckdatei, die Größe aus dem 3D-Modell, Karton und Polster schätzt Layra dazu. Es ist ein Anhaltspunkt: Bist du nahe an einer Grenze, wieg das fertige Paket nach.
 
 Ist eBay verbunden, kommen dazu:
 
@@ -516,13 +526,13 @@ Jeder Auftrag hat oben die Karte **Ablauf** mit allen Schritten von der Anfrage 
 | Anfrage prüfen | Modell, Farbe und Nachricht ansehen, dann **Passt, weiter**, **Rückfrage stellen** oder **Absagen** | zeigt Vorschau, Größe und geschätzten Preis |
 | Antwort des Kunden | **Antwort ist da** (nur nach einer Rückfrage) | wartet |
 | Druckdatei einlesen | Modell slicen und die Druckdatei auf das Feld ziehen | trägt Druckzeit und Gramm je Filament ein, rechnet Kosten und Preis neu, prüft das Filament im Lager |
-| Angebot senden | Preis prüfen, **Angebot senden** | stellt das Angebot bei eBay ein und schickt dem Kunden PDF und Link |
+| Angebot senden | Preis prüfen, **Angebot senden** | wählt die Versandart, in die das Paket passt, stellt das Angebot bei eBay ein und schickt dem Kunden PDF und Link |
 | Kunde kauft bei eBay | nichts | merkt den Kauf, erinnert den Kunden einmal, beendet das Angebot, wenn es abgelaufen ist |
 | Bezahlung | nichts. Zahlt der Käufer nach vier Tagen nicht, kannst du den Kauf bei eBay abbrechen | sagt dir, wie lange die Zahlung schon offen ist |
 | Ware aus dem Lager holen | Teil holen, **Geholt**. Fehlt es: **Nicht da, stattdessen drucken** | zeigt den Lagerort |
-| Drucken | Druck starten | erkennt den Druck, setzt den Auftrag auf „in Arbeit“, meldet einen Fehldruck und übernimmt am Ende die echten Kosten |
-| Kontrollieren und verpacken | **Lieferschein drucken** und beilegen, dann **Verpackt** oder **Nicht in Ordnung, nochmal drucken** | schreibt den Lieferschein mit den Herstellerangaben |
-| Versandlabel | Label bei eBay kaufen, PDF hineinziehen, drucken | bringt es auf deinen Etikettenbogen |
+| Drucken | Spule einlegen, Druck starten | nennt die passende Spule und wo sie steckt oder liegt, erkennt den Druck, setzt den Auftrag auf „in Arbeit“, meldet einen Fehldruck und übernimmt am Ende die echten Kosten |
+| Kontrollieren und verpacken | **Lieferschein drucken** und beilegen, dann **Verpackt** oder **Nicht in Ordnung, nochmal drucken** | schreibt den Lieferschein mit den Herstellerangaben und sagt Bescheid, wenn derselbe Käufer noch einen offenen Auftrag hat, der mit ins Paket kann |
+| Versandlabel | Label bei eBay kaufen, PDF hineinziehen, drucken | nennt Größe und Gewicht des Pakets, bringt das Label auf deinen Etikettenbogen |
 | Paket abgeben | **Versand melden** oder, wenn das Label von eBay ist, nur **Ist abgegeben** | holt die Sendungsnummer von eBay |
 | Rechnung schreiben | nur bei Aufträgen ohne eBay und Etsy | schreibt die Rechnung bei eBay- und Etsy-Bestellungen selbst |
 
@@ -1096,7 +1106,7 @@ Siehe Abschnitt „Shop-Anfragen“: prüfen, Druckdatei hineinziehen, Angebot s
 
 ### Neuer Artikel bei eBay
 
-1. Druckdatei, 3D-Modell und Fotos auf die Seite **Artikel** ziehen. Name, Kosten und Preis stehen schon da, prüf sie kurz.
+1. Druckdatei, 3D-Modell und Fotos auf die Seite **Artikel** ziehen, auch von mehreren Artikeln auf einmal. Name, Kosten, Preis und Versandart stehen schon da, prüf sie kurz.
 2. **Bei eBay anbieten** anhaken. Hast du noch nichts auf Lager, dazu **Auch ohne Vorrat anbieten**.
 3. **✨ Mit KI ausfüllen** schreibt Titel und Beschreibung und füllt Kategorie und Artikelmerkmale aus. Durchlesen, **Speichern**. Das Angebot ist online.
 

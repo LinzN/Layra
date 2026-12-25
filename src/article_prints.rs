@@ -322,6 +322,12 @@ pub fn unsorted(db: &Db) -> DbResult<Vec<Unsorted>> {
     Ok(out)
 }
 
+#[derive(serde::Serialize)]
+pub struct FilePart {
+    pub file: String,
+    pub name: String,
+}
+
 /// What the files of the slicer say about an article.
 #[derive(serde::Serialize)]
 pub struct FromFiles {
@@ -329,8 +335,11 @@ pub struct FromFiles {
     pub details: String,
     /// Pieces one print gives, 0 if a piece takes several prints.
     pub print_pieces: i64,
-    /// "teile": the files together are one piece, "varianten": each is the article in another color.
+    /// "teile": the files together are one piece, "varianten": each is the article in another
+    /// color, "einzeln": each is an article of its own, and this is the first.
     pub mode: &'static str,
+    /// The files with the name of the part in each of them.
+    pub names: Vec<FilePart>,
     /// Names of these variants ("Rot", "Blau"), if the files say them.
     pub variants: Vec<String>,
     pub shortage: Option<String>,
@@ -350,13 +359,32 @@ fn distinct(names: &[String]) -> bool {
 }
 
 /// Reads an article from its sliced files. Several files are parts of one piece, unless they take
-/// the same time and filament: then they are the article in several colors. `mode` says it, if
-/// the owner knows better.
+/// the same time and filament (then they are the article in several colors) or their names have
+/// nothing in common (then they are different articles). `mode` says it, if the owner knows better.
 pub fn from_files(db: &Db, files: &[(String, Sliced)], mode: &str) -> DbResult<Option<FromFiles>> {
-    let Some((_, first)) = files.first() else { return Ok(None) };
     let near = |a: f64, b: f64| (a - b).abs() <= 0.1 * a.max(b);
+    // a print as G-code and as project counts once
+    let name = |f: &(String, Sliced)| words(&crate::workflow::part_name(&f.0));
+    let colors = |s: &Sliced| s.filaments.iter().map(|f| f.color.clone()).collect::<Vec<_>>();
+    let twice = |a: &(String, Sliced), b: &(String, Sliced)| {
+        name(a) == name(b) && near(a.1.seconds, b.1.seconds) && near(a.1.grams(), b.1.grams()) && colors(&a.1) == colors(&b.1)
+    };
+    let mut once: Vec<(String, Sliced)> = Vec::new();
+    for f in files {
+        if !once.iter().any(|x| twice(x, f)) {
+            once.push(f.clone());
+        }
+    }
+    let files = &once[..];
+    let Some((_, first)) = files.first() else { return Ok(None) };
     let alike = || files.iter().all(|(_, s)| near(s.seconds, first.seconds) && near(s.grams(), first.grams()));
-    let variants = files.len() > 1 && mode != "teile" && (mode == "varianten" || alike());
+    let parts: Vec<String> = files.iter().map(|(n, _)| crate::workflow::part_name(n)).collect();
+    let (common, rest) = common_name(&parts);
+    let several = files.len() > 1 && mode != "teile";
+    let variants = several && (mode == "varianten" || (mode.is_empty() && alike()));
+    let single = several && !variants && (mode == "einzeln" || common.is_empty());
+    let names = files.iter().zip(&parts).map(|(f, n)| FilePart { file: f.0.clone(), name: n.clone() }).collect();
+    let files = if single { &files[..1] } else { files };
     let used = if variants { &files[..1] } else { files };
     let plates: usize = used.iter().map(|(_, s)| s.plates.max(1)).sum();
     let mut pieces = used.iter().map(|(_, s)| s.pieces.unwrap_or(1)).min().unwrap_or(1).clamp(1, 10_000);
@@ -384,20 +412,19 @@ pub fn from_files(db: &Db, files: &[(String, Sliced)], mode: &str) -> DbResult<O
     calc.files = files.iter().map(|f| f.0.clone()).collect();
     calc.result = Some(crate::item_calc::compute(db, &calc));
     let mut described = files.to_vec();
-    let mut names = Vec::new();
-    let parts: Vec<String> = files.iter().map(|(n, _)| crate::workflow::part_name(n)).collect();
-    let (common, rest) = common_name(&parts);
+    let mut colored = Vec::new();
     if variants {
         described.iter_mut().flat_map(|(_, s)| &mut s.filaments).for_each(|f| f.color.clear());
         let colors = files.iter().map(|(_, s)| crate::slicer::color_name(s, &spools)).collect();
-        names = [rest, colors].into_iter().find(|l: &Vec<String>| distinct(l)).unwrap_or_default();
+        colored = [rest, colors].into_iter().find(|l: &Vec<String>| distinct(l)).unwrap_or_default();
     }
     Ok(Some(FromFiles {
-        name: if common.is_empty() { parts[0].clone() } else { common },
+        name: if single || common.is_empty() { parts[0].clone() } else { common },
         details: crate::slicer::describe(&described, &spools),
         print_pieces: if plates == 1 || equal { pieces as i64 } else { 0 },
-        mode: if variants { "varianten" } else { "teile" },
-        variants: names,
+        mode: if single { "einzeln" } else if variants { "varianten" } else { "teile" },
+        names,
+        variants: colored,
         shortage: crate::slicer::shortage(std::slice::from_ref(&calc), &spools),
         calc,
     }))
@@ -517,7 +544,16 @@ mod tests {
         // the color of the filament, if the names say nothing
         let a = read(&[file("Halter.gcode", 3600.0, 20.0, "#FFFFFF", 1, None), file("Halter_PLA.gcode", 3600.0, 20.0, "#000000", 1, None)], "");
         assert_eq!((a.name.as_str(), a.variants.join("/")), ("Halter", "Weiß/Schwarz".into()));
-        let a = read(&[two[0].clone(), file("Deckel.gcode", 900.0, 5.0, "#FFFFFF", 1, Some(1))], "");
+        // nothing in common: the first of several articles
+        let other = [two[0].clone(), file("Deckel.gcode", 900.0, 5.0, "#FFFFFF", 1, Some(1))];
+        let a = read(&other, "");
+        assert_eq!((a.mode, a.print_pieces, a.calc.hours, a.name.as_str()), ("einzeln", 2, 1.0, "Halter Weiß"));
+        assert_eq!((a.names[1].file.as_str(), a.names[1].name.as_str(), a.calc.files.len()), ("Deckel.gcode", "Deckel", 1));
+        // the same print as G-code and as project
+        let a = read(&[file("Vase_PLA_1h.gcode", 3600.0, 20.0, "#FFFFFF", 1, None), file("Vase.3mf", 3590.0, 20.1, "#FFFFFF", 1, None)], "");
+        assert_eq!((a.mode, a.names.len(), a.calc.files.len(), a.print_pieces), ("teile", 1, 1, 1));
+        assert_eq!(read(&two, "einzeln").name, "Halter Weiß");
+        let a = read(&other, "teile");
         assert_eq!((a.mode, a.print_pieces, a.calc.quantity, a.calc.hours, a.name.as_str()), ("teile", 0, 1, 1.25, "Halter Weiß"));
 
         // work per print as in the newest calculated article

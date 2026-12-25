@@ -365,6 +365,7 @@ pub fn estimate(
             channel: if fees.is_some() { "ebay".into() } else { "direkt".into() },
             shipping: fees.map(|f| f.shipping).unwrap_or(0.0),
             per_piece_sale: false,
+            size_mm: r.size_mm,
             note: format!("Geschätzt aus dem Modell: Qualität {}, {:.1} g/h Durchsatz, {:.0} % Füllung", quality.name, quality.speed_g_h, quality.infill_pct),
             ..Default::default()
         }),

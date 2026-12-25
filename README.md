@@ -43,8 +43,13 @@ Snapmaker U1 ──► snapmaker2mqtt ──► MQTT broker ──► Layra ─�
   name and books its pieces: first for orders that wait for it, the rest on stock. Variants are found by the file name or
   the color of the spool; if it is not clear, the owner is asked. An article below its minimum stock is on the to-do list.
 - **Articles from files** – drop the sliced file, the 3D model and photos on the article list: name, print time, filament,
-  cost, price (with margin and eBay fees), pieces per print and pictures are filled in. Large G-code files are read in the
-  browser, only their values are sent.
+  cost, price (with margin and eBay fees), pieces per print and pictures are filled in. Files of several articles open one
+  article after the other. Large G-code files are read in the browser, only their values are sent.
+- **Shipping method by size and weight** – the weight of the print and the size of the 3D model, with an estimate for the
+  box, choose the cheapest shipping method that takes the parcel: for shop requests, new articles and quotes. DHL's
+  limits and prices are built in; if no method fits, the right postage is added with one click.
+- **Everything at hand for the next step** – which spool to load and where it is, weight and size of the parcel for the
+  label, other open orders of the same buyer that could go into the same parcel.
 - **eBay without stock** – an article can stay buyable with a fixed number of pieces; what is sold beyond the stock comes
   on the to-do list to be printed.
 - **eBay category and item specifics** – find the category by its name (Taxonomy API), new articles start with eBay's
@@ -412,8 +417,10 @@ All data is available as JSON under `/api` (same login as the web UI):
 | `POST /api/orders/{id}/steps`      | tick a step of the flow off: `{"step":"packen","done":true}`; `bestand` with `book:true` puts the pieces back on stock, `nachdruck` (optional `item_id`) prints again |
 | `PUT /api/jobs/{id}/order`         | `{"order_id": 7}` links a print to an order without a position, `null` takes the link away |
 | `PUT /api/jobs/{id}/stock`         | `{"skip": true}`: the print of an article does not go on stock |
-| `POST /api/slice/read`             | what sliced files (multipart) say about an article: `{name, details, print_pieces, mode, variants, shortage, calc}` or `null`; `?mode=teile\|varianten` for several files |
+| `POST /api/slice/read`             | what sliced files (multipart) say about an article: `{name, details, print_pieces, mode, names:[{file, name}], variants, shortage, calc, parts}`, `calc` is `null` without values of a slicer; `parts` are the sizes `{mm, count}` in the 3D models among the files; `?mode=teile\|varianten\|einzeln` for several files |
 | `POST /api/slice/calc`             | calculates a print again (cost, price, fees); nothing is stored |
+| `POST /api/parcel`                 | parcel of one piece of an article `{calc?, parts?, product_id?}` → `{parcel, suggested, postage, unfit}`: weight and size as text, the cheapest shipping method that fits, else postage of DHL, reasons by the id of the methods that do not fit |
+| `GET/POST /api/shipping-methods`, `PUT/DELETE /api/shipping-methods/{id}` | shipping methods `{name, price, cost, max_g, max_size:[l,w,h], service, …}`; the list adds `limits` (own or known by the name) and the `postage` of DHL |
 | `POST /api/orders/{id}/slice`      | read print time and filament from sliced files of the order: `{files:[id], item_id?, pieces?}` |
 | `POST /api/orders/{id}/send-quote` | quote with one click `{ebay, shipping_id?}`: eBay listing, PDF and mail |
 | `GET/POST /api/orders/{id}/message` | suggested mail `?kind=angebot\|rueckfrage\|absage` / send a question or refusal `{kind, mail, to, subject, body}` |

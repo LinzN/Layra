@@ -64,6 +64,8 @@ pub struct ItemCalc {
     pub files: Vec<String>,
     /// How many prints it takes (plates, repeated for more pieces), 0 = not known.
     pub prints: u32,
+    /// Size of one piece in mm, 0 = not known.
+    pub size_mm: [f64; 3],
     /// Real cost of the prints for this position, once they are done.
     pub printed: Option<f64>,
     /// Result when it was last calculated.
@@ -92,6 +94,7 @@ impl Default for ItemCalc {
             edited: false,
             files: Vec::new(),
             prints: 0,
+            size_mm: [0.0; 3],
             printed: None,
             result: None,
         }

@@ -334,15 +334,37 @@ pub fn apply(calc: &mut ItemCalc, files: &[(String, Sliced)], on_plate: Option<u
     calc.edited = true;
 }
 
-/// Filament that is not enough for what the calculations need, as text for the owner.
-pub fn shortage(calcs: &[ItemCalc], spools: &[Spool]) -> Option<String> {
-    let mut needed: Vec<(&crate::item_calc::Filament, f64)> = Vec::new();
+/// Filaments the calculations need, each once with its grams.
+fn needed(calcs: &[ItemCalc]) -> Vec<(&crate::item_calc::Filament, f64)> {
+    let mut out: Vec<(&crate::item_calc::Filament, f64)> = Vec::new();
     for f in calcs.iter().flat_map(|c| &c.filaments).filter(|f| !f.material.is_empty() && f.grams > 0.0) {
-        match needed.iter_mut().find(|(x, _)| x.material == f.material && x.color == f.color) {
+        match out.iter_mut().find(|(x, _)| x.material == f.material && x.color == f.color) {
             Some((_, g)) => *g += f.grams,
-            None => needed.push((f, f.grams)),
+            None => out.push((f, f.grams)),
         }
     }
+    out
+}
+
+/// The spool to load for each filament a print needs: the one that is in a printer, else the one
+/// with the least on it that is still enough. Filament without a spool is left out.
+pub fn spools_to_load<'a>(calcs: &[ItemCalc], spools: &'a [Spool], loaded: &[i64]) -> Vec<(f64, &'a Spool)> {
+    let pick = |(f, grams): (&crate::item_calc::Filament, f64)| {
+        // without a color only the owner knows which one
+        let list = if f.color.is_empty() { Vec::new() } else { spools_for(spools, &f.material, &f.color) };
+        let enough = list.iter().filter(|s| s.remaining_g() >= grams).min_by(|a, b| {
+            let first = |s: &Spool| !loaded.contains(&s.id);
+            first(a).cmp(&first(b)).then(a.remaining_g().total_cmp(&b.remaining_g()))
+        });
+        let best = enough.or_else(|| list.iter().max_by(|a, b| a.remaining_g().total_cmp(&b.remaining_g())));
+        best.map(|s| (grams, *s))
+    };
+    needed(calcs).into_iter().filter_map(pick).collect()
+}
+
+/// Filament that is not enough for what the calculations need, as text for the owner.
+pub fn shortage(calcs: &[ItemCalc], spools: &[Spool]) -> Option<String> {
+    let needed = needed(calcs);
     let g = |v: f64| crate::mail::number(v, 0);
     let short: Vec<String> = needed
         .iter()
@@ -408,6 +430,27 @@ T1\nG1 X10 Y10 E1.5\nT3 ; next\nG1 X20 E2\nTEMPERATURE_WAIT\n\
         let s = read("x.gcode", cura.as_bytes()).unwrap();
         assert_eq!((s.seconds, s.layer_height, s.filaments.len()), (5373.0, 0.12, 1));
         assert!((s.grams() - 5.965).abs() < 0.01, "{}", s.grams());
+    }
+
+    #[test]
+    fn spool_to_load() {
+        let db = crate::db::Db::open_memory();
+        let spool = |color: &str, hex: &str, left: f64| {
+            let id = db.create_spools(&crate::db::SpoolInput { material: "PLA".into(), color_name: color.into(), color_hex: hex.into(), initial_g: 1000.0, ..Default::default() }).unwrap()[0];
+            db.set_remaining(id, left).unwrap();
+            id
+        };
+        let (full, open, nearly_empty, _white) = (spool("Schwarz", "#101010", 1000.0), spool("Schwarz", "#101010", 300.0), spool("Schwarz", "#101010", 40.0), spool("Weiß", "#FFFFFF", 90.0));
+        let spools = db.spools(false).unwrap();
+        let f = |color: &str, grams: f64| crate::item_calc::Filament { material: "PLA".into(), color: color.into(), grams, ..Default::default() };
+        let pick = |list: Vec<crate::item_calc::Filament>, loaded: &[i64]| -> Vec<(f64, i64)> {
+            spools_to_load(&[ItemCalc { filaments: list, ..Default::default() }], &spools, loaded).iter().map(|(g, s)| (*g, s.id)).collect()
+        };
+        assert_eq!(pick(vec![f("#111111", 60.0), f("#101010", 20.0)], &[]), vec![(60.0, open), (20.0, nearly_empty)], "the opened one that is enough");
+        assert_eq!(pick(vec![f("#101010", 60.0)], &[full]), vec![(60.0, full)], "it is in the printer");
+        assert_eq!(pick(vec![f("#101010", 60.0)], &[nearly_empty]), vec![(60.0, open)], "in the printer, but not enough");
+        assert_eq!(pick(vec![f("#101010", 2000.0)], &[]), vec![(2000.0, full)]);
+        assert!(pick(vec![f("#00FF00", 5.0), f("", 5.0)], &[]).is_empty(), "no such spool, no color");
     }
 
     #[test]

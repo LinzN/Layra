@@ -296,7 +296,7 @@ dialog::backdrop { background: rgba(11,18,48,.36); -webkit-backdrop-filter: blur
 dialog .dh { padding: 16px 22px; border-bottom: 1px solid var(--line); font-weight: 700; font-size: 18px; letter-spacing: -.02em; }
 dialog .db { padding: 20px 22px; }
 dialog .df { padding: 14px 22px; border-top: 1px solid var(--line); background: var(--panel2); display: flex; justify-content: flex-end; gap: 8px; border-radius: 0 0 18px 18px; }
-#toast { position: fixed; right: 24px; bottom: 24px; background: #141b35; color: #fff; padding: 12px 18px; border-radius: var(--radius-in); box-shadow: 0 8px 24px rgba(15,23,42,.2); opacity: 0; transform: translateY(10px); transition: .2s; pointer-events: none; z-index: 100; max-width: 420px; }
+#toast { position: fixed; inset: auto 24px 24px auto; margin: 0; border: 0; background: #141b35; color: #fff; padding: 12px 18px; border-radius: var(--radius-in); box-shadow: 0 8px 24px rgba(15,23,42,.2); opacity: 0; transform: translateY(10px); transition: .2s; pointer-events: none; z-index: 100; max-width: min(420px, calc(100vw - 48px)); }
 #toast.show { opacity: 1; transform: none; }
 #toast.err { background: var(--bad); }
 .chips { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
@@ -349,7 +349,7 @@ dialog .df { padding: 14px 22px; border-top: 1px solid var(--line); background: 
     <label class="f wide" id="pwCode">Code aus der Authenticator-App (oder ein Ersatzcode)<input name="code" autocomplete="one-time-code"></label></div>
   <p class="small" id="pwErr" style="color:var(--bad);min-height:1.5em;margin:10px 0 0"></p></div>
   <div class="df"><button type="button" id="pwCancel">Abbrechen</button><button class="primary">Bestätigen</button></div></form></dialog>
-<div id="toast"></div>
+<div id="toast" popover="manual"></div>
 
 <script>
 "use strict";
@@ -361,6 +361,7 @@ const onr = (id) => (id >= 1e5 ? `A-${Math.floor(id / 1e5)}-${String(id % 1e5).p
 const eur = (v) => nf(2).format(v || 0) + " €";
 const grams = (v) => (Math.abs(v) >= 1000 ? nf(2).format(v / 1000) + " kg" : nf(0).format(v || 0) + " g");
 const num = (v, d = 1) => nf(d).format(v || 0);
+const numMax = (v, d = 1) => (v || 0).toLocaleString("de-DE", { maximumFractionDigits: d });
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const dur = (sec) => { sec = Math.max(0, Math.round(sec || 0)); const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60); return h ? `${h} h ${m} min` : `${m} min`; };
 const dt = (iso) => iso ? new Date(iso).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", year: "2-digit", hour: "2-digit", minute: "2-digit" }) : "–";
@@ -368,6 +369,8 @@ const colorOf = (c) => { if (!c) return "#888"; const h = String(c).replace("#",
 
 function toast(msg, err = false, ms = err ? 4500 : 2200) {
   const t = $("#toast"); t.textContent = msg; t.className = "show" + (err ? " err" : "");
+  // shown again it lies on top of a dialog that was opened after it
+  if (t.showPopover) { if (t.matches(":popover-open")) t.hidePopover(); t.showPopover(); }
   clearTimeout(toast._t); toast._t = setTimeout(() => (t.className = ""), ms);
 }
 // While a button's API calls run, it shows a spinner and cannot be clicked again.
@@ -1926,6 +1929,28 @@ function printLines(o) {
   return o.flow.prints.map((p) => `<div class="fcalc">${badge(statusBadge, p.status)}<span>${esc(p.filename.split("/").pop())}</span><span class="muted small">${esc(p.printer)} · ${dt(p.started)}${p.seconds ? ` · ${dur(p.seconds)}` : ""}${p.grams ? ` · ${grams(p.grams)}` : ""}</span>${p.position ? "" : `<button type="button" class="ghost small" data-funlink="${p.job_id}" title="Der Druck gehört nicht zu diesem Auftrag">Lösen</button>`}</div>`).join("");
 }
 
+// None of the shipping methods takes the parcel: the postage that does, with a button to use it.
+const largerPostage = (p, add) => (!p.postage ? "Keine deiner Versandarten passt, auch DHL nimmt es so nicht."
+  : add ? `Keine deiner Versandarten passt, ${esc(p.postage.name)} für ${eur(p.postage.price)} schon. <button type="button" class="ghost small" data-postage title="Du findest die neue Versandart unter Artikel → Versandarten">Anlegen und nehmen</button>`
+    : `${esc(p.postage.name)} für ${eur(p.postage.price)} passt.`);
+async function addPostage(p, ships) {
+  const days = ships.length ? ships[0].handling_days : 2;
+  const r = await api("/shipping-methods", { method: "POST", body: { name: p.name, price: p.price, cost: p.price, service: p.service, max_g: p.grams, max_size: p.size, handling_days: days, ebay_auto: true } });
+  toast(r.ebay_error ? `${p.name} angelegt, aber eBay: ${r.ebay_error}` : `Versandart ${p.name} angelegt, der Käufer zahlt ${eur(p.price)}`, !!r.ebay_error, 4500);
+  return r.id;
+}
+// Weight and size of the parcel, and whether the shipping method with this id takes it.
+function parcelNote(o, ships, id, add) {
+  const p = o.parcel, why = p.unfit[id], name = (x) => esc((ships.find((m) => m.id === x) || {}).name || "");
+  if (why) return `<p class="warn">${esc(why)} ${p.suggested ? `${name(p.suggested)} passt.` : largerPostage(p, add)}</p>`;
+  return p.parcel ? `<p class="small muted">Paket ${esc(p.parcel)}.${id && ships.some((m) => m.id === id && (m.limits.grams || m.limits.size)) ? ` Es passt in ${name(id)}.` : ""}</p>` : "";
+}
+// Which spool goes into the printer and where it is.
+function spoolLines(o) {
+  return o.spools.map((s) => `<div class="fcalc">${dotLabel({ label: s.label, color: s.color, grams: s.grams })}<span>${s.loaded ? `steckt in ${esc(s.loaded)}` : esc(s.location)}</span>
+    <span class="small muted">${grams(s.left)} drauf${s.dried && !s.loaded ? `, getrocknet ${agoDays(s.dried)}` : ""}</span></div>`).join("");
+}
+
 // Several positions from the shelf, each with its own button.
 function goodsLines(o, label) {
   const list = o.positions.map((p) => p.item).filter((i) => !i.discount && !isShipping(i));
@@ -1956,16 +1981,20 @@ function flowPanel(c, s) {
       break;
     case "angebot": {
       const goods = o.positions.filter((p) => !isShipping(p.item)), sum = goods.reduce((a, p) => a + p.total, 0), one = goods.length === 1 ? goods[0].item : null;
-      const ship = o.positions.find((p) => isShipping(p.item)), cur = ship ? o.shipping_id || "" : ord.source === "shop" ? (ships.filter((m) => !m.archived).sort((x, y) => x.price - y.price)[0] || { id: 0 }).id : 0;
+      const ship = o.positions.find((p) => isShipping(p.item)), had = ship ? o.shipping_id || "" : 0;
+      // another one if the parcel turned out bigger or heavier than thought
+      const cur = o.parcel.suggested && (o.parcel.unfit[had] || (!ship && ord.source === "shop")) ? o.parcel.suggested : ship || ord.source !== "shop" ? had : (ships.filter((m) => !m.archived).sort((x, y) => x.price - y.price)[0] || { id: 0 }).id;
       const canList = o.ebay_ready || (o.ebay && o.ebay.status === "aktiv"), to = o.mail_ready && ord.customer_email;
       c.price = { sum, ship: ship ? ship.total : 0 };
       if (done) { main = calcLines(o); b = (sale ? "" : act("text", "Noch einmal senden")) + act("pdf", "PDF ansehen"); break; }
       main = `${calcLines(o)}
         <div class="form" style="max-width:640px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr))">
           ${one ? `<label class="f">${one.quantity > 1 ? `Preis je Stück (${num(one.quantity, 0)} Stück)` : "Preis"} (€)<input type="number" id="fqprice" min="0" step="0.01" value="${one.unit_price}"></label>` : `<div class="fcol">Preis<span style="font-size:14px;color:var(--text);padding:7px 0">${eur(sum)}, änderst du unten bei den Positionen</span></div>`}
-          <label class="f">Versand<select id="fqship">${ship && !o.shipping_id ? `<option value="" selected>${esc(firstLine(ship.item.description.replace(/^versand\n/i, "")))} · ${eur(ship.total)}</option>` : ""}${ships.filter((m) => !m.archived || m.id === cur).map((m) => `<option value="${m.id}" data-price="${m.price}" ${m.id === cur ? "selected" : ""}>${esc(m.name)} · ${m.price > 0 ? eur(m.price) : "kostenlos"}</option>`).join("")}<option value="0" data-price="0" ${cur === 0 ? "selected" : ""}>Kunde holt ab</option></select></label>
+          <label class="f">Versand<select id="fqship">${ship && !o.shipping_id ? `<option value="" selected>${esc(firstLine(ship.item.description.replace(/^versand\n/i, "")))} · ${eur(ship.total)}</option>` : ""}${ships.filter((m) => !m.archived || m.id === cur).map((m) => `<option value="${m.id}" data-price="${m.price}" ${m.id === cur ? "selected" : ""}>${esc(m.name)} · ${m.price > 0 ? eur(m.price) : "kostenlos"}${o.parcel.unfit[m.id] ? " · passt nicht" : ""}</option>`).join("")}<option value="0" data-price="0" ${cur === 0 ? "selected" : ""}>Kunde holt ab</option></select></label>
           <div class="fcol">Zusammen<span id="fqsum" style="font-size:17px;font-weight:700;color:var(--text);padding:4px 0"></span></div>
         </div>
+        ${had && cur !== had ? `<p class="small">${esc(o.parcel.unfit[had])} Darum ist jetzt eine größere Versandart gewählt.</p>` : ""}
+        <div id="fqpar"></div>
         ${canList ? `<label class="small"><input type="checkbox" id="fqebay" checked> Bei eBay reserviert einstellen${to ? " und den Link mitschicken" : ""}</label>` : `<p class="small muted">eBay ist noch nicht verbunden. Das Angebot geht nur per E-Mail raus.</p>`}
         <p class="small muted">${to ? `Geht an ${esc(ord.customer_email)}, mit dem Angebot als PDF.` : !o.mail_ready ? "E-Mail ist in Layra noch nicht eingerichtet, das Angebot wird nur bei eBay eingestellt." : "Im Auftrag steht keine E-Mail-Adresse, das Angebot wird nur bei eBay eingestellt."}${o.profit ? ` Nach Kosten und Gebühren bleiben dir etwa ${eur(o.profit)}.` : ""}</p>`;
       b = act("send", "Angebot senden", "primary") + (to ? act("text", "Text ansehen") : "") + act("pdf", "PDF ansehen") + act("ok", "Ohne Angebot weiter", "ghost", "Der Kunde hat schon zugesagt") + act("decline", "Absagen", no);
@@ -1983,16 +2012,16 @@ function flowPanel(c, s) {
     case "drucken": {
       const free = c.jobs.filter((j) => !j.order_id).slice(0, 40);
       const known = o.calcs.some((x) => x.files.length), models = ["open", "problem"].includes(s.state) ? modelLinks(o, known) : "";
-      main = `${known ? "" : models}${calcLines(o)}${known ? models : ""}${printLines(o)}${free.length ? `<label class="f" style="max-width:460px">Druck von Hand zuordnen<select id="fjob"><option value="">Druck auswählen …</option>${free.map((j) => `<option value="${j.id}">${esc(jobName(j))}${j.status === "running" ? " · läuft" : ""}</option>`).join("")}</select></label>` : ""}`;
+      main = `${known ? "" : models}${calcLines(o)}${["open", "problem"].includes(s.state) ? spoolLines(o) : ""}${known ? models : ""}${printLines(o)}${free.length ? `<label class="f" style="max-width:460px">Druck von Hand zuordnen<select id="fjob"><option value="">Druck auswählen …</option>${free.map((j) => `<option value="${j.id}">${esc(jobName(j))}${j.status === "running" ? " · läuft" : ""}</option>`).join("")}</select></label>` : ""}`;
       b = done ? act("reprint", "Nochmal drucken", "ghost") : act("ok", "Ist gedruckt", s.state === "open" ? "primary" : "");
       break;
     }
     case "packen":
-      main = goodsLines(o, "Nochmal drucken");
-      b = (done ? "" : act("ok", "Verpackt", "primary")) + act("slip", "Lieferschein drucken", "", "Für das Paket, ohne Preise, mit Hersteller und Modellnummer") + (main ? "" : act("reprint", "Nicht in Ordnung, nochmal drucken", "ghost"));
+      main = (done || !o.same_parcel.length ? "" : `<p class="warn">Vom selben Käufer ist noch offen: ${o.same_parcel.map((x) => `<a href="#order-${x.id}">${esc(x.number)} ${esc(x.title)}</a>`).join(", ")}. Beides passt vielleicht in ein Paket.</p>`) + goodsLines(o, "Nochmal drucken");
+      b = (done ? "" : act("ok", "Verpackt", "primary")) + act("slip", "Lieferschein drucken", "", "Für das Paket, ohne Preise, mit Hersteller und Modellnummer") + (main.includes("data-freprint") ? "" : act("reprint", "Nicht in Ordnung, nochmal drucken", "ghost"));
       break;
     case "label":
-      main = `${o.ship_labels.map((l) => `<div class="row"><button type="button" class="${done ? "" : "primary"}" data-slprint="${l.id}">Drucken</button><a href="/api/ship-labels/${l.id}" title="Original herunterladen">${esc(l.name)}</a><span class="small muted">${dt(l.created)}</span><button type="button" class="ghost danger" data-sldel="${l.id}">Löschen</button></div>`).join("")}
+      main = `${done || o.ship_labels.length ? "" : parcelNote(o, ships, o.shipping_id)}${o.ship_labels.map((l) => `<div class="row"><button type="button" class="${done ? "" : "primary"}" data-slprint="${l.id}">Drucken</button><a href="/api/ship-labels/${l.id}" title="Original herunterladen">${esc(l.name)}</a><span class="small muted">${dt(l.created)}</span><button type="button" class="ghost danger" data-sldel="${l.id}">Löschen</button></div>`).join("")}
         ${dropZone("flabel", o.ship_labels.length ? "Weiteres Label hierher ziehen" : "Versandlabel hierher ziehen oder auswählen", "PDF oder PNG, zum Beispiel von eBay. Layra bringt es auf die Größe deiner Etiketten.", ".pdf,.png,application/pdf,image/png")}`;
       b = (sale && !done ? link(sale.url, o.ebay_order ? "Bei eBay kaufen" : "Bei Etsy öffnen", o.ship_labels.length ? "btn" : "btn primary") : "") + (done ? "" : act("ok", "Ohne Label weiter", "ghost"));
       break;
@@ -2087,6 +2116,10 @@ function bindFlow(c) {
     const total = () => {
       const opt = $("#fqship").selectedOptions[0], ship = opt.dataset.price === undefined ? c.price.ship : +opt.dataset.price;
       $("#fqsum").textContent = eur(c.price.sum + ship);
+      const note = $("#fqpar");
+      note.innerHTML = opt.value === "0" ? "" : parcelNote(o, c.ships, +opt.value, true);
+      const b = note.querySelector("[data-postage]");
+      if (b) b.onclick = () => go(() => addPostage(o.parcel.postage, c.ships));
     };
     $("#fqship").onchange = total; total();
   }
@@ -2559,11 +2592,12 @@ function specFields(box, { name, value, label, placeholder = "", onlyRequired = 
   };
 }
 
-async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = []) {
+// `files`: dropped files the article starts with, `later`: those of further articles, one dialog each.
+async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = [], later = [], total = 1) {
   const [{ methods: ships }, { models: libModels }, fees] = await Promise.all([api("/shipping-methods"), loadModels(), api("/fees")]);
   const v = pr || preset || { name: "", description: "", price: 0, cost: 0, archived: false };
   const shipSel = ships.filter((m) => !m.archived || m.id === v.shipping_id);
-  const e = (pr && pr.ebay) || { enabled: false, quantity: 1, title: "", description: "", category_id: "", aspects: "", on_demand: 0 };
+  const e = (pr && pr.ebay) || (preset && preset.ebay) || { enabled: false, quantity: 1, title: "", description: "", category_id: "", aspects: "", on_demand: 0 };
   const et = (pr && pr.etsy) || { enabled: false, title: "", description: "", tags: "", taxonomy_id: "", shipping_profile_id: "" };
   const imgs = (pr && pr.images) || [];
   const md = pr && pr.model;
@@ -2590,7 +2624,7 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
           <div class="small muted" id="eodhint"></div></div>
         ${e.status ? `<div class="wide small">${ebayBadge(e)} ${e.url ? `<a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(e.url)}</a>` : ""}${e.sold ? ` · ${e.sold} verkauft` : ""}${e.error ? `<div style="color:var(--bad)">${esc(e.error)}</div>` : ""}</div>` : ""}
       </div>` : "";
-  const p = dialog(pr ? "Artikel bearbeiten" : "Neuer Artikel", `<div class="form">
+  const p = dialog(pr ? "Artikel bearbeiten" : total > 1 ? `Neuer Artikel (${total - later.length} von ${total})` : "Neuer Artikel", `<div class="form">
       <div class="wide">${dropZone("pdrop", pr ? "Fotos, 3D-Modell oder neue Druckdatei ablegen" : "Druckdatei, 3D-Modell und Fotos ablegen", pr ? "Layra ordnet sie selbst zu" : "Alles auf einmal: Layra füllt Name, Druckzeit, Filament, Kosten und Preis aus", ".gcode,.gco,.3mf,.stl,.obj,.amf,image/jpeg,image/png,image/webp", true)}</div>
       <label class="f wide">Name *<input name="n" required autofocus value="${esc(v.name)}" placeholder="z. B. Schlüsselanhänger Wunschname"></label>
       <div class="f fcol wide"><span class="row" style="gap:8px"><label for="pdet">Details (stehen klein unter dem Namen)</label><span class="spacer"></span><button type="button" class="ghost" id="aidet" style="padding:2px 8px;font-size:12px" title="Kurze Detailzeile mit KI erstellen">✨ generieren</button></span><textarea id="pdet" name="d" rows="2" placeholder="z. B. PLA, Farbe nach Wahl">${esc(v.description)}</textarea></div>
@@ -2604,6 +2638,7 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
       <label class="f">Mindestbestand<input type="number" name="ms" min="0" step="1" value="${v.min_stock || 0}" title="Sind weniger da, steht der Artikel unter „Zu tun“ zum Nachdrucken. 0 = aus"></label>
       </div>
       <label class="f wide">Versandart<span class="row" style="gap:8px"><select name="sh" style="flex:1" title="Versandarten legst du unter Artikel → Versandarten an"><option value="0">– keine –</option>${shipSel.map((m) => `<option value="${m.id}" ${m.id === v.shipping_id ? "selected" : ""}>${esc(m.name)} · ${m.price > 0 ? eur(m.price) : "kostenlos"}</option>`).join("")}</select></span>
+        <span class="small" id="shpar"></span>
         <span class="small muted">${ebayOn ? "Gilt bei eBay als Versand des Angebots und kommt" : "Kommt"} automatisch als Position in den Auftrag, wenn du den Artikel hinzufügst.</span></label>
       <div class="f wide" id="feeprev"></div>
       <div class="f wide" style="border-top:1px solid var(--line);margin-top:6px;padding-top:12px"><strong>Varianten</strong> <span class="small muted">(z. B. Farben mit eigenem Preis, Bestand und Bild${ebayOn ? ". Bei eBay wird daraus ein Angebot mit Auswahl" : ""})</span>
@@ -2627,7 +2662,7 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
           ${libModels.some((m) => m.has_preview) ? `<select name="mlib" style="align-self:center;max-width:220px" title="Modell aus der Bibliothek nehmen">${modelOptions(libModels.filter((m) => m.has_preview), null, "oder aus Bibliothek …")}</select>` : ""}<span class="small muted" id="mdlsel" style="align-self:center"></span></div></div>
       ${ebayBox}
       ${etsyBox}
-    </div>`, [{ label: "Abbrechen" }, { label: "Speichern", cls: "primary", submit: true, action: async () => {
+    </div>`, [{ label: "Abbrechen" }, { label: "Speichern", cls: "primary", submit: true, value: true, action: async () => {
       const f = $("#dlgForm").elements;
       readVars();
       const body = { name: f.n.value, description: f.d.value, price: +f.p.value || 0, cost: +f.c.value || 0, archived: f.a ? f.a.checked : false, stock: vrows.length ? null : Math.max(0, Math.round(+f.s.value || 0)), location: f.l.value, shipping_id: +f.sh.value || 0,
@@ -2699,7 +2734,10 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
   f.elements.sh.addEventListener("change", feePreview);
   if (f.elements.eb) f.elements.eb.addEventListener("change", feePreview);
   // ---- what one print of the article takes, and the price that follows from it
-  let calc = v.calc ? JSON.parse(JSON.stringify(v.calc)) : null, calcRun = 0, sliced = [], sliceMode = "", short = "", fileVars = false;
+  let calc = v.calc ? JSON.parse(JSON.stringify(v.calc)) : null, calcRun = 0, short = "", fileVars = false;
+  // dropped files, those of the slicer among them, how many prints that are, and all of them once
+  // the dialog goes on with a part of them
+  let dropped = [], sliced = [], sliceMode = "", prints = 0, batch = null, fileName = "";
   const auto = { p: calc && !pr ? v.price : 0, c: calc && calc.result ? calc.result.cost_per_piece : calc ? v.cost : 0 };
   const cents = (a, b) => Math.abs((+a || 0) - (+b || 0)) < 0.005;
   // a field follows the calculation until the owner puts something else in
@@ -2713,10 +2751,17 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
         <span>${calc.quantity} Stück</span><span>Selbstkosten ${eur(r.cost_per_piece)} je Stück</span><span class="small muted">${esc(from)}</span></div>
       <div class="row" style="gap:8px;margin-top:4px"><span>Preisvorschlag <strong>${eur(r.price_per_piece)}</strong> <span class="small muted">mit ${num(calc.labor_minutes, 0)} min Arbeit${r.fee > 0 ? `, ${calc.channel === "etsy" ? "Etsy" : "eBay"}-Gebühren` : ""} und deiner Marge</span></span>
         ${cents(f.elements.p.value, r.price_per_piece) ? "" : `<button type="button" class="ghost small" id="pctake">Übernehmen</button>`}</div>
-      ${sliced.length > 1 ? `<label class="small" style="display:block;margin-top:6px">Die ${sliced.length} Druckdateien sind <select id="pcmode" style="padding:3px 28px 3px 8px"><option value="teile">Teile, die zusammen ein Stück ergeben</option><option value="varianten">derselbe Artikel in anderer Farbe</option></select></label>` : ""}
+      ${prints > 1 ? `<label class="small" style="display:block;margin-top:6px">Die ${prints} Druckdateien sind <select id="pcmode" style="padding:3px 28px 3px 8px"><option value="teile">Teile, die zusammen ein Stück ergeben</option><option value="varianten">derselbe Artikel in anderer Farbe</option>${pr ? "" : `<option value="einzeln">verschiedene Artikel, einer nach dem anderen</option>`}</select></label>` : ""}
       ${short ? `<div class="small" style="color:var(--warn, #b45309);margin-top:4px">${esc(short)}</div>` : ""}`;
     if ($("#pctake")) $("#pctake").onclick = () => { f.elements.p.value = r.price_per_piece.toFixed(2); auto.p = r.price_per_piece; feePreview(); drawCalc(); };
-    if ($("#pcmode")) { $("#pcmode").value = sliceMode; $("#pcmode").onchange = () => { sliceMode = $("#pcmode").value; readSliced(); }; }
+    if ($("#pcmode")) {
+      $("#pcmode").value = batch ? "einzeln" : sliceMode;
+      $("#pcmode").onchange = () => {
+        sliceMode = $("#pcmode").value;
+        if (batch) { ({ dropped, sliced } = batch); batch = null; later = []; total = 1; fill(dropped); }
+        readSliced();
+      };
+    }
   };
   const recalc = async () => {
     if (!calc) return drawCalc();
@@ -2731,6 +2776,31 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
     follow("c", c.result.cost_per_piece);
     if (!pr) follow("p", c.result.price_per_piece);
     feePreview(); drawCalc();
+    await checkParcel();
+  };
+  // weight and size say which shipping methods the parcel fits
+  let parts = [], parcel = null, usual = null, autoShip = 0;
+  const pickShip = (id) => { const x = f.elements; if (id && +x.sh.value !== id) { x.sh.value = autoShip = id; x.sh.dispatchEvent(new Event("change")); } };
+  const drawParcel = () => {
+    const box = $("#shpar"), why = parcel && parcel.unfit[+f.elements.sh.value], best = parcel && ships.find((m) => m.id === parcel.suggested);
+    if (!box) return;
+    const none = parcel && !best && (parcel.postage || shipSel.length) && shipSel.every((m) => parcel.unfit[m.id]) ? largerPostage(parcel, true) : "";
+    box.innerHTML = why ? `<span style="color:var(--bad)">${esc(why)}</span> ${best ? `<button type="button" class="ghost small" id="shtake">${esc(best.name)} nehmen</button>` : none}`
+      : parcel && parcel.parcel ? `Paket ${esc(parcel.parcel)}. ${none}` : none;
+    if ($("#shtake")) $("#shtake").onclick = () => { pickShip(best.id); drawParcel(); };
+    const add = box.querySelector("[data-postage]");
+    if (add) add.onclick = async () => {
+      const id = await addPostage(parcel.postage, shipSel), m = (await api("/shipping-methods")).methods.find((y) => y.id === id);
+      ships.push(m); shipSel.push(m);
+      f.elements.sh.append(new Option(`${m.name} · ${eur(m.price)}`, m.id));
+      pickShip(m.id); await checkParcel();
+    };
+  };
+  const checkParcel = async () => {
+    if (!calc && !parts.length && !md) return;
+    parcel = await api("/parcel", { method: "POST", body: { calc, parts, product_id: pr ? pr.id : null } });
+    await usualShipping();
+    drawParcel();
   };
   let calcTimer = 0;
   const recalcSoon = () => { clearTimeout(calcTimer); calcTimer = setTimeout(recalc, 250); };
@@ -2751,16 +2821,46 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
   $("#pcalc").innerHTML = `<div id="pcsum"></div><details id="pcopen" style="margin-top:4px"><summary class="small" style="cursor:pointer"></summary><div id="pcvals" style="margin-top:8px"></div></details>`;
   $("#pcopen").ontoggle = () => { if ($("#pcopen").open) calcFields(); };
   drawCalc();
-  if (calc && !calc.result) recalc();
+  if (calc && !calc.result) recalc(); else checkParcel();
+  const put = (input, l) => { const t = new DataTransfer(); for (const y of l) t.items.add(y); input.files = t.files; input.onchange(); };
+  // a project keeps its colors, so it goes before an STL
+  const modelsOf = (l) => l.filter((y) => isModel(y.name) && !/\.gcode\.3mf$/i.test(y.name)).sort((a, b) => /\.3mf$/i.test(b.name) - /\.3mf$/i.test(a.name));
+  // Several articles at once: photos and models go to the print file that has the same name.
+  const share = (names) => {
+    const key = (n) => ` ${n.toLowerCase().replace(/[^a-z0-9äöüß]+/g, " ").trim()} `;
+    const own = names.map((n) => [dropped.find((y) => y.name === n.file)]), keys = names.map((n) => key(n.name)), rest = [];
+    for (const y of dropped.filter((y) => !own.some((l) => l[0] === y))) {
+      const fits = keys.map((k, i) => i).filter((i) => key(y.name).startsWith(keys[i])).sort((a, b) => keys[b].length - keys[a].length);
+      if (fits.length) own[fits[0]].push(y); else rest.push(y);
+    }
+    if (rest.length) toast(`Zu keinem Artikel passt der Name von ${rest.map((y) => y.name).join(", ")}. Füg die Dateien selbst beim richtigen Artikel hinzu.`, true);
+    return own;
+  };
+  const fill = (l) => { const x = f.elements; put(x.imgs, l.filter((y) => isPhoto(y.name))); put(x.mdl, modelsOf(l).slice(0, 1)); };
   // Values of the sliced files.
   const readSliced = async () => {
-    const x = f.elements, r = await uploadTo(`/slice/read?mode=${sliceMode}`, sliced);
-    if (!r || !r.calc) return false;
-    const had = calc;
+    const x = f.elements, models = modelsOf(dropped).filter((y) => !sliced.includes(y));
+    const r = await uploadTo(`/slice/read?mode=${sliceMode}`, sliced);
+    if (!r) return false;
+    if (pr && r.mode === "einzeln") { sliceMode = "teile"; return readSliced(); }
+    if (r.mode === "einzeln") {
+      const own = share(r.names);
+      batch = { dropped, sliced }; later = own.slice(1); total = prints = own.length;
+      dropped = own[0]; sliced = dropped.filter((y) => isSliced(y.name)); sliceMode = "";
+      fill(dropped);
+      return readSliced();
+    }
+    parts = r.parts;
+    // the sizes for the parcel are in the models, colors of one article share one
+    if (!parts.length && models.length) parts = ((await uploadTo("/slice/read", r.mode === "varianten" ? models.slice(0, 1) : models)) || r).parts;
+    if (!r.calc) { await checkParcel(); return false; }
+    const had = calc, oldName = x.n.value;
     calc = r.calc; sliceMode = r.mode; short = r.shortage || "";
+    if (!batch) prints = r.names.length;
+    if (!pr) $("#dlgTitle").textContent = total > 1 ? `Neuer Artikel (${total - later.length} von ${total})` : "Neuer Artikel";
     if (had && had.edited && had.labor_minutes > 0) calc.labor_minutes = had.labor_minutes;
     x.pp.value = r.print_pieces;
-    if (!x.n.value.trim()) x.n.value = r.name;
+    if (!oldName.trim() || oldName === fileName) x.n.value = fileName = r.name;
     if (!x.d.value.trim()) x.d.value = r.details;
     // the files are the article in several colors
     if (r.variants.length > 1 && (fileVars || !vrows.length)) {
@@ -2772,34 +2872,42 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
   };
   // Every file finds its place: photos, model and what the slicer says about the print.
   const takeFiles = async (list) => {
-    const x = f.elements, put = (input, l) => { const t = new DataTransfer(); for (const y of l) t.items.add(y); input.files = t.files; input.onchange(); };
-    const photos = list.filter((y) => isPhoto(y.name)), prints = list.filter((y) => isSliced(y.name));
-    // a project keeps its colors, so it goes before an STL
-    const models = list.filter((y) => isModel(y.name) && !/\.gcode\.3mf$/i.test(y.name)).sort((a, b) => /\.3mf$/i.test(b.name) - /\.3mf$/i.test(a.name));
-    const other = list.filter((y) => !photos.includes(y) && !prints.includes(y) && !models.includes(y));
+    const x = f.elements, photos = list.filter((y) => isPhoto(y.name)), sl = list.filter((y) => isSliced(y.name)), models = modelsOf(list);
+    const other = list.filter((y) => !photos.includes(y) && !sl.includes(y) && !models.includes(y)), before = [...x.imgs.files];
     if (other.length) toast(`${other.map((y) => y.name).join(", ")}: Das ist weder Druckdatei noch 3D-Modell oder Foto (JPG, PNG, WebP)`, true);
-    if (photos.length) put(x.imgs, [...x.imgs.files, ...photos]);
+    if (photos.length) put(x.imgs, [...before, ...photos]);
     if (models.length) put(x.mdl, [models[0]]);
-    if (models.length + prints.length) usualShipping();
-    if (prints.length) {
-      sliced = prints; sliceMode = "";
+    if (sl.length || models.length) {
+      dropped = [...before, ...list]; sliced = sl.length ? sl : models; sliceMode = ""; batch = null;
       if (!(await readSliced())) { sliced = []; toast(models.length ? "Modell übernommen. Druckzeit und Filament stehen erst nach dem Slicen in der Datei." : "In der Datei stehen keine Werte vom Slicer. Exportiere den G-Code oder speichere das Projekt nach dem Slicen.", !models.length); }
+      const stem = (y) => y.name.replace(/\.[^.]+$/, ""), [own, ...more] = modelsOf(dropped), lost = more.filter((y) => stem(y) !== stem(own));
+      if (lost.length) toast(`Ein Artikel hat nur ein 3D-Modell, hier ${own.name}. ${lost.map((y) => y.name).join(", ")} wird nicht gespeichert.`, false, 7000);
     }
     if (!x.n.value.trim() && (models.length || photos.length)) x.n.value = (models[0] || photos[0]).name.replace(/(\.gcode)?\.[^.]+$/i, "").replace(/[_-]+/g, " ").trim();
     titleCount(); ebayFacts();
   };
-  // A new article ships like the newest one.
+  // A new article ships like the newest one, unless its parcel is too big or heavy for that.
   const usualShipping = async () => {
     const x = f.elements;
-    if (pr || +x.sh.value) return;
-    const last = (await api("/products")).products.filter((y) => !y.archived && ships.some((m) => m.id === y.shipping_id && !m.archived)).sort((a, b) => b.id - a.id)[0];
-    // the only one, if there is nothing to go by
-    const usual = last ? last.shipping_id : (shipSel.length === 1 ? shipSel[0].id : 0);
-    if (usual && !+x.sh.value) { x.sh.value = usual; x.sh.dispatchEvent(new Event("change")); }
+    if (pr || (+x.sh.value && +x.sh.value !== autoShip)) return;
+    if (usual === null) {
+      const last = (await api("/products")).products.filter((y) => !y.archived && ships.some((m) => m.id === y.shipping_id && !m.archived)).sort((a, b) => b.id - a.id)[0];
+      // the only one, if there is nothing to go by
+      usual = last ? last.shipping_id : (shipSel.length === 1 ? shipSel[0].id : 0);
+      // and goes to eBay like it
+      const le = last && last.ebay;
+      if (x.eb && !x.eb.checked && dropped.length && le && le.enabled) {
+        x.eb.checked = true;
+        if (le.on_demand && x.eod) { x.eod.checked = true; x.eodn.value = le.on_demand; }
+        x.eb.dispatchEvent(new Event("change")); demandHint();
+      }
+    }
+    const none = parcel && parcel.unfit[usual];
+    pickShip((usual && !none) ? usual : (parcel && parcel.suggested) || usual);
   };
   bindDrop($("#pdrop"), takeFiles);
   f.elements.pp.addEventListener("input", recalcSoon);
-  f.elements.sh.addEventListener("change", () => { if (calc) recalc(); });
+  f.elements.sh.addEventListener("change", () => { drawParcel(); if (calc) recalc(); });
   const demandHint = () => {
     const x = f.elements, m = ships.find((y) => y.id === +x.sh.value);
     if (!x.eod) return;
@@ -2966,7 +3074,10 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
     b.closest("[data-img]").remove(); refreshImgs("Bild gelöscht", r);
   }));
   if (files.length) takeFiles(files);
-  return p;
+  const saved = await p;
+  if (!later.length) return;
+  if (saved) return productDialog(null, null, ebayOn, etsyOn, later[0], later.slice(1), total);
+  toast(later.length === 1 ? "Ein weiterer Artikel wurde nicht angelegt." : `${later.length} weitere Artikel wurden nicht angelegt.`, true);
 }
 
 /// First picture of an article, else the preview of its 3D model.
@@ -3326,8 +3437,9 @@ views.labels = async () => {
 // ---------- shipping methods ----------
 views.shipping = async () => {
   const view = $("#view");
-  const { methods, ebay_connected: ebayOn, default_policy } = await api("/shipping-methods");
-  views.shipping.ebay = ebayOn;
+  const { methods, ebay_connected: ebayOn, default_policy, postage } = await api("/shipping-methods");
+  Object.assign(views.shipping, { ebay: ebayOn, postage: postage.filter((p) => !methods.some((m) => !m.archived && m.name === p.name)) });
+  const upTo = (l) => [l.grams ? `${numMax(l.grams / 1000, 3)} kg` : "", l.size ? `${l.size.map((x) => numMax(x)).join(" × ")} cm` : ""].filter(Boolean).join(", ");
   const act = methods.filter((m) => !m.archived);
   const ebayState = (m) => {
     if (!ebayOn) return `<span class="muted small">–</span>`;
@@ -3339,16 +3451,18 @@ views.shipping = async () => {
   view.innerHTML = `
     <div class="head"><div class="row"><a href="#products" class="small" style="text-decoration:none">← Artikel</a><h2 style="margin-left:8px">Versandarten</h2></div><div class="row">${ebayOn ? `<button id="shipcheck" title="Liest die Versandrichtlinien und die Richtlinie jedes Angebots direkt von eBay">Bei eBay prüfen</button>` : ""}<button class="primary" id="newship">+ Neue Versandart</button></div></div>
     <div class="card tablewrap">
-    ${methods.length ? `<table><thead><tr><th></th><th>Name</th><th class="num">Preis</th>${ebayOn ? `<th class="num" title="bei eBay, für jedes weitere Stück derselben Bestellung">je weiteres Stück</th>` : ""}<th class="num">Porto (deine Kosten)</th>${ebayOn ? `<th class="num" title="eBay-Bearbeitungszeit">Versand in</th>` : ""}<th class="num">Artikel</th>${ebayOn ? "<th>eBay</th>" : ""}<th></th></tr></thead>
+    ${methods.length ? `<table><thead><tr><th></th><th>Name</th><th class="num">Preis</th>${ebayOn ? `<th class="num" title="bei eBay, für jedes weitere Stück derselben Bestellung">je weiteres Stück</th>` : ""}<th class="num">Porto (deine Kosten)</th><th title="Danach wählt Layra die Versandart">Nimmt höchstens</th>${ebayOn ? `<th class="num" title="eBay-Bearbeitungszeit">Versand in</th>` : ""}<th class="num">Artikel</th>${ebayOn ? "<th>eBay</th>" : ""}<th></th></tr></thead>
       <tbody>${methods.map((m) => { const i = act.indexOf(m); return `<tr style="${m.archived ? "opacity:.55" : ""}">
         <td style="white-space:nowrap">${m.archived ? "" : `<button class="ghost icon" data-smove="${m.id}" data-d="-1" title="nach oben" ${i ? "" : "disabled"}>↑</button><button class="ghost icon" data-smove="${m.id}" data-d="1" title="nach unten" ${i < act.length - 1 ? "" : "disabled"}>↓</button>`}</td>
         <td><strong>${esc(m.name)}</strong>${m.archived ? ` <span class="badge">archiviert</span>` : ""}</td>
         <td class="num">${m.price > 0 ? eur(m.price) : "kostenlos"}</td>${ebayOn ? `<td class="num muted">${m.price > 0 ? eur(m.extra_price) : "–"}</td>` : ""}<td class="num muted">${eur(m.cost)}</td>
+        <td class="small">${upTo(m.limits) || `<span class="muted">nicht bekannt</span>`}</td>
         ${ebayOn ? `<td class="num">${m.handling_days} ${m.handling_days === 1 ? "Tag" : "Tagen"}</td>` : ""}<td class="num">${m.articles}</td>
         ${ebayOn ? `<td>${ebayState(m)}${m.ebay_error ? `<div class="small" style="color:var(--bad);max-width:280px;white-space:normal">${esc(m.ebay_error)}</div>` : ""}</td>` : ""}
         <td class="num"><button class="ghost" data-sedit="${m.id}">Bearbeiten</button><button class="ghost danger" data-sdel="${m.id}">Löschen</button></td></tr>`; }).join("")}</tbody></table>`
       : `<div class="empty">Noch keine Versandarten. Lege z. B. „DHL Paket“ für 5,49 € oder „Großbrief“ an.</div>`}
     </div>
+    <p class="small muted">Bei Shop-Anfragen und neuen Artikeln wählt Layra die günstigste Versandart, in die das Paket nach Größe und Gewicht passt. Sinnvoll sind deshalb mehrere, zum Beispiel DHL Päckchen M, Paket 2 kg und Paket 5 kg.</p>
     <p class="small muted">Wähle die Versandart beim Artikel. Fügst du den Artikel einem Auftrag hinzu, kommt der Versand als Position mit. ${ebayOn ? `Bei eBay legt Layra pro Versandart eine Versandrichtlinie „Layra: Name“ an und hält sie mit Preis und Versandservice aktuell. Artikel ohne Versandart nutzen die Standard-Versandrichtlinie aus Einstellungen → eBay${default_policy ? "" : " (noch keine gewählt)"}.` : "Ist eBay verbunden, legt Layra pro Versandart eine passende Versandrichtlinie an."}</p>`;
   $("#newship").onclick = () => shipDialog(null);
   if ($("#shipcheck")) $("#shipcheck").onclick = async () => {
@@ -3384,18 +3498,21 @@ views.shipping = async () => {
 };
 
 async function shipDialog(m) {
-  const ebayOn = views.shipping.ebay;
+  const { ebay: ebayOn, postage } = views.shipping, l = m ? m.limits : {}, own = (x, was) => (x > 0 ? x : was);
   const v = m || { name: "", price: 0, extra_price: 0, cost: 0, service: "DE_DHLPaket", handling_days: 2, ebay_auto: true, ebay_policy: "", archived: false };
   const [sv, pol] = ebayOn ? await Promise.all([api("/shipping-methods/services").catch(() => ({ services: [] })), api("/ebay/policies").catch(() => ({ fulfillment: [] }))]) : [{ services: [] }, { fulfillment: [] }];
   const services = sv.services.some((x) => x.code === v.service) || !v.service ? sv.services : [{ code: v.service, name: v.service }, ...sv.services];
-  const own = (pol.fulfillment || []).filter((p) => !String(p.name).startsWith("Layra: ") || p.id === v.ebay_policy);
+  const mine = (pol.fulfillment || []).filter((p) => !String(p.name).startsWith("Layra: ") || p.id === v.ebay_policy);
   const done = dialog(m ? `Versandart ${m.name}` : "Neue Versandart", `<div class="form">
+      ${!m && postage.length ? `<label class="f wide">Vorlage<select name="tpl"><option value="">– selbst eintragen –</option>${postage.map((p, i) => `<option value="${i}">${esc(p.name)} · ${eur(p.price)}</option>`).join("")}</select><span class="small muted">Online-Preise und Grenzen von DHL ab Januar 2027. Den Preis für den Käufer kannst du ändern.</span></label>` : ""}
       <label class="f wide">Name *<input name="name" required maxlength="55" value="${esc(v.name)}" placeholder="z. B. DHL Paket"></label>
       <label class="f">Preis für Käufer (€)<input type="number" name="price" min="0" step="0.01" value="${+(+v.price).toFixed(2)}" title="0 = kostenloser Versand"></label>
       <label class="f">Porto, deine Kosten (€)<input type="number" name="cost" min="0" step="0.01" value="${+(+v.cost).toFixed(2)}" title="Für die Gewinnübersicht, steht nicht auf der Rechnung"></label>
+      <label class="f">Höchstgewicht (kg)<input type="number" name="kg" min="0" step="any" value="${own(v.max_g / 1000, "")}" placeholder="${l.grams ? numMax(l.grams / 1000, 3) : "nach dem Namen"}" title="Mit Verpackung. Leer = was für diesen Namen bekannt ist"></label>
+      <div class="f fcol">Höchstmaß (cm)<span class="row" style="gap:6px;flex-wrap:nowrap">${["Länge", "Breite", "Höhe"].map((t, i) => `<input type="number" name="cm${i}" min="0" step="any" aria-label="${t}" title="${t}" value="${own((v.max_size || [])[i], "")}" placeholder="${l.size ? numMax(l.size[i]) : t[0]}" style="min-width:0">`).join("")}</span></div>
       ${ebayOn ? `
       <div class="wide" style="border-top:1px solid var(--line);margin-top:6px;padding-top:12px"><strong class="small">eBay</strong></div>
-      <label class="f wide">Versandrichtlinie<select name="mode"><option value="auto" ${v.ebay_auto ? "selected" : ""}>Layra legt sie an und hält sie aktuell</option>${own.map((p) => `<option value="${esc(p.id)}" ${!v.ebay_auto && p.id === v.ebay_policy ? "selected" : ""}>Eigene: ${esc(p.name)}</option>`).join("")}</select></label>
+      <label class="f wide">Versandrichtlinie<select name="mode"><option value="auto" ${v.ebay_auto ? "selected" : ""}>Layra legt sie an und hält sie aktuell</option>${mine.map((p) => `<option value="${esc(p.id)}" ${!v.ebay_auto && p.id === v.ebay_policy ? "selected" : ""}>Eigene: ${esc(p.name)}</option>`).join("")}</select></label>
       <div class="wide form" id="shauto" style="padding:0;${v.ebay_auto ? "" : "display:none"}">
         <label class="f wide">Versandservice bei eBay<select name="service">${services.map((x) => `<option value="${esc(x.code)}" ${x.code === v.service ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label>
         <label class="f">Je weiteres Stück (€)<input type="number" name="extra_price" min="0" step="0.01" value="${+(+v.extra_price).toFixed(2)}" title="Kauft jemand mehrere Stück, zahlt er für jedes weitere diesen Betrag (0 = Versand nur einmal)"></label>
@@ -3407,7 +3524,7 @@ async function shipDialog(m) {
     [{ label: "Abbrechen" }, { label: "Speichern", cls: "primary", submit: true, action: async () => {
       const f = $("#dlgForm").elements;
       const mode = f.mode ? f.mode.value : "auto";
-      const body = { name: f.name.value, price: +f.price.value || 0, cost: +f.cost.value || 0, extra_price: f.extra_price ? +f.extra_price.value || 0 : v.extra_price,
+      const body = { name: f.name.value, price: +f.price.value || 0, cost: +f.cost.value || 0, max_g: 1000 * f.kg.value || 0, max_size: [0, 1, 2].map((i) => +f["cm" + i].value || 0), extra_price: f.extra_price ? +f.extra_price.value || 0 : v.extra_price,
         service: f.service ? f.service.value : v.service, handling_days: f.handling_days ? Math.round(+f.handling_days.value || 0) : v.handling_days,
         ebay_auto: mode === "auto", ebay_policy: mode === "auto" ? "" : mode, archived: f.archived ? f.archived.checked : false };
       const r = m ? await api(`/shipping-methods/${m.id}`, { method: "PUT", body }) : await api("/shipping-methods", { method: "POST", body });
@@ -3415,6 +3532,14 @@ async function shipDialog(m) {
     }}]);
   const f = $("#dlgForm").elements;
   if (f.mode) f.mode.onchange = () => ($("#shauto").style.display = f.mode.value === "auto" ? "" : "none");
+  if (f.tpl) f.tpl.onchange = () => {
+    const p = postage[f.tpl.value];
+    if (!p) return;
+    f.name.value = p.name; f.price.value = f.cost.value = p.price.toFixed(2); f.kg.value = p.grams / 1000;
+    p.size.forEach((x, i) => (f["cm" + i].value = x));
+    if (f.service && [...f.service.options].some((x) => x.value === p.service)) f.service.value = p.service;
+    v.service = p.service;
+  };
   return done;
 }
 

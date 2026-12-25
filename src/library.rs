@@ -224,12 +224,13 @@ impl Db {
             .map_err(err)?;
         if !preview.is_empty() {
             tx.execute(
-                "UPDATE product_models SET name = ?2, content_type = ?3, data = ?4, preview = ?5, eps_url = '', created = ?6 WHERE library_id = ?1",
+                "UPDATE product_models SET name = ?2, content_type = ?3, data = ?4, preview = ?5, eps_url = '', parts = '', created = ?6 WHERE library_id = ?1",
                 params![id, file_name, content_type, data, preview, now()],
             )
             .map_err(err)?;
         }
         tx.commit().map_err(err)?;
+        crate::parcel::MODEL_CHANGED.notify_one();
         Ok(if preview.is_empty() { Vec::new() } else { products })
     }
 
