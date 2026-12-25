@@ -405,7 +405,7 @@ impl Db {
         }
         let wh: f64 = measured.iter().map(|r| r.meter_wh.unwrap_or(0.0)).sum();
         let h: f64 = measured.iter().map(|r| r.seconds / 3600.0).sum();
-        (h > 0.0).then(|| wh / h)
+        (h > 0.0).then_some(wh / h)
     }
 
     fn estimate_w(&self, d: &Dryer) -> (Option<f64>, f64) {
@@ -879,7 +879,7 @@ pub fn process_meter_at(db: &Db, dryer_id: i64, payload: &[u8], now_s: f64) -> D
     // power from the counter when the meter sends no watts
     let current = power.or_else(|| {
         let pt = prev_time?;
-        (energy.is_some() && now_s - pt > 1.0).then(|| wh * 3600.0 / (now_s - pt))
+        (energy.is_some() && now_s - pt > 1.0).then_some(wh * 3600.0 / (now_s - pt))
     });
     db.c()
         .execute(

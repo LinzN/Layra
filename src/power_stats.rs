@@ -73,9 +73,9 @@ impl Acc {
 
     fn learned(&self) -> Learned {
         Learned {
-            printer_w: (self.p_n >= MIN_PRINTS && self.p_h > 0.0).then(|| self.p_wh / self.p_h),
+            printer_w: (self.p_n >= MIN_PRINTS && self.p_h > 0.0).then_some(self.p_wh / self.p_h),
             printer_prints: self.p_n,
-            heater_w: (self.h_n >= MIN_PRINTS && self.h_h > 0.0).then(|| self.h_wh / self.h_h),
+            heater_w: (self.h_n >= MIN_PRINTS && self.h_h > 0.0).then_some(self.h_wh / self.h_h),
             heater_prints: self.h_n,
         }
     }
