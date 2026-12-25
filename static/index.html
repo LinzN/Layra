@@ -1977,7 +1977,7 @@ function flowPanel(c, s) {
     }
     case "packen":
       main = goodsLines(o, "Nochmal drucken");
-      b = (done ? "" : act("ok", "Verpackt", "primary")) + (main ? "" : act("reprint", "Nicht in Ordnung, nochmal drucken", "ghost"));
+      b = (done ? "" : act("ok", "Verpackt", "primary")) + act("slip", "Lieferschein drucken", "", "Für das Paket, ohne Preise, mit Hersteller und Modellnummer") + (main ? "" : act("reprint", "Nicht in Ordnung, nochmal drucken", "ghost"));
       break;
     case "label":
       main = `${o.ship_labels.map((l) => `<div class="row"><button type="button" class="${done ? "" : "primary"}" data-slprint="${l.id}">Drucken</button><a href="/api/ship-labels/${l.id}" title="Original herunterladen">${esc(l.name)}</a><span class="small muted">${dt(l.created)}</span><button type="button" class="ghost danger" data-sldel="${l.id}">Löschen</button></div>`).join("")}
@@ -2041,7 +2041,7 @@ function bindFlow(c) {
     book: () => go(() => api(`/orders/${id}/steps`, { method: "POST", body: { step: "bestand", book: true } }), "Zurück in den Bestand gebucht"),
     ask: async () => { await c.flush(); customerDialog(o, "rueckfrage"); },
     decline: async () => { await c.flush(); customerDialog(o, "absage"); },
-    calc: () => itemCalcDialog(c.calcItem), item: () => itemDialog(id, null), invoice: () => $("#oinv").click(), pdf: () => $("#oquote").click(),
+    calc: () => itemCalcDialog(c.calcItem), item: () => itemDialog(id, null), invoice: () => $("#oinv").click(), pdf: () => $("#oquote").click(), slip: () => window.open(`/api/orders/${id}/delivery-note`, "_blank"),
     copylink: async () => { try { await navigator.clipboard.writeText(o.ebay.url); toast("Link kopiert"); } catch { toast(o.ebay.url); } },
     text: async () => { await c.flush(); quoteMailDialog(o, shipping(), $("#fqebay") ? $("#fqebay").checked : undefined); },
     send: async () => {
@@ -3953,7 +3953,7 @@ views.settings = async () => {
         <div class="small muted" style="margin-bottom:10px">Der Shop holt hier Materialien, Farben und den unverbindlichen Richtpreis für eigene 3D-Dateien und legt Anfragen als Auftrag an. Er meldet sich mit einem API-Token an (in der config.php des Shops eintragen).</div>
         <div class="small muted" style="margin-bottom:12px">Den Zugang für den Shop legst du unten unter <strong>API-Tokens</strong> an (Berechtigung „Shop“).</div>
         <div class="form">
-          <label class="f wide">Shop-Adresse (für die Statusanzeige)<input name="url" value="${esc(shop.url || "")}" placeholder="https://shop.mirras-printlab.de" title="Layra fragt dort /health.php ab, um zu prüfen, ob der Shop erreichbar ist"></label>
+          <label class="f wide">Shop-Adresse (für Statusanzeige und Kundenmails)<input name="url" value="${esc(shop.url || "")}" placeholder="https://shop.mirras-printlab.de" title="Layra fragt dort /health.php ab, um zu prüfen, ob der Shop erreichbar ist. Mit https:// steht die Adresse auch als Link zur Statusseite in der Eingangsbestätigung an den Kunden"></label>
           <label class="f">Farbe anbieten ab (g Rest)<input type="number" name="min_stock_g" min="0" step="10" value="${shop.min_stock_g}"></label>
           <label class="f">Arbeitszeit je Anfrage (min)<input type="number" name="labor_minutes" min="0" step="1" value="${shop.labor_minutes}"></label>
           <label class="f">Mindestpreis (€)<input type="number" name="min_price" min="0" step="0.5" value="${shop.min_price}"></label>

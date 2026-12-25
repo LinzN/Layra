@@ -850,9 +850,7 @@ pub(crate) fn regulatory(db: &Db, s: &EbaySettings) -> Option<Value> {
     }
     let c = db.company();
     let cut = |t: &str, max: usize| t.trim().chars().take(max).collect::<String>();
-    // a trade name that is not registered needs the owner's name next to it
-    let name = [c.name.trim(), c.owner.trim()].into_iter().filter(|n| !n.is_empty()).collect::<Vec<_>>();
-    let name = if name.len() == 2 && name[0].contains(name[1]) { name[0].to_string() } else { name.join(", ") };
+    let name = c.maker();
     // "66440 Blieskastel"
     let (zip, city) = c.zip_city.trim().split_once(' ').filter(|(zip, _)| zip.chars().any(|c| c.is_ascii_digit()))?;
     if name.is_empty() || c.street.trim().is_empty() || !c.email.contains('@') {

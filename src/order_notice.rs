@@ -263,7 +263,7 @@ mod tests {
         let id = db.create_request(&input, "shop", "", "", "de").unwrap();
         let o = db.order(id).unwrap().unwrap();
         let estimate = crate::shop::Estimate { fits: true, available: true, ..Default::default() };
-        let info = RequestInfo { file_name: "a.stl", material: "PLA", color: "Rot", quality: "Fein", quantity: 1, estimate: &estimate, discount: None };
+        let info = RequestInfo { file_name: "a.stl", material: "PLA", color: "Rot", quality: "Fein", quantity: 1, estimate: &estimate, discount: None, status_url: None };
         let file = |n: usize| Some(("a.stl".to_string(), "model/stl".to_string(), vec![0u8; n]));
         send_request(&db, &o, &info, file(10)).await;
         assert!(rx.recv().await.unwrap().contains("model/stl"));

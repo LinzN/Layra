@@ -511,7 +511,7 @@ Jeder Auftrag hat oben die Karte **Ablauf** mit allen Schritten von der Anfrage 
 | Bezahlung | nichts. Zahlt der Käufer nach vier Tagen nicht, kannst du den Kauf bei eBay abbrechen | sagt dir, wie lange die Zahlung schon offen ist |
 | Ware aus dem Lager holen | Teil holen, **Geholt**. Fehlt es: **Nicht da, stattdessen drucken** | zeigt den Lagerort |
 | Drucken | Druck starten | erkennt den Druck, setzt den Auftrag auf „in Arbeit“, meldet einen Fehldruck und übernimmt am Ende die echten Kosten |
-| Kontrollieren und verpacken | **Verpackt** oder **Nicht in Ordnung, nochmal drucken** | |
+| Kontrollieren und verpacken | **Lieferschein drucken** und beilegen, dann **Verpackt** oder **Nicht in Ordnung, nochmal drucken** | schreibt den Lieferschein mit den Herstellerangaben |
 | Versandlabel | Label bei eBay kaufen, PDF hineinziehen, drucken | bringt es auf deinen Etikettenbogen |
 | Paket abgeben | **Versand melden** oder, wenn das Label von eBay ist, nur **Ist abgegeben** | holt die Sendungsnummer von eBay |
 | Rechnung schreiben | nur bei Aufträgen ohne eBay und Etsy | schreibt die Rechnung bei eBay- und Etsy-Bestellungen selbst |
@@ -539,6 +539,12 @@ Lädst du eine 3D-Datei aus einem Auftrag herunter, steht eine kurze Kennung dav
 Bestellte Artikel, die gedruckt werden müssen, kennt Layra schon: Im Schritt **Drucken** stehen Druckzeit, Filament und der Name der Druckdatei. Ergibt ein Druck mehr Stück, als bestellt sind, geht der Rest an den nächsten wartenden Auftrag oder ins Lager.
 
 Im Schritt **Drucken** stehen alle Drucke des Auftrags. Mit **Lösen** nimmst du einen falschen heraus, unter **Druck von Hand zuordnen** wählst du einen anderen. Sind alle Drucke fertig, ersetzt Layra bei Aufträgen mit einer Position die geschätzten Kosten durch die echten, Fehldrucke eingerechnet. Der Preis für den Kunden ändert sich dadurch nie.
+
+### Lieferschein
+
+Im Schritt **Kontrollieren und verpacken** öffnet **Lieferschein drucken** ein PDF für das Paket. Darauf steht, was drin ist (ohne Preise), dazu die Nummer der eBay-Bestellung, dein Name mit Anschrift und E-Mail als Hersteller und zu jedem Artikel eine Modellnummer. Bei Sonderanfertigungen ist das die Auftragsnummer.
+
+Die Angaben zum Hersteller und eine Nummer, an der man das Produkt erkennt, verlangt die EU-Verordnung zur Produktsicherheit. Sie gehören auf das Produkt oder, wo das nicht geht, auf die Verpackung oder einen beigelegten Zettel. Firma, Anschrift und E-Mail kommen aus Einstellungen → Firma & Rechnung.
 
 ### Auftrag anlegen
 
@@ -759,9 +765,20 @@ Kunden können im Shop unter „Eigenes Modell drucken“ eine 3D-Datei hochlade
 2. **Unverbindlicher Preis**: Aus Volumen, Oberfläche und Größe des Modells schätzt Layra Gewicht und Druckzeit und rechnet mit deinem Kalkulator (Spulenpreis, Strom, Verschleiß, Fehldruckquote, Arbeitszeit, Marge) einen Richtpreis. Der Kunde sieht eine Preisspanne (z. B. 7,50 – 10,50 €) und den Hinweis, dass sie unverbindlich ist. Passt das Modell nicht in den Bauraum, sagt der Shop das gleich. Bei mehreren Farben zählt der durchschnittliche Preis der gewählten Spulen; für Abfall und Zeit beim Farbwechsel kommt je weitere Farbe ein kleiner Aufschlag dazu.
 3. **Rabattcode**: Der Kunde kann einen Rabattcode eingeben (siehe Aufträge → Rabattcodes). Der Shop prüft ihn bei Layra und zeigt den Preis mit Rabatt.
 4. **Anfrage**: Schickt der Kunde die Anfrage ab, legt Layra einen Auftrag mit Status **Anfrage** an, mit Kunde, Nachricht, einer Position zum Richtpreis, dem Rabattcode als eigene Position und der 3D-Datei.
-5. **Mails**: Ist ein E-Mail-Konto eingerichtet, bekommt der Kunde sofort eine Eingangsbestätigung mit Auftragsnummer und unverbindlichem Preis (mit Rabatt, falls ein Code genutzt wurde) und seiner Nachricht aus dem Formular (auf Deutsch oder Englisch, je nach Shop-Sprache), und du eine Benachrichtigung mit der 3D-Datei im Anhang. „Antworten“ auf die Benachrichtigung geht direkt an den Kunden. Mit Namen spricht die Bestätigung den Kunden nur an, wenn das Feld wie ein Name aussieht. In der Nachricht macht Layra Links und E-Mail-Adressen unanklickbar und kürzt sie auf 1000 Zeichen. So kann niemand über das Formular Links an fremde Adressen verschicken lassen.
+5. **Mails**: Ist ein E-Mail-Konto eingerichtet, bekommt der Kunde sofort eine Eingangsbestätigung mit Auftragsnummer und unverbindlichem Preis (mit Rabatt, falls ein Code genutzt wurde) und seiner Nachricht aus dem Formular (auf Deutsch oder Englisch, je nach Shop-Sprache), und du eine Benachrichtigung mit der 3D-Datei im Anhang. „Antworten“ auf die Benachrichtigung geht direkt an den Kunden. Mit Namen spricht die Bestätigung den Kunden nur an, wenn das Feld wie ein Name aussieht. In der Nachricht macht Layra Links und E-Mail-Adressen unanklickbar und kürzt sie auf 1000 Zeichen. So kann niemand über das Formular Links an fremde Adressen verschicken lassen. Steht unter Einstellungen → Shop-Anbindung die Adresse des Shops, enthält die Bestätigung auch den Link zur Statusseite.
 
 Neue Anfragen stehen unter **Zu tun** und in der Liste unter dem Filter **Anfragen**.
+
+### Was der Kunde sieht
+
+Auf der Statusseite im Shop gibt der Kunde seine Anfragenummer und E-Mail-Adresse ein. Er sieht dann die Schritte Anfrage, Angebot, Kauf, Druck und Versand mit dem Datum, an dem sie erledigt waren.
+
+- Solange das Angebot bei eBay offen ist, stehen dort der Preis, die Gültigkeit und ein Knopf zum Kaufen.
+- Wartest du auf die Antwort zu einer Rückfrage, steht auch das da.
+- Sobald Layra die Sendungsnummer kennt, kann der Kunde das Paket verfolgen.
+- Ist die Anfrage abgesagt oder das Angebot abgelaufen, sieht er das statt der Schritte.
+
+Grundlage ist der Ablauf im Auftrag: Was du dort abhakst, sieht der Kunde beim nächsten Aufruf. Notizen, Dateien und Kosten sieht er nicht.
 
 ### Eine Anfrage bearbeiten
 
@@ -916,7 +933,7 @@ E-Mails an Kunden verschickt Layra dabei nur zwischen 9 und 19 Uhr. Als Werktage
 
 ### Shop-Anbindung
 
-- **Shop-Adresse**: z. B. `https://shop.mirras-printlab.de`. Layra prüft darüber für den **Systemstatus** oben rechts, ob der Shop erreichbar ist (Abfrage von `/health.php`). Leer lassen geht auch, dann zeigt Layra nur, wann der Shop sich zuletzt gemeldet hat.
+- **Shop-Adresse**: z. B. `https://shop.mirras-printlab.de`. Layra prüft darüber für den **Systemstatus** oben rechts, ob der Shop erreichbar ist (Abfrage von `/health.php`). Sie steht außerdem als Link zur Statusseite in der Eingangsbestätigung (nur Adressen mit `https://`). Leer lassen geht auch, dann zeigt Layra nur, wann der Shop sich zuletzt gemeldet hat.
 - **Zugang**: Der Shop meldet sich mit einem **API-Token** mit Berechtigung **Shop** an (siehe API-Tokens). Ein früher hier erzeugter Token wurde beim Update als „Shop (bisheriger Token)“ übernommen und gilt weiter.
 - **Farbe anbieten ab (g Rest)**: Eine Farbe erscheint im Shop nur, wenn eine Spule mindestens so viel Rest hat.
 - **Arbeitszeit je Anfrage**: Zeit für Prüfen, Slicen und Verpacken, wird mit dem Stundensatz berechnet.

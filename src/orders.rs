@@ -186,6 +186,20 @@ pub struct Company {
     pub quote_intro: String,
 }
 
+impl Company {
+    /// Who makes the articles: a trade name that is not registered needs the owner's name next to it.
+    pub fn maker(&self) -> String {
+        let (name, owner) = (self.name.trim(), self.owner.trim());
+        if name.contains(owner) || owner.is_empty() {
+            name.to_string()
+        } else if name.is_empty() {
+            owner.to_string()
+        } else {
+            format!("{name}, {owner}")
+        }
+    }
+}
+
 impl Default for Company {
     fn default() -> Self {
         Self {
@@ -1059,6 +1073,33 @@ impl Db {
         })
     }
 
+    /// What is in the parcel, for the delivery note: the goods without prices, each with a number
+    /// it can be recognized by.
+    pub fn delivery_note(&self, order_id: i64) -> DbResult<Invoice> {
+        let mut note = self.quote(order_id)?;
+        let mut goods = Vec::new();
+        for i in self.items(order_id)?.iter().filter(|i| !i.discount && i.unit_price >= 0.0 && !crate::discounts::is_shipping(&i.description)) {
+            let number = match (i.product_id, i.variant_id.map(|v| self.variant(v)).transpose()?.flatten()) {
+                (Some(_), Some(v)) => format!("Modellnummer {}", v.sku()),
+                (Some(p), None) => format!("Modellnummer LAYRA-P{p}"),
+                _ => format!("Einzelanfertigung {}", note.number),
+            };
+            goods.push(InvoiceItem { description: format!("{}\n{number}", i.description.trim_end()), quantity: i.quantity, unit_price: 0.0, total: 0.0 });
+        }
+        if goods.is_empty() {
+            return Err("Der Auftrag hat keine Ware".into());
+        }
+        note.items = goods;
+        note.total = 0.0;
+        note.due_date.clear();
+        note.note = match (self.ebay_order_for(order_id), self.etsy_order_for(order_id)) {
+            (Some(e), _) => format!("eBay-Bestellung {}", e.ebay_order_id),
+            (_, Some(e)) => format!("Etsy-Bestellung {}", e.receipt_id),
+            _ => String::new(),
+        };
+        Ok(note)
+    }
+
     pub fn delete_item(&self, id: i64) -> DbResult<()> {
         let Ok((order_id, discount)) = self.item_order(id) else { return Ok(()) };
         if discount {
@@ -1288,8 +1329,22 @@ mod tests {
         let pdf = crate::invoice::render_doc(&q, &db.company(), None, crate::invoice::Kind::Quote).unwrap();
         assert!(pdf.starts_with(b"%PDF"));
 
+        // the note for the parcel: no discount, no shipping, no prices
+        db.add_item(o, &ItemInput { description: "Halter nach Maß\nPETG".into(), unit_price: 9.0, ..ItemInput::default() }).unwrap();
+        db.add_item(o, &ItemInput { description: "Versand\nDHL Päckchen M".into(), unit_price: 5.49, ..ItemInput::default() }).unwrap();
+        let n = db.delivery_note(o).unwrap();
+        let list: Vec<_> = n.items.iter().map(|i| (i.description.clone(), i.quantity, i.unit_price)).collect();
+        assert_eq!(list, [(format!("Schlüsselanhänger\nPLA, Wunschfarbe\nModellnummer LAYRA-P{p}"), 4.0, 0.0), (format!("Halter nach Maß\nPETG\nEinzelanfertigung {}", order_number(o)), 1.0, 0.0)]);
+        let company = Company { name: "Mirra's PrintLab".into(), owner: "Erika Muster".into(), ..Default::default() };
+        assert_eq!(company.maker(), "Mirra's PrintLab, Erika Muster");
+        assert_eq!(Company { owner: "Mirra".into(), ..company.clone() }.maker(), "Mirra's PrintLab");
+        assert!(crate::invoice::render_doc(&n, &company, None, crate::invoice::Kind::DeliveryNote).unwrap().starts_with(b"%PDF"));
+        let empty = db.create_order(&OrderInput { title: "Leer".into(), customer_name: "Max".into(), ..OrderInput::default() }).unwrap();
+        assert!(db.delivery_note(empty).is_err());
+        db.delete_order(empty).unwrap();
+
         let c = db.copy_order(o).unwrap();
-        assert_eq!(db.items(c).unwrap().len(), 2);
+        assert_eq!(db.items(c).unwrap().len(), 4);
         assert_eq!(db.order(c).unwrap().unwrap().status, "offen");
         let customers = db.customers().unwrap();
         assert_eq!(customers.len(), 1);

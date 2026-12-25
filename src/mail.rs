@@ -211,6 +211,8 @@ pub struct RequestInfo<'a> {
     pub estimate: &'a Estimate,
     /// Discount code used in the request; the price range already has it taken off.
     pub discount: Option<&'a crate::discounts::DiscountCode>,
+    /// Page where the customer sees how far the request is.
+    pub status_url: Option<String>,
 }
 
 /// Adds the eBay link to a mail body, before the greeting at the end.
@@ -301,10 +303,11 @@ pub fn request_confirmation(c: &Company, o: &Order, r: &RequestInfo) -> (String,
         if let Some(m) = &message {
             body += &format!("\nYour message to us:\n{m}\n");
         }
-        body += &format!(
-            "\nThe price is an automatic estimate. We will check your model and send you a binding quote. You can then buy and pay on eBay.\n\nBest regards\n{}\n",
-            signature(c)
-        );
+        body += "\nThe price is an automatic estimate. We will check your model and send you a binding quote. You can then buy and pay on eBay.\n";
+        if let Some(url) = &r.status_url {
+            body += &format!("\nYou can check the status of your request here at any time: {url}\n");
+        }
+        body += &format!("\nBest regards\n{}\n", signature(c));
         return (subject, body);
     }
     let subject = format!("Deine Anfrage {} bei {}", crate::orders::order_number(o.id), name);
@@ -324,10 +327,11 @@ pub fn request_confirmation(c: &Company, o: &Order, r: &RequestInfo) -> (String,
     if let Some(m) = &message {
         body += &format!("\nDeine Nachricht an uns:\n{m}\n");
     }
-    body += &format!(
-        "\nDer Preis ist eine automatische Schätzung. Wir prüfen dein Modell und schicken dir ein verbindliches Angebot. Kaufen und bezahlen kannst du dann bei eBay.\n\nViele Grüße\n{}\n",
-        signature(c)
-    );
+    body += "\nDer Preis ist eine automatische Schätzung. Wir prüfen dein Modell und schicken dir ein verbindliches Angebot. Kaufen und bezahlen kannst du dann bei eBay.\n";
+    if let Some(url) = &r.status_url {
+        body += &format!("\nWie weit deine Anfrage ist, siehst du jederzeit hier: {url}\n");
+    }
+    body += &format!("\nViele Grüße\n{}\n", signature(c));
     (subject, body)
 }
 
@@ -547,6 +551,7 @@ mod message_tests {
             quantity: 1,
             estimate: &estimate,
             discount: None,
+            status_url: crate::shop::ShopSettings { url: "https://www.shop.example/".into(), ..Default::default() }.status_url("A-7"),
         };
         let mail = |message: &str, language: &str| {
             let id = db.create_request(&input, "shop", "", message, language).unwrap();
@@ -558,6 +563,9 @@ mod message_tests {
         let en = mail("Gold letters", "en");
         assert!(en.contains("\nYour message to us:\n> Gold letters\n\nThe price is") && en.contains("colour: to be agreed"), "{en}");
         assert!(!mail("", "de").contains("Deine Nachricht"));
+        assert!(de.contains("bei eBay.\n\nWie weit deine Anfrage ist, siehst du jederzeit hier: https://www.shop.example/status.php?nr=A-7\n\nViele Grüße"), "{de}");
+        assert!(en.contains("at any time: https://www.shop.example/status.php?nr=A-7\n\nBest regards"), "{en}");
+        assert_eq!(crate::shop::ShopSettings::default().status_url("A-7"), None);
     }
 }
 

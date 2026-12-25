@@ -473,6 +473,18 @@ impl<'a> Facts<'a> {
         self.prints.iter().filter(move |p| p.started.as_str() >= from)
     }
 
+    /// What the order charges for shipping.
+    fn shipping(&self) -> f64 {
+        self.items.iter().filter(|i| !i.discount && crate::discounts::is_shipping(&i.description)).map(Item::total).sum()
+    }
+
+    /// Carrier and number of the parcel, once eBay or Etsy knows them.
+    fn tracking(&self) -> Option<(&str, &str)> {
+        let ebay = self.ebay.as_ref().map(|e| (e.carrier.as_str(), e.tracking.as_str()));
+        let etsy = self.etsy.as_ref().map(|e| (e.carrier.as_str(), e.tracking.as_str()));
+        ebay.into_iter().chain(etsy).find(|(_, number)| !number.is_empty())
+    }
+
     /// Everything is an article from the shelf: prints of the order are history.
     fn all_shelved(&self) -> bool {
         self.tick("nachdruck").is_none() && self.items.iter().filter(|i| is_ware(i)).all(|i| is_article(i) && !i.to_print)
@@ -542,7 +554,7 @@ impl<'a> Facts<'a> {
             return s;
         }
         let price: f64 = self.items.iter().filter(|i| is_ware(i) || i.discount).map(Item::total).sum();
-        let shipping: f64 = self.items.iter().filter(|i| !i.discount && crate::discounts::is_shipping(&i.description)).map(Item::total).sum();
+        let shipping = self.shipping();
         s.hint = match &self.listing {
             Some(l) if l.status == "fehler" => {
                 s.state = State::Problem;
@@ -655,8 +667,7 @@ impl<'a> Facts<'a> {
             "Versandlabel",
             if self.ebay.is_some() { "Bei eBay kaufen und hierher ziehen, dann auf den Etikettenbogen drucken." } else { "Label kaufen und hierher ziehen." },
         );
-        let tracking = self.ebay.as_ref().is_some_and(|e| !e.tracking.is_empty()) || self.etsy.as_ref().is_some_and(|e| !e.tracking.is_empty());
-        if s.state != State::Done && (self.label || tracking || self.label_bought()) {
+        if s.state != State::Done && (self.label || self.tracking().is_some() || self.label_bought()) {
             s.state = State::Done;
         }
         s
@@ -842,6 +853,92 @@ pub fn flow(db: &Db, o: &Order) -> DbResult<Flow> {
     let printing = steps.iter().any(|s| s.key == "drucken" && matches!(s.state, State::Open | State::Problem));
     let warn = if printing { f.shortage()? } else { None };
     Ok(Flow { steps, current, due, warn, prints: f.prints })
+}
+
+// ---------- what the customer sees ----------
+
+/// A step on the status page of the shop.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct CustomerStep {
+    /// request, quote, purchase, print or shipping.
+    pub key: &'static str,
+    /// done, current or open.
+    pub state: &'static str,
+    /// Day (YYYY-MM-DD) it was done, empty if unknown.
+    pub date: String,
+    /// More about the current step: question (since `date`), payment or printing, else empty.
+    pub note: &'static str,
+}
+
+/// A quote that can be bought on eBay right now.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct OpenQuote {
+    pub total: f64,
+    /// Part of `total`.
+    pub shipping: f64,
+    /// Day (YYYY-MM-DD), empty when it is over but still online.
+    pub valid_until: String,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Tracking {
+    pub carrier: String,
+    pub number: String,
+}
+
+/// An order as its customer sees it: where it stands, nothing of the notes, files or costs.
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct CustomerView {
+    /// Empty when the order is closed.
+    pub steps: Vec<CustomerStep>,
+    pub quote: Option<OpenQuote>,
+    pub tracking: Option<Tracking>,
+    /// Why it does not go on: expired, declined or cancelled, else empty.
+    pub closed: &'static str,
+}
+
+pub fn customer_view(db: &Db, o: &Order) -> DbResult<CustomerView> {
+    let f = Facts::load(db, o)?;
+    let date = |ts: &str| day(ts).map(|d| d.to_string()).unwrap_or_default();
+    let until = |sent: &str| crate::quotes::period(db, sent).map(|(_, until)| until);
+    if o.status == "storniert" {
+        let over = f.mail("angebot").and_then(|m| until(&m.created)).is_some_and(|d| d < today());
+        let closed = match f.mail("absage") {
+            Some(_) => "declined",
+            None if over && !f.sold() => "expired",
+            None => "cancelled",
+        };
+        return Ok(CustomerView { closed, ..Default::default() });
+    }
+    let all = f.steps()?;
+    let mut steps: Vec<CustomerStep> = Vec::new();
+    if !f.market() {
+        steps.push(CustomerStep { key: "request", state: "done", date: date(&o.created), note: "" });
+    }
+    let question = f.mail("rueckfrage").filter(|_| all.iter().any(|s| s.key == "antwort" && s.state != State::Done));
+    for (name, key) in [("angebot", "quote"), ("kauf", "purchase"), ("drucken", "print"), ("versand", "shipping")] {
+        let Some(s) = all.iter().find(|s| s.key == name) else { continue };
+        let mut step = CustomerStep { key, state: "open", date: String::new(), note: "" };
+        if s.state == State::Done {
+            (step.state, step.date) = ("done", date(&s.at));
+        } else if steps.iter().all(|s| s.state == "done") {
+            step.state = "current";
+            match (key, question) {
+                ("quote", Some(m)) => (step.note, step.date) = ("question", date(&m.created)),
+                ("purchase", _) if f.sold() => step.note = "payment",
+                ("print", _) if s.state == State::Running => step.note = "printing",
+                _ => {}
+            }
+        }
+        steps.push(step);
+    }
+    let quote = f.listing.as_ref().filter(|l| l.status == "aktiv" && !f.sold()).map(|l| {
+        let shipping = f.shipping();
+        let valid = f.quoted().and_then(until).filter(|d| *d >= today());
+        OpenQuote { total: crate::orders::round2(l.price + shipping), shipping, valid_until: valid.map(|d| d.to_string()).unwrap_or_default() }
+    });
+    let tracking = f.tracking().map(|(carrier, number)| Tracking { carrier: carrier.into(), number: number.into() });
+    Ok(CustomerView { steps, quote, tracking, closed: "" })
 }
 
 /// Steps that can be ticked off by hand. "nachdruck" is no step: it starts the printing again.
@@ -1444,6 +1541,76 @@ mod tests {
         assert_eq!(state(&db, id).current, "");
         assert!(todo(&db).unwrap().is_empty());
         assert_eq!(db.order(id).unwrap().unwrap().status, "abgerechnet");
+    }
+
+    #[test]
+    fn the_customer_sees_where_the_request_stands() {
+        let db = Db::open_memory();
+        let id = request(&db, "Halter V2");
+        let view = || customer_view(&db, &db.order(id).unwrap().unwrap()).unwrap();
+        // "request- quote*question purchase" …: done "-", current "*" with its note
+        let show = |v: &CustomerView| {
+            v.steps.iter().map(|s| format!("{}{}{}", s.key, match s.state { "done" => "-", "current" => "*", _ => "" }, s.note)).collect::<Vec<_>>().join(" ")
+        };
+        let today = today().to_string();
+        assert_eq!(show(&view()), "request- quote* purchase print shipping");
+        assert_eq!((view().steps[0].date.as_str(), view().steps[1].date.as_str()), (today.as_str(), ""));
+
+        db.log_mail(Some(id), "rueckfrage", "max@example.org", "Frage", None);
+        assert_eq!((show(&view()).as_str(), view().steps[1].date.as_str()), ("request- quote*question purchase print shipping", today.as_str()));
+        tick(&db, id, "antwort", true).unwrap();
+        assert_eq!(show(&view()), "request- quote* purchase print shipping");
+
+        // the quote is on eBay, which adds the shipping to the price
+        db.add_item(id, &ItemInput { description: "Versand: DHL Päckchen M".into(), quantity: Some(1.0), unit_price: 5.49, ..Default::default() }).unwrap();
+        db.save_listing(&Listing {
+            order_id: id, sku: "S".into(), offer_id: "O".into(), listing_id: "777".into(), url: "https://www.ebay.de/itm/777".into(),
+            price: 15.0, status: "aktiv".into(), error: String::new(), checked: now(), created: now(),
+        })
+        .unwrap();
+        db.log_mail(Some(id), "angebot", "max@example.org", "Angebot", None);
+        db.set_order_status(id, "angebot").unwrap();
+        let until = (super::today() + Duration::days(db.company().quote_days as i64)).to_string();
+        assert_eq!(show(&view()), "request- quote- purchase* print shipping");
+        assert_eq!(view().quote, Some(OpenQuote { total: 20.49, shipping: 5.49, valid_until: until }));
+
+        // bought, but not paid
+        let mut o = purchase("3-1", &format!("LAYRA-A{id}-1"), 20.49);
+        o["orderPaymentStatus"] = json!("PENDING");
+        crate::ebay_orders::import(&db, &o).unwrap();
+        assert_eq!((show(&view()).as_str(), view().quote), ("request- quote- purchase*payment print shipping", None));
+        o["orderPaymentStatus"] = json!("PAID");
+        crate::ebay_orders::import(&db, &o).unwrap();
+        assert_eq!(show(&view()), "request- quote- purchase- print* shipping");
+        let job = start(&db, "Halter_V2_PLA_1h2m.gcode");
+        assert_eq!(show(&view()), "request- quote- purchase- print*printing shipping");
+        finish(&db, job, "finished");
+        assert_eq!(show(&view()), "request- quote- purchase- print- shipping*");
+        db.c().execute("UPDATE ebay_orders SET carrier = 'DHL', tracking = '00340434161094000001'", params![]).unwrap();
+        tick(&db, id, "versand", true).unwrap();
+        assert_eq!(show(&view()), "request- quote- purchase- print- shipping-");
+        assert_eq!(view().tracking, Some(Tracking { carrier: "DHL".into(), number: "00340434161094000001".into() }));
+        let text = serde_json::to_string(&view()).unwrap();
+        assert!(!text.contains("Halter") && !text.contains("Max"), "{text}");
+    }
+
+    #[test]
+    fn the_customer_sees_why_a_request_ended() {
+        let db = Db::open_memory();
+        let closed = |id: i64| {
+            let v = customer_view(&db, &db.order(id).unwrap().unwrap()).unwrap();
+            assert!(v.closed.is_empty() || v.steps.is_empty() && v.quote.is_none());
+            v.closed
+        };
+        let id = request(&db, "Halter");
+        assert_eq!(closed(id), "");
+        db.log_mail(Some(id), "angebot", "max@example.org", "Angebot", None);
+        db.set_order_status(id, "storniert").unwrap();
+        assert_eq!(closed(id), "cancelled", "the quote was still valid");
+        db.c().execute("UPDATE mail_log SET created = ?1", params!["2026-01-01T08:00:00Z"]).unwrap();
+        assert_eq!(closed(id), "expired");
+        db.log_mail(Some(id), "absage", "max@example.org", "Absage", None);
+        assert_eq!(closed(id), "declined");
     }
 
     #[test]

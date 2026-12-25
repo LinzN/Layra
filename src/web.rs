@@ -113,6 +113,7 @@ pub fn router(state: AppState) -> Router {
         .route("/orders/{id}/invoice", post(create_invoice))
         .route("/orders/{id}/copy", post(copy_order))
         .route("/orders/{id}/quote", get(quote_pdf))
+        .route("/orders/{id}/delivery-note", get(delivery_note_pdf))
         .route("/orders/{id}/discount", put(put_order_discount))
         .route("/discount-codes", get(list_discount_codes).post(create_discount_code))
         .route("/discount-codes/{id}", put(update_discount_code).delete(delete_discount_code))
@@ -2324,6 +2325,12 @@ async fn quote_pdf(State(st): State<AppState>, Path(id): Path<i64>) -> Result<Re
     Ok(pdf_response(pdf, &format!("Angebot-{}", q.number)))
 }
 
+async fn delivery_note_pdf(State(st): State<AppState>, Path(id): Path<i64>) -> Result<Response, ApiError> {
+    let n = st.db.delivery_note(id)?;
+    let pdf = crate::invoice::render_doc(&n, &st.db.company(), st.db.logo().as_deref(), crate::invoice::Kind::DeliveryNote)?;
+    Ok(pdf_response(pdf, &format!("Lieferschein-{}", n.number)))
+}
+
 #[derive(Deserialize)]
 struct ExportQuery {
     year: Option<i32>,
@@ -3063,6 +3070,7 @@ async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResul
                 quantity: qty,
                 estimate: &est,
                 discount: disc.as_ref(),
+                status_url: shop.status_url(&crate::orders::order_number(id)),
             };
             // eBay listing at the guide price, so the customer can buy right away
             let ebay_url = if auto_ebay {
@@ -3132,7 +3140,13 @@ async fn shop_request_status(State(st): State<AppState>, Path(number): Path<Stri
     }
     let (_, de, en) = STATUS_TEXT.iter().find(|(k, _, _)| *k == o.status).copied().unwrap_or(("", "", ""));
     let ebay_url = st.db.ebay_listing(id).filter(|l| l.status == "aktiv").map(|l| l.url);
-    Ok(Json(json!({ "number": crate::orders::order_number(id), "status": o.status, "status_text": de, "status_text_en": en, "ebay_url": ebay_url })))
+    let mut v = json!(crate::workflow::customer_view(&st.db, &o)?);
+    v["number"] = json!(crate::orders::order_number(id));
+    v["status"] = json!(o.status);
+    v["status_text"] = json!(de);
+    v["status_text_en"] = json!(en);
+    v["ebay_url"] = json!(ebay_url);
+    Ok(Json(v))
 }
 
 // ---------- settings: shop and mail ----------

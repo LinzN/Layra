@@ -66,6 +66,14 @@ pub struct ShopSettings {
     pub qualities: Vec<Quality>,
 }
 
+impl ShopSettings {
+    /// Page of the shop where the customer sees how far a request is, None without the address of the shop.
+    pub fn status_url(&self, number: &str) -> Option<String> {
+        let url = self.url.trim().trim_end_matches('/');
+        url.starts_with("https://").then(|| format!("{url}/status.php?nr={number}"))
+    }
+}
+
 impl Default for ShopSettings {
     fn default() -> Self {
         Self {

@@ -57,6 +57,10 @@ pub enum Kind {
     Invoice,
     /// Angebot: `number` is the order number, `due_date` the date it is valid until.
     Quote,
+    /// Lieferschein for the parcel, without prices: `number` is the order number, `note` tells
+    /// where it was bought. It names the manufacturer and the number of each article, which the
+    /// EU asks for if they are not on the product or its packaging.
+    DeliveryNote,
 }
 
 impl Kind {
@@ -64,6 +68,7 @@ impl Kind {
         match self {
             Kind::Invoice => "Rechnung",
             Kind::Quote => "Angebot",
+            Kind::DeliveryNote => "Lieferschein",
         }
     }
 }
@@ -100,9 +105,13 @@ impl Writer<'_> {
         let p = &mut self.page;
         p.text(LEFT, y, 9.5, Font::Bold, "Pos.");
         p.text(COL_DESC, y, 9.5, Font::Bold, "Artikel");
-        p.text_right(COL_QTY, y, 9.5, Font::Bold, "Menge");
-        p.text_right(COL_UNIT, y, 9.5, Font::Bold, "Einzelpreis");
-        p.text_right(RIGHT, y, 9.5, Font::Bold, "Gesamt");
+        if self.kind == Kind::DeliveryNote {
+            p.text_right(RIGHT, y, 9.5, Font::Bold, "Menge");
+        } else {
+            p.text_right(COL_QTY, y, 9.5, Font::Bold, "Menge");
+            p.text_right(COL_UNIT, y, 9.5, Font::Bold, "Einzelpreis");
+            p.text_right(RIGHT, y, 9.5, Font::Bold, "Gesamt");
+        }
         p.line(LEFT, y + 3.0, RIGHT, y + 3.0, 0.5);
         self.y += 10.0;
     }
@@ -162,9 +171,10 @@ pub fn render(inv: &Invoice, company: &Company, logo: Option<&[u8]>) -> Result<V
     render_doc(inv, company, logo, Kind::Invoice)
 }
 
-/// Render an invoice or a quote.
+/// Render an invoice, a quote or a delivery note.
 pub fn render_doc(inv: &Invoice, company: &Company, logo: Option<&[u8]>, kind: Kind) -> Result<Vec<u8>, String> {
     let quote = kind == Kind::Quote;
+    let priced = kind != Kind::DeliveryNote;
     let mut w = Writer {
         pdf: Pdf::new(&format!("{} {}", kind.title(), inv.number)),
         page: Page::default(),
@@ -223,22 +233,27 @@ pub fn render_doc(inv: &Invoice, company: &Company, logo: Option<&[u8]>, kind: K
     }
 
     // ---- info block
-    let mut info: Vec<(&str, String)> = if quote {
-        vec![("Angebotsdatum", date_de(&inv.date)), ("Gültig bis", date_de(&inv.due_date))]
-    } else {
-        vec![("Rechnungsdatum", date_de(&inv.date)), ("Liefer-/Leistungsdatum", date_de(&inv.service_date))]
+    let mut info: Vec<(&str, String)> = match kind {
+        Kind::Quote => vec![("Angebotsdatum", date_de(&inv.date)), ("Gültig bis", date_de(&inv.due_date))],
+        Kind::Invoice => vec![("Rechnungsdatum", date_de(&inv.date)), ("Liefer-/Leistungsdatum", date_de(&inv.service_date))],
+        Kind::DeliveryNote => vec![("Datum", date_de(&inv.date))],
     };
-    if let Some(o) = inv.order_id.filter(|_| !quote) {
-        info.push(("Auftragsnummer", crate::orders::order_number(o)));
-    }
-    if !quote && inv.status != "bezahlt" {
-        info.push(("Zahlbar bis", date_de(&inv.due_date)));
+    if kind == Kind::Invoice {
+        if let Some(o) = inv.order_id {
+            info.push(("Auftragsnummer", crate::orders::order_number(o)));
+        }
+        if inv.status != "bezahlt" {
+            info.push(("Zahlbar bis", date_de(&inv.due_date)));
+        }
     }
     let mut iy = 47.0;
     for (k, v) in &info {
         w.page.text(130.0, iy, 8.5, Font::Regular, k);
         w.page.text_right(RIGHT, iy, 8.5, Font::Bold, v);
         iy += 5.2;
+    }
+    if !priced {
+        w.page.text(130.0, iy, 8.5, Font::Regular, &inv.note);
     }
 
     // ---- greeting and positions
@@ -253,7 +268,11 @@ pub fn render_doc(inv: &Invoice, company: &Company, logo: Option<&[u8]>, kind: K
             w.y += 7.0;
         }
     }
-    let intro = if quote { &company.quote_intro } else { &company.intro };
+    let intro = match kind {
+        Kind::Quote => company.quote_intro.as_str(),
+        Kind::Invoice => company.intro.as_str(),
+        Kind::DeliveryNote => "In diesem Paket findest du:",
+    };
     if !intro.trim().is_empty() {
         let name = if company.name.is_empty() { "uns" } else { &company.name };
         w.paragraph("", &intro.replace("{name}", name), BODY);
@@ -291,9 +310,11 @@ pub fn render_doc(inv: &Invoice, company: &Company, logo: Option<&[u8]>, kind: K
             ly += 4.4;
         }
         p.gray(0.0);
-        p.text_right(COL_QTY, y, BODY, Font::Regular, &quantity(item.quantity));
-        p.text_right(COL_UNIT, y, BODY, Font::Regular, &money(item.unit_price));
-        p.text_right(RIGHT, y, BODY, Font::Regular, &money(item.total));
+        p.text_right(if priced { COL_QTY } else { RIGHT }, y, BODY, Font::Regular, &quantity(item.quantity));
+        if priced {
+            p.text_right(COL_UNIT, y, BODY, Font::Regular, &money(item.unit_price));
+            p.text_right(RIGHT, y, BODY, Font::Regular, &money(item.total));
+        }
         w.y = ly + 4.0;
     }
     w.page.gray(0.45);
@@ -301,16 +322,18 @@ pub fn render_doc(inv: &Invoice, company: &Company, logo: Option<&[u8]>, kind: K
     w.page.gray(0.0);
 
     // ---- total
-    w.ensure(32.0);
-    let tx = 125.0;
-    w.y += 3.0;
-    w.page.line(tx, w.y - 4.0, RIGHT, w.y - 4.0, 0.5);
-    w.y += 3.0;
-    w.page.text(tx, w.y, 10.5, Font::Bold, "Gesamtbetrag");
-    w.page.text_right(RIGHT, w.y + 0.3, 15.0, Font::Bold, &money(inv.total));
-    w.y += 14.0;
+    if priced {
+        w.ensure(32.0);
+        let tx = 125.0;
+        w.y += 3.0;
+        w.page.line(tx, w.y - 4.0, RIGHT, w.y - 4.0, 0.5);
+        w.y += 3.0;
+        w.page.text(tx, w.y, 10.5, Font::Bold, "Gesamtbetrag");
+        w.page.text_right(RIGHT, w.y + 0.3, 15.0, Font::Bold, &money(inv.total));
+        w.y += 14.0;
+    }
 
-    if company.small_business {
+    if priced && company.small_business {
         w.ensure(16.0);
         w.page.rounded_rect(LEFT, w.y - 6.5, RIGHT - LEFT, 11.0, 2.0, 0.35);
         w.page.text(LEFT + 5.0, w.y, 9.0, Font::Regular, "Gemäß § 19 UStG wird keine Umsatzsteuer berechnet (Kleinunternehmerregelung).");
@@ -334,14 +357,20 @@ pub fn render_doc(inv: &Invoice, company: &Company, logo: Option<&[u8]>, kind: K
             &format!("Dieses Angebot gilt bis zum {}. Kaufen und bezahlen kannst du es bei eBay, den Link bekommst du per E-Mail.", date_de(&inv.due_date)),
             BODY,
         );
+    } else if !priced {
+        w.y += 4.0;
+        w.paragraph("", "Stimmt etwas nicht? Schreib uns, wir kümmern uns darum.", BODY);
+        w.y += 3.0;
+        let maker = non_empty(&[&company.maker(), &company.street, &company.zip_city, &company.email]).join(", ");
+        w.paragraph("Hersteller: ", &maker, BODY);
     } else if inv.status != "storniert" {
         w.paragraph("Zahlung: ", &payment, BODY);
     }
-    if !inv.note.trim().is_empty() {
+    if priced && !inv.note.trim().is_empty() {
         w.y += 3.0;
         w.paragraph("", inv.note.trim(), BODY);
     }
-    if !quote && !company.closing_text.trim().is_empty() {
+    if kind == Kind::Invoice && !company.closing_text.trim().is_empty() {
         w.y += 3.0;
         w.paragraph("", company.closing_text.trim(), BODY);
     }
@@ -349,7 +378,7 @@ pub fn render_doc(inv: &Invoice, company: &Company, logo: Option<&[u8]>, kind: K
     // ---- footer on every page
     let last = std::mem::take(&mut w.page);
     w.pdf.pages.push(last);
-    let cols: [(String, Vec<String>); 3] = [
+    let mut cols: [(String, Vec<String>); 3] = [
         (
             company.name.clone(),
             non_empty(&[&prefixed("Inhaber: ", &company.owner), &company.street, &company.zip_city]),
@@ -368,6 +397,9 @@ pub fn render_doc(inv: &Invoice, company: &Company, logo: Option<&[u8]>, kind: K
             ]),
         ),
     ];
+    if !priced {
+        cols[2].1.clear(); // nobody pays with it
+    }
     let pages = w.pdf.pages.len();
     for (n, page) in w.pdf.pages.iter_mut().enumerate() {
         page.line(LEFT, 266.0, RIGHT, 266.0, 0.3);
