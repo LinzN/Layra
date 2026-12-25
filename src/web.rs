@@ -2186,7 +2186,11 @@ async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResul
     r.reference = clean_line(&r.reference, 60);
     r.message = clean_text(&r.message, 5000);
     r.discount_code = clean_line(&r.discount_code, 60);
-    r.item.estimate.color = clean_line(&r.item.estimate.color, 60);
+    let colors = &mut r.item.estimate.colors;
+    colors.truncate(crate::shop::MAX_COLORS);
+    colors.iter_mut().for_each(|c| *c = clean_line(c, 60));
+    let max = 60 * r.item.estimate.colors.len().max(1);
+    r.item.estimate.color = clean_line(&r.item.estimate.color, max);
     // "Andere" in the form of the shop
     if r.item.estimate.color == "other" {
         r.item.estimate.color.clear();

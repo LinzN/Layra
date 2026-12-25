@@ -160,6 +160,9 @@ pub fn clean_line(s: &str, max: usize) -> String {
 /// Color of a request without a certain color.
 pub const COLOR_OPEN: &str = "nach Absprache";
 
+/// Most colors of a part in one request.
+pub const MAX_COLORS: usize = 16;
+
 /// Most pieces of a part in one request.
 pub const MAX_QUANTITY: u32 = 10_000;
 
@@ -172,6 +175,8 @@ pub struct EstimateRequest {
     pub size_mm: [f64; 3],
     pub material: String,
     pub color: String,
+    /// Colors of a multicolor print, "" = not decided yet. Empty for one color; else `color` is only a text.
+    pub colors: Vec<String>,
     pub quality: String,
     pub quantity: u32,
 }
@@ -239,7 +244,10 @@ pub fn estimate(
     let hours = grams / quality.speed_g_h + 0.1;
 
     let same = |s: &&Spool| !s.archived && s.material.eq_ignore_ascii_case(&material.name);
-    let color_match = |s: &&Spool| r.color.trim().is_empty() || s.color_name.trim().eq_ignore_ascii_case(r.color.trim());
+    let all = if r.colors.is_empty() { std::slice::from_ref(&r.color) } else { &r.colors[..] };
+    let wanted: Vec<&str> = all.iter().map(|c| c.trim()).filter(|c| !c.is_empty()).collect();
+    let is_color = |s: &Spool, c: &str| s.color_name.trim().eq_ignore_ascii_case(c);
+    let color_match = |s: &&Spool| wanted.is_empty() || wanted.iter().any(|c| is_color(s, c));
     let avg_price = |list: Vec<&Spool>| {
         let priced: Vec<f64> = list.iter().filter(|s| s.price > 0.0).map(|s| s.price_per_g() * 1000.0).collect();
         (!priced.is_empty()).then(|| priced.iter().sum::<f64>() / priced.len() as f64)
@@ -248,6 +256,9 @@ pub fn estimate(
         .or_else(|| avg_price(spools.iter().filter(same).collect()))
         .unwrap_or(shop.fallback_price_kg);
     let in_stock: f64 = spools.iter().filter(same).filter(color_match).map(|s| s.remaining_g()).sum();
+
+    // how much of each color a multicolor print needs is not known, but every color must be there
+    let every_color = wanted.iter().all(|c| spools.iter().filter(same).any(|s| is_color(s, c) && s.remaining_g() > 0.0));
 
     let total_hours = hours * qty as f64;
     let calc = calc::calculate(
@@ -286,7 +297,7 @@ pub fn estimate(
         high,
         cost_per_piece: round2(calc.cost_per_piece),
         fits,
-        available: in_stock > 0.0 && in_stock >= grams * qty as f64,
+        available: every_color && in_stock > 0.0 && in_stock >= grams * qty as f64,
         binding: false,
     })
 }
@@ -317,6 +328,7 @@ mod tests {
             size_mm: [20.0, 20.0, 20.0],
             material: "pla".into(),
             color: "rot".into(),
+            colors: Vec::new(),
             quality: "standard".into(),
             quantity: 2,
         };
@@ -327,6 +339,17 @@ mod tests {
         assert!(e.low <= e.price && e.price <= e.high);
         assert!(e.price >= shop.min_price);
         assert!((e.price_per_piece * 2.0 - e.price).abs() < 0.02);
+
+        // several colors: average price of their spools, available only if there is filament of each of them
+        db.create_spools(&SpoolInput { material: "PLA".into(), color_name: "Weiß".into(), initial_g: 1000.0, price: 40.0, ..SpoolInput::default() }).unwrap();
+        let spools = db.spools(false).unwrap();
+        let multi = |colors: &[&str]| {
+            let r = EstimateRequest { color: "Rot (1), …".into(), colors: colors.iter().map(|c| c.to_string()).collect(), quantity: 100, ..req.clone() };
+            estimate(&r, &spools, &mats, &shop, &db.settings(), &Default::default()).unwrap()
+        };
+        let (red, both, white) = (multi(&["Rot"]), multi(&["rot", "Weiß"]), multi(&["Weiß"]));
+        assert!(red.price < both.price && both.price < white.price, "{red:?} {both:?} {white:?}");
+        assert!(both.available && multi(&["Rot", ""]).available && !multi(&["Rot", "Grün"]).available);
 
         let big = EstimateRequest { size_mm: [300.0, 10.0, 10.0], ..req.clone() };
         assert!(!estimate(&big, &spools, &mats, &shop, &db.settings(), &Default::default()).unwrap().fits);

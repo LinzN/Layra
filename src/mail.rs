@@ -280,7 +280,7 @@ pub fn request_confirmation(c: &Company, o: &Order, r: &RequestInfo) -> (String,
     if o.language == "en" {
         let en_money = |v: f64| format!("€{v:.2}");
         let range = if (e.high - e.low).abs() < 0.01 { en_money(e.low) } else { format!("{} – {}", en_money(e.low), en_money(e.high)) };
-        let color = if r.color == crate::shop::COLOR_OPEN { "to be agreed" } else { r.color };
+        let color = r.color.replace(crate::shop::COLOR_OPEN, "to be agreed");
         let subject = format!("Your request {} at {}", crate::orders::order_number(o.id), if c.name.is_empty() { "our shop" } else { &c.name });
         let mut body = format!(
             "Hello{},\n\nthank you for your request! We received it as number {}.\n\nFile: {}\nMaterial: {}, colour: {}, quality: {}, quantity: {}\nEstimate: about {:.0} g and {:.1} h printing time per piece\n\nEstimated price: {} (non-binding, total, plus shipping)\n",
