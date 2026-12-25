@@ -524,7 +524,8 @@ impl<'a> Facts<'a> {
     fn check(&self) -> Step {
         let mut s = self.step("pruefen", "Anfrage prüfen", "Passen Modell, Farbe und Wunsch? Sonst frag nach oder sag ab.");
         let asked = self.mail("rueckfrage").map(|m| m.created.clone());
-        if s.state != State::Done && (self.o.status != "anfrage" || self.sold() || asked.is_some()) {
+        // nobody slices what cannot be printed
+        if s.state != State::Done && (self.o.status != "anfrage" || self.sold() || self.sliced() || asked.is_some()) {
             s.state = State::Done;
             s.hint.clear();
             s.at = asked.unwrap_or_default();
@@ -1906,6 +1907,9 @@ mod tests {
         let db = Db::open_memory();
         let id = request(&db, "Halter");
         let item = db.items(id).unwrap()[0].id;
+        assert_eq!(state(&db, id).current, "pruefen");
+        db.save_item_calc(item, ItemCalc { edited: true, hours: 4.0, ..Default::default() }).unwrap();
+        assert_eq!(state(&db, id).current, "angebot", "who slices the model has looked at it");
         let pla = |grams: f64| crate::item_calc::Filament { label: "PLA Schwarz".into(), grams, price_per_kg: 20.0, material: "PLA".into(), color: "#000000".into() };
         db.save_item_calc(item, ItemCalc { edited: true, hours: 4.0, prints: 2, filaments: vec![pla(300.0)], ..Default::default() }).unwrap();
         db.set_order_status(id, "offen").unwrap();

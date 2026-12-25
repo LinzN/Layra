@@ -1901,6 +1901,7 @@ async function uploadOrderFiles(id, files, wantSliced = false) {
     return route();
   }
   if (r) {
+    if (wantSliced) flowSel.order = 0; // on to the next step, also if this one was opened by hand
     const g = r.calc.filaments.reduce((a, f) => a + f.grams, 0);
     toast(`${dur(r.calc.hours * 3600)}, ${grams(g)} übernommen. ${r.price_kept ? "Der Preis bleibt." : `Preis ${eur(r.price)}${r.price_old != null && Math.abs(r.price_old - r.price) > 0.004 ? ` statt ${eur(r.price_old)}` : ""}`}`);
   } else toast("Datei gespeichert");
@@ -1981,7 +1982,7 @@ function flowPanel(c, s) {
       b = link(sale && sale.url, "Bei eBay öffnen", "btn primary");
       break;
     case "pruefen":
-      main = requestFacts(o);
+      main = requestFacts(o) + (done ? "" : modelLinks(o));
       b = done ? (sale ? "" : act("ask", "Rückfrage stellen")) : act("ok", "Passt, weiter", "primary") + act("ask", "Rückfrage stellen") + act("decline", "Absagen", no);
       break;
     case "antwort":

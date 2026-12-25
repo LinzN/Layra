@@ -523,7 +523,7 @@ Jeder Auftrag hat oben die Karte **Ablauf** mit allen Schritten von der Anfrage 
 
 | Schritt | Was du tust | Was Layra tut |
 | --- | --- | --- |
-| Anfrage prüfen | Modell, Farbe und Nachricht ansehen, dann **Passt, weiter**, **Rückfrage stellen** oder **Absagen** | zeigt Vorschau, Größe und geschätzten Preis |
+| Anfrage prüfen | Modell, Farbe und Nachricht ansehen, dann **Passt, weiter**, **Rückfrage stellen** oder **Absagen** | zeigt Vorschau, Größe und geschätzten Preis, hakt den Schritt ab, wenn du schon eine Druckdatei hineinziehst |
 | Antwort des Kunden | **Antwort ist da** (nur nach einer Rückfrage) | wartet |
 | Druckdatei einlesen | Modell slicen und die Druckdatei auf das Feld ziehen | trägt Druckzeit und Gramm je Filament ein, rechnet Kosten und Preis neu, prüft das Filament im Lager |
 | Angebot senden | Preis prüfen, **Angebot senden** | wählt die Versandart, in die das Paket passt, stellt das Angebot bei eBay ein und schickt dem Kunden PDF und Link |
