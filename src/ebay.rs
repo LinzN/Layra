@@ -76,6 +76,9 @@ pub struct EbaySettings {
     pub country: String,
     /// Item specifics, one "Name: Wert" per line.
     pub aspects: String,
+    /// Name and address from the company data go into every offer as its manufacturer. The EU
+    /// asks for it (GPSR), eBay may hide offers without it.
+    pub manufacturer: bool,
     /// Title template with {kunde}, {titel} and {nr}.
     pub title: String,
     /// "aus", "angebot" or "anfrage".
@@ -125,6 +128,7 @@ impl Default for EbaySettings {
             city: String::new(),
             country: "DE".into(),
             aspects: "Marke: Markenlos".into(),
+            manufacturer: true,
             title: "Reserviert für {kunde}: {titel}".into(),
             auto: AUTO_MAIL.into(),
             exclude_shipping: true,
@@ -194,7 +198,7 @@ impl EbaySettings {
         v
     }
 
-    fn api(&self) -> String {
+    pub(crate) fn api(&self) -> String {
         if let Ok(u) = std::env::var("LAYRA_EBAY_API") {
             return u.trim_end_matches('/').to_string();
         }
@@ -232,7 +236,7 @@ impl EbaySettings {
     }
 }
 
-fn enc(s: &str) -> String {
+pub(crate) fn enc(s: &str) -> String {
     let mut o = String::new();
     for b in s.bytes() {
         match b {
@@ -388,6 +392,8 @@ impl Db {
 // ---------- HTTP ----------
 
 static TOKEN: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+/// Token of the app itself, for what is the same for every seller: (server and app, token, until).
+static APP_TOKEN: Mutex<Option<(String, String, Instant)>> = Mutex::new(None);
 
 /// Tests that point Layra at a mock eBay (env LAYRA_EBAY_API) run one at a time.
 #[cfg(test)]
@@ -396,6 +402,7 @@ pub(crate) static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_
 #[cfg(test)]
 pub(crate) fn clear_token_for_tests() {
     clear_token();
+    *APP_TOKEN.lock().unwrap() = None;
 }
 
 #[cfg(test)]
@@ -531,6 +538,38 @@ pub(crate) async fn access_token(s: &EbaySettings) -> DbResult<String> {
     Ok(tok)
 }
 
+/// Token for eBay's public data (categories). It needs only the keys of the app.
+async fn app_token(s: &EbaySettings) -> DbResult<String> {
+    if s.client_id.trim().is_empty() || s.client_secret.trim().is_empty() {
+        return Err("Trage zuerst App ID und Cert ID ein (Einstellungen → eBay)".into());
+    }
+    let key = format!("{}|{}", s.api(), s.client_id.trim());
+    if let Ok(t) = APP_TOKEN.lock() {
+        if let Some((k, tok, until)) = t.as_ref() {
+            if *k == key && *until > Instant::now() {
+                return Ok(tok.clone());
+            }
+        }
+    }
+    let form = format!("grant_type=client_credentials&scope={}", enc("https://api.ebay.com/oauth/api_scope"));
+    let (_, v) = read(
+        client()
+            .post(format!("{}/identity/v1/oauth2/token", s.api()))
+            .header("Authorization", basic(s))
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body(form)
+            .send()
+            .await,
+    )
+    .await?;
+    let tok = v.get("access_token").and_then(Value::as_str).ok_or("eBay hat kein Access-Token geliefert")?.to_string();
+    let exp = v.get("expires_in").and_then(Value::as_u64).unwrap_or(7200);
+    if let Ok(mut c) = APP_TOKEN.lock() {
+        *c = Some((key, tok.clone(), Instant::now() + Duration::from_secs(exp.saturating_sub(120))));
+    }
+    Ok(tok)
+}
+
 pub(crate) struct Api {
     pub(crate) s: EbaySettings,
     token: String,
@@ -541,6 +580,15 @@ impl Api {
     pub(crate) async fn new(db: &Db) -> DbResult<Api> {
         let s = db.ebay_settings();
         let token = access_token(&s).await?;
+        Ok(Api { s, token, http: client() })
+    }
+    /// For eBay's public data, also before a seller account is connected.
+    pub(crate) async fn catalog(db: &Db) -> DbResult<Api> {
+        let s = db.ebay_settings();
+        let token = match app_token(&s).await {
+            Err(_) if s.connected() => access_token(&s).await?,
+            t => t?,
+        };
         Ok(Api { s, token, http: client() })
     }
     pub(crate) fn req(&self, m: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
@@ -794,8 +842,30 @@ pub fn texts(s: &EbaySettings, db: &Db, o: &Order) -> DbResult<(String, String, 
     Ok((title, d, price))
 }
 
-fn aspects(s: &EbaySettings) -> Value {
-    aspects_from(&s.aspects)
+/// Who made the article, for the offer: whoever prints it is its manufacturer. None while the
+/// address is not complete, eBay would reject the offer.
+pub(crate) fn regulatory(db: &Db, s: &EbaySettings) -> Option<Value> {
+    if !s.manufacturer {
+        return None;
+    }
+    let c = db.company();
+    let cut = |t: &str, max: usize| t.trim().chars().take(max).collect::<String>();
+    // a trade name that is not registered needs the owner's name next to it
+    let name = [c.name.trim(), c.owner.trim()].into_iter().filter(|n| !n.is_empty()).collect::<Vec<_>>();
+    let name = if name.len() == 2 && name[0].contains(name[1]) { name[0].to_string() } else { name.join(", ") };
+    // "66440 Blieskastel"
+    let (zip, city) = c.zip_city.trim().split_once(' ').filter(|(zip, _)| zip.chars().any(|c| c.is_ascii_digit()))?;
+    if name.is_empty() || c.street.trim().is_empty() || !c.email.contains('@') {
+        return None;
+    }
+    Some(json!({ "manufacturer": {
+        "companyName": cut(&name, 100),
+        "addressLine1": cut(&c.street, 180),
+        "postalCode": cut(zip, 9),
+        "city": cut(city, 64),
+        "country": s.country.trim().to_uppercase(),
+        "email": cut(&c.email, 180),
+    } }))
 }
 
 /// Item specifics from "Name: Wert" lines (several values with |).
@@ -892,40 +962,56 @@ async fn publish(db: &Db, s: &EbaySettings, o: &Order, l: &mut Listing, title: &
         images.push(api.upload_image("logo.png", "image/png", logo).await?);
     }
 
+    // what the category asks for, without it eBay checks alone
+    let wanted = crate::taxonomy::specifics(db, &s.category_id).await.unwrap_or_default();
+    let mut aspects = aspects_from(&s.aspects);
+    let mut facts = crate::taxonomy::Facts { text: o.title.clone(), country: s.country.clone(), ..Default::default() };
+    for i in db.items(o.id)? {
+        facts.text += &format!("\n{}", i.description);
+        facts.filaments.extend(db.item_calc(i.id)?.map(|c| c.filaments).unwrap_or_default());
+    }
+    crate::taxonomy::complete(&wanted, &mut aspects, &facts, &[]);
+    let missing = crate::taxonomy::missing(&wanted, &aspects, &[]);
+    let mut product = json!({ "title": title, "description": description, "imageUrls": images });
+    if let Some(ean) = crate::taxonomy::take_ean(&mut aspects) {
+        product["ean"] = ean;
+    }
+    product["aspects"] = aspects;
     api.send(
         reqwest::Method::PUT,
         &format!("/sell/inventory/v1/inventory_item/{}", l.sku),
         &json!({
             "availability": { "shipToLocationAvailability": { "quantity": 1 } },
             "condition": "NEW",
-            "product": { "title": title, "description": description, "aspects": aspects(s), "imageUrls": images },
+            "product": product,
         }),
     )
     .await?;
-    let v = api
-        .send(
-            reqwest::Method::POST,
-            "/sell/inventory/v1/offer",
-            &json!({
-                "sku": l.sku,
-                "marketplaceId": s.marketplace,
-                "format": "FIXED_PRICE",
-                "availableQuantity": 1,
-                "categoryId": s.category_id.trim(),
-                "listingDescription": description,
-                "listingDuration": "GTC",
-                "listingPolicies": {
-                    "paymentPolicyId": s.payment_policy,
-                    "returnPolicyId": s.return_policy,
-                    "fulfillmentPolicyId": fulfillment,
-                },
-                "merchantLocationKey": LOCATION_KEY,
-                "pricingSummary": { "price": { "value": format!("{:.2}", l.price), "currency": "EUR" } },
-            }),
-        )
-        .await?;
+    let mut offer = json!({
+        "sku": l.sku,
+        "marketplaceId": s.marketplace,
+        "format": "FIXED_PRICE",
+        "availableQuantity": 1,
+        "categoryId": s.category_id.trim(),
+        "listingDescription": description,
+        "listingDuration": "GTC",
+        "listingPolicies": {
+            "paymentPolicyId": s.payment_policy,
+            "returnPolicyId": s.return_policy,
+            "fulfillmentPolicyId": fulfillment,
+        },
+        "merchantLocationKey": LOCATION_KEY,
+        "pricingSummary": { "price": { "value": format!("{:.2}", l.price), "currency": "EUR" } },
+    });
+    if let Some(r) = regulatory(db, s) {
+        offer["regulatory"] = r;
+    }
+    let v = api.send(reqwest::Method::POST, "/sell/inventory/v1/offer", &offer).await?;
     l.offer_id = v.get("offerId").and_then(Value::as_str).ok_or("eBay hat keine Angebots-ID geliefert")?.to_string();
-    let v = api.send(reqwest::Method::POST, &format!("/sell/inventory/v1/offer/{}/publish", l.offer_id), &json!({})).await?;
+    let v = api
+        .send(reqwest::Method::POST, &format!("/sell/inventory/v1/offer/{}/publish", l.offer_id), &json!({}))
+        .await
+        .map_err(|e| if missing.is_empty() { e } else { format!("{e}. In deiner eBay-Kategorie sind Pflicht und fehlen noch: {} (Einstellungen → eBay → Artikelmerkmale)", missing.join(", ")) })?;
     l.listing_id = v.get("listingId").and_then(Value::as_str).ok_or("eBay hat keine Artikelnummer geliefert")?.to_string();
     l.url = s.item_url(&l.listing_id);
     l.status = "aktiv".into();
@@ -1037,7 +1123,23 @@ mod tests {
         assert_eq!(public("Max Peter Mustermann"), "Max M.");
         assert_eq!(public("Gratis auf boese.example"), format!("Auftrag {}", crate::orders::order_number(id)));
         assert!(desc.contains("2 × 3D-Druck: Halter") && !desc.contains("DHL"));
-        assert_eq!(aspects(&EbaySettings { aspects: "Marke: Markenlos\nFarbe: Rot | Blau\nkaputt".into(), ..s })["Farbe"], json!(["Rot", "Blau"]));
+        assert_eq!(aspects_from("Marke: Markenlos\nFarbe: Rot | Blau\nkaputt")["Farbe"], json!(["Rot", "Blau"]));
+    }
+
+    #[test]
+    fn offers_name_the_manufacturer() {
+        let db = Db::open_memory();
+        let s = EbaySettings::default();
+        assert_eq!(regulatory(&db, &s), None, "no address yet, eBay would reject it");
+        let mut c = db.company();
+        (c.name, c.owner, c.street) = ("PrintLab".into(), "Kim Muster".into(), "Hauptstr. 1".into());
+        (c.zip_city, c.email) = ("66440 Bad Ort".into(), "post@x.de".into());
+        db.save_company(&c).unwrap();
+        assert_eq!(
+            regulatory(&db, &s).unwrap()["manufacturer"],
+            json!({ "companyName": "PrintLab, Kim Muster", "addressLine1": "Hauptstr. 1", "postalCode": "66440", "city": "Bad Ort", "country": "DE", "email": "post@x.de" })
+        );
+        assert_eq!(regulatory(&db, &EbaySettings { manufacturer: false, ..s }), None);
     }
 
     /// Sandbox helper against a mock eBay: falls back to the old scopes, opts in, keeps an

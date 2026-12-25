@@ -461,6 +461,22 @@ pub fn texts(db: &Db, p: &Product, e: &EbayProduct) -> (String, String, Value) {
     (title, d, aspects)
 }
 
+/// What Layra knows about the article, for the item specifics.
+fn facts(db: &Db, p: &Product, e: &EbayProduct, s: &crate::ebay::EbaySettings) -> crate::taxonomy::Facts {
+    crate::taxonomy::Facts {
+        text: format!("{}\n{}\n{}", p.name, e.title, p.description),
+        filaments: db.product_calc(p.id).ok().flatten().map(|c| c.filaments).unwrap_or_default(),
+        country: s.country.clone(),
+    }
+}
+
+fn with_ean(mut product: Value, ean: &Option<Value>) -> Value {
+    if let Some(ean) = ean {
+        product["ean"] = ean.clone();
+    }
+    product
+}
+
 /// Description text → HTML: blank line = new paragraph, "## " = heading, "- " = list item.
 pub fn paragraphs_html(text: &str) -> String {
     let mut d = String::new();
@@ -639,10 +655,19 @@ async fn sync_inner(db: &Db, product_id: i64, e: &mut EbayProduct) -> DbResult<(
         images.push(api.upload_image("logo.png", "image/png", logo).await?);
     }
 
-    let (title, description, aspects) = texts(db, &p, e);
+    let (title, description, mut aspects) = texts(db, &p, e);
+    let category = if e.category_id.trim().is_empty() { s.category_id.trim() } else { e.category_id.trim() }.to_string();
+    // what the category asks for; if eBay does not tell, its own check has to do
+    let wanted = crate::taxonomy::specifics(db, &category).await.unwrap_or_default();
+    let varies = if variants.is_empty() { Vec::new() } else { db.variant_attrs(product_id) };
+    crate::taxonomy::drop_foreign(&wanted, &mut aspects, &aspects_from(&e.aspects));
+    crate::taxonomy::complete(&wanted, &mut aspects, &facts(db, &p, e, &s), &varies);
+    let missing = crate::taxonomy::missing(&wanted, &aspects, &varies);
+    let ean = crate::taxonomy::take_ean(&mut aspects);
+    let regulatory = crate::ebay::regulatory(db, &s);
     if !variants.is_empty() {
-        let listing = Listing { title, description, aspects, images, image_urls, fulfillment };
-        return sync_group(db, &api, &p, e, &variants, listing).await;
+        let listing = Listing { title, description, aspects, ean, images, image_urls, fulfillment, category, regulatory };
+        return sync_group(db, &api, &p, e, &variants, listing).await.map_err(|m| crate::taxonomy::explain(m, &missing));
     }
     let quantity = e.offered(e.quantity);
     api.send(
@@ -651,12 +676,11 @@ async fn sync_inner(db: &Db, product_id: i64, e: &mut EbayProduct) -> DbResult<(
         &json!({
             "availability": { "shipToLocationAvailability": { "quantity": quantity } },
             "condition": "NEW",
-            "product": { "title": title, "description": description, "aspects": aspects, "imageUrls": images },
+            "product": with_ean(json!({ "title": title, "description": description, "aspects": aspects, "imageUrls": images }), &ean),
         }),
     )
     .await?;
-    let category = if e.category_id.trim().is_empty() { s.category_id.trim() } else { e.category_id.trim() };
-    let offer = json!({
+    let mut offer = json!({
         "sku": e.sku,
         "marketplaceId": s.marketplace,
         "format": "FIXED_PRICE",
@@ -672,6 +696,9 @@ async fn sync_inner(db: &Db, product_id: i64, e: &mut EbayProduct) -> DbResult<(
         "merchantLocationKey": LOCATION_KEY,
         "pricingSummary": { "price": { "value": format!("{:.2}", p.price), "currency": "EUR" } },
     });
+    if let Some(r) = regulatory {
+        offer["regulatory"] = r;
+    }
     if e.offer_id.is_empty() {
         // eBay allows one offer per SKU and marketplace: take over one that is already there
         // (lost after an error, or left from an earlier attempt) instead of failing with 25002
@@ -695,7 +722,8 @@ async fn sync_inner(db: &Db, product_id: i64, e: &mut EbayProduct) -> DbResult<(
         api.send(reqwest::Method::PUT, &format!("/sell/inventory/v1/offer/{}", e.offer_id), &offer).await?;
     }
     if e.status != "aktiv" {
-        let v = api.send(reqwest::Method::POST, &format!("/sell/inventory/v1/offer/{}/publish", e.offer_id), &json!({})).await?;
+        let publish = format!("/sell/inventory/v1/offer/{}/publish", e.offer_id);
+        let v = api.send(reqwest::Method::POST, &publish, &json!({})).await.map_err(|m| crate::taxonomy::explain(m, &missing))?;
         e.listing_id = v.get("listingId").and_then(Value::as_str).unwrap_or(&e.listing_id).to_string();
         e.url = s.item_url(&e.listing_id);
         tracing::info!("eBay: Artikel {} eingestellt als {}", p.name, e.listing_id);
@@ -802,9 +830,12 @@ struct Listing {
     title: String,
     description: String,
     aspects: Value,
+    ean: Option<Value>,
     images: Vec<String>,
     image_urls: std::collections::HashMap<i64, String>,
     fulfillment: String,
+    category: String,
+    regulatory: Option<Value>,
 }
 
 /// The values of every variation name, in the order of the variants.
@@ -837,7 +868,6 @@ async fn sync_group(db: &Db, api: &Api, p: &Product, e: &mut EbayProduct, varian
         // what varies is set per variant
         b.retain(|k, _| !attrs.iter().any(|a| a.eq_ignore_ascii_case(k)));
     }
-    let category = if e.category_id.trim().is_empty() { s.category_id.trim().to_string() } else { e.category_id.trim().to_string() };
     let old = db.pushed(p.id);
     let mut skus = Vec::new();
     let mut pushed_variants = serde_json::Map::new();
@@ -859,17 +889,17 @@ async fn sync_group(db: &Db, api: &Api, p: &Product, e: &mut EbayProduct, varian
             &json!({
                 "availability": { "shipToLocationAvailability": { "quantity": quantity } },
                 "condition": "NEW",
-                "product": { "title": l.title, "description": l.description, "aspects": aspects, "imageUrls": images },
+                "product": with_ean(json!({ "title": l.title, "description": l.description, "aspects": aspects, "imageUrls": images }), &l.ean),
             }),
         )
         .await?;
         let price = v.price_or(p.price);
-        let offer = json!({
+        let mut offer = json!({
             "sku": sku,
             "marketplaceId": s.marketplace,
             "format": "FIXED_PRICE",
             "availableQuantity": quantity,
-            "categoryId": category,
+            "categoryId": l.category,
             "listingDescription": l.description,
             "listingDuration": "GTC",
             "listingPolicies": {
@@ -880,6 +910,9 @@ async fn sync_group(db: &Db, api: &Api, p: &Product, e: &mut EbayProduct, varian
             "merchantLocationKey": LOCATION_KEY,
             "pricingSummary": { "price": { "value": format!("{price:.2}"), "currency": "EUR" } },
         });
+        if let Some(r) = &l.regulatory {
+            offer["regulatory"] = r.clone();
+        }
         let mut offer_id = v.offer_id.clone();
         if offer_id.is_empty() {
             if let Ok(found) = api.get(&format!("/sell/inventory/v1/offer?sku={sku}&marketplace_id={}", s.marketplace)).await {
@@ -1537,6 +1570,86 @@ mod tests {
         look().await;
         look().await;
         assert_eq!((status().as_str(), shop.lock().unwrap().published), ("beendet", 2));
+        std::env::remove_var("LAYRA_EBAY_API");
+    }
+
+    /// What the category requires goes into the offer if Layra knows it, and into the error if not.
+    #[tokio::test]
+    async fn offers_carry_what_the_category_requires() {
+        use std::sync::{Arc, Mutex};
+        let log: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+        let l = log.clone();
+        let app = axum::Router::new().fallback(move |m: axum::http::Method, u: axum::http::Uri, body: String| {
+            let path = u.path().to_string();
+            let body: Value = serde_json::from_str(&body).unwrap_or_default();
+            l.lock().unwrap().push((format!("{m} {path}"), body.clone()));
+            let mut status = axum::http::StatusCode::OK;
+            let v = match path.as_str() {
+                p if p.ends_with("/token") => json!({ "access_token": "tok", "expires_in": 7200 }),
+                p if p.ends_with("get_default_category_tree_id") => json!({ "categoryTreeId": "77" }),
+                p if p.ends_with("get_item_aspects_for_category") => {
+                    let required = |name: &str| json!({ "localizedAspectName": name, "aspectConstraint": { "aspectRequired": true } });
+                    json!({ "aspects": [required("Marke"), required("Material"), required("EAN"), required("Produktart")] })
+                }
+                p if p.ends_with("create_image_from_file") => json!({ "imageUrl": "https://i.ebayimg.com/1" }),
+                p if p.ends_with("/publish") => {
+                    // eBay looks at the item that was sent before
+                    let ok = l.lock().unwrap().iter().any(|(_, b)| b.pointer("/product/aspects/Produktart").is_some());
+                    if ok {
+                        json!({ "listingId": "110" })
+                    } else {
+                        status = axum::http::StatusCode::BAD_REQUEST;
+                        json!({ "errors": [{ "errorId": 25002, "message": "Ein Merkmal fehlt" }] })
+                    }
+                }
+                "/sell/inventory/v1/offer" if m == axum::http::Method::POST => json!({ "offerId": "O1" }),
+                _ => json!({}),
+            };
+            async move { (status, axum::Json(v)) }
+        });
+        let _guard = crate::ebay::TEST_LOCK.lock().await;
+        let lis = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        std::env::set_var("LAYRA_EBAY_API", format!("http://{}", lis.local_addr().unwrap()));
+        tokio::spawn(async move { axum::serve(lis, app).await.unwrap() });
+        crate::ebay::clear_token_for_tests();
+        let db = Db::open_memory();
+        db.write_ebay(&crate::ebay::EbaySettings {
+            client_id: "app".into(), client_secret: "sec".into(), ru_name: "ru".into(), refresh_token: "rt".into(),
+            category_id: "29511".into(), payment_policy: "P".into(), return_policy: "R".into(), fulfillment_policy: "F".into(),
+            postal_code: "10115".into(), country: "DE".into(), marketplace: "EBAY_DE".into(), ..Default::default()
+        })
+        .unwrap();
+        let mut c = db.company();
+        (c.name, c.street, c.zip_city, c.email) = ("PrintLab".into(), "Weg 1".into(), "10115 Berlin".into(), "a@b.de".into());
+        db.save_company(&c).unwrap();
+        let input = ProductInput { name: "Dose".into(), description: "PLA, Schwarz".into(), price: 9.0, stock: Some(1), ..Default::default() };
+        let id = db.create_product(&input).unwrap();
+        db.add_product_image(id, "a.jpg", "", b"GIF89a").unwrap();
+        let save = |aspects: &str| db.set_ebay_product(id, &EbayProductInput { enabled: true, aspects: aspects.into(), ..Default::default() }).unwrap();
+
+        save("");
+        let e = sync(&db, id).await.unwrap_err();
+        assert!(e.contains("Ein Merkmal fehlt") && e.contains("„Produktart“ Pflicht"), "{e}");
+        save("Produktart: Dose");
+        assert_eq!(sync(&db, id).await.unwrap().status, "aktiv");
+        let calls = log.lock().unwrap().clone();
+        let last = |what: &str| calls.iter().rev().find(|(c, _)| c.starts_with(what)).unwrap().1.clone();
+        let product = last("PUT /sell/inventory/v1/inventory_item/")["product"].clone();
+        assert_eq!(product["aspects"], json!({ "Marke": ["Markenlos"], "Material": ["PLA"], "Produktart": ["Dose"] }));
+        assert_eq!(product["ean"], json!(["Nicht zutreffend"]));
+        assert_eq!(last("PUT /sell/inventory/v1/offer/O1")["regulatory"]["manufacturer"]["city"], "Berlin");
+
+        // a request that is sold through a listing of its own
+        let order = db.create_order(&crate::orders::OrderInput { title: "Halter".into(), customer_name: "Max".into(), ..Default::default() }).unwrap();
+        db.add_item(order, &crate::orders::ItemInput { description: "Halter\nPETG, Rot".into(), quantity: Some(1.0), unit_price: 12.0, ..Default::default() }).unwrap();
+        db.add_file(order, "foto.gif", "image/gif", b"GIF89a").unwrap();
+        log.lock().unwrap().clear();
+        let e = crate::ebay::create_listing(&db, order).await.unwrap_err();
+        assert!(e.contains("fehlen noch: Produktart"), "{e}");
+        let calls = log.lock().unwrap().clone();
+        let sent = |what: &str| calls.iter().find(|(c, _)| c.starts_with(what)).unwrap().1.clone();
+        assert_eq!(sent("PUT /sell/inventory/v1/inventory_item/")["product"]["aspects"]["Material"], json!(["PETG"]));
+        assert_eq!(sent("POST /sell/inventory/v1/offer")["regulatory"]["manufacturer"]["companyName"], "PrintLab");
         std::env::remove_var("LAYRA_EBAY_API");
     }
 

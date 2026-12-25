@@ -47,6 +47,10 @@ Snapmaker U1 ──► snapmaker2mqtt ──► MQTT broker ──► Layra ─�
   browser, only their values are sent.
 - **eBay without stock** – an article can stay buyable with a fixed number of pieces; what is sold beyond the stock comes
   on the to-do list to be printed.
+- **eBay category and item specifics** – find the category by its name (Taxonomy API), new articles start with eBay's
+  suggestion; the specifics a category requires or buyers filter by get their own fields, filled with what Layra knows
+  (material, color, country …). The AI button writes the texts, picks the category and fills in the specifics. Name,
+  address and e-mail of the manufacturer (GPSR) go into every offer.
 - **eBay articles and orders** – catalog articles marked "bei eBay anbieten" are listed and kept in sync (price, texts,
   pictures, stock; archive/delete ends the listing); every purchase lowers the stock. Two-way: every 10 minutes Layra retries failed
   pushes and reads each listing back (price, title, text, pictures changed on eBay are taken over). Paid eBay orders become Layra orders
@@ -350,6 +354,8 @@ All data is available as JSON under `/api` (same login as the web UI):
 | `GET/PUT /api/ebay-settings`       | eBay keys, policies, category, automation (no secrets returned) |
 | `GET /api/ebay/consent`, `POST /api/ebay/connect` | eBay consent URL / exchange the code (`{"code": "<url or code>"}`) |
 | `GET /api/ebay/policies`           | business policies of the connected seller            |
+| `GET /api/ebay/categories?q=`      | categories eBay suggests for a name: `{categories: [{id, name, path}], sandbox, error}` |
+| `POST /api/ebay/specifics`         | item specifics of a category: `{category_id (empty = settings), text, filaments, varies}` → `{category, specifics: [{name, required, recommended, required_from, multi, fixed, max_len, varies, values}], known, general, sandbox, error}` |
 | `GET/POST /api/orders/{id}/ebay`   | listing of an order (`?refresh=1` asks eBay) / list it |
 | `POST /api/orders/{id}/ebay/end`   | end the listing                                      |
 | `GET /api/inventory`               | articles with stock/location/value, totals and the latest stock changes (`?product=` one article) |
@@ -474,6 +480,7 @@ src/
 ├── guard.rs     # visitor address behind proxies, requests of other websites, security headers
 ├── ebay.rs      # eBay connection and custom-order listings (Sell Inventory API)
 ├── ebay_products.rs # catalog articles on eBay
+├── taxonomy.rs  # eBay categories and item specifics, what Layra fills in itself
 ├── ebay_orders.rs   # eBay orders (Fulfillment API)
 ├── filament_types.rs # filament types (spool templates)
 ├── shop.rs      # shop API: options, price estimate

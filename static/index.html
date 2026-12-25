@@ -266,6 +266,17 @@ nav a .cnt.calm { background: var(--accent); }
 .drop:hover, .drop.over, .drop:focus-within { border-color: var(--accent); background: var(--accent-soft); }
 .tablewrap.over { outline: 2px dashed var(--accent); outline-offset: -2px; background: var(--accent-soft); }
 .vh { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+/* eBay category and item specifics */
+.picker { position: relative; } .picker > input { width: 100%; padding-right: 36px; font-size: 14px; font-weight: 400; text-overflow: ellipsis; }
+.picker > button { position: absolute; right: 5px; top: 5px; }
+.picklist { position: absolute; z-index: 5; left: 0; right: 0; top: calc(100% + 4px); max-height: 270px; overflow-y: auto; padding: 5px; background: #fff; border-radius: var(--radius-in); box-shadow: var(--lift2); }
+.picklist button { display: block; width: 100%; padding: 8px 10px; background: none; box-shadow: none; font-size: 14px; font-weight: 500; text-align: left; }
+.picklist button:hover, .picklist button.on { background: var(--accent-soft); }
+.picklist > div { padding: 8px 10px; }
+.specs { align-items: end; gap: 10px 14px; }
+.specs .must { color: var(--bad); } .specs .must.later { color: #7c3a06; }
+.specs .auto { background-color: #edf2ff; } .specs .miss { border-color: var(--bad); }
+.specs .fromvar { padding: 8px 0; font-size: 14px; font-weight: 400; }
 /* What there is to do */
 .todo { display: grid; grid-template-columns: 9px minmax(0, 1.4fr) minmax(0, 1fr) 128px; gap: 2px 14px; align-items: center; padding: 10px 22px; border-top: 1px solid var(--line); color: inherit; text-decoration: none; }
 .todo:hover { background: rgba(49,103,237,.045); }
@@ -2362,6 +2373,179 @@ function priceText(p) {
 }
 
 // `files` were dropped on the list: the dialog opens with what they say.
+// ---------- eBay category and item specifics ----------
+const sameText = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
+/// Finds an eBay category by its name, a number works as well. The number goes into the hidden
+/// field `name`; `changed` runs when the owner takes another one.
+function categoryField(box, name, value, changed, label = "Kategorie") {
+  box.innerHTML = `<label for="cat-${name}">${label}</label>
+    <div class="picker"><input id="cat-${name}" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="cat-${name}-list"><button type="button" class="ghost icon" title="Auswahl entfernen">×</button>
+      <div class="picklist" id="cat-${name}-list" role="listbox" hidden></div></div>
+    <input type="hidden" name="${name}" value="${esc(value)}"><div class="small muted"></div>`;
+  const text = box.querySelector("input"), hidden = box.querySelector("[type=hidden]"), clear = box.querySelector("button"), list = box.querySelector(".picklist"), note = box.lastElementChild;
+  // by: who chose it, "" = the owner, "ebay" or "ki" until the owner looked at it
+  let path = "", by = "", usual = "", problem = "", sandbox = false, ideas = [], items = [], at = -1, run = 0, timer = 0;
+  const close = () => { list.hidden = true; text.setAttribute("aria-expanded", "false"); at = -1; run++; };
+  const show = () => {
+    text.value = hidden.value ? path || `Kategorie-Nr. ${hidden.value}` : "";
+    text.title = text.value;
+    text.placeholder = usual ? `Aus den Einstellungen: ${usual}` : "Suchen, z. B. Kabelhalter";
+    clear.hidden = !hidden.value;
+    const said = { ebay: "Vorschlag von eBay zum Namen, bitte prüfen.", ki: "Von der KI ausgesucht, bitte prüfen." }[by] || (hidden.value ? `Kategorie-Nr. ${esc(hidden.value)}` : usual ? "Suche eine passende, sonst gilt die aus den Einstellungen." : "");
+    const others = by || !hidden.value ? ideas.filter((c) => c.id !== hidden.value).slice(0, 3) : [];
+    note.innerHTML = [problem ? `<span style="color:var(--bad)">${esc(problem)}</span>` : said,
+      sandbox && !hidden.value ? "Die Sandbox findet nur Beispielkategorien, die richtigen kommen mit dem echten eBay-Konto." : "",
+      others.length ? `${by ? "Auch möglich" : "eBay schlägt vor"}: ${others.map((c) => `<button type="button" class="ghost small" data-idea="${esc(c.id)}" title="${esc(c.path)}" style="padding:2px 6px">${esc(c.path.split(" › ").slice(-2).join(" › "))}</button>`).join(" ")}` : ""].filter(Boolean).join(" ");
+  };
+  const set = (c, who = "") => { hidden.value = c ? c.id : ""; path = (c && c.path) || ""; by = who; problem = ""; close(); show(); };
+  const pick = (c) => { set(c); if (document.activeElement === text) text.select(); changed(); };
+  const offer = (l, empty = "eBay findet dazu keine Kategorie.") => {
+    items = l; at = -1;
+    list.innerHTML = l.length ? l.map((c, i) => `<button type="button" role="option" tabindex="-1" data-i="${i}">${esc(c.path || `Kategorie-Nr. ${c.id}`)}</button>`).join("") : `<div class="small muted">${esc(empty)}</div>`;
+    list.hidden = false; text.setAttribute("aria-expanded", "true");
+  };
+  const find = async () => {
+    const q = text.value.trim();
+    if (/^\d+$/.test(q)) return offer([{ id: q }]);
+    if (q.length < 2) return close();
+    const mine = ++run, r = await api(`/ebay/categories?q=${encodeURIComponent(q)}`);
+    if (mine === run && document.activeElement === text) offer(r.categories, r.error);
+  };
+  text.oninput = () => { clearTimeout(timer); timer = setTimeout(find, 300); };
+  text.onfocus = () => { if (ideas.length) offer(ideas); };
+  // typing starts a new search instead of adding to the path
+  text.onclick = () => setTimeout(() => { if (text.value === text.title) text.select(); });
+  text.onblur = () => { clearTimeout(timer); const q = text.value.trim(); close(); if (/^\d+$/.test(q) && q !== hidden.value) pick({ id: q }); else show(); };
+  text.onkeydown = (e) => {
+    if (e.key === "Enter") { e.preventDefault(); if (!list.hidden && items.length) pick(items[Math.max(0, at)]); }
+    else if (e.key === "Escape" && !list.hidden) { e.preventDefault(); show(); close(); }
+    else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && !list.hidden && items.length) {
+      e.preventDefault();
+      at = (at + (e.key === "ArrowDown" ? 1 : at < 0 ? 0 : -1) + items.length) % items.length;
+      [...list.children].forEach((b, i) => { b.classList.toggle("on", i === at); b.setAttribute("aria-selected", i === at); if (i === at) b.scrollIntoView({ block: "nearest" }); });
+    }
+  };
+  // the field keeps the focus while the list is clicked
+  list.onmousedown = (e) => e.preventDefault();
+  list.onclick = (e) => { const b = e.target.closest("[data-i]"); if (b) pick(items[+b.dataset.i]); };
+  note.onclick = (e) => { const b = e.target.closest("[data-idea]"); if (b) pick(ideas.find((c) => c.id === b.dataset.idea)); };
+  clear.onclick = () => pick(null);
+  show();
+  return {
+    /// The category if the owner chose it.
+    own: () => (by ? "" : hidden.value),
+    set,
+    /// eBay's suggestions for a name. With `take` the first one is chosen, until the owner picks one.
+    suggest: async (q, take) => {
+      if ((hidden.value && by !== "ebay") || q.trim().length < 3) return;
+      const r = await api(`/ebay/categories?q=${encodeURIComponent(q.trim())}`);
+      if (hidden.value && by !== "ebay") return;
+      sandbox = r.sandbox; ideas = r.sandbox ? [] : r.categories;
+      if (take && ideas.length) set(ideas[0], "ebay"); else show();
+    },
+    /// What the server says about the category in use.
+    describe: (r) => {
+      problem = r.error || "";
+      if (!hidden.value) usual = r.category ? r.category.path : ""; else if (r.category) path = r.category.path;
+      if (document.activeElement !== text) show();
+    },
+    state: () => [hidden.value ? { id: hidden.value, path } : null, by],
+  };
+}
+/// Fields for the item specifics a category asks for. Whatever else the article has stays in a
+/// textarea as "Name: Wert" lines, `text()` gives all of them that way. What Layra or the AI filled
+/// in is marked until somebody changes it.
+function specFields(box, { name, value, label, placeholder = "", onlyRequired = false, varies = () => [], later = {} }) {
+  box.innerHTML = `<div class="small" data-head style="margin-bottom:8px"></div><div class="form specs" data-main></div>
+    <details hidden style="margin-top:10px"><summary class="small" style="cursor:pointer"></summary><div class="form specs" style="margin:10px 0"></div></details>
+    <label class="f" style="margin-top:10px">${label}<textarea name="${name}" rows="2" placeholder="${esc(placeholder)}">${esc(value)}</textarea></label><datalist id="${name}-values"></datalist>`;
+  const head = box.firstElementChild, main = box.querySelector("[data-main]"), more = box.querySelector("details"), others = more.lastElementChild, rest = box.querySelector("textarea"), dl = box.querySelector("datalist");
+  let specs = [], general = {}, vals = new Map();
+  const low = (t) => t.trim().toLowerCase(), of = (s) => vals.get(low(s.name)) || { v: "" };
+  const lines = (t) => t.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => { const i = l.indexOf(":"); return { k: i > 0 ? l.slice(0, i) : "", v: i > 0 ? l.slice(i + 1).trim() : "", l }; });
+  const varied = (s) => varies().some((v) => sameText(v, s.name));
+  const lacks = (s) => s.required && !of(s).v && !general[low(s.name)] && !later[low(s.name)] && !varied(s);
+  // eBay's spelling, so that buyers find it with their filters
+  const spelled = (s, v) => (s.multi ? v.split("|") : [v]).map((x) => x.trim()).filter(Boolean).map((x) => s.values.find((y) => sameText(x, y)) || x).join("|");
+  const strange = (s) => s.fixed && of(s).v && of(s).v.split("|").some((x) => !s.values.includes(x));
+  const cls = (s) => `${of(s).by ? "auto" : ""} ${lacks(s) || strange(s) ? "miss" : ""}`;
+  const field = (s) => {
+    const x = of(s), gen = general[low(s.name)] || "", key = esc(low(s.name));
+    const flag = s.required ? ` <span class="must">Pflicht</span>` : s.required_from ? ` <span class="must later">ab ${dateDe(s.required_from)} Pflicht</span>` : "";
+    if (varied(s)) return `<div class="fcol"><span>${esc(s.name)}</span><span class="fromvar">aus den Varianten</span></div>`;
+    const opt = (v, t = v) => `<option value="${esc(v)}" ${v === x.v ? "selected" : ""}>${esc(t)}</option>`;
+    const input = s.fixed && !s.multi
+      ? `<select data-spec="${key}" class="${cls(s)}">${opt("", gen ? `${gen} (Einstellungen)` : later[low(s.name)] || "– wählen –")}${strange(s) ? opt(x.v, `${x.v} (kennt eBay hier nicht)`) : ""}${s.values.map((v) => opt(v)).join("")}</select>`
+      : `<input data-spec="${key}" class="${cls(s)}" value="${esc(x.v)}" list="${name}-values" autocomplete="off" ${s.multi ? "" : `maxlength="${s.max_len}"`} placeholder="${esc(gen || later[low(s.name)] || (s.multi ? "mehrere mit | trennen" : ""))}">`;
+    return `<label class="f"><span>${esc(s.name)}${flag}</span>${input}</label>`;
+  };
+  const say = () => {
+    const open = specs.filter(lacks).map((s) => s.name), wrong = specs.filter(strange).map((s) => s.name), auto = specs.some((s) => of(s).by && !varied(s));
+    head.innerHTML = !specs.length ? "" : `<strong>Artikelmerkmale</strong> <span style="color:var(--bad)">${open.length ? `Pflicht und noch leer: ${esc(open.join(", "))}.` : ""} ${wrong.length ? `Bitte aus der Liste wählen: ${esc(wrong.join(", "))}.` : ""}</span>
+      ${auto ? `<span class="muted">Blau hinterlegte Werte sind automatisch ausgefüllt, sieh sie kurz durch.</span>` : ""}`;
+  };
+  const draw = () => {
+    const shown = specs.filter((s) => s.required || (!onlyRequired && (of(s).v || varied(s)))), hidden = onlyRequired ? [] : specs.filter((s) => !shown.includes(s));
+    main.innerHTML = shown.map(field).join("");
+    more.hidden = !hidden.length;
+    more.firstElementChild.textContent = `Weitere Merkmale, nach denen Käufer filtern (${hidden.length})`;
+    others.innerHTML = hidden.map(field).join("");
+    (more.hidden || rest.value.trim() ? box : more).append(rest.parentElement);
+    say();
+  };
+  const take = (list) => {
+    const left = [];
+    for (const x of list) {
+      const s = specs.find((y) => sameText(y.name, x.k));
+      if (s && x.v) vals.set(low(s.name), { v: spelled(s, x.v), by: x.by || "" }); else if (x.by !== "layra") left.push(x.l || `${x.k}: ${x.v}`);
+    }
+    return left;
+  };
+  const byKey = (el) => specs.find((s) => low(s.name) === el.dataset.spec);
+  // the list goes on after every "|"
+  const hints = (el) => {
+    const s = byKey(el), pre = s && s.multi ? el.value.slice(0, el.value.lastIndexOf("|") + 1) : "";
+    if (!s || dl.dataset.for === el.dataset.spec + pre) return;
+    dl.dataset.for = el.dataset.spec + pre;
+    dl.innerHTML = s.values.map((v) => `<option value="${esc(pre + v)}">`).join("");
+  };
+  box.addEventListener("focusin", (e) => { if (e.target.matches("input[data-spec]")) hints(e.target); });
+  box.addEventListener("input", (e) => {
+    const s = e.target.dataset.spec !== undefined && byKey(e.target);
+    if (!s) return;
+    vals.set(low(s.name), { v: e.target.value.trim(), by: "" });
+    e.target.className = cls(s); say();
+    if (e.target.matches("input")) hints(e.target);
+  });
+  box.addEventListener("change", (e) => {
+    const s = e.target.dataset.spec !== undefined && byKey(e.target);
+    if (s) { e.target.value = spelled(s, e.target.value); vals.set(low(s.name), { v: e.target.value, by: "" }); e.target.className = cls(s); say(); }
+  });
+  return {
+    /// The answer of /ebay/specifics: other fields, the values stay.
+    update: (r) => {
+      const before = [...specs.filter((s) => of(s).v).map((s) => ({ k: s.name, ...of(s) })), ...lines(rest.value)];
+      specs = r.specifics; vals = new Map(); dl.dataset.for = "";
+      general = onlyRequired ? {} : Object.fromEntries(Object.entries(r.general || {}).map(([k, v]) => [low(k), v.join("|")]));
+      // meant for another category
+      for (const s of specs) if (s.fixed && general[low(s.name)] && !general[low(s.name)].split("|").every((x) => s.values.some((y) => sameText(x, y)))) delete general[low(s.name)];
+      // what Layra knows is worked out anew
+      rest.value = take(before.filter((x) => x.by !== "layra")).join("\n");
+      if (!onlyRequired) for (const s of specs) if (!of(s).v && !general[low(s.name)] && r.known[s.name]) vals.set(low(s.name), { v: r.known[s.name], by: "layra" });
+      draw();
+    },
+    /// Adds "Name: Wert" lines from the AI, they win over what is there.
+    merge: (t) => {
+      const left = take(lines(t).map((x) => ({ ...x, by: "ki" })));
+      const old = lines(rest.value).filter((x) => !left.some((l) => sameText(l.split(":")[0], x.k)));
+      rest.value = [...old.map((x) => x.l), ...left].join("\n"); draw();
+    },
+    text: () => [...specs.filter((s) => of(s).v).map((s) => `${s.name}: ${of(s).v}`), ...lines(rest.value).map((x) => x.l)].join("\n"),
+    state: () => [new Map(vals), rest.value],
+    restore: ([v, t]) => { vals = v; rest.value = t; draw(); },
+  };
+}
+
 async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = []) {
   const [{ methods: ships }, { models: libModels }, fees] = await Promise.all([api("/shipping-methods"), loadModels(), api("/fees")]);
   const v = pr || preset || { name: "", description: "", price: 0, cost: 0, archived: false };
@@ -2383,12 +2567,12 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
   const ebayBox = ebayOn ? `
       <div class="wide" style="border-top:1px solid var(--line);margin-top:6px;padding-top:12px"><label class="small"><input type="checkbox" name="eb" ${e.enabled ? "checked" : ""}> <strong>Bei eBay anbieten</strong> – Layra stellt den Artikel ein und hält Preis, Texte, Bilder und Bestand aktuell</label></div>
       <div class="wide form" id="ebfields" style="${e.enabled ? "" : "display:none"};padding:0">
-        <div class="wide row" style="gap:8px;flex-wrap:wrap"><button type="button" id="aigen" title="Schreibt eBay-Titel, Beschreibung und Artikelmerkmale aus Name, Details und Bildern. Erst Speichern übernimmt den Text.">✨ Beschreibung generieren</button>
+        <div class="wide row" style="gap:8px;flex-wrap:wrap"><button type="button" id="aigen" title="Schreibt eBay-Titel und Beschreibung, sucht die Kategorie aus und füllt die Artikelmerkmale aus. Grundlage sind Name, Details und Bilder. Erst Speichern übernimmt alles.">✨ Mit KI ausfüllen</button>
           <input name="aihint" placeholder="Wünsche (optional), z. B. kürzer, für Modellbauer" style="flex:1;min-width:180px"><button type="button" class="ghost" id="aiundo" style="display:none">Rückgängig</button></div>
-        <label class="f">Kategorie-Nr.<input name="ec" value="${esc(e.category_id)}" placeholder="leer = aus Einstellungen"></label>
-        <label class="f wide">eBay-Titel<input name="et" maxlength="80" value="${esc(e.title)}" placeholder="leer = Name (max. 80 Zeichen)"></label>
+        <div class="fcol wide" id="ebcat"></div>
+        <label class="f wide"><span>eBay-Titel <span id="etcount"></span></span><input name="et" maxlength="80" value="${esc(e.title)}" placeholder="leer = Name (max. 80 Zeichen)"></label>
         <label class="f wide">eBay-Beschreibung<textarea name="ed" rows="4" placeholder="leer = Details. Leerzeile = neuer Absatz, „## “ = Zwischenüberschrift, „- “ = Liste">${esc(e.description)}</textarea></label>
-        <label class="f wide">Zusätzliche Artikelmerkmale<textarea name="ea" rows="2" placeholder="z. B. Farbe: Rot&#10;Material: PLA">${esc(e.aspects)}</textarea></label>
+        <div class="wide" id="ebspecs"></div>
         <div class="f wide"><label class="small"><input type="checkbox" name="eod" ${e.on_demand ? "checked" : ""}> Auch ohne Vorrat anbieten und nach dem Kauf drucken, immer mindestens <input type="number" name="eodn" min="1" max="50" step="1" value="${e.on_demand || 1}" style="width:64px;padding:3px 8px"> Stück</label>
           <div class="small muted" id="eodhint"></div></div>
         ${e.status ? `<div class="wide small">${ebayBadge(e)} ${e.url ? `<a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(e.url)}</a>` : ""}${e.sold ? ` · ${e.sold} verkauft` : ""}${e.error ? `<div style="color:var(--bad)">${esc(e.error)}</div>` : ""}</div>` : ""}
@@ -2459,9 +2643,9 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
         if (!r.ok) { toast(j.error || "Modell-Upload fehlgeschlagen", true); } else if (j.ebay_error) errs.push(j.ebay_error);
       }
       if (f.eb && (f.eb.checked || (pr && pr.ebay))) {
-        const r = await api(`/products/${id}/ebay`, { method: "PUT", body: { enabled: f.eb.checked, title: f.et.value, description: f.ed.value, category_id: f.ec.value, aspects: f.ea.value, on_demand: f.eod.checked ? Math.min(50, Math.max(1, Math.round(+f.eodn.value || 1))) : 0 } });
+        const r = await api(`/products/${id}/ebay`, { method: "PUT", body: { enabled: f.eb.checked, title: f.et.value, description: f.ed.value, category_id: f.ec.value, aspects: specs.text(), on_demand: f.eod.checked ? Math.min(50, Math.max(1, Math.round(+f.eodn.value || 1))) : 0 } });
         errs = r.ebay_error ? [r.ebay_error] : [];
-        if (!errs.length && r.ebay && f.eb.checked) toast(r.ebay.status === "aktiv" ? "Artikel gespeichert und bei eBay aktuell" : "Artikel gespeichert");
+        if (!errs.length && r.ebay && f.eb.checked) r.ebay.status === "aktiv" ? toast("Artikel gespeichert und bei eBay aktuell") : toast("Gespeichert. Zu eBay geht der Artikel, sobald etwas auf Lager ist.", false, 5000);
       }
       if (f.etc && (f.etc.checked || (pr && pr.etsy))) {
         const r = await api(`/products/${id}/etsy`, { method: "PUT", body: { enabled: f.etc.checked, title: f.ett.value, description: f.etd.value, tags: f.etg.value, taxonomy_id: f.etx.value, shipping_profile_id: f.ets.value } });
@@ -2589,6 +2773,7 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
       if (!(await readSliced())) { sliced = []; toast(models.length ? "Modell übernommen. Druckzeit und Filament stehen erst nach dem Slicen in der Datei." : "In der Datei stehen keine Werte vom Slicer. Exportiere den G-Code oder speichere das Projekt nach dem Slicen.", !models.length); }
     }
     if (!x.n.value.trim() && (models.length || photos.length)) x.n.value = (models[0] || photos[0]).name.replace(/(\.gcode)?\.[^.]+$/i, "").replace(/[_-]+/g, " ").trim();
+    titleCount(); ebayFacts();
   };
   // A new article ships like the newest one.
   const usualShipping = async () => {
@@ -2606,17 +2791,18 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
     const x = f.elements, m = ships.find((y) => y.id === +x.sh.value);
     if (!x.eod) return;
     x.eodn.disabled = !x.eod.checked;
-    $("#eodhint").innerHTML = !x.eod.checked ? "" : `Nach dem Kauf steht unter „Zu tun“, was zu drucken ist. ${m ? `Mit „${esc(m.name)}“ versprichst du dem Käufer den Versand in ${m.handling_days} ${m.handling_days === 1 ? "Werktag" : "Werktagen"}. Mehr Zeit gibst du dir unter <a href="#shipping">Versandarten</a>.` : "Wähle eine Versandart, sie legt fest, in wie vielen Werktagen du verschickst."}`;
+    const none = !(vrows.length ? vrows.reduce((a, y) => a + (+y.stock || 0), 0) : +x.s.value);
+    $("#eodhint").innerHTML = !x.eod.checked ? (none ? `<span style="color:var(--bad)">Auf Lager ist nichts.</span> Der Artikel geht erst zu eBay, wenn du oben Stück einträgst oder diesen Haken setzt.` : "") : `Nach dem Kauf steht unter „Zu tun“, was zu drucken ist. ${m ? `Mit „${esc(m.name)}“ versprichst du dem Käufer den Versand in ${m.handling_days} ${m.handling_days === 1 ? "Werktag" : "Werktagen"}. Mehr Zeit gibst du dir unter <a href="#shipping">Versandarten</a>.` : "Wähle eine Versandart, sie legt fest, in wie vielen Werktagen du verschickst."}`;
   };
   if (f.elements.eod) {
     f.elements.eod.onchange = demandHint;
     f.elements.sh.addEventListener("change", demandHint);
+    f.elements.s.addEventListener("input", demandHint);
     f.elements.eb.addEventListener("change", () => { if (f.elements.eb.checked) usualShipping(); if (calc) recalc(); });
   }
-  demandHint();
   // variants table: one column per name ("Farbe, Größe"), price (empty = article price), stock, picture
   let vrows = ((pr && pr.variants) || []).map((x) => ({ id: x.id, values: [...x.values], price: x.price || "", stock: x.stock, image_id: x.image_id || "" }));
-  feePreview();
+  feePreview(); demandHint();
   const vattrs = () => f.elements.vattrs.value.split(/[,;/]/).map((x) => x.trim()).filter(Boolean);
   const readVars = () => {
     $("#varwrap").querySelectorAll("tr[data-vrow]").forEach((tr) => {
@@ -2636,31 +2822,86 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
     $("#varhint").textContent = vrows.length ? `Zusammen ${vrows.reduce((a, x) => a + Math.max(0, Math.round(+x.stock || 0)), 0)} auf Lager. Preis leer = Verkaufspreis des Artikels.${pr ? "" : " Bilder zuordnen kannst du nach dem ersten Speichern."}` : "";
     f.elements.s.disabled = !!vrows.length;
     f.elements.s.title = vrows.length ? "Der Bestand steht bei den Varianten" : "Fertig gedruckte Teile. Bei eBay wird genau diese Menge angeboten, Verkäufe ziehen sie ab.";
-    $("#varwrap").querySelectorAll("[data-vdel]").forEach((b) => (b.onclick = () => { readVars(); vrows.splice(+b.dataset.vdel, 1); renderVars(); }));
-    $("#varwrap").querySelectorAll("[data-vstock]").forEach((el) => (el.oninput = () => { readVars(); $("#varhint").textContent = `Zusammen ${vrows.reduce((a, x) => a + Math.max(0, Math.round(+x.stock || 0)), 0)} auf Lager. Preis leer = Verkaufspreis des Artikels.`; }));
+    $("#varwrap").querySelectorAll("[data-vdel]").forEach((b) => (b.onclick = () => { readVars(); vrows.splice(+b.dataset.vdel, 1); renderVars(); if (!vrows.length) ebayFacts(); }));
+    demandHint();
+    $("#varwrap").querySelectorAll("[data-vstock]").forEach((el) => (el.oninput = () => { readVars(); demandHint(); $("#varhint").textContent = `Zusammen ${vrows.reduce((a, x) => a + Math.max(0, Math.round(+x.stock || 0)), 0)} auf Lager. Preis leer = Verkaufspreis des Artikels.`; }));
   };
   renderVars();
   $("#varadd").onclick = () => {
     readVars();
     if (!vattrs().length) f.elements.vattrs.value = "Farbe";
     vrows.push({ values: [], price: "", stock: vrows.length ? 0 : (+f.elements.s.value || 0), image_id: "" }); renderVars();
+    if (vrows.length === 1) ebayFacts();
     const last = $("#varwrap").querySelector("tr:last-child [data-vval]"); if (last) last.focus();
   };
   f.elements.vattrs.oninput = () => { readVars(); renderVars(); };
-  // AI texts: fill the fields from the current form, saving stays with the user
-  const aiReq = () => { const x = f.elements; return { product_id: pr ? pr.id : null, name: x.n.value, details: x.d.value, title: x.et ? x.et.value : "", description: x.ed ? x.ed.value : "", aspects: x.ea ? x.ea.value : "", hint: x.aihint ? x.aihint.value : "" }; };
-  const aiFill = (keys, g) => {
-    const before = keys.map(([k]) => [k, f.elements[k].value]);
-    keys.forEach(([k, gk]) => { if (g[gk]) f.elements[k].value = g[gk]; });
-    const u = $("#aiundo");
-    if (u) { u.style.display = ""; u.onclick = () => { before.forEach(([k, val]) => (f.elements[k].value = val)); u.style.display = "none"; toast("Vorheriger Text wiederhergestellt"); }; }
+  f.elements.vattrs.onchange = () => ebayFacts();
+  // ---- eBay: the category and what it asks for
+  const varies = () => (vrows.length ? vattrs() : []);
+  const cat = f.elements.eb && categoryField($("#ebcat"), "ec", e.category_id, () => ebayFacts(false));
+  const specs = f.elements.eb && specFields($("#ebspecs"), { name: "ea", value: e.aspects, label: "Eigene Artikelmerkmale, eins pro Zeile", placeholder: "z. B. Farbe: Rot\nMaterial: PLA", varies });
+  let factsRun = 0;
+  const ebayFacts = async (suggest = true) => {
+    const x = f.elements;
+    if (!x.eb || !x.eb.checked) return;
+    if (suggest) await cat.suggest(x.et.value || x.n.value, !pr);
+    const run = ++factsRun;
+    const r = await api("/ebay/specifics", { method: "POST", body: { category_id: x.ec.value, text: [x.n.value, x.et.value, x.d.value].join("\n"), filaments: calc ? calc.filaments : [], varies: varies() } });
+    if (run !== factsRun || !$("#ebspecs")) return;
+    cat.describe(r); specs.update(r);
   };
-  $("#aidet").onclick = async () => { const g = await api("/ai/generate", { method: "POST", body: aiReq() }); aiFill([["d", "details"]], g); toast("Details erstellt, prüfen und speichern"); };
+  const titleCount = () => {
+    const x = f.elements, el = $("#etcount");
+    if (!el) return;
+    const own = [...x.et.value.trim()].length, n = own || [...x.n.value.trim()].length;
+    el.textContent = n > 80 ? `(der Name hat ${n} Zeichen, eBay bekommt nur die ersten 80)` : n ? `(${n} von 80 Zeichen${own ? "" : ", aus dem Namen"})` : "";
+    el.style.color = n > 80 ? "var(--bad)" : "";
+  };
+  if (f.elements.eb) {
+    f.elements.eb.addEventListener("change", () => ebayFacts());
+    for (const k of ["n", "et", "d"]) f.elements[k].addEventListener("change", () => ebayFacts());
+    for (const k of ["n", "et"]) f.elements[k].addEventListener("input", titleCount);
+    titleCount(); ebayFacts();
+  }
+  // Pictures that are not saved yet, in the size the AI needs. Without photos the model shows the shape.
+  const newPictures = async () => {
+    const x = f.elements, fd = new FormData();
+    let list = [...x.imgs.files].slice(0, 4);
+    try {
+      if (!list.length && !imgs.length && x.mdl.files.length) {
+        fd.append("file", x.mdl.files[0], x.mdl.files[0].name);
+        const r = await fetch("/api/shop/preview", { method: "POST", body: fd }); if (r.ok) list = [await r.blob()];
+      } else if (!list.length && !imgs.length && x.mlib && x.mlib.value) {
+        const r = await fetch(`/api/models/${x.mlib.value}/preview`); if (r.ok) list = [await r.blob()];
+      }
+      return await Promise.all(list.map(async (b) => {
+        const im = await createImageBitmap(b), k = Math.min(1, 1024 / Math.max(im.width, im.height)), c = document.createElement("canvas");
+        c.width = Math.round(im.width * k); c.height = Math.round(im.height * k);
+        const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(im, 0, 0, c.width, c.height);
+        return c.toDataURL("image/jpeg", 0.85);
+      }));
+    } catch { return []; }
+  };
+  // The AI fills the fields from the current form, saving stays with the user
+  const aiReq = async () => { const x = f.elements; return { product_id: pr ? pr.id : null, name: x.n.value, details: x.d.value, title: x.et ? x.et.value : "", description: x.ed ? x.ed.value : "", aspects: specs ? specs.text() : "", hint: x.aihint ? x.aihint.value : "", category_id: cat ? cat.own() : "", varies: varies(), pictures: await newPictures() }; };
+  $("#aidet").onclick = async () => { const g = await api("/ai/generate", { method: "POST", body: await aiReq() }); if (g.details) f.elements.d.value = g.details; toast("Details erstellt, prüfen und speichern"); };
   if ($("#aigen")) $("#aigen").onclick = async () => {
-    const g = await api("/ai/generate", { method: "POST", body: aiReq() });
-    aiFill([["et", "title"], ["ed", "description"], ["ea", "aspects"]], g);
-    f.elements.ed.rows = Math.min(18, Math.max(6, g.description.split("\n").length + 1));
-    toast("Text erstellt, prüfen und speichern");
+    const x = f.elements, g = await api("/ai/generate", { method: "POST", body: { ...(await aiReq()), find_category: true } });
+    const texts = ["et", "ed", "d"].map((k) => [k, x[k].value]), before = [cat.state(), specs.state()], u = $("#aiundo");
+    if (g.title) x.et.value = g.title;
+    if (g.description) x.ed.value = g.description;
+    if (g.details && !x.d.value.trim()) x.d.value = g.details;
+    x.ed.rows = Math.min(18, Math.max(6, x.ed.value.split("\n").length + 1));
+    if (g.category) cat.set(g.category, "ki");
+    await ebayFacts(false);
+    specs.merge(g.aspects); titleCount();
+    u.style.display = "";
+    u.onclick = async () => {
+      texts.forEach(([k, val]) => (x[k].value = val));
+      cat.set(...before[0]); await ebayFacts(false); specs.restore(before[1]);
+      u.style.display = "none"; titleCount(); toast("Wieder wie vorher");
+    };
+    toast("Ausgefüllt, bitte prüfen und speichern");
   };
   f.elements.mdl.onchange = () => { $("#mdlsel").textContent = f.elements.mdl.files.length ? `${f.elements.mdl.files[0].name} (Vorschau entsteht beim Speichern)` : ""; if (f.elements.mlib) f.elements.mlib.value = ""; };
   if (f.elements.mlib) f.elements.mlib.onchange = () => { if (f.elements.mlib.value) { f.elements.mdl.value = ""; $("#mdlsel").textContent = "wird beim Speichern übernommen"; } else $("#mdlsel").textContent = ""; };
@@ -2674,7 +2915,13 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
     $("#mdlcur").remove(); $("#mdlinfo").remove(); imgChanged = true;
     toast(r.ebay_error ? "Modell entfernt, aber eBay: " + r.ebay_error : "Modell entfernt", !!r.ebay_error);
   };
-  f.elements.imgs.onchange = () => ($("#imgsel").textContent = f.elements.imgs.files.length ? `${f.elements.imgs.files.length} neue${pr ? "" : " (werden beim Speichern hochgeladen)"}` : "");
+  f.elements.imgs.onchange = async () => {
+    const l = [...f.elements.imgs.files], el = $("#imgsel");
+    el.textContent = l.length ? `${l.length} neue${pr ? "" : " (werden beim Speichern hochgeladen)"}` : "";
+    const size = await Promise.all(l.map((x) => createImageBitmap(x).then((b) => [x.name, b.width, b.height]).catch(() => null)));
+    const small = size.filter((x) => x && Math.max(x[1], x[2]) < 500);
+    if (small.length && ebayOn) el.innerHTML += ` <span style="color:var(--bad)">${small.map(([n, w, h]) => `${esc(n)} ist nur ${w} × ${h} px groß`).join(", ")}, eBay verlangt mindestens 500 px.</span>`;
+  };
   // order and delete act right away (and go to eBay); the dialog stays open
   const imgIds = () => [...f.querySelectorAll("[data-img]")].map((x) => +x.dataset.img);
   const refreshImgs = (msg, r) => {
@@ -3743,7 +3990,7 @@ views.settings = async () => {
           <label class="f">App ID (Client ID)<input name="client_id" value="${esc(eb.client_id)}" autocomplete="off"></label>
           <label class="f">Cert ID (Client Secret)<input type="password" name="client_secret" value="" autocomplete="new-password" placeholder="${eb.has_secret ? "gespeichert – leer lassen zum Behalten" : ""}"></label>
           <label class="f">RuName<input name="ru_name" value="${esc(eb.ru_name)}" autocomplete="off" placeholder="Name der Weiterleitung"></label>
-          <label class="f">Kategorie-Nr.<input name="category_id" value="${esc(eb.category_id)}" placeholder="eBay-Kategorie für Custom-Drucke"></label>
+          <div class="fcol wide" id="ebscat"></div>
           <label class="f">Marktplatz<select name="marketplace">${[["EBAY_DE", "eBay.de"], ["EBAY_AT", "eBay.at"]].map(([k, t]) => `<option value="${k}" ${eb.marketplace === k ? "selected" : ""}>${t}</option>`).join("")}</select></label>
           <label class="f">Zahlungsrichtlinie<select name="payment_policy" data-pol="payment"><option value="${esc(eb.payment_policy)}">${esc(eb.payment_policy || "– laden –")}</option></select></label>
           <label class="f">Rücknahmerichtlinie<select name="return_policy" data-pol="return"><option value="${esc(eb.return_policy)}">${esc(eb.return_policy || "– laden –")}</option></select></label>
@@ -3752,10 +3999,12 @@ views.settings = async () => {
           <label class="f">Ort<input name="city" value="${esc(eb.city)}"></label>
           <label class="f">Land<input name="country" value="${esc(eb.country)}" maxlength="2" style="text-transform:uppercase"></label>
           <label class="f wide">Titel<input name="title" value="${esc(eb.title)}" maxlength="120" title="{kunde}, {titel} und {nr} werden ersetzt; eBay erlaubt 80 Zeichen"></label>
-          <label class="f wide">Artikelmerkmale (eins pro Zeile, „Name: Wert“)<textarea name="aspects" rows="3">${esc(eb.aspects)}</textarea></label>
+          <div class="wide" id="ebsspecs"></div>
           <label class="f wide">Automatisch einstellen<select name="auto">${[["aus", "nie, nur mit dem Knopf im Auftrag"], ["angebot", "beim Senden des Angebots per Mail (Link in der Mail)"], ["anfrage", "sofort bei neuer Shop-Anfrage zum Richtpreis (Link in der Eingangsbestätigung)"]].map(([k, t]) => `<option value="${k}" ${eb.auto === k ? "selected" : ""}>${t}</option>`).join("")}</select></label>
         </div>
         <div style="margin-top:10px;display:grid;gap:6px"><label class="small"><input type="checkbox" name="exclude_shipping" ${eb.exclude_shipping ? "checked" : ""}> Versand-Positionen nicht in den eBay-Preis (der Versand kommt aus der Versandrichtlinie)</label>
+          <label class="small"><input type="checkbox" name="manufacturer" ${eb.manufacturer ? "checked" : ""}> Herstellerangaben in jedes Angebot schreiben (Pflicht nach der EU-Produktsicherheitsverordnung, Hersteller bist du)
+            <span class="muted" style="display:block;margin-left:24px">${eb.maker ? esc([eb.maker.companyName, eb.maker.addressLine1, `${eb.maker.postalCode} ${eb.maker.city}`, eb.maker.email].join(", ")) : `<span style="color:var(--bad)">Dafür fehlen unter „Firma & Rechnung“ noch Name, Straße, PLZ mit Ort oder E-Mail.</span>`}</span></label>
           <label class="small"><input type="checkbox" name="auto_invoice" ${eb.auto_invoice ? "checked" : ""}> Für jede eBay-Bestellung automatisch eine Rechnung schreiben (mit Zahlungsart; bezahlt, sobald eBay die Zahlung meldet)</label>
           <label class="small"><input type="checkbox" name="mail_invoice" ${eb.mail_invoice ? "checked" : ""}> Diese Rechnung automatisch per Mail an den Käufer schicken, sobald die Bestellung bezahlt ist</label></div>
         <h3 style="margin-top:16px">eBay-Gebühren (nur intern)</h3>
@@ -3990,10 +4239,22 @@ views.settings = async () => {
     await api("/shop-settings", { method: "PUT", body: o });
   };
   $("#shopf").onsubmit = async (e) => { e.preventDefault(); await saveShop(); toast("Shop-Einstellungen gespeichert"); loadStatus(true); };
+  // category for custom prints and what eBay requires in it
+  const ebCategory = async () => {
+    const r = await api("/ebay/specifics", { method: "POST", body: { category_id: $("#ebayf").elements.category_id.value } });
+    if (!$("#ebsspecs")) return;
+    // no category is chosen in the form, the answer is about the saved one
+    if (!$("#ebayf").elements.category_id.value) Object.assign(r, { category: null, specifics: [], error: "" });
+    ebCat.describe(r); ebSpecs.update(r);
+  };
+  const ebCat = categoryField($("#ebscat"), "category_id", eb.category_id, ebCategory, "Kategorie für Sonderanfertigungen und für Artikel ohne eigene Kategorie");
+  const ebSpecs = specFields($("#ebsspecs"), { name: "aspects", value: eb.aspects, label: "Artikelmerkmale für alle Artikel und Aufträge, eins pro Zeile", placeholder: "z. B. Marke: Markenlos", onlyRequired: true,
+    later: { material: "kommt aus dem Auftrag", farbe: "kommt aus dem Auftrag", ean: "gibt Layra selbst an" } });
+  if (eb.client_id && eb.has_secret) ebCategory();
   const ebayBody = () => {
     const o = {};
     for (const el of $("#ebayf").elements) { if (!el.name) continue; o[el.name] = el.type === "checkbox" ? el.checked : el.value.trim(); }
-    o.sandbox = o.sandbox === "1"; o.country = (o.country || "DE").toUpperCase();
+    o.sandbox = o.sandbox === "1"; o.country = (o.country || "DE").toUpperCase(); o.aspects = ebSpecs.text();
     for (const k of ["fee_percent", "fee_fixed", "fee_fixed_high", "fee_fixed_limit"]) o[k] = +o[k] || 0;
     return o;
   };

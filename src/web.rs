@@ -172,7 +172,9 @@ pub fn router(state: AppState) -> Router {
         .route("/mail-test", post(mail_test))
         .route("/ebay-settings", get(get_ebay_settings).put(put_ebay_settings))
         .route("/ai-settings", get(get_ai_settings).put(put_ai_settings))
-        .route("/ai/generate", post(ai_generate))
+        .route("/ai/generate", post(ai_generate).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
+        .route("/ebay/categories", get(ebay_categories))
+        .route("/ebay/specifics", post(ebay_specifics))
         .route("/ebay/consent", get(ebay_consent))
         .route("/ebay/connect", post(ebay_connect))
         .route("/ebay/disconnect", post(ebay_disconnect))
@@ -3265,8 +3267,12 @@ async fn ai_generate(State(st): State<AppState>, Json(r): Json<crate::ai::Genera
 // ---------- eBay ----------
 
 async fn get_ebay_settings(State(st): State<AppState>) -> ApiResult<Value> {
-    let mut v = st.db.ebay_settings().public();
+    let s = st.db.ebay_settings();
+    let mut v = s.public();
     v["orders_checked"] = json!(st.db.setting("ebay_orders_checked"));
+    // what the offers say about the manufacturer, null while the company data are not complete
+    let maker = crate::ebay::regulatory(&st.db, &crate::ebay::EbaySettings { manufacturer: true, ..s });
+    v["maker"] = maker.map_or(Value::Null, |m| m["manufacturer"].clone());
     Ok(Json(v))
 }
 
@@ -3302,6 +3308,55 @@ async fn ebay_disconnect(State(st): State<AppState>) -> ApiResult<Value> {
 
 async fn ebay_policies(State(st): State<AppState>) -> ApiResult<Value> {
     Ok(Json(crate::ebay::policies(&st.db).await?))
+}
+
+#[derive(Deserialize)]
+struct CategoryQuery {
+    #[serde(default)]
+    q: String,
+}
+
+/// Categories eBay suggests for a name. A problem is part of the answer: the page asks by itself
+/// while somebody types.
+async fn ebay_categories(State(st): State<AppState>, Query(q): Query<CategoryQuery>) -> ApiResult<Value> {
+    let sandbox = st.db.ebay_settings().sandbox;
+    Ok(Json(match crate::taxonomy::search(&st.db, &q.q).await {
+        Ok(list) => json!({ "categories": list, "sandbox": sandbox }),
+        Err(e) => json!({ "categories": [], "sandbox": sandbox, "error": e }),
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(default)]
+#[derive(Default)]
+struct SpecificsInput {
+    /// Empty: the category from the settings.
+    category_id: String,
+    /// Name, title and details of the article.
+    text: String,
+    filaments: Vec<crate::item_calc::Filament>,
+    /// What the variants differ in.
+    varies: Vec<String>,
+}
+
+/// What a category asks for, what Layra knows of it and what the settings say for all articles.
+async fn ebay_specifics(State(st): State<AppState>, Json(r): Json<SpecificsInput>) -> ApiResult<Value> {
+    let s = st.db.ebay_settings();
+    let id = if r.category_id.trim().is_empty() { s.category_id.trim() } else { r.category_id.trim() };
+    let general = crate::ebay::aspects_from(&s.aspects);
+    if id.is_empty() {
+        return Ok(Json(json!({ "category": null, "specifics": [], "known": {}, "general": general, "sandbox": s.sandbox })));
+    }
+    let category = crate::taxonomy::category(&st.db, id).await;
+    let list = match &category {
+        Ok(_) => crate::taxonomy::specifics(&st.db, id).await,
+        Err(e) => Err(e.clone()),
+    };
+    let facts = crate::taxonomy::Facts { text: r.text, filaments: r.filaments, country: s.country.clone() };
+    let error = category.as_ref().err().or(list.as_ref().err()).cloned();
+    let list = list.unwrap_or_default();
+    let known: serde_json::Map<String, Value> = crate::taxonomy::known(&list, &facts, &r.varies).into_iter().map(|(k, v)| (k, json!(v))).collect();
+    Ok(Json(json!({ "category": category.ok(), "specifics": *list, "known": known, "general": general, "sandbox": s.sandbox, "error": error })))
 }
 
 async fn ebay_sandbox_policies(State(st): State<AppState>) -> ApiResult<Value> {

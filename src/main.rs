@@ -43,6 +43,7 @@ mod shop;
 mod slicer;
 mod sql;
 mod status;
+mod taxonomy;
 mod throughput;
 mod tracker;
 mod two_factor;

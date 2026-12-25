@@ -427,10 +427,10 @@ Ist eBay verbunden (Einstellungen → eBay), hat jeder Artikel unten den Haken *
 - **Bestand**: eBay bietet so viele Stück an, wie unter **Auf Lager** stehen.
 - **Auch ohne Vorrat anbieten**: Der Artikel bleibt kaufbar, auch wenn nichts da ist, und zwar immer mit der eingestellten Stückzahl (bei Varianten jede für sich). Kauft jemand mehr, als auf Lager liegt, steht der Auftrag unter **Zu tun** zum Drucken. Der Käufer sieht bei eBay die Bearbeitungszeit deiner Versandart, plane den Druck dort ein (siehe Versandarten).
 - **eBay-Titel** (leer = Name, höchstens 80 Zeichen) und **eBay-Beschreibung** (leer = Details). In der Beschreibung macht eine Leerzeile einen neuen Absatz, eine Zeile mit `## ` am Anfang wird eine Zwischenüberschrift und Zeilen mit `- ` am Anfang werden eine Liste.
-- **Kategorie-Nr.**: leer = die Kategorie aus den Einstellungen.
-- **Zusätzliche Artikelmerkmale**: zum Beispiel `Farbe: Schwarz`, kommen zu den allgemeinen Merkmalen aus den Einstellungen dazu.
+- **Kategorie**: Bei einem neuen Artikel übernimmt Layra die Kategorie, die eBay zum Namen vorschlägt, und zeigt darunter bis zu drei andere. Prüf sie kurz. Zum Ändern klickst du ins Feld und tippst einen Suchbegriff wie „Kabelhalter“ oder die Nummer einer Kategorie. **×** leert das Feld, dann gilt die Kategorie aus den Einstellungen. Bei bestehenden Artikeln ändert Layra die Kategorie nie von selbst.
+- **Artikelmerkmale**: Layra fragt eBay, welche Merkmale die Kategorie verlangt und nach welchen Käufer filtern, und zeigt dafür Felder. **Pflicht** heißt: Ohne diese Angabe stellt eBay den Artikel nicht ein. Was Layra selbst weiß, steht schon da und ist blau hinterlegt: Material und Farbe aus der Druckdatei oder den Details, Herstellungsland, 3D-Druck als Verfahren und Werte, die im Namen vorkommen. Sieh sie kurz durch. Eine graue Vorgabe wie „Markenlos“ kommt aus den Einstellungen. Bei Feldern mit mehreren Werten trennst du sie mit `|`. Unter **Weitere Merkmale** stehen die übrigen Felder und Platz für eigene Merkmale, eins pro Zeile, zum Beispiel `Maße: 10 × 6 cm`.
 - **Bilder** stehen bei jedem Artikel (auch ohne eBay): bis zu 12 Fotos (JPG, PNG, WebP, mindestens 500 px). Das erste ist das Titelbild. Mit **←** und **→** änderst du die Reihenfolge, **★** macht ein Bild zum Titelbild, **×** löscht es. Reihenfolge und Löschen gelten sofort und gehen gleich zu eBay, neue Bilder werden beim Speichern hochgeladen. Ohne Bild nimmt eBay die Vorschau des 3D-Modells (siehe nächster Punkt) oder dein Logo.
-- **Varianten**: Hat der Artikel Varianten, stellt Layra ihn als ein Angebot mit Auswahl ein. Jede Variante hat dort ihren eigenen Preis, Bestand und, wenn du eines zugeordnet hast, ihr eigenes Bild. Titel, Beschreibung, Versandart und die übrigen Merkmale gelten für alle. Das Merkmal, in dem sich die Varianten unterscheiden (zum Beispiel `Farbe`), setzt Layra pro Variante, ein gleichnamiges Merkmal unter **Zusätzliche Artikelmerkmale** gilt dann nicht. Bekommt ein Artikel, der schon bei eBay ist, zum ersten Mal Varianten, beendet Layra das bisherige Angebot und stellt ein neues mit Auswahl ein (neue eBay-Nummer). Umgekehrt genauso, wenn du alle Varianten entfernst. Der Shop zeigt Angebote mit Auswahl automatisch mit Auswahlfeld an.
+- **Varianten**: Hat der Artikel Varianten, stellt Layra ihn als ein Angebot mit Auswahl ein. Jede Variante hat dort ihren eigenen Preis, Bestand und, wenn du eines zugeordnet hast, ihr eigenes Bild. Titel, Beschreibung, Versandart und die übrigen Merkmale gelten für alle. Das Merkmal, in dem sich die Varianten unterscheiden (zum Beispiel `Farbe`), setzt Layra pro Variante, ein gleichnamiges Artikelmerkmal gilt dann nicht. Bekommt ein Artikel, der schon bei eBay ist, zum ersten Mal Varianten, beendet Layra das bisherige Angebot und stellt ein neues mit Auswahl ein (neue eBay-Nummer). Umgekehrt genauso, wenn du alle Varianten entfernst. Der Shop zeigt Angebote mit Auswahl automatisch mit Auswahlfeld an.
 - **3D-Modell**: Mit **Modell wählen …** hängst du die Druckdatei an den Artikel (STL, 3MF, OBJ oder AMF), mit **oder aus Bibliothek …** nimmst du ein Modell aus der Modell-Bibliothek. Beim Speichern zeichnet Layra daraus ein Vorschaubild (1000 × 1000 px, schräg von vorne oben, rein weißer Hintergrund wie bei Produktfotos für eBay). Die Farben kommen aus der Datei: bei 3MF aus Bambu Studio, Orca Slicer oder PrusaSlicer die Filamentfarben je Objekt, Teil und bemalter Fläche, sonst die Materialfarben der 3MF; AMF-Materialien und OBJ-Farben ebenso. Eine STL hat keine Farben und erscheint grau. Solange der Artikel keine eigenen Bilder hat, ist diese Vorschau sein Bild: in der Artikelliste, bei eBay und damit im Shop. Sobald du Fotos hochlädst, nimmt Layra nur noch die Fotos. Willst du die Vorschau trotzdem dabeihaben, setz beim Modell den Haken **Auch neben Fotos zeigen**: Dann steht sie bei eBay und Etsy als weiteres Bild hinter deinen Fotos. Der Haken ist anfangs aus, bestehende Angebote ändern sich also erst, wenn du ihn setzt und speicherst. **×** entfernt das Modell, ein Klick auf den Dateinamen lädt es herunter.
 
 ### Gebühren-Vorschau
@@ -459,12 +459,12 @@ Angebote, die du früher direkt bei Etsy angelegt hast, sieht Layra nicht. Lege 
 
 ### Texte mit KI erstellen
 
-Ist unter **Einstellungen → KI-Texte** ein Anbieter eingerichtet, schreibt Layra die Texte auf Knopfdruck:
+Ist unter **Einstellungen → KI-Texte** ein Anbieter eingerichtet, füllt Layra die eBay-Felder auf Knopfdruck aus:
 
-- **✨ Beschreibung generieren** (über den eBay-Feldern) füllt **eBay-Titel**, **eBay-Beschreibung** und **Zusätzliche Artikelmerkmale**. Grundlage sind Name, Details, die bisherigen eBay-Texte und, wenn eingeschaltet, die ersten vier Bilder des Artikels (ohne Bilder die Vorschau des 3D-Modells). Bilder eines neuen Artikels kennt die KI erst nach dem ersten Speichern.
+- **✨ Mit KI ausfüllen** (über den eBay-Feldern) schreibt **eBay-Titel** und **eBay-Beschreibung**, dazu die **Details**, wenn noch keine da sind. Hast du die Kategorie nicht selbst gewählt, sucht die KI eine passende aus den Vorschlägen von eBay aus. Danach füllt sie die Artikelmerkmale dieser Kategorie aus. Grundlage sind Name, Details, die bisherigen eBay-Texte und, wenn eingeschaltet, bis zu vier Bilder, auch noch nicht gespeicherte. Ohne Bilder nimmt sie die Vorschau des 3D-Modells.
 - Ins Feld **Wünsche** kannst du für diesen einen Text etwas mitgeben, zum Beispiel „kürzer“ oder „für Modellbahner“.
 - **✨ generieren** neben **Details** schreibt nur die kurze Detailzeile.
-- Der Text steht danach nur im Formular. Prüfe ihn, ändere, was nicht stimmt, und klicke erst dann **Speichern**. **Rückgängig** holt den vorherigen Text zurück.
+- Alles steht danach nur im Formular. Prüfe es, ändere, was nicht stimmt, und klicke erst dann **Speichern**. **Rückgängig** holt die vorherigen Texte, Merkmale und die Kategorie zurück.
 
 Die KI erfindet keine Maße oder Gewichte, sie lässt fehlende Angaben weg. Trage Maße deshalb in die Details ein, wenn sie in der Beschreibung stehen sollen.
 
@@ -971,10 +971,11 @@ In Layra unter **Einstellungen → eBay**:
 - **Mit eBay verbinden**: Ein neuer Tab öffnet eBay. Anmelden und zustimmen. Danach landest du auf der Seite aus Schritt 4. Kopiere die **ganze Adresse** aus der Adresszeile (sie enthält `code=…`) in das Feld in Layra und klicke **Verbinden**. Der Code gilt nur 5 Minuten. Die Verbindung hält 18 Monate, danach einfach neu verbinden.
 - **Richtlinien laden**, die drei Richtlinien auswählen. Die **Standard-Versandrichtlinie** gilt nur für Artikel und Aufträge ohne Versandart, sonst nimmt Layra die Richtlinie der Versandart.
 - Nur in der **Sandbox**: Neue Sandbox-Testbenutzer haben keine Geschäftsrichtlinien, und die Sandbox-Seiten von eBay dafür funktionieren nicht zuverlässig. **Sandbox-Richtlinien anlegen** schaltet die Richtlinien für den verbundenen Testbenutzer frei, legt je eine Test-Richtlinie für Zahlung, Rücknahme und Versand an (sofern noch keine da ist) und wählt sie aus. Meldet eBay fehlende Berechtigung, trenne die Verbindung und verbinde neu (Verbindungen vor Layra 2.16.2 dürfen keine Richtlinien anlegen).
-- **Kategorie-Nr.**: die eBay-Kategorie für deine Custom-Drucke. Du findest die Nummer, wenn du auf eBay.de in die Kategorie gehst (Zahl in der Adresse) oder beim Einstellen eines Artikels.
+- **Kategorie für Sonderanfertigungen**: Tippe einen Suchbegriff oder die Nummer einer eBay-Kategorie ein. Sie gilt für die Angebote aus Aufträgen und für Artikel ohne eigene Kategorie. In der Sandbox findet eBay nur Beispielkategorien.
 - **Artikelstandort**: PLZ, Ort und Land, von wo du versendest.
 - **Titel**: Vorlage mit `{kunde}` (Vorname und erster Buchstabe des Nachnamens), `{titel}` (Auftragstitel ohne „Anfrage:“) und `{nr}` (Auftragsnummer, z. B. A-20261225-48213). eBay erlaubt 80 Zeichen, Layra kürzt.
-- **Artikelmerkmale**: Merkmale, die deine Kategorie verlangt, eins pro Zeile, zum Beispiel `Marke: Markenlos`. Mehrere Werte mit `|` trennen. Fehlt eines, nennt eBay es in der Fehlermeldung beim Einstellen.
+- **Artikelmerkmale**: gelten für alle Angebote, zum Beispiel `Marke: Markenlos`. Für die Pflichtmerkmale der gewählten Kategorie zeigt Layra eigene Felder. Material und Farbe trägt Layra bei Sonderanfertigungen selbst aus dem Auftrag ein. Weitere Merkmale schreibst du eins pro Zeile dazu, mehrere Werte trennst du mit `|`.
+- **Herstellerangaben in jedes Angebot schreiben** (Standard an): Die EU-Produktsicherheitsverordnung verlangt, dass im Angebot steht, wer den Artikel herstellt und wie man ihn erreicht. Bei selbst gedruckten Teilen bist das du. Layra nimmt Firmenname, Inhaber, Anschrift und E-Mail aus **Firma & Rechnung** und zeigt unter dem Haken, was im Angebot steht. Fehlt dort etwas, schickt Layra keine Herstellerangaben mit. Laufende Angebote bekommen sie beim nächsten Speichern des Artikels.
 - **Automatisch einstellen**:
   - *nie*: nur mit dem Knopf im Auftrag.
   - *beim Senden des Angebots per Mail* (Standard): Der Haken im Mail-Fenster ist schon gesetzt.
@@ -1063,7 +1064,7 @@ Siehe Abschnitt „Shop-Anfragen“: prüfen, Druckdatei hineinziehen, Angebot s
 
 1. Druckdatei, 3D-Modell und Fotos auf die Seite **Artikel** ziehen. Name, Kosten und Preis stehen schon da, prüf sie kurz.
 2. **Bei eBay anbieten** anhaken. Hast du noch nichts auf Lager, dazu **Auch ohne Vorrat anbieten**.
-3. **✨ Beschreibung generieren**, durchlesen, **Speichern**. Das Angebot ist online.
+3. **✨ Mit KI ausfüllen** schreibt Titel und Beschreibung und füllt Kategorie und Artikelmerkmale aus. Durchlesen, **Speichern**. Das Angebot ist online.
 
 ### eBay-Verkauf ohne Vorrat
 
@@ -1107,7 +1108,7 @@ Wenn deine eufymake2mqtt-Installation unter einem anderen Topic sendet (z. B. `a
 
 ## Häufige Fragen
 
-**eBay meldet einen Fehler beim Einstellen.** Die Meldung steht in der eBay-Karte des Auftrags. Häufig fehlt ein Artikelmerkmal (unter Einstellungen → eBay ergänzen), die Kategorie passt nicht, oder es fehlt ein Bild. Danach **Bei eBay einstellen** noch einmal klicken.
+**eBay meldet einen Fehler beim Einstellen.** Die Meldung steht in der eBay-Karte des Auftrags. Fehlt ein Pflichtmerkmal der Kategorie, nennt Layra es dazu: Bei Aufträgen trägst du es unter Einstellungen → eBay ein, bei Artikeln im Artikel selbst. Sonst passt oft die Kategorie nicht, oder es fehlt ein Bild. Danach **Bei eBay einstellen** noch einmal klicken.
 
 **„Verbinde Layra unter Einstellungen → eBay neu“.** Die Verbindung ist abgelaufen oder wurde bei eBay widerrufen. Einfach erneut **Mit eBay verbinden**.
 

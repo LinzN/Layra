@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::db::{Db, DbResult};
+use crate::taxonomy::{self, Category, Specific};
 
 pub const OFF: &str = "aus";
 pub const OPENAI: &str = "openai";
@@ -143,6 +144,14 @@ pub struct GenerateRequest {
     pub aspects: String,
     /// Extra wishes for this one text ("kürzer", "Zielgruppe Modellbauer" …).
     pub hint: String,
+    /// The article's eBay category, empty for the one from the settings.
+    pub category_id: String,
+    /// Look for a category that fits, too.
+    pub find_category: bool,
+    /// What the variants differ in ("Farbe"): the buyer picks it, so it is no item specific.
+    pub varies: Vec<String>,
+    /// Pictures that are not saved with the article yet, as data URLs.
+    pub pictures: Vec<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -152,6 +161,24 @@ pub struct Generated {
     pub description: String,
     pub details: String,
     pub aspects: String,
+    /// The category that was found, if one was asked for.
+    #[serde(skip_deserializing)]
+    pub category: Option<Category>,
+}
+
+const CATEGORY_PROMPT: &str = "Du ordnest Artikel einer Kategorie auf eBay.de zu. Der Verkäufer druckt alle Artikel selbst im 3D-Druck, verkauft werden die fertigen Teile. Maßgeblich ist, was der Artikel ist und wofür Käufer ihn suchen, nicht wie er hergestellt wurde. Kategorien für 3D-Drucker, Druckerzubehör, Filament oder Druckvorlagen passen deshalb nur, wenn der Artikel selbst Zubehör für einen 3D-Drucker ist.
+
+Antwortformat:
+- kategorie: die Nummer der passenden Kategorie aus der Liste. Leer, wenn keine davon passt.
+- suchbegriff: ein bis drei Wörter auf Deutsch, die den Artikel so benennen, wie Käufer ihn suchen (z. B. „Kabelhalter Schreibtisch“). eBay sucht damit nach weiteren Kategorien.";
+
+fn category_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": { "kategorie": { "type": "string" }, "suchbegriff": { "type": "string" } },
+        "required": ["kategorie", "suchbegriff"],
+        "additionalProperties": false,
+    })
 }
 
 fn schema() -> Value {
@@ -174,8 +201,30 @@ fn system_prompt(db: &Db, s: &AiSettings) -> String {
     format!("{}\n\n{}", s.prompt().replace("{firma}", &firma), FORMAT)
 }
 
-fn user_text(r: &GenerateRequest, images: usize) -> String {
-    let mut t = String::from("Erstelle Titel, Beschreibung, Details und Artikelmerkmale für diesen Artikel.\n\n");
+/// The category's item specifics for the prompt, with the values buyers can filter by.
+fn specifics_text(list: &[Specific], varies: &[String]) -> String {
+    let mut t = String::new();
+    let shown = list.iter().filter(|s| s.required || s.recommended || !s.required_from.is_empty());
+    for s in shown.filter(|s| !varies.iter().any(|v| v.eq_ignore_ascii_case(&s.name))).take(40) {
+        let mut notes = Vec::new();
+        if s.required {
+            notes.push("Pflicht".to_string());
+        }
+        if s.multi {
+            notes.push("mehrere Werte mit | trennen".into());
+        }
+        if !s.values.is_empty() {
+            let values = s.values.iter().take(60).map(String::as_str).collect::<Vec<_>>().join(", ");
+            notes.push(format!("{}: {values}", if s.fixed { "nur einer dieser Werte" } else { "übliche Werte" }));
+        }
+        t += &format!("- {}{}\n", s.name, if notes.is_empty() { String::new() } else { format!(" ({})", notes.join("; ")) });
+    }
+    t
+}
+
+/// What is known about the article, for the prompt.
+fn article_text(r: &GenerateRequest, images: usize) -> String {
+    let mut t = String::new();
     let mut add = |label: &str, v: &str| {
         if !v.trim().is_empty() {
             t += &format!("{label}:\n{}\n\n", v.trim());
@@ -183,20 +232,42 @@ fn user_text(r: &GenerateRequest, images: usize) -> String {
     };
     add("Name", &r.name);
     add("Details", &r.details);
+    add("Der Käufer wählt im Angebot aus", &r.varies.join(", "));
     add("Bisheriger eBay-Titel", &r.title);
     add("Bisherige Beschreibung (Angaben übernehmen, Text darf neu formuliert werden)", &r.description);
     add("Bekannte Artikelmerkmale", &r.aspects);
-    add("Zusätzliche Wünsche für diesen Text", &r.hint);
     if images > 0 {
-        t += &format!("Dazu {images} Foto(s) des Artikels. Beschreibe nur, was darauf eindeutig zu erkennen ist.\n");
+        t += &format!("Dazu {images} Foto(s) des Artikels. Beschreibe nur, was darauf eindeutig zu erkennen ist.\n\n");
     }
     t
 }
 
+fn user_text(r: &GenerateRequest, images: usize, specifics: &[Specific]) -> String {
+    let mut t = format!("Erstelle Titel, Beschreibung, Details und Artikelmerkmale für diesen Artikel.\n\n{}", article_text(r, images));
+    let wanted = specifics_text(specifics, &r.varies);
+    if !wanted.is_empty() {
+        t += &format!("Artikelmerkmale der eBay-Kategorie. Nimm genau diese Namen und nach Möglichkeit diese Werte, lass weg, was sich nicht sicher sagen lässt:\n{wanted}\n");
+    }
+    if !r.hint.trim().is_empty() {
+        t += &format!("Zusätzliche Wünsche für diesen Text:\n{}\n", r.hint.trim());
+    }
+    t
+}
+
+/// "data:image/jpeg;base64,…" → (type, base64).
+fn data_url(u: &str) -> Option<(String, String)> {
+    let (ct, b64) = u.strip_prefix("data:")?.split_once(";base64,")?;
+    let ok = ["image/jpeg", "image/png", "image/webp"].contains(&ct) && b64.len() / 4 * 3 <= MAX_IMAGE_BYTES;
+    (ok && b64.bytes().all(|c| c.is_ascii_alphanumeric() || b"+/=".contains(&c))).then(|| (ct.to_string(), b64.to_string()))
+}
+
 fn images(db: &Db, r: &GenerateRequest, s: &AiSettings) -> DbResult<Vec<(String, String)>> {
-    let Some(id) = r.product_id.filter(|_| s.images) else { return Ok(Vec::new()) };
-    let mut out = Vec::new();
-    for im in db.product_images(id)?.into_iter().take(MAX_IMAGES) {
+    if !s.images {
+        return Ok(Vec::new());
+    }
+    let mut out: Vec<(String, String)> = r.pictures.iter().filter_map(|u| data_url(u)).take(MAX_IMAGES).collect();
+    let Some(id) = r.product_id else { return Ok(out) };
+    for im in db.product_images(id)?.into_iter().take(MAX_IMAGES - out.len()) {
         if let Some((im, data, _)) = db.product_image(im.id)? {
             let ct = im.content_type;
             if data.len() <= MAX_IMAGE_BYTES && ["image/jpeg", "image/png", "image/webp"].contains(&ct.as_str()) {
@@ -222,15 +293,19 @@ fn client() -> reqwest::Client {
 }
 
 /// Reads the model's JSON answer (tolerates a ```json fence).
-fn parse(text: &str) -> DbResult<Generated> {
+fn json_answer(text: &str) -> DbResult<Value> {
     let t = text.trim();
     let t = t.strip_prefix("```json").or_else(|| t.strip_prefix("```")).unwrap_or(t);
     let t = t.strip_suffix("```").unwrap_or(t).trim();
-    let v: Value = serde_json::from_str(t).map_err(|_| "Die KI hat keine lesbare Antwort geliefert, bitte noch einmal versuchen".to_string())?;
+    serde_json::from_str(t).map_err(|_| "Die KI hat keine lesbare Antwort geliefert, bitte noch einmal versuchen".to_string())
+}
+
+fn parse(text: &str) -> DbResult<Generated> {
+    let v = json_answer(text)?;
     let g = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
     let clean = |s: String| s.replace(['–', '—'], "-").replace(" - ", ", ");
     let title: String = clean(g("titel")).chars().take(80).collect();
-    Ok(Generated { title: title.trim().to_string(), description: g("beschreibung").replace(['–', '—'], "-"), details: clean(g("details")), aspects: g("merkmale") })
+    Ok(Generated { title: title.trim().to_string(), description: g("beschreibung").replace(['–', '—'], "-"), details: clean(g("details")), aspects: g("merkmale"), category: None })
 }
 
 fn api_error(provider: &str, status: reqwest::StatusCode, body: &Value) -> String {
@@ -244,7 +319,7 @@ fn api_error(provider: &str, status: reqwest::StatusCode, body: &Value) -> Strin
     }
 }
 
-async fn anthropic(s: &AiSettings, system: &str, text: &str, imgs: &[(String, String)]) -> DbResult<String> {
+async fn anthropic(s: &AiSettings, system: &str, text: &str, imgs: &[(String, String)], schema: Value) -> DbResult<String> {
     let model = s.model();
     let mut content: Vec<Value> = imgs.iter().map(|(ct, b64)| json!({ "type": "image", "source": { "type": "base64", "media_type": ct, "data": b64 } })).collect();
     content.push(json!({ "type": "text", "text": text }));
@@ -253,7 +328,7 @@ async fn anthropic(s: &AiSettings, system: &str, text: &str, imgs: &[(String, St
         "max_tokens": 16000,
         "system": system,
         "messages": [{ "role": "user", "content": content }],
-        "output_config": { "format": { "type": "json_schema", "schema": schema() } },
+        "output_config": { "format": { "type": "json_schema", "schema": schema } },
     });
     // current models: little thinking is enough for a product text
     let current = ["claude-opus-5", "claude-sonnet-5", "claude-haiku-5", "claude-fable-5"].iter().any(|p| model.starts_with(p));
@@ -278,12 +353,13 @@ async fn anthropic(s: &AiSettings, system: &str, text: &str, imgs: &[(String, St
     match v["stop_reason"].as_str() {
         Some("refusal") => return Err("Claude hat die Anfrage abgelehnt. Formuliere Name oder Wünsche anders.".into()),
         Some("max_tokens") => return Err("Die Antwort war zu lang und wurde abgeschnitten, bitte noch einmal versuchen".into()),
+        Some("schema_enforcement_failed") => return Err("Claude hat keine lesbare Antwort geliefert, bitte noch einmal versuchen".into()),
         _ => {}
     }
     Ok(v["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect())
 }
 
-async fn openai(s: &AiSettings, system: &str, text: &str, imgs: &[(String, String)]) -> DbResult<String> {
+async fn openai(s: &AiSettings, system: &str, text: &str, imgs: &[(String, String)], schema: Value) -> DbResult<String> {
     let mut content = vec![json!({ "type": "input_text", "text": text })];
     content.extend(imgs.iter().map(|(ct, b64)| json!({ "type": "input_image", "image_url": format!("data:{ct};base64,{b64}") })));
     let body = json!({
@@ -291,7 +367,7 @@ async fn openai(s: &AiSettings, system: &str, text: &str, imgs: &[(String, Strin
         "instructions": system,
         "input": [{ "role": "user", "content": content }],
         "max_output_tokens": 16000,
-        "text": { "format": { "type": "json_schema", "name": "ebay_text", "schema": schema(), "strict": true } },
+        "text": { "format": { "type": "json_schema", "name": "ebay_text", "schema": schema, "strict": true } },
     });
     let res = client()
         .post(format!("{}/v1/responses", base("LAYRA_OPENAI_API", "https://api.openai.com")))
@@ -322,6 +398,28 @@ async fn openai(s: &AiSettings, system: &str, text: &str, imgs: &[(String, Strin
     Ok(out)
 }
 
+async fn ask(s: &AiSettings, system: &str, text: &str, imgs: &[(String, String)], schema: Value) -> DbResult<String> {
+    if s.provider == OPENAI { openai(s, system, text, imgs, schema).await } else { anthropic(s, system, text, imgs, schema).await }
+}
+
+/// Finds the eBay category for an article: eBay suggests some for its name, the model picks one
+/// or names the article in a way eBay finds.
+async fn find_category(db: &Db, s: &AiSettings, r: &GenerateRequest, imgs: &[(String, String)]) -> DbResult<Option<Category>> {
+    let list = taxonomy::search(db, if r.title.trim().is_empty() { &r.name } else { &r.title }).await?;
+    let found = list.iter().map(|c| format!("{}: {}", c.id, c.path)).collect::<Vec<_>>().join("\n");
+    let text = format!(
+        "Welche Kategorie passt zu diesem Artikel?\n\n{}Kategorien, die eBay zum Namen vorschlägt:\n{}",
+        article_text(r, imgs.len()),
+        if found.is_empty() { "keine" } else { &found }
+    );
+    let v = json_answer(&ask(s, CATEGORY_PROMPT, &text, imgs, category_schema()).await?)?;
+    let id = v["kategorie"].as_str().unwrap_or("").trim();
+    if let Some(c) = list.iter().find(|c| c.id == id) {
+        return Ok(Some(c.clone()));
+    }
+    Ok(taxonomy::search(db, v["suchbegriff"].as_str().unwrap_or("")).await?.into_iter().next())
+}
+
 pub async fn generate(db: &Db, r: &GenerateRequest) -> DbResult<Generated> {
     let s = db.ai_settings();
     if s.provider == OFF {
@@ -335,9 +433,23 @@ pub async fn generate(db: &Db, r: &GenerateRequest) -> DbResult<Generated> {
     }
     let imgs = images(db, r, &s)?;
     let system = system_prompt(db, &s);
-    let text = user_text(r, imgs.len());
-    let answer = if s.provider == OPENAI { openai(&s, &system, &text, &imgs).await? } else { anthropic(&s, &system, &text, &imgs).await? };
-    let g = parse(&answer)?;
+    let e = db.ebay_settings();
+    let own = r.category_id.trim();
+    // the sandbox suggests categories at random
+    let category = if r.find_category && own.is_empty() && !e.sandbox {
+        find_category(db, &s, r, &imgs).await.unwrap_or_else(|e| {
+            tracing::warn!("eBay-Kategorie für „{}“: {e}", r.name.trim());
+            None
+        })
+    } else {
+        None
+    };
+    let id = category.as_ref().map_or(if own.is_empty() { e.category_id.trim() } else { own }, |c| c.id.as_str());
+    let specifics = taxonomy::specifics(db, id).await.unwrap_or_default();
+    let text = user_text(r, imgs.len(), &specifics);
+    let mut g = parse(&ask(&s, &system, &text, &imgs, schema()).await?)?;
+    g.aspects = taxonomy::fit(&specifics, &g.aspects);
+    g.category = category;
     tracing::info!("KI-Text für „{}“ erstellt ({}, {} Bilder)", r.name.trim(), s.model(), imgs.len());
     Ok(g)
 }
@@ -378,6 +490,16 @@ mod tests {
                 assert_eq!(h["x-api-key"], "ak");
                 assert_eq!(b["output_config"]["format"]["type"], "json_schema");
                 assert_eq!(b["messages"][0]["content"][0]["type"], "image");
+                let answer = |v: Value| Json(json!({ "stop_reason": "end_turn", "content": [{ "type": "text", "text": v.to_string() }] }));
+                let text = b["messages"][0]["content"][1]["text"].as_str().unwrap();
+                if b["output_config"]["format"]["schema"]["properties"].get("kategorie").is_some() {
+                    assert!(text.contains("111: Büro › Schreibtisch › Kabelhalter"), "{text}");
+                    return answer(json!({ "kategorie": "", "suchbegriff": "Kabelhalter" }));
+                }
+                if text.contains("Clip") {
+                    assert!(text.contains("- Produktart (Pflicht; nur einer dieser Werte: Halter)") && !text.contains("- Farbe"), "{text}");
+                    return answer(json!({ "titel": "Clip", "beschreibung": "B", "details": "", "merkmale": "Produktart: halter\nStil: Schlicht" }));
+                }
                 assert!(b["system"].as_str().unwrap().contains("Mirra"));
                 Json(json!({ "stop_reason": "end_turn", "content": [{ "type": "text", "text": "{\"titel\":\"Wandhalter\",\"beschreibung\":\"B\",\"details\":\"PLA\",\"merkmale\":\"Material: PLA\"}" }] }))
             }))
@@ -413,7 +535,32 @@ mod tests {
         assert!(generate(&db, &req).await.unwrap_err().contains("ungültig"));
         db.save_ai_settings(AiSettings { provider: OPENAI.into(), openai_key: "sk".into(), ..Default::default() }).unwrap();
         assert_eq!(generate(&db, &req).await.unwrap().title, "T");
-        std::env::remove_var("LAYRA_ANTHROPIC_API");
-        std::env::remove_var("LAYRA_OPENAI_API");
+        assert_eq!(generate(&db, &GenerateRequest { find_category: true, ..req }).await.unwrap().category, None, "eBay is not set up");
+
+        // a new article: its pictures come along, eBay has the category and what belongs into it
+        let ebay = Router::new().fallback(|u: axum::http::Uri| async move {
+            Json(crate::taxonomy::tests::mock(u.path(), u.query().unwrap_or("")).unwrap_or(json!({ "access_token": "app", "expires_in": 7200 })))
+        });
+        let _guard = crate::ebay::TEST_LOCK.lock().await;
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        std::env::set_var("LAYRA_EBAY_API", format!("http://{}", l.local_addr().unwrap()));
+        tokio::spawn(async move { axum::serve(l, ebay).await.unwrap() });
+        crate::ebay::clear_token_for_tests();
+        db.save_ai_settings(AiSettings { provider: ANTHROPIC.into(), ..Default::default() }).unwrap();
+        let mut e = crate::ebay::EbaySettings { client_id: "app".into(), client_secret: "sec".into(), ..Default::default() };
+        db.write_ebay(&e).unwrap();
+        let req = || GenerateRequest {
+            name: "Clip".into(), find_category: true, varies: vec!["Farbe".into()],
+            pictures: vec!["data:text/html;base64,AAAA".into(), "data:image/jpeg;base64,/9j/4AAQ".into()], ..Default::default()
+        };
+        let g = generate(&db, &req()).await.unwrap();
+        assert_eq!((g.category.unwrap().id.as_str(), g.aspects.as_str()), ("111", "Produktart: Halter\nStil: Schlicht"));
+        // the sandbox suggests anything, the one from the settings stays
+        (e.sandbox, e.category_id) = (true, "29511".into());
+        db.write_ebay(&e).unwrap();
+        assert_eq!(generate(&db, &req()).await.unwrap().category, None);
+        for v in ["LAYRA_ANTHROPIC_API", "LAYRA_OPENAI_API", "LAYRA_EBAY_API"] {
+            std::env::remove_var(v);
+        }
     }
 }
