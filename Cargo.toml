@@ -1,8 +1,8 @@
 [package]
 name = "layra"
-version = "2.53.1"
+version = "2.54.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.92"
 description = "Layra - filament inventory and print cost tracking server for Snapmaker U1 (via snapmaker2mqtt)"
 authors = ["LinzN <niklas.linz@mirranet.de>"]
 repository = "https://github.com/LinzN/Layra"
@@ -30,6 +30,9 @@ ring = "0.17"
 qrcodegen = "1.8"
 postgres = "0.19"
 bytes = "1"
+hayro = "0.10"
+hayro-write = "0.11"
+pdf-writer = "0.16"
 
 [profile.release]
 opt-level = 3

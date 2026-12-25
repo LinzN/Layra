@@ -9,6 +9,7 @@ use crate::orders::Company;
 use crate::pdf::{text_width, Font, Image, Page, Pdf};
 use qrcodegen::{QrCode, QrCodeEcc};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::fmt::Write as _;
 
 /// Most sheets in one PDF.
@@ -63,12 +64,29 @@ impl Default for Sheet {
 }
 
 impl Sheet {
+    /// The sheet Niklas has for shipping labels: 4 labels on A4.
+    fn shipping(id: u32) -> Self {
+        Self {
+            id,
+            name: "Versandetiketten 102 × 145,5 mm (4 Stück)".into(),
+            label_width: 102.0,
+            label_height: 145.5,
+            columns: 2,
+            rows: 2,
+            margin_left: 1.5,
+            margin_top: 1.5,
+            gap_x: 3.0,
+            gap_y: 3.0,
+            ..Self::default()
+        }
+    }
+
     pub fn per_page(&self) -> usize {
         self.columns * self.rows
     }
 
     /// Top-left corner of the label at `index`, counted row by row.
-    fn origin(&self, index: usize) -> (f64, f64) {
+    pub fn origin(&self, index: usize) -> (f64, f64) {
         let (col, row) = ((index % self.columns) as f64, (index / self.columns) as f64);
         (self.margin_left + col * (self.label_width + self.gap_x), self.margin_top + row * (self.label_height + self.gap_y))
     }
@@ -189,19 +207,34 @@ impl Design {
 pub struct LabelSettings {
     /// Id of the sheet chosen last.
     pub sheet: u32,
+    /// Id of the sheet for shipping labels, 0 = not set up yet (before 2.54).
+    pub ship_sheet: u32,
     pub sheets: Vec<Sheet>,
     pub design: Design,
 }
 
 impl Default for LabelSettings {
     fn default() -> Self {
-        Self { sheet: 1, sheets: vec![Sheet::default()], design: Design::default() }
+        Self { sheet: 1, ship_sheet: 2, sheets: vec![Sheet::default(), Sheet::shipping(2)], design: Design::default() }
     }
 }
 
 impl Db {
     pub fn label_settings(&self) -> LabelSettings {
-        self.setting_json::<LabelSettings>("labels").filter(|s| !s.sheets.is_empty()).unwrap_or_default()
+        let saved = self.setting("labels").and_then(|t| serde_json::from_str::<Value>(&t).ok());
+        let known = saved.as_ref().is_some_and(|v| v.get("ship_sheet").and_then(Value::as_u64).unwrap_or(0) > 0);
+        let Some(mut s) = saved.and_then(|v| serde_json::from_value::<LabelSettings>(v).ok()).filter(|s| !s.sheets.is_empty()) else {
+            return LabelSettings::default();
+        };
+        if !known {
+            // saved before there were shipping labels: add their sheet once
+            let new = Sheet::shipping(s.sheets.iter().map(|x| x.id).max().unwrap_or(0) + 1);
+            s.ship_sheet = s.sheets.iter().find(|x| x.name == new.name).map_or(new.id, |x| x.id);
+            if s.ship_sheet == new.id {
+                s.sheets.push(new);
+            }
+        }
+        s
     }
 
     pub fn save_label_settings(&self, s: &LabelSettings) -> DbResult<()> {
@@ -672,6 +705,7 @@ pub fn preview(sheet: &Sheet, d: &Design, company: &Company, logo: Option<&[u8]>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn company() -> Company {
         Company {
@@ -780,13 +814,32 @@ mod tests {
         let db = Db::open_memory();
         let mut s = db.label_settings();
         assert_eq!(s, LabelSettings::default());
-        s.sheets.push(Sheet { id: 2, name: "Klein".into(), label_width: 50.0, ..Sheet::default() });
-        s.sheet = 2;
+        s.sheets.push(Sheet { id: 3, name: "Klein".into(), label_width: 50.0, ..Sheet::default() });
+        s.sheet = 3;
         db.save_label_settings(&s).unwrap();
         assert_eq!(db.label_settings(), s);
         s.sheets[1].id = 1;
         assert!(db.save_label_settings(&s).is_err());
         s.sheets.clear();
         assert!(db.save_label_settings(&s).is_err());
+    }
+
+    #[test]
+    fn older_settings_get_the_sheet_for_shipping_labels_once() {
+        let db = Db::open_memory();
+        let old = json!({ "sheet": 5, "sheets": [Sheet { id: 5, name: "Eigener".into(), ..Sheet::default() }], "design": Design::default() });
+        db.set_setting("labels", &old.to_string()).unwrap();
+        let mut s = db.label_settings();
+        assert_eq!((s.sheet, s.ship_sheet, s.sheets.len()), (5, 6, 2));
+        let ship = &s.sheets[1];
+        ship.check().unwrap();
+        let (x, y) = ship.origin(3);
+        assert!((x + ship.label_width + 1.5 - 210.0).abs() < 1e-6 && (y + ship.label_height + 1.5 - 297.0).abs() < 1e-6);
+        db.save_label_settings(&s).unwrap();
+        assert_eq!(db.label_settings(), s);
+        // deleted by hand: it does not come back
+        s.sheets.pop();
+        db.save_label_settings(&s).unwrap();
+        assert_eq!(db.label_settings().sheets.len(), 1);
     }
 }

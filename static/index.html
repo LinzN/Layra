@@ -1318,20 +1318,31 @@ function codeDialog(d) {
     }}]);
 }
 
+// Tracking page of the carrier; other carriers show only the number.
+function trackLink(carrier, nr) {
+  const n = encodeURIComponent(nr), c = (carrier || "").toLowerCase();
+  const url = c.includes("dhl") ? `https://www.dhl.de/de/privatkunden/pakete-empfangen/verfolgen.html?piececode=${n}`
+    : c.includes("dpd") ? `https://tracking.dpd.de/status/de_DE/parcel/${n}`
+    : c.includes("gls") ? `https://gls-group.com/DE/de/paketverfolgung?match=${n}`
+    : c.includes("ups") ? `https://www.ups.com/track?tracknum=${n}` : "";
+  return `Sendungsnummer <code>${esc(nr)}</code>${url ? ` · <a href="${url}" target="_blank" rel="noopener">Sendung verfolgen</a>` : ""}`;
+}
+
 function ebayOrderCard(e, carriers) {
   const pay = { PAID: ["b-ok", "bezahlt"], PENDING: ["b-warn", "Zahlung offen"], FULLY_REFUNDED: ["b-bad", "erstattet"], PARTIALLY_REFUNDED: ["b-warn", "teilweise erstattet"] }[e.payment] || ["", e.payment];
   const shipped = e.fulfillment === "FULFILLED";
   const cname = (c) => (carriers.find((x) => x.code === c) || { name: c }).name;
   return `<div class="card"><div class="row" style="margin-bottom:8px"><h3 style="margin:0">eBay-Bestellung</h3>
-      <span class="badge ${pay[0]}">${esc(pay[1])}</span>${e.cancelled ? `<span class="badge b-bad">storniert</span>` : shipped ? `<span class="badge b-ok">versendet</span>` : `<span class="badge b-warn">nicht versendet</span>`}</div>
+      <span class="badge ${pay[0]}">${esc(pay[1])}</span>${e.cancelled ? `<span class="badge b-bad">storniert</span>` : shipped ? `<span class="badge b-ok">versendet</span>` : `<span class="badge b-warn">nicht versendet</span>`}
+      <span class="spacer"></span><a class="btn" href="${esc(e.url)}" target="_blank" rel="noopener" title="Öffnet die Bestellung bei eBay, dort kaufst du das Versandlabel">Bei eBay öffnen</a></div>
     <div class="small muted">Bestellung ${esc(e.ebay_order_id)} · Käufer ${esc(e.buyer)} · ${eur(e.total)} inkl. Versand${e.payment_method ? ` · ${esc(e.payment_method)}` : ""} · ${dt(e.created)}</div>
     ${e.invoice_id ? `<div class="small" style="margin-top:4px"><a href="/api/invoices/${e.invoice_id}/pdf" target="_blank">Rechnung (PDF)</a> – automatisch erstellt${e.payment === "PAID" ? ", als bezahlt markiert" : ", wird bezahlt gesetzt, sobald eBay die Zahlung meldet"}</div>` : ""}
-    ${shipped ? `<div style="margin-top:8px">${e.carrier ? `Versand mit ${esc(cname(e.carrier))}` : "Als versendet gemeldet"}${e.tracking ? `, Sendungsnummer <code>${esc(e.tracking)}</code>` : ""}${e.shipped ? ` <span class="small muted">(${dt(e.shipped)})</span>` : ""}</div>`
+    ${shipped ? `<div style="margin-top:8px">${e.carrier ? `Versand mit ${esc(cname(e.carrier))}` : "Als versendet gemeldet"}${e.tracking ? `, ${trackLink(e.carrier, e.tracking)}` : ""}${e.shipped ? ` <span class="small muted">(${dt(e.shipped)})</span>` : ""}</div>`
       : e.cancelled ? "" : `<div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
         <select id="shipcar">${carriers.map((c) => `<option value="${c.code}">${esc(c.name)}</option>`).join("")}</select>
         <input id="shiptrk" placeholder="Sendungsnummer (optional)" style="flex:1;min-width:180px">
         <button class="primary" id="shipgo">Versand an eBay melden</button></div>
-        <div class="small muted" style="margin-top:4px">eBay zeigt dem Käufer dann die Sendungsverfolgung, der Auftrag geht auf „fertig“.</div>`}
+        <div class="small muted" style="margin-top:4px">eBay zeigt dem Käufer dann die Sendungsverfolgung, der Auftrag geht auf „fertig“. Kaufst du das Label bei eBay, musst du hier nichts eintragen: Layra holt die Sendungsnummer beim nächsten Abgleich.</div>`}
   </div>`;
 }
 
@@ -1343,7 +1354,7 @@ function etsyOrderCard(e, carriers) {
       <span class="spacer"></span><a class="small" href="${esc(e.url)}" target="_blank" rel="noopener">bei Etsy öffnen</a></div>
     <div class="small muted">Bestellung ${esc(e.receipt_id)} · ${esc(e.buyer)} · ${eur(e.total)} inkl. Versand${e.payment_method ? ` · ${esc(e.payment_method)}` : ""} · ${dt(e.created)}</div>
     ${e.invoice_id ? `<div class="small" style="margin-top:4px"><a href="/api/invoices/${e.invoice_id}/pdf" target="_blank">Rechnung (PDF)</a> – automatisch erstellt, als bezahlt markiert</div>` : ""}
-    ${e.shipped ? `<div style="margin-top:8px">${e.carrier ? `Versand mit ${esc(cname(e.carrier))}` : "Als versendet gemeldet"}${e.tracking ? `, Sendungsnummer <code>${esc(e.tracking)}</code>` : ""}${e.shipped_at ? ` <span class="small muted">(${dt(e.shipped_at)})</span>` : ""}</div>`
+    ${e.shipped ? `<div style="margin-top:8px">${e.carrier ? `Versand mit ${esc(cname(e.carrier))}` : "Als versendet gemeldet"}${e.tracking ? `, ${trackLink(e.carrier, e.tracking)}` : ""}${e.shipped_at ? ` <span class="small muted">(${dt(e.shipped_at)})</span>` : ""}</div>`
       : e.cancelled ? "" : `<div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
         <select id="etcar">${carriers.map((c) => `<option value="${c.code}">${esc(c.name)}</option>`).join("")}</select>
         <input id="ettrk" placeholder="Sendungsnummer (optional)" style="flex:1;min-width:180px">
@@ -1363,6 +1374,94 @@ function ebayCard(l, ready, ord, price) {
     ${l && l.status === "verkauft" ? `<div class="small muted" style="margin-top:6px">Der Kunde hat gekauft. Die Bezahlung läuft über eBay.</div>` : ""}
     ${!l ? `<div class="small muted">Stellt den Auftrag als Sofort-Kaufen-Angebot „Reserviert für ${esc(ord.customer_name || "…")}“ mit Menge 1 ein. Preis = Summe der Positionen ohne Versand. Bilder: Fotos aus „Dateien“, danach eine Vorschau jeder 3D-Datei auf weißem Hintergrund, ohne beides dein Logo.</div>` : ""}
   </div>`;
+}
+
+function shipLabelCard(labels) {
+  return `<div class="card" id="shipcard"><div class="row" style="margin-bottom:8px"><h3 style="margin:0">Versandlabel</h3><span class="spacer"></span>
+      <label class="btn" style="cursor:pointer">Label hinzufügen<input type="file" id="slup" accept=".pdf,.png,application/pdf,image/png" style="display:none"></label></div>
+    ${labels.length ? `<table><tbody>${labels.map((l) => `<tr><td><a href="/api/ship-labels/${l.id}" title="Original herunterladen">${esc(l.name)}</a></td><td class="small muted">${dt(l.created)}</td>
+      <td class="num"><button class="primary" data-slprint="${l.id}">Drucken</button><button class="ghost danger" data-sldel="${l.id}">Löschen</button></td></tr>`).join("")}</tbody></table>`
+    : `<div class="muted small">Zieh hier das Label als PDF oder PNG hinein, zum Beispiel von eBay. Layra bringt es auf die Größe deiner Etiketten, und du wählst die Stelle auf dem Bogen.</div>`}
+  </div>`;
+}
+
+// Print a shipping label: the part of its page on the left, the place on the sheet on the right.
+let shipPosition = 1;
+async function shipLabelDialog(id) {
+  const { settings: st } = await api("/labels");
+  const sheet = () => st.sheets.find((s) => s.id === st.ship_sheet) || st.sheets[0];
+  let page = null, area = null, plan = null, run = 0;
+  const job = (outline) => encodeURIComponent(JSON.stringify({ sheet: sheet(), position: shipPosition, page, area, outline }));
+  dialog("Versandlabel drucken", `
+    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:20px;align-items:start">
+      <div><h3 style="margin-top:0">Ausschnitt</h3>
+        <div id="slpage" style="touch-action:none"></div>
+        <div class="row" style="gap:6px;margin-top:8px"><button type="button" class="ghost" id="slauto">Automatisch</button><button type="button" class="ghost" id="slall">Ganze Seite</button><span class="spacer"></span><span class="row" id="slpages" style="gap:6px"></span></div>
+        <p class="small muted">Das blaue Feld wird gedruckt. Passt es nicht, zieh mit der Maus ein neues auf.</p></div>
+      <div><h3 style="margin-top:0">Stelle auf dem Bogen</h3>
+        <div id="slsheet"></div>
+        <p class="small muted">Klick auf ein freies Etikett.</p>
+        <label class="f">Etikettenbogen<select id="slsel">${st.sheets.map((x) => `<option value="${x.id}" ${x === sheet() ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label></div>
+    </div>
+    <p class="small" id="slwarn" style="color:var(--bad)" hidden></p>
+    <p class="small muted" style="margin-bottom:0"><span id="slinfo"></span> Beim Drucken <strong>Tatsächliche Größe</strong> bzw. 100 % wählen. Maße und Versatz des Bogens änderst du unter Artikel → Etiketten.</p>`,
+    [{ label: "Schließen" }]);
+  $("#dlgFoot").insertAdjacentHTML("beforeend", `<a class="btn" id="sltest" target="_blank" title="Mit den Umrissen der Etiketten auf normales Papier drucken und gegen den Bogen halten">Testdruck</a><a class="btn primary" id="slpdf" target="_blank">PDF zum Drucken</a>`);
+  const img = () => `/api/ship-labels/${id}/preview/${plan.page}`;
+  const rect = (a, extra) => `<rect x="${a.x}" y="${a.y}" width="${a.w}" height="${a.h}" ${extra}/>`;
+  const drawPage = (a) => {
+    const sw = Math.max(plan.width, plan.height) / 250;
+    $("#slpage").innerHTML = `<svg viewBox="0 0 ${plan.width} ${plan.height}" width="100%" style="display:block;margin:auto;max-height:380px;cursor:crosshair;border:1px solid var(--line);background:#fff"><image href="${img()}" width="${plan.width}" height="${plan.height}"/>${rect(a, `fill="#2f6bff" fill-opacity=".10" stroke="#2f6bff" stroke-width="${sw}"`)}</svg>`;
+  };
+  const drawSheet = () => {
+    const s = sheet(), p = plan.place, a = plan.area;
+    let out = `<rect width="${s.page_width}" height="${s.page_height}" fill="#f3f5fa" stroke="#b6bfd3" stroke-width=".4"/>`;
+    for (let i = 0; i < s.columns * s.rows; i++) {
+      const x = s.margin_left + (i % s.columns) * (s.label_width + s.gap_x), y = s.margin_top + Math.floor(i / s.columns) * (s.label_height + s.gap_y);
+      const on = i + 1 === shipPosition;
+      const cut = (w, h) => `<svg width="${w}" height="${h}" viewBox="${a.x} ${a.y} ${a.w} ${a.h}" preserveAspectRatio="none"><image href="${img()}" width="${plan.width}" height="${plan.height}"/></svg>`;
+      const content = plan.turned ? `<g transform="translate(${p.x + p.w} ${p.y}) rotate(90)">${cut(p.h, p.w)}</g>` : `<g transform="translate(${p.x} ${p.y})">${cut(p.w, p.h)}</g>`;
+      out += `<g data-slpos="${i + 1}" transform="translate(${x} ${y})" style="cursor:pointer"><title>Etikett ${i + 1}</title><rect width="${s.label_width}" height="${s.label_height}" rx="2" fill="#fff" stroke="${on ? "#2f6bff" : "#b6bfd3"}" stroke-width="${on ? 1 : 0.4}"/>${on ? content : `<text x="${s.label_width / 2}" y="${s.label_height / 2}" text-anchor="middle" dominant-baseline="central" font-size="${Math.min(s.label_width, s.label_height) / 5}" fill="#b6bfd3">${i + 1}</text>`}</g>`;
+    }
+    $("#slsheet").innerHTML = `<svg viewBox="-0.5 -0.5 ${s.page_width + 1} ${s.page_height + 1}" width="100%" style="display:block;margin:auto;max-height:380px">${out}</svg>`;
+    document.querySelectorAll("[data-slpos]").forEach((g) => (g.onclick = () => { shipPosition = +g.dataset.slpos; drawSheet(); }));
+    $("#slpdf").href = `/api/ship-labels/${id}/pdf?job=${job(false)}`; $("#sltest").href = `/api/ship-labels/${id}/pdf?job=${job(true)}`;
+  };
+  const refresh = async () => {
+    const mine = ++run, s = sheet();
+    shipPosition = Math.min(shipPosition, s.columns * s.rows);
+    let p;
+    try { p = await api(`/ship-labels/${id}/plan?job=${job(false)}`); } catch { if (plan) { area = plan.area; drawPage(area); } return; }
+    if (mine !== run || !$("#slpage")) return;
+    plan = p;
+    drawPage(p.area); drawSheet();
+    $("#slpages").innerHTML = p.pages > 1 ? `<button type="button" class="ghost icon" data-slgo="-1" title="Seite zurück" ${p.page ? "" : "disabled"}>‹</button><span class="small">Seite ${p.page + 1} von ${p.pages}</span><button type="button" class="ghost icon" data-slgo="1" title="Seite vor" ${p.page + 1 < p.pages ? "" : "disabled"}>›</button>` : "";
+    document.querySelectorAll("[data-slgo]").forEach((b) => (b.onclick = () => { page = plan.page + +b.dataset.slgo; area = null; refresh(); }));
+    $("#slwarn").textContent = p.warnings.join(" "); $("#slwarn").hidden = !p.warnings.length;
+    $("#slinfo").textContent = (p.scale_known ? (p.scale > 0.995 ? "Das Label wird in Originalgröße gedruckt." : `Das Label wird auf ${Math.round(p.scale * 100)} % verkleinert.`) : "") + (p.turned ? " Es wird um 90° gedreht." : "");
+  };
+  $("#slauto").onclick = () => { page = null; area = null; refresh(); };
+  $("#slall").onclick = () => { if (!plan) return; page = plan.page; area = { x: 0, y: 0, w: plan.width, h: plan.height }; refresh(); };
+  $("#slsel").onchange = async (e) => { st.ship_sheet = +e.target.value; await refresh(); await api("/labels", { method: "PUT", body: st }); };
+  // draw a new area with the mouse or a finger
+  let from = null;
+  const at = (e) => {
+    const b = $("#slpage svg").getBoundingClientRect(), k = Math.min(b.width / plan.width, b.height / plan.height);
+    const x = (e.clientX - b.left - (b.width - plan.width * k) / 2) / k, y = (e.clientY - b.top - (b.height - plan.height * k) / 2) / k;
+    return [Math.min(Math.max(0, x), plan.width), Math.min(Math.max(0, y), plan.height)];
+  };
+  const box = (e) => { const [x, y] = at(e); return { x: Math.min(x, from[0]), y: Math.min(y, from[1]), w: Math.abs(x - from[0]), h: Math.abs(y - from[1]) }; };
+  const pane = $("#slpage");
+  pane.onpointerdown = (e) => { if (!plan) return; e.preventDefault(); from = at(e); pane.setPointerCapture(e.pointerId); };
+  pane.onpointermove = (e) => { if (from) drawPage(box(e)); };
+  pane.onpointercancel = () => { from = null; if (plan) drawPage(plan.area); };
+  pane.onpointerup = (e) => {
+    if (!from) return;
+    const a = box(e); from = null;
+    if (a.w < 10 || a.h < 10) { drawPage(plan.area); return; } // only a click
+    page = plan.page; area = a; refresh();
+  };
+  await refresh();
 }
 
 // Compose and send a mail with the quote or an invoice as PDF.
@@ -1579,6 +1678,7 @@ views.order = async (id) => {
         ${o.ebay_order ? ebayOrderCard(o.ebay_order, o.carriers) : ""}
         ${o.etsy_order ? etsyOrderCard(o.etsy_order, o.carriers) : ""}
         ${!o.ebay_order && !o.etsy_order && (o.ebay || (o.ebay_ready && ord.status !== "storniert")) ? ebayCard(o.ebay, o.ebay_ready, ord, o.ebay_price) : ""}
+        ${o.ship_labels.length || !["anfrage", "angebot", "storniert"].includes(ord.status) ? shipLabelCard(o.ship_labels) : ""}
         <div class="card"><div class="row" style="margin-bottom:8px"><h3 style="margin:0">Dateien</h3><span class="spacer"></span>
             <select id="filelib" style="max-width:200px;display:none"></select>
             <label class="btn" style="cursor:pointer">Datei hinzufügen<input type="file" id="fileup" multiple style="display:none"></label></div>
@@ -1686,6 +1786,26 @@ views.order = async (id) => {
     try { await api(`/orders/${id}/ebay/ship`, { method: "POST", body: { carrier: $("#shipcar").value, tracking: $("#shiptrk").value } }); toast("Versand an eBay gemeldet"); } catch { e.target.disabled = false; return; }
     route();
   };
+  if ($("#shipcard")) {
+    const card = $("#shipcard");
+    const upload = async (file) => {
+      if (!file) return;
+      const fd = new FormData(); fd.append("file", file, file.name);
+      const r = await fetch(`/api/orders/${id}/ship-labels`, { method: "POST", body: fd });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) { toast(j.error || "Upload fehlgeschlagen", true); return; }
+      toast("Versandlabel gespeichert"); await route(); shipLabelDialog(j.ids[0]);
+    };
+    $("#slup").onchange = (e) => upload(e.target.files[0]);
+    card.ondragover = (e) => { e.preventDefault(); card.style.outline = "2px dashed var(--accent)"; };
+    card.ondragleave = () => { card.style.outline = ""; };
+    card.ondrop = (e) => { e.preventDefault(); card.style.outline = ""; upload(e.dataTransfer.files[0]); };
+    card.querySelectorAll("[data-slprint]").forEach((b) => (b.onclick = () => shipLabelDialog(+b.dataset.slprint)));
+    card.querySelectorAll("[data-sldel]").forEach((b) => (b.onclick = async () => {
+      if (!(await confirmDlg("Versandlabel löschen?", "Es wird nur in Layra gelöscht, bei eBay bleibt es bestehen."))) return;
+      await api(`/ship-labels/${b.dataset.sldel}`, { method: "DELETE" }); route();
+    }));
+  }
   if ($("#etshipgo")) $("#etshipgo").onclick = async (e) => {
     e.target.disabled = true;
     try { await api(`/orders/${id}/etsy/ship`, { method: "POST", body: { carrier: $("#etcar").value, tracking: $("#ettrk").value } }); toast("Versand an Etsy gemeldet"); } catch { e.target.disabled = false; return; }

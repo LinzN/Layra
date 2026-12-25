@@ -585,11 +585,23 @@ Layra holt alle 10 Minuten neue eBay-Bestellungen (sofort: Einstellungen → eBa
 
 - Kauft ein Kunde sein **Custom-Angebot** („Reserviert für …“), legt Layra keinen neuen Auftrag an, sondern setzt den bestehenden auf **offen** und übernimmt die Lieferanschrift.
 - In der Karte **eBay-Bestellung** meldest du den Versand: Versanddienst wählen, Sendungsnummer eintragen, **Versand an eBay melden**. Der Käufer sieht die Sendungsverfolgung bei eBay, der Auftrag geht auf **fertig**.
+- **Bei eBay öffnen** führt direkt zur Bestellung bei eBay. Dort kaufst du das Versandlabel. Layra holt die Sendungsnummer danach beim nächsten Abgleich und zeigt sie mit dem Link **Sendung verfolgen**, eintragen musst du sie nicht.
 - Wird die Bestellung auf eBay storniert, setzt Layra den Auftrag auf **storniert** (außer er ist schon abgerechnet).
 - **Rechnung**: Layra schreibt zu jeder eBay-Bestellung automatisch eine Rechnung mit der Zahlungsart aus eBay (z. B. „Zahlungsart: PayPal (über eBay)“). Ist die Zahlung schon da (PayPal, Kreditkarte …), steht die Rechnung gleich auf **bezahlt**, mit dem Zahlungsdatum von eBay. Bei Überweisung bleibt sie **offen** („Die Zahlung ist noch offen“), bis eBay den Zahlungseingang meldet, dann setzt Layra sie auf bezahlt. Wird die Bestellung storniert, wird auch die Rechnung storniert. Die Karte zeigt einen Link zur Rechnung. Abschalten kannst du das unter Einstellungen → eBay. Sobald die Bestellung bezahlt ist, schickt Layra die Rechnung automatisch per Mail an den Käufer (siehe Rechnung per Mail).
 - **eBay-Gutscheine**: Hat der Käufer einen Gutschein oder Rabatt von eBay genutzt, übernimmt Layra ihn als Position „eBay-Rabatt: Name“, damit Auftrag und Rechnung zum bezahlten Betrag passen. War es ein Gutschein, den Layra aus einem Rabattcode angelegt hat, steht der Code am Auftrag und die Bestellung zählt beim Code mit (siehe Rabattcodes bei eBay).
 - **eBay-Gebühren**: Layra zieht Verkaufsprovision und Fixgebühr der Bestellung vom Gewinn ab, in der Auftragsliste unter Kosten („davon eBay“). Bis eBay die Gebühren der Bestellung meldet, sind sie mit den Werten aus Einstellungen → eBay geschätzt (mit „~“), danach nimmt Layra die echten. Bei stornierten Bestellungen rechnet Layra keine Gebühren (eBay schreibt sie gut). Die Gebühren erscheinen nie auf der Rechnung.
 - Der Auftrag bleibt bis zum Versand in **offen**, damit du siehst, was noch zu drucken und zu verschicken ist. Meldest du den Versand, geht er auf **abgerechnet** (ohne Rechnung auf **fertig**).
+
+### Versandlabel drucken
+
+eBay gibt gekaufte Labels nicht an andere Programme weiter. Lade das Label deshalb bei eBay als PDF herunter und zieh es im Auftrag auf die Karte **Versandlabel** (oder **Label hinzufügen**). PNG geht auch. Es bleibt beim Auftrag gespeichert, **Drucken** öffnet es jederzeit wieder.
+
+- **Ausschnitt**: Bei eBay liegt das Label auf einer Hälfte einer A4-Seite. Layra sucht die Strichcodes und nimmt nur diesen Teil, das blaue Feld. Stimmt es nicht, zieh mit der Maus ein neues Feld auf. **Automatisch** stellt den Vorschlag wieder her.
+- **Stelle auf dem Bogen**: Klick auf das Etikett, das noch frei ist. So kannst du auch angebrochene Bögen aufbrauchen.
+- **Etikettenbogen**: Der Bogen mit 4 Etiketten (102 × 145,5 mm) ist schon angelegt. Andere Bögen legst du unter Artikel → Etiketten an.
+- **Größe**: Layra dreht das Label, wenn es nötig ist, und verkleinert es so, dass rundum 4 mm frei bleiben. Größer als im Original wird es nie, verzerrt wird es auch nicht.
+
+Mach vor dem ersten Label einen **Testdruck** auf normales Papier und halte ihn gegen den Bogen. Wähle beim Drucken **Tatsächliche Größe** bzw. 100 %.
 
 ### Kopieren und Löschen
 

@@ -35,6 +35,7 @@ mod pdf;
 mod power_stats;
 mod recolor;
 mod reset;
+mod ship_labels;
 mod shipping;
 mod shop;
 mod sql;

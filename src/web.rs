@@ -202,6 +202,11 @@ pub fn router(state: AppState) -> Router {
         .route("/backups/{name}", get(download_backup).delete(delete_backup))
         .route("/backups/{name}/restore", post(restore_backup_file))
         .route("/reset", get(get_reset).post(post_reset))
+        .route("/orders/{id}/ship-labels", post(upload_ship_label).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
+        .route("/ship-labels/{id}", get(download_ship_label).delete(delete_ship_label))
+        .route("/ship-labels/{id}/plan", get(ship_label_plan))
+        .route("/ship-labels/{id}/preview/{page}", get(ship_label_preview))
+        .route("/ship-labels/{id}/pdf", get(ship_label_pdf))
         .route("/labels", get(get_labels).put(put_labels))
         .route("/labels/preview", post(label_preview))
         .route("/labels/pdf", get(label_pdf))
@@ -1181,7 +1186,12 @@ async fn get_order(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult
     v["ebay"] = json!(st.db.ebay_listing(id));
     v["ebay_ready"] = json!(ebay.ready());
     v["ebay_auto"] = json!(ebay.auto);
+    v["ship_labels"] = json!(st.db.ship_labels(id)?);
     v["ebay_order"] = json!(st.db.ebay_order_for(id));
+    if let Some(e) = v["ebay_order"].as_object_mut() {
+        let url = crate::ebay_orders::order_url(e["ebay_order_id"].as_str().unwrap_or(""), ebay.sandbox);
+        e.insert("url".into(), json!(url));
+    }
     v["etsy_order"] = json!(st.db.etsy_order_for(id));
     v["carriers"] = json!(crate::ebay_orders::CARRIERS.iter().map(|(k, n)| json!({ "code": k, "name": n })).collect::<Vec<_>>());
     v["ebay_price"] = json!(crate::ebay::texts(&ebay, &st.db, &o).ok().map(|t| t.2));
@@ -2449,6 +2459,58 @@ async fn label_pdf(State(st): State<AppState>, Query(q): Query<LabelQuery>) -> R
     let job: crate::labels::Job = serde_json::from_str(&q.job).map_err(|e| format!("Ungültige Angaben: {e}"))?;
     let pdf = crate::labels::render(&job, &st.db.company(), st.db.logo().as_deref())?;
     Ok(pdf_response(pdf, if job.outline { "Etiketten-Testdruck" } else { "Etiketten" }))
+}
+
+// ---------- shipping labels ----------
+
+async fn upload_ship_label(State(st): State<AppState>, Path(id): Path<i64>, mut mp: Multipart) -> ApiResult<Value> {
+    let mut ids = Vec::new();
+    while let Some(field) = mp.next_field().await.map_err(|e| bad(format!("Upload: {e}")))? {
+        let name = field.file_name().unwrap_or("").to_string();
+        let data = field.bytes().await.map_err(|e| bad(format!("Upload: {e}")))?;
+        let copy = data.clone();
+        crate::ship_labels::run(move || crate::ship_labels::check(&copy)).await?;
+        ids.push(st.db.add_ship_label(id, &name, &data)?);
+    }
+    Ok(Json(json!({ "ids": ids })))
+}
+
+fn ship_label(st: &AppState, id: i64) -> Result<(i64, String, Vec<u8>), ApiError> {
+    st.db.ship_label(id)?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Versandlabel nicht gefunden".into()))
+}
+
+async fn download_ship_label(State(st): State<AppState>, Path(id): Path<i64>) -> Result<Response, ApiError> {
+    let (order, ct, data) = ship_label(&st, id)?;
+    let ext = if ct == "image/png" { "png" } else { "pdf" };
+    let name = format!("Versandlabel-{}.{ext}", crate::orders::order_number(order));
+    Ok(([(header::CONTENT_TYPE, ct), (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\""))], data).into_response())
+}
+
+async fn delete_ship_label(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    st.db.delete_ship_label(id)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+fn ship_job(q: &LabelQuery) -> Result<crate::ship_labels::Job, ApiError> {
+    Ok(serde_json::from_str(&q.job).map_err(|e| format!("Ungültige Angaben: {e}"))?)
+}
+
+async fn ship_label_plan(State(st): State<AppState>, Path(id): Path<i64>, Query(q): Query<LabelQuery>) -> ApiResult<crate::ship_labels::Plan> {
+    let (job, (_, _, data)) = (ship_job(&q)?, ship_label(&st, id)?);
+    Ok(Json(crate::ship_labels::run(move || crate::ship_labels::plan(&data, &job)).await?))
+}
+
+async fn ship_label_preview(State(st): State<AppState>, Path((id, page)): Path<(i64, usize)>) -> Result<Response, ApiError> {
+    let (_, _, data) = ship_label(&st, id)?;
+    let png = crate::ship_labels::run(move || crate::ship_labels::preview(&data, page)).await?;
+    Ok(([(header::CONTENT_TYPE, "image/png")], png).into_response())
+}
+
+async fn ship_label_pdf(State(st): State<AppState>, Path(id): Path<i64>, Query(q): Query<LabelQuery>) -> Result<Response, ApiError> {
+    let (job, (order, _, data)) = (ship_job(&q)?, ship_label(&st, id)?);
+    let name = if job.outline { "Versandlabel-Testdruck".into() } else { format!("Versandlabel-{}", crate::orders::order_number(order)) };
+    let pdf = crate::ship_labels::run(move || crate::ship_labels::render(&data, &job)).await?;
+    Ok(pdf_response(pdf, &name))
 }
 
 // ---------- shop ----------

@@ -41,7 +41,7 @@ pub fn decode_rgb(data: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
         match info.color_type {
             png::ColorType::Rgb => rgb.extend_from_slice(px),
             png::ColorType::Rgba => {
-                for p in px.chunks_exact(4) {
+                for p in px.as_chunks::<4>().0 {
                     rgb.extend_from_slice(&[blend(p[0], p[3]), blend(p[1], p[3]), blend(p[2], p[3])]);
                 }
             }
@@ -51,7 +51,7 @@ pub fn decode_rgb(data: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
                 }
             }
             png::ColorType::GrayscaleAlpha => {
-                for p in px.chunks_exact(2) {
+                for p in px.as_chunks::<2>().0 {
                     let g = blend(p[0], p[1]);
                     rgb.extend_from_slice(&[g, g, g]);
                 }

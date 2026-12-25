@@ -621,6 +621,7 @@ impl Db {
         conn.execute_batch(crate::etsy_products::SCHEMA).map_err(err)?;
         conn.execute_batch(crate::etsy_orders::SCHEMA).map_err(err)?;
         conn.execute_batch(crate::dryers::SCHEMA).map_err(err)?;
+        conn.execute_batch(crate::ship_labels::SCHEMA).map_err(err)?;
         // Migrations for databases created by older versions.
         for (table, column, def) in [
             ("printers", "heater_w", "REAL"),

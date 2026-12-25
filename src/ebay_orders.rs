@@ -78,6 +78,12 @@ pub struct OrderFees {
     pub platform: &'static str,
 }
 
+/// The order on eBay as the seller sees it; the label is bought there.
+pub fn order_url(id: &str, sandbox: bool) -> String {
+    let id: String = id.chars().filter(|c| c.is_ascii_alphanumeric() || "-!".contains(*c)).collect();
+    format!("https://www.{}ebay.de/mesh/ord/details?mode=SH&orderid={id}", if sandbox { "sandbox." } else { "" })
+}
+
 impl Db {
     pub fn ebay_order_for(&self, order_id: i64) -> Option<EbayOrder> {
         self.c()
@@ -158,6 +164,35 @@ impl Db {
             .map(|m| m.price)
             .fold(None, |a: Option<f64>, p| Some(a.map_or(p, |a: f64| a.min(p))))
             .unwrap_or(0.0)
+    }
+
+    fn ebay_orders_without_tracking(&self, since: &str) -> DbResult<Vec<String>> {
+        let c = self.c();
+        let mut st = c
+            .prepare(
+                "SELECT ebay_order_id FROM ebay_orders WHERE fulfillment IN ('FULFILLED', 'IN_PROGRESS') AND tracking = '' AND cancelled = 0
+                 AND updated >= ?1 ORDER BY updated DESC LIMIT 20",
+            )
+            .map_err(err)?;
+        let rows = st.query_map(params![since], |r| r.get::<_, String>(0)).map_err(err)?;
+        rows.collect::<Result<_, _>>().map_err(err)
+    }
+
+    /// Takes the first shipment with a number from eBay's answer (getShippingFulfillments).
+    fn save_ebay_tracking(&self, id: &str, answer: &Value) -> DbResult<bool> {
+        let list = answer.get("fulfillments").and_then(Value::as_array);
+        let Some(f) = list.into_iter().flatten().find(|f| !s(f, "/shipmentTrackingNumber").trim().is_empty()) else {
+            return Ok(false);
+        };
+        // "2026-12-25T10:00:00.000Z" as Layra writes times
+        let shipped = s(f, "/shippedDate").get(..19).map(|d| format!("{d}Z")).unwrap_or_else(now);
+        self.c()
+            .execute(
+                "UPDATE ebay_orders SET carrier = ?2, tracking = ?3, shipped = ?4 WHERE ebay_order_id = ?1",
+                params![id, s(f, "/shippingCarrierCode").trim(), s(f, "/shipmentTrackingNumber").trim(), shipped],
+            )
+            .map_err(err)?;
+        Ok(true)
     }
 
     /// (Layra order, fulfillment, cancelled, payment, invoice)
@@ -525,9 +560,28 @@ pub async fn sync(db: &Db) -> DbResult<usize> {
             break;
         }
     }
+    changed += fetch_tracking(db, &api).await;
     db.set_setting("ebay_orders_since", &started)?;
     db.set_setting("ebay_orders_checked", &now())?;
     Ok(changed)
+}
+
+/// Carrier and tracking number of orders shipped on eBay itself, e.g. with a label bought there:
+/// the order only says that it is shipped. Asked again for a week, the number may come later.
+async fn fetch_tracking(db: &Db, api: &Api) -> usize {
+    let since = (chrono::Utc::now() - chrono::Duration::days(7)).format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let mut found = 0;
+    for id in db.ebay_orders_without_tracking(&since).unwrap_or_default() {
+        match api.get(&format!("/sell/fulfillment/v1/order/{id}/shipping_fulfillment")).await {
+            Ok(v) => match db.save_ebay_tracking(&id, &v) {
+                Ok(true) => found += 1,
+                Ok(false) => {}
+                Err(e) => tracing::warn!("eBay: Sendungsnummer zu {id} nicht gespeichert: {e}"),
+            },
+            Err(e) => tracing::warn!("eBay: keine Sendungsnummer zu {id}: {e}"),
+        }
+    }
+    found
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -671,6 +725,27 @@ mod tests {
         assert!(db.order_fees(plain, &off).is_none(), "only eBay orders when switched off");
         db.set_order_status(plain, "storniert").unwrap();
         assert!(db.order_fees(plain, &db.ebay_settings()).is_none());
+    }
+
+    #[test]
+    fn takes_the_tracking_number_of_a_label_bought_on_ebay() {
+        let db = Db::open_memory();
+        let mut o = order("7-7", "x", "PAID");
+        let oid = import(&db, &o).unwrap().unwrap();
+        let open = || db.ebay_orders_without_tracking("2020").unwrap();
+        assert!(open().is_empty(), "not shipped yet");
+        o["orderFulfillmentStatus"] = json!("FULFILLED");
+        import(&db, &o).unwrap();
+        assert_eq!(open(), vec!["7-7".to_string()]);
+        assert!(db.ebay_orders_without_tracking("2999").unwrap().is_empty(), "too old");
+        assert!(!db.save_ebay_tracking("7-7", &json!({ "fulfillments": [], "total": 0 })).unwrap());
+        assert!(!db.save_ebay_tracking("7-7", &json!({ "fulfillments": [{ "shippingCarrierCode": "DHL" }] })).unwrap());
+        let answer = json!({ "fulfillments": [{ "fulfillmentId": "1", "shipmentTrackingNumber": "00340434161094000000",
+            "shippingCarrierCode": "DHL", "shippedDate": "2026-12-25T10:11:12.000Z" }], "total": 1 });
+        assert!(db.save_ebay_tracking("7-7", &answer).unwrap());
+        let e = db.ebay_order_for(oid).unwrap();
+        assert_eq!((e.carrier.as_str(), e.tracking.as_str(), e.shipped.as_str()), ("DHL", "00340434161094000000", "2026-12-25T10:11:12Z"));
+        assert!(open().is_empty());
     }
 
     #[test]
