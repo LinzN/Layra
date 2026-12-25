@@ -68,12 +68,77 @@ Die Oberfläche erreichst du unter `http://<server>:8090`. Beim ersten Aufruf le
 
 - Layra hat eine eigene Anmeldeseite. Die Anmeldung bleibt 30 Tage gespeichert, solange du Layra benutzt. Rechts oben steht, wer angemeldet ist, daneben **Abmelden**.
 - Weitere Benutzer legst du unter **Einstellungen → Benutzer** an. Dort ändert auch jeder sein Passwort. Nach einer Passwortänderung ist der Benutzer auf allen anderen Geräten abgemeldet.
-- Nach 5 falschen Passwörtern ist der Name für 15 Minuten gesperrt, aber nur für die Adresse, von der die Versuche kamen. Wer von außen Passwörter ausprobiert, sperrt dich also nicht aus. Nach 20 Fehlversuchen mit verschiedenen Namen ist die ganze Adresse gesperrt. Jeder Fehlversuch steht mit seiner Adresse im Log (`journalctl -u layra`).
+- **Zwei-Faktor-Anmeldung**: Nach dem Passwort fragt Layra nach einem Code aus einer App auf deinem Handy. Du schaltest sie unter **Einstellungen → Benutzer** ein (siehe dort). Von außerhalb deines eigenen Netzes geht die Anmeldung nur damit.
+- **Passwort noch einmal**: Bevor sich Zugänge ändern oder alle Daten auf einmal bewegt werden, fragt Layra noch einmal nach deinem Passwort (mit Zwei-Faktor-Anmeldung auch nach einem Code). Das betrifft Benutzer, Passwörter und neue API-Tokens, das Herunterladen, Einspielen und Löschen von Backups, das Zurücksetzen der Daten und einen neuen Mailserver oder WebDAV-Ordner. Danach fragt Layra 15 Minuten lang nicht wieder. So kann niemand an einem offenen Browser alles mitnehmen oder löschen.
+- Nach 5 falschen Passwörtern ist der Name für 15 Minuten gesperrt, aber nur für die Adresse, von der die Versuche kamen. Wer von außen Passwörter ausprobiert, sperrt dich also nicht aus. Nach 20 Fehlversuchen mit verschiedenen Namen ist die ganze Adresse gesperrt. Jede Anmeldung und jeder Fehlversuch steht mit Adresse im Log (`journalctl -u layra`).
 - **Passwort vergessen?** Auf dem Server: `echo 'neues-passwort' | sudo -u layra layra --config /etc/layra/config.yml --set-password niklas`. Gibt es den Namen nicht, wird der Benutzer angelegt.
 - **Neue Einstellungen nach Updates**: Bringt ein Update neue Einträge für die config.yml mit, trägt das Paket sie beim Update selbst mit ihren Standardwerten ein. Deine Werte und Kommentare bleiben. Von Hand geht das mit `sudo layra --config /etc/layra/config.yml --update-config`. Fehlt ein Eintrag, gilt bis dahin der Standardwert.
 - Hattest du früher in der config.yml unter `web` ein Passwort gesetzt, wurde daraus beim Update automatisch dein erster Benutzer. Das Passwort in der config.yml wird danach nicht mehr gebraucht.
-- **Reverse-Proxy**: Meldest du dich über HTTPS an, gilt das Anmelde-Cookie nur über HTTPS. Die Adresse der Besucher liest Layra aus `X-Forwarded-For`. Apache schickt das von selbst mit, bei nginx gehört `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` dazu. Steht der Proxy nicht in deinem eigenen Netz, trag seine Adresse in der config.yml unter `web` bei `trustedProxies` ein.
-- Brauchen nur der Shop und der Proxy auf demselben Server Zugriff auf Layra, setz in der config.yml unter `web` den Wert `bind: 127.0.0.1`. Dann ist Layra aus dem restlichen Netz nicht direkt erreichbar.
+- **Handy und Ersatzcodes weg?** Auf dem Server: `sudo -u layra layra --config /etc/layra/config.yml --reset-2fa niklas`. Danach reicht zu Hause wieder das Passwort, und du richtest die Zwei-Faktor-Anmeldung neu ein.
+
+### Zugriff von unterwegs
+
+Layra lässt sich auf zwei Wegen von außerhalb benutzen:
+
+- **Eigene Adresse mit HTTPS**, zum Beispiel `https://layra.example.org`, über einen Webserver, der die Anfragen weiterreicht (Reverse-Proxy). Das geht von jedem Gerät aus. Die Anmeldeseite sieht dann aber jeder, deshalb kommt von außen nur hinein, wer Passwort und Code hat.
+- **VPN**, zum Beispiel WireGuard im Router. Layra ist dann aus dem Internet gar nicht zu sehen, dafür brauchst du auf jedem Gerät die VPN-App. Geräte im VPN zählen als eigenes Netz.
+
+**Leite den Port 8090 nie direkt ins Internet weiter.** Ohne HTTPS gehen Passwort und Code lesbar durch das Netz. Dasselbe gilt für den MQTT-Broker und die Datenbank.
+
+So richtest du die eigene Adresse ein:
+
+1. **Zwei-Faktor-Anmeldung einschalten**, solange du zu Hause bist, und die Ersatzcodes speichern. Das gilt für jeden Benutzer, der von außen hineinsoll.
+2. **DNS-Eintrag** für die neue Adresse anlegen, bei deinem Domain-Anbieter. Er zeigt auf den Webserver.
+3. **Webserver einrichten**: Zertifikat holen (zum Beispiel mit certbot von Let's Encrypt) und die Anfragen an Layra weiterreichen. Beispiele für Apache und nginx stehen unten.
+4. **Prüfen, ob Layra die Besucher richtig erkennt**: Melde dich mit dem Handy ohne WLAN an und schau unter **Einstellungen → Benutzer → Wo du angemeldet bist** nach. Dort muss die öffentliche Adresse deines Handys stehen. Steht dort eine Adresse aus deinem eigenen Netz, fehlt `X-Forwarded-For`, und Layra hält jeden Besucher für jemanden aus deinem Netz.
+
+Für **Apache** (Module `ssl`, `proxy`, `proxy_http` und `headers`):
+
+```
+<VirtualHost *:443>
+    ServerName layra.example.org
+    SSLEngine on
+    SSLCertificateFile /etc/letsencrypt/live/layra.example.org/fullchain.pem
+    SSLCertificateKeyFile /etc/letsencrypt/live/layra.example.org/privkey.pem
+    Header always set Strict-Transport-Security "max-age=31536000"
+    RequestHeader set X-Forwarded-Proto "https"
+    ProxyPreserveHost On
+    ProxyPass "/api/shop/" "!"
+    ProxyPass "/" "http://10.0.0.2:8090/"
+    ProxyPassReverse "/" "http://10.0.0.2:8090/"
+</VirtualHost>
+```
+
+Für **nginx**:
+
+```
+server {
+    listen 443 ssl;
+    server_name layra.example.org;
+    ssl_certificate /etc/letsencrypt/live/layra.example.org/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/layra.example.org/privkey.pem;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    client_max_body_size 2g;
+    location /api/shop/ { return 404; }
+    location / {
+        proxy_pass http://10.0.0.2:8090;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_read_timeout 300s;
+    }
+}
+```
+
+Statt `10.0.0.2` trägst du die Adresse des Layra-Servers ein. Die Zeile mit `/api/shop/` sperrt die Schnittstelle für den Shop von außen. Lass sie weg, wenn dein Shop auf einem anderen Server läuft und Layra über diese Adresse erreicht.
+
+Gut zu wissen:
+
+- Layra liest die Adresse der Besucher aus `X-Forwarded-For`. Apache schickt das von selbst mit. Steht der Webserver nicht in deinem eigenen Netz, trag seine öffentliche Adresse in der config.yml unter `web` bei `trustedProxies` ein.
+- Als eigenes Netz zählen private Adressen (`10.…`, `172.16.…` bis `172.31.…`, `192.168.…`, `fd…`), der Server selbst und Tailscale (`100.64.…` bis `100.127.…`). Öffnest du zu Hause die Adresse aus dem Internet, bist du für Layra von außen da.
+- Meldest du dich über HTTPS an, gilt das Anmelde-Cookie nur über HTTPS.
+- Laufen Shop, Webserver und Layra auf demselben Server, setz in der config.yml unter `web` den Wert `bind: 127.0.0.1`. Dann ist Layra aus dem restlichen Netz nicht direkt erreichbar.
+- Steht Layra auf einem gemieteten Server, legst du das erste Konto durch einen SSH-Tunnel an: `ssh -L 8090:127.0.0.1:8090 dein-server`, dann `http://localhost:8090` öffnen und dort auch die Zwei-Faktor-Anmeldung einschalten.
 
 ### Was du zuerst einrichtest
 
@@ -566,7 +631,8 @@ Oben rechts wählst du ein Jahr. Die Kacheln zeigen dann offene, überfällige u
 Kunden können im Shop unter „Eigenes Modell drucken“ eine 3D-Datei hochladen (STL, 3MF, OBJ oder AMF; STEP und andere CAD-Formate nimmt der Shop nicht an). Layra übernimmt dabei:
 
 1. **Auswahl**: Der Shop zeigt nur Materialien und Farben, die im Lager sind (mindestens eine Spule mit genug Rest, einstellbar), und die Qualitäten aus Layra.
-   Ist eine 3MF-Datei mehrfarbig, erkennt der Shop das und der Kunde wählt für jede Farbe der Datei eine Farbe aus dem Lager, insgesamt höchstens 4 verschiedene (so viele Druckköpfe hat der Snapmaker U1). Im Auftrag und in den Mails steht dann z. B. „Weiß (1), Schwarz (2)“; die Zahl ist die Filamentnummer im Slicer.
+   Ist eine 3MF-Datei mehrfarbig, erkennt der Shop das und der Kunde wählt für jede Farbe der Datei eine Farbe aus dem Lager, insgesamt höchstens 4 verschiedene (so viele Druckköpfe hat der Snapmaker U1). Im Auftrag und in den Mails steht dann z. B. „Weiß (1), Schwarz (2)“; die Zahl ist die Filamentnummer in der Originaldatei.
+   Bei Projekten aus Bambu Studio und Orca Slicer legt Layra neben dem Original eine zweite Datei mit der Endung **_Farben.3mf** an. Darin liegen die Teile schon auf Filament 1 bis 4, gleiche Farben auf demselben Filament. Welche Farbe auf welches Filament gehört, steht in der internen Notiz des Auftrags. Bei bemalten Flächen, Filamentwechseln ab einer Höhe und Dateien aus PrusaSlicer gibt es nur das Original, der Grund steht dann ebenfalls in der Notiz.
 2. **Unverbindlicher Preis**: Aus Volumen, Oberfläche und Größe des Modells schätzt Layra Gewicht und Druckzeit und rechnet mit deinem Kalkulator (Spulenpreis, Strom, Verschleiß, Fehldruckquote, Arbeitszeit, Marge) einen Richtpreis. Der Kunde sieht eine Preisspanne (z. B. 7,50 – 10,50 €) und den Hinweis, dass sie unverbindlich ist. Passt das Modell nicht in den Bauraum, sagt der Shop das gleich. Bei mehreren Farben zählt der durchschnittliche Preis der gewählten Spulen; für Abfall und Zeit beim Farbwechsel kommt je weitere Farbe ein kleiner Aufschlag dazu.
 3. **Rabattcode**: Der Kunde kann einen Rabattcode eingeben (siehe Aufträge → Rabattcodes). Der Shop prüft ihn bei Layra und zeigt den Preis mit Rabatt.
 4. **Anfrage**: Schickt der Kunde die Anfrage ab, legt Layra einen Auftrag mit Status **Anfrage** an, mit Kunde, Nachricht, einer Position zum Richtpreis, dem Rabattcode als eigene Position und der 3D-Datei.
@@ -668,6 +734,8 @@ Einstellungen:
 
 **Einspielen** setzt ganz Layra auf den Stand des Backups zurück. Alles, was danach dazukam, ist dann weg. Layra sichert den jetzigen Stand vorher als eigenes Backup („vor Wiederherstellung“), du kannst also zurück. Die Backup-Einstellungen dieses Servers bleiben, wie sie sind. Mit **Backup-Datei einspielen…** lädst du eine ZIP-Datei von deinem Rechner hoch, z. B. nach einem Umzug auf einen neuen Server.
 
+Mit dem Backup kommen auch die Benutzer, Passwörter und die Zwei-Faktor-Anmeldung von damals zurück. Sieh danach unter **Benutzer** nach, ob sie noch an ist.
+
 Das Backup enthält Kundendaten und Zugangsdaten (eBay, E-Mail). Bewahre es so sicher auf wie den Server selbst.
 
 ### Daten zurücksetzen
@@ -723,14 +791,28 @@ Mit **Testmail senden** prüfst du die Einstellungen. Solange kein Konto eingeri
 
 Alle Konten, die sich an Layra anmelden dürfen, mit der letzten Anmeldung. **+ Benutzer** legt ein Konto an, **Passwort ändern** setzt ein neues Passwort, **Löschen** entfernt ein Konto (dich selbst und den letzten Benutzer nicht).
 
+**Deine Zwei-Faktor-Anmeldung** schaltet jeder für sich ein:
+
+1. Auf dem Handy eine Authenticator-App installieren, falls du noch keine hast (z. B. Google Authenticator, Microsoft Authenticator, 2FAS oder Aegis).
+2. **Einrichten** klicken, das Bild mit der App scannen und den Code eintippen, den die App anzeigt. Bist du mit dem Handy selbst in Layra, tippst du statt zu scannen auf **direkt in die App**.
+3. Die **10 Ersatzcodes** speichern oder ausdrucken. Jeder gilt einmal, für den Fall, dass dein Handy weg ist. Layra zeigt sie nur dieses eine Mal. Leg sie nicht nur auf dem Handy ab.
+
+Ab dann fragt Layra bei jeder Anmeldung nach dem Code, auch zu Hause. Auf den anderen Geräten wirst du beim Einschalten abgemeldet.
+
+- **Anderes Handy** richtet die App auf einem neuen Gerät ein, die alte gilt dann nicht mehr. **Neue Ersatzcodes** ersetzt die alten. **Ausschalten** geht auch, dann kommst du aber nur noch aus deinem eigenen Netz in Layra.
+- Jeder Code gilt etwa eine Minute und nur einmal. Stimmt er nie, geht meist die Uhr auf Handy oder Server falsch.
+- Nach 20 falschen Codes hintereinander hilft nur noch ein Ersatzcode. Wer so weit kommt, kennt dein Passwort. Layra sagt es dir bei der nächsten Anmeldung, ändere dann dein Passwort.
+
+**Wo du angemeldet bist** zeigt alle Geräte mit Browser, Adresse und Tag der letzten Nutzung. Kennst du eins nicht oder hast du eins verloren, klick auf **Abmelden** und ändere dein Passwort.
+
 ### API-Tokens
 
 Zugänge für andere Programme, zum Beispiel den Shop:
 
 - **Shop**: darf nur die Shop-Schnittstelle nutzen (Materialien, Richtpreis, Anfragen anlegen, Anfragestatus, Artikel bei eBay und Etsy samt Bildern).
-- **Admin**: darf die ganze Layra-API, wie ein angemeldeter Benutzer. Nur für Programme, denen du voll vertraust.
+- **Admin**: darf fast alles, was ein angemeldeter Benutzer darf, auch Backups herunterladen und Daten zurücksetzen. Nur Benutzer und Tokens verwalten und Backups einspielen darf er nicht. Nur für Programme, denen du voll vertraust.
 
-**+ Token erzeugen**: Name und Berechtigung wählen. Der Token wird **nur einmal** angezeigt, kopiere ihn sofort (Layra speichert nur einen Fingerabdruck). In der Liste siehst du den Anfang des Tokens und wann er zuletzt benutzt wurde. **Widerrufen** sperrt ihn sofort. Programme schicken den Token als `Authorization: Bearer …`.
+**+ Token erzeugen**: Name und Berechtigung wählen. Der Token wird **nur einmal** angezeigt, kopiere ihn sofort (Layra speichert nur einen Fingerabdruck). In der Liste siehst du den Anfang des Tokens und wann er zuletzt benutzt wurde. **Widerrufen** sperrt ihn sofort. Programme schicken den Token als `Authorization: Bearer …`. Name und Passwort eines Benutzers (HTTP-Basic) gehen auch, aber nicht mehr, sobald er die Zwei-Faktor-Anmeldung eingeschaltet hat.
 
 ### eBay
 
@@ -885,6 +967,10 @@ Wenn deine eufymake2mqtt-Installation unter einem anderen Topic sendet (z. B. `a
 **Der Shop zeigt „Layra nicht erreichbar“ oder keine Farben.** Prüfe, ob der Token in der config.php des Shops ein gültiger (nicht widerrufener) API-Token mit Berechtigung Shop oder Admin ist und ob eine Spule der Farbe genug Rest hat.
 
 **Kann ich statt PostgreSQL die eingebaute Datenbank nutzen?** Ja. Setz in `/etc/layra/config.yml` vor die Zeile `postgres:` ein `#` und starte Layra neu. Dann nutzt Layra die Datei unter `database`. Willst du deine Daten mitnehmen, mach vorher **Backup jetzt** und spiel das Backup danach wieder ein. Backups funktionieren mit beiden Datenbanken gleich.
+
+**Ich habe mein Handy verloren.** Melde dich mit einem Ersatzcode an (auf der Anmeldeseite **Handy nicht da? Ersatzcode verwenden**), geh auf Einstellungen → Benutzer → **Anderes Handy** und richte die App neu ein. Melde das alte Handy in der Liste darunter ab. Hast du auch keine Ersatzcodes, hilft der Befehl `--reset-2fa` auf dem Server (siehe Anmeldung).
+
+**„Von außerhalb deines Netzes geht die Anmeldung nur mit eingerichteter Zwei-Faktor-Anmeldung“, dabei bin ich zu Hause.** Du hast Layra über die Adresse aus dem Internet geöffnet oder dein Gerät nutzt eine öffentliche IPv6-Adresse. Öffne Layra über die Adresse im Heimnetz (`http://192.168.…:8090`) und richte die Zwei-Faktor-Anmeldung ein.
 
 **Wie bekomme ich meine Daten auf einen neuen Server?** Auf dem alten Server **Backup jetzt** und herunterladen. Auf dem neuen Layra installieren, Admin-Konto anlegen, unter Einstellungen → Backups **Backup-Datei einspielen…** wählen. Danach meldest du dich mit deinem alten Passwort an.
 

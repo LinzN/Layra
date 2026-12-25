@@ -833,7 +833,7 @@ fn local(n: &str) -> &str {
     n.rsplit(':').next().unwrap_or(n)
 }
 
-fn attr<'a>(a: &[(&str, &'a str)], name: &str) -> Option<&'a str> {
+pub(crate) fn attr<'a>(a: &[(&str, &'a str)], name: &str) -> Option<&'a str> {
     a.iter().find(|(k, _)| *k == name).map(|(_, v)| *v)
 }
 

@@ -1,6 +1,6 @@
 [package]
 name = "layra"
-version = "2.45.0"
+version = "2.48.0"
 edition = "2021"
 rust-version = "1.85"
 description = "Layra - filament inventory and print cost tracking server for Snapmaker U1 (via snapmaker2mqtt)"
@@ -26,6 +26,8 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "mul
 argon2 = "0.5"
 getrandom = "0.3"
 sha2 = "0.10"
+ring = "0.17"
+qrcodegen = "1.8"
 postgres = "0.19"
 bytes = "1"
 

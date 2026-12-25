@@ -30,12 +30,14 @@ mod orders;
 mod preview;
 mod pdf;
 mod power_stats;
+mod recolor;
 mod reset;
 mod shipping;
 mod shop;
 mod sql;
 mod status;
 mod tracker;
+mod two_factor;
 mod variants;
 mod web;
 mod zip;
@@ -45,10 +47,25 @@ use std::sync::Arc;
 
 fn usage() -> ! {
     eprintln!(
-        "Layra {}\n\nUsage: layra [--config FILE] [--set-password USER] [--update-config]\n\n  --config FILE         config file (default: config.yml, created if missing)\n  --set-password USER   set (or create) a login, reads the password from stdin, then exits\n  --update-config       add entries missing in the config file (after an update), then exit\n  --version             print version",
+        "Layra {}\n\nUsage: layra [--config FILE] [--set-password USER] [--reset-2fa USER] [--update-config]\n\n  --config FILE         config file (default: config.yml, created if missing)\n  --set-password USER   set (or create) a login, reads the password from stdin, then exits\n  --reset-2fa USER      switch two-factor authentication off (phone and recovery codes lost), then exits\n  --update-config       add entries missing in the config file (after an update), then exit\n  --version             print version",
         env!("CARGO_PKG_VERSION")
     );
     std::process::exit(2);
+}
+
+fn user_named(db: &db::Db, name: &str) -> Option<auth::User> {
+    db.users().unwrap_or_default().into_iter().find(|u| u.username.eq_ignore_ascii_case(name))
+}
+
+/// Result of a command like `--set-password`.
+fn finish(r: Result<String, String>) {
+    match r {
+        Ok(m) => println!("{m}"),
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    }
 }
 
 #[tokio::main]
@@ -61,12 +78,14 @@ async fn main() {
 
     let mut config_path = PathBuf::from("config.yml");
     let mut set_password: Option<String> = None;
+    let mut reset_2fa: Option<String> = None;
     let mut update_config = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--config" | "-c" => config_path = args.next().map(PathBuf::from).unwrap_or_else(|| usage()),
             "--set-password" => set_password = Some(args.next().unwrap_or_else(|| usage())),
+            "--reset-2fa" => reset_2fa = Some(args.next().unwrap_or_else(|| usage())),
             "--update-config" => update_config = true,
             "--version" | "-V" => {
                 println!("layra {}", env!("CARGO_PKG_VERSION"));
@@ -115,22 +134,19 @@ async fn main() {
             std::process::exit(2);
         }
         let pw = pw.trim_end_matches(['\r', '\n']);
-        let existing = db.users().unwrap_or_default().into_iter().find(|u| u.username.eq_ignore_ascii_case(&user));
-        let r = match existing {
+        return finish(match user_named(&db, &user) {
             Some(u) => db.set_password(u.id, pw).map(|_| {
                 db.delete_sessions(u.id, None);
                 format!("Passwort von {} geändert", u.username)
             }),
             None => db.create_user(&user, pw).map(|_| format!("Benutzer {user} angelegt")),
-        };
-        match r {
-            Ok(m) => println!("{m}"),
-            Err(e) => {
-                eprintln!("{e}");
-                std::process::exit(1);
-            }
-        }
-        return;
+        });
+    }
+    if let Some(user) = reset_2fa {
+        return finish(match user_named(&db, &user) {
+            Some(u) => db.disable_two_factor(u.id).map(|_| format!("Zwei-Faktor-Anmeldung von {} ausgeschaltet", u.username)),
+            None => Err(format!("Den Benutzer {user} gibt es nicht")),
+        });
     }
     status::started();
     backup::init(&cfg.database);

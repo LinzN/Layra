@@ -4,8 +4,9 @@
 //!   admin account (setup page); a password from the config.yml becomes that account.
 //! - API tokens (Bearer) are for other programs: "shop" tokens may only use /api/shop/,
 //!   "admin" tokens the whole API. Only a hash of each token is stored.
-//! - API clients may also use HTTP basic auth with a Layra user.
+//! - API clients may also use HTTP basic auth with a Layra user (without two-factor authentication).
 //! - Wrong passwords are counted per address of the visitor, see `check_login`.
+//! - The second step of a login is in `two_factor.rs`.
 
 use crate::db::{now, Db, DbResult};
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
@@ -49,8 +50,17 @@ CREATE TABLE IF NOT EXISTS api_tokens (
 );
 "#;
 
+pub const MIGRATIONS: &[(&str, &str, &str)] = &[
+    // where the login came from
+    ("sessions", "address", "TEXT NOT NULL DEFAULT ''"),
+    // when the password was entered last
+    ("sessions", "confirmed", "TEXT NOT NULL DEFAULT ''"),
+];
+
 pub const COOKIE: &str = "layra_session";
 pub const SESSION_DAYS: i64 = 30;
+/// How long a password entered counts for what needs it again.
+const CONFIRMED_MINUTES: i64 = 15;
 pub const SCOPES: &[&str] = &["shop", "admin"];
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -59,6 +69,22 @@ pub struct User {
     pub username: String,
     pub created: String,
     pub last_login: Option<String>,
+    pub two_factor: bool,
+    /// Recovery codes left.
+    pub recovery_codes: i64,
+}
+
+/// A device somebody is logged in on.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Device {
+    /// Start of the token's hash.
+    pub id: String,
+    pub created: String,
+    /// To the day: a session is extended once a day at most.
+    pub last_used: String,
+    pub agent: String,
+    pub address: String,
+    pub current: bool,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -76,34 +102,49 @@ pub struct ApiToken {
 /// Who made a request.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Caller {
-    User(i64),
+    /// `confirmed`: the password was entered in the last minutes.
+    User { id: i64, confirmed: bool },
     Token { id: i64, scope: String },
 }
 
-fn random_hex(bytes: usize) -> String {
+pub(crate) fn random(bytes: usize) -> DbResult<Vec<u8>> {
     let mut b = vec![0u8; bytes];
-    getrandom::fill(&mut b).expect("system random generator");
-    b.iter().map(|x| format!("{x:02x}")).collect()
+    getrandom::fill(&mut b).map_err(err)?;
+    Ok(b)
 }
 
-fn sha(s: &str) -> String {
+fn random_hex(bytes: usize) -> DbResult<String> {
+    Ok(random(bytes)?.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+/// Time in the format of `now()`.
+fn from_now(d: chrono::Duration) -> String {
+    (chrono::Utc::now() + d).format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+pub(crate) fn sha(s: &str) -> String {
     Sha256::digest(s.as_bytes()).iter().map(|x| format!("{x:02x}")).collect()
 }
 
 pub fn hash_password(pw: &str) -> DbResult<String> {
-    let mut salt = [0u8; 16];
-    getrandom::fill(&mut salt).map_err(err)?;
-    let salt = SaltString::encode_b64(&salt).map_err(err)?;
+    let salt = SaltString::encode_b64(&random(16)?).map_err(err)?;
     Ok(Argon2::default().hash_password(pw.as_bytes(), &salt).map_err(err)?.to_string())
 }
 
 /// Result of a login attempt.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Login {
-    Ok(i64),
+    /// The user, and what it should know (or nothing).
+    Ok(i64, String),
+    /// Wrong name or password, or from outside without two-factor authentication.
     Wrong,
     /// Too many wrong passwords, the password was not checked.
     Locked,
+    /// The password is right, the code is still missing.
+    NeedsCode,
+    WrongCode,
+    /// Too many wrong codes: only a recovery code gets in.
+    CodesLocked,
 }
 
 fn verify(pw: &str, hash: &str) -> bool {
@@ -181,9 +222,23 @@ fn record(client: IpAddr, username: &str, ok: bool) {
 impl Db {
     pub fn users(&self) -> DbResult<Vec<User>> {
         let c = self.c();
-        let mut st = c.prepare("SELECT id, username, created, last_login FROM users ORDER BY username COLLATE NOCASE").map_err(err)?;
+        let mut st = c
+            .prepare(
+                "SELECT id, username, created, last_login, totp, (SELECT COUNT(*) FROM recovery_codes WHERE user_id = users.id)
+                 FROM users ORDER BY username COLLATE NOCASE",
+            )
+            .map_err(err)?;
         let rows = st
-            .query_map([], |r| Ok(User { id: r.get(0)?, username: r.get(1)?, created: r.get(2)?, last_login: r.get(3)? }))
+            .query_map([], |r| {
+                Ok(User {
+                    id: r.get(0)?,
+                    username: r.get(1)?,
+                    created: r.get(2)?,
+                    last_login: r.get(3)?,
+                    two_factor: !r.get::<_, String>(4)?.is_empty(),
+                    recovery_codes: r.get(5)?,
+                })
+            })
             .map_err(err)?;
         rows.collect::<Result<_, _>>().map_err(err)
     }
@@ -222,7 +277,8 @@ impl Db {
     pub fn set_password(&self, id: i64, password: &str) -> DbResult<()> {
         check_password(password)?;
         let hash = hash_password(password)?;
-        let n = self.c().execute("UPDATE users SET password = ?2 WHERE id = ?1", params![id, hash]).map_err(err)?;
+        // whoever tried codes with the old password has to start again
+        let n = self.c().execute("UPDATE users SET password = ?2, code_fails = 0 WHERE id = ?1", params![id, hash]).map_err(err)?;
         if n == 0 {
             return Err("Benutzer nicht gefunden".into());
         }
@@ -236,49 +292,72 @@ impl Db {
         }
         let c = self.c();
         c.execute("DELETE FROM sessions WHERE user_id = ?1", params![id]).map_err(err)?;
+        c.execute("DELETE FROM recovery_codes WHERE user_id = ?1", params![id]).map_err(err)?;
         c.execute("DELETE FROM users WHERE id = ?1", params![id]).map_err(err)?;
         Ok(())
     }
 
-    /// Checks name and password of a login from `client`. After 5 wrong passwords for a name (or
-    /// 20 for several names) from one address, that address has to wait 15 minutes.
-    pub fn check_login(&self, client: IpAddr, username: &str, password: &str) -> DbResult<Login> {
+    /// Checks a login from `client`: name, password and, with two-factor authentication, the code
+    /// (`""` if none was given). From outside the own network only users with two-factor
+    /// authentication get in. After 5 wrong tries for a name (or 20 for several names) from one
+    /// address, that address has to wait 15 minutes.
+    pub fn check_login(&self, client: IpAddr, username: &str, password: &str, code: &str) -> DbResult<Login> {
         if locked(client, username) {
             return Ok(Login::Locked);
         }
-        let row: Option<(i64, String)> = self
+        let row: Option<(i64, String, String)> = self
             .c()
-            .query_row("SELECT id, password FROM users WHERE username = ?1", params![username.trim()], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_row("SELECT id, password, totp FROM users WHERE username = ?1", params![username.trim()], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
             .optional()
             .map_err(err)?;
-        let ok = match &row {
-            Some((_, hash)) => verify(password, hash),
-            None => {
-                // same work for unknown names
-                let _ = verify(password, "$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHRzYWx0$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
-                false
+        // same work for unknown names
+        let hash = row.as_ref().map_or("$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHRzYWx0$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", |r| &r.1);
+        let right = verify(password, hash);
+        // without the name if there is no such user: it may be a password in the wrong field
+        let name = row.as_ref().map_or("(unbekannter Benutzer)", |_| username.trim());
+        let login = match &row {
+            Some((id, _, totp)) if right && !totp.is_empty() => self.check_code(*id, code)?,
+            Some((id, ..)) if right && crate::guard::private(client) => Login::Ok(*id, String::new()),
+            Some(_) if right => {
+                // answered like a wrong password, so that nobody outside learns that it is right
+                tracing::warn!("Login abgelehnt: {name} von {client}, von außen nur mit Zwei-Faktor-Anmeldung");
+                record(client, username, false);
+                return Ok(Login::Wrong);
             }
+            _ => Login::Wrong,
         };
-        record(client, username, ok);
-        Ok(match row {
-            Some((id, _)) if ok => Login::Ok(id),
-            row => {
-                // without the name if there is no such user: it may be a password in the wrong field
-                let name = row.map(|_| username.trim()).unwrap_or("(unbekannter Benutzer)");
+        match &login {
+            Login::Ok(..) => record(client, username, true),
+            Login::Wrong | Login::Locked => {
                 tracing::warn!("Login fehlgeschlagen: {name} von {client}");
-                Login::Wrong
+                record(client, username, false);
             }
-        })
+            Login::WrongCode => {
+                tracing::warn!("Login fehlgeschlagen: {name} von {client}, Passwort richtig, Code falsch");
+                record(client, username, false);
+            }
+            // nothing was tried
+            Login::NeedsCode | Login::CodesLocked => {}
+        }
+        Ok(login)
     }
 
     /// New session for a user; returns the cookie value.
-    pub fn create_session(&self, user_id: i64, agent: &str) -> DbResult<String> {
-        let token = random_hex(32);
-        let expires = (chrono::Utc::now() + chrono::Duration::days(SESSION_DAYS)).format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    pub fn create_session(&self, user_id: i64, agent: &str, client: IpAddr) -> DbResult<String> {
+        let token = random_hex(32)?;
         let c = self.c();
         c.execute(
-            "INSERT INTO sessions (token_hash, user_id, created, expires, agent) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![sha(&token), user_id, now(), expires, agent.chars().take(200).collect::<String>()],
+            "INSERT INTO sessions (token_hash, user_id, created, expires, agent, address, confirmed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?3)",
+            params![
+                sha(&token),
+                user_id,
+                now(),
+                from_now(chrono::Duration::days(SESSION_DAYS)),
+                agent.chars().take(200).collect::<String>(),
+                client.to_string()
+            ],
         )
         .map_err(err)?;
         c.execute("UPDATE users SET last_login = ?2 WHERE id = ?1", params![user_id, now()]).map_err(err)?;
@@ -286,12 +365,15 @@ impl Db {
         Ok(token)
     }
 
-    /// The user of a valid session. Sessions are extended while in use.
-    pub fn session_user(&self, token: &str) -> Option<i64> {
+    /// The user of a valid session and whether the password was entered in the last minutes.
+    /// Sessions are extended while in use.
+    pub fn session_user(&self, token: &str) -> Option<(i64, bool)> {
         let h = sha(token);
         let c = self.c();
-        let (uid, expires): (i64, String) = c
-            .query_row("SELECT user_id, expires FROM sessions WHERE token_hash = ?1", params![h], |r| Ok((r.get(0)?, r.get(1)?)))
+        let (uid, expires, confirmed): (i64, String, String) = c
+            .query_row("SELECT user_id, expires, confirmed FROM sessions WHERE token_hash = ?1", params![h], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
             .optional()
             .ok()??;
         let t = now();
@@ -300,12 +382,50 @@ impl Db {
             return None;
         }
         // extend once a day at most
-        let renew = (chrono::Utc::now() + chrono::Duration::days(SESSION_DAYS - 1)).format("%Y-%m-%dT%H:%M:%SZ").to_string();
-        if expires < renew {
-            let new = (chrono::Utc::now() + chrono::Duration::days(SESSION_DAYS)).format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        if expires < from_now(chrono::Duration::days(SESSION_DAYS - 1)) {
+            let new = from_now(chrono::Duration::days(SESSION_DAYS));
             let _ = c.execute("UPDATE sessions SET expires = ?2 WHERE token_hash = ?1", params![h, new]);
         }
-        Some(uid)
+        Some((uid, confirmed >= from_now(-chrono::Duration::minutes(CONFIRMED_MINUTES))))
+    }
+
+    /// The password was entered again in this session.
+    pub fn confirm_session(&self, token: &str) -> DbResult<()> {
+        self.c().execute("UPDATE sessions SET confirmed = ?2 WHERE token_hash = ?1", params![sha(token), now()]).map_err(err)?;
+        Ok(())
+    }
+
+    /// Where a user is logged in, the last login first. `current` is the token of this browser.
+    pub fn devices(&self, user_id: i64, current: &str) -> DbResult<Vec<Device>> {
+        let current = sha(current);
+        let c = self.c();
+        let mut st = c
+            .prepare("SELECT token_hash, created, expires, agent, address FROM sessions WHERE user_id = ?1 AND expires >= ?2 ORDER BY created DESC")
+            .map_err(err)?;
+        let rows = st
+            .query_map(params![user_id, now()], |r| {
+                let (hash, expires): (String, String) = (r.get(0)?, r.get(2)?);
+                let used = chrono::DateTime::parse_from_rfc3339(&expires).map(|t| t - chrono::Duration::days(SESSION_DAYS));
+                Ok(Device {
+                    id: hash[..16].to_string(),
+                    created: r.get(1)?,
+                    last_used: used.map(|t| t.format("%Y-%m-%d").to_string()).unwrap_or_default(),
+                    agent: r.get(3)?,
+                    address: r.get(4)?,
+                    current: hash == current,
+                })
+            })
+            .map_err(err)?;
+        rows.collect::<Result<_, _>>().map_err(err)
+    }
+
+    /// Logs a user out on one device (see `devices`).
+    pub fn end_device(&self, user_id: i64, id: &str) -> DbResult<()> {
+        let n = self.c().execute("DELETE FROM sessions WHERE user_id = ?1 AND substr(token_hash, 1, 16) = ?2", params![user_id, id]).map_err(err)?;
+        if n == 0 {
+            return Err("Das Gerät ist schon abgemeldet".into());
+        }
+        Ok(())
     }
 
     pub fn delete_session(&self, token: &str) {
@@ -340,7 +460,7 @@ impl Db {
         if name.is_empty() {
             return Err("Der Token braucht einen Namen".into());
         }
-        let token = format!("layra_{}_{}", scope, random_hex(24));
+        let token = format!("layra_{}_{}", scope, random_hex(24)?);
         self.store_token(name, scope, &token)
             .map(|id| (id, token))
     }
@@ -422,10 +542,10 @@ mod tests {
         assert!(db.create_user("niklas", "kurz").is_err());
         let id = db.create_user("Niklas", "geheim123").unwrap();
         assert!(db.create_user("niklas", "geheim123").is_err(), "names are unique, case ignored");
-        assert_eq!(db.check_login(ip("192.0.2.1"), "niklas", "geheim123").unwrap(), Login::Ok(id));
-        assert_eq!(db.check_login(ip("192.0.2.1"), "niklas", "falsch").unwrap(), Login::Wrong);
-        let s = db.create_session(id, "test").unwrap();
-        assert_eq!(db.session_user(&s), Some(id));
+        assert_eq!(db.check_login(ip("10.1.0.1"), "niklas", "geheim123", "").unwrap(), Login::Ok(id, String::new()));
+        assert_eq!(db.check_login(ip("10.1.0.1"), "niklas", "falsch", "").unwrap(), Login::Wrong);
+        let s = db.create_session(id, "test", ip("10.1.0.1")).unwrap();
+        assert_eq!(db.session_user(&s), Some((id, true)));
         db.delete_session(&s);
         assert_eq!(db.session_user(&s), None);
         assert!(db.delete_user(id).is_err(), "last user stays");
@@ -445,10 +565,10 @@ mod tests {
         let id = db.create_user("lock", "geheim123").unwrap();
         let bad = ip("192.0.2.66");
         for _ in 0..MAX_FAILS {
-            assert_eq!(db.check_login(bad, "lock", "x").unwrap(), Login::Wrong);
+            assert_eq!(db.check_login(bad, "lock", "x", "").unwrap(), Login::Wrong);
         }
-        assert_eq!(db.check_login(bad, " LOCK ", "geheim123").unwrap(), Login::Locked);
-        assert_eq!(db.check_login(ip("192.0.2.2"), "lock", "geheim123").unwrap(), Login::Ok(id), "the owner is not locked out");
+        assert_eq!(db.check_login(bad, " LOCK ", "geheim123", "").unwrap(), Login::Locked);
+        assert_eq!(db.check_login(ip("10.1.0.2"), "lock", "geheim123", "").unwrap(), Login::Ok(id, String::new()), "the owner is not locked out");
 
         // one address tries many names
         for i in MAX_FAILS..MAX_FAILS_ADDRESS {
@@ -466,6 +586,67 @@ mod tests {
         // a correct password starts again
         record(ip("2001:db8:1:2::9"), "lock", true);
         assert!(!locked(ip("2001:db8:1:2::1"), "lock"));
+    }
+
+    #[test]
+    fn from_outside_only_with_two_factor() {
+        let db = Db::open_memory();
+        let id = db.create_user("out", "geheim123").unwrap();
+        let (home, outside) = (ip("192.168.7.7"), ip("198.51.100.7"));
+        assert_eq!(db.check_login(home, "out", "geheim123", "").unwrap(), Login::Ok(id, String::new()));
+        assert_eq!(db.check_login(outside, "out", "geheim123", "").unwrap(), Login::Wrong);
+
+        let recovery = crate::two_factor::tests::switch_on(&db, id);
+        // the code is asked for everywhere, also at home
+        for client in [home, outside] {
+            assert_eq!(db.check_login(client, "out", "falsch", "").unwrap(), Login::Wrong);
+            assert_eq!(db.check_login(client, "out", "geheim123", "").unwrap(), Login::NeedsCode);
+            assert_eq!(db.check_login(client, "out", "geheim123", "000000x").unwrap(), Login::WrongCode);
+        }
+        assert_eq!(db.check_login(outside, "out", "falsch", &recovery[0]).unwrap(), Login::Wrong);
+        assert!(matches!(db.check_login(outside, "out", "geheim123", &recovery[0]).unwrap(), Login::Ok(..)), "not used up with a wrong password");
+    }
+
+    #[test]
+    fn wrong_codes_count_like_wrong_passwords() {
+        let db = Db::open_memory();
+        let id = db.create_user("codes", "geheim123").unwrap();
+        crate::two_factor::tests::switch_on(&db, id);
+        let bad = ip("198.51.100.8");
+        for _ in 0..MAX_FAILS {
+            // the right password in between does not start the count again
+            assert_eq!(db.check_login(bad, "codes", "geheim123", "").unwrap(), Login::NeedsCode);
+            assert_eq!(db.check_login(bad, "codes", "geheim123", "123").unwrap(), Login::WrongCode);
+        }
+        assert_eq!(db.check_login(bad, "codes", "geheim123", "").unwrap(), Login::Locked);
+    }
+
+    #[test]
+    fn devices_and_password_again() {
+        let db = Db::open_memory();
+        let id = db.create_user("niklas", "geheim123").unwrap();
+        let other = db.create_user("other", "geheim123").unwrap();
+        let (pc, phone) = (db.create_session(id, "PC", ip("10.0.0.5")).unwrap(), db.create_session(id, "Phone", ip("198.51.100.9")).unwrap());
+        let list = db.devices(id, &pc).unwrap();
+        assert_eq!(list.len(), 2);
+        let lost = list.iter().find(|d| !d.current).unwrap();
+        assert_eq!((lost.agent.as_str(), lost.address.as_str(), &lost.last_used), ("Phone", "198.51.100.9", &now()[..10].to_string()));
+        assert!(db.end_device(other, &lost.id).is_err(), "only your own");
+        db.end_device(id, &lost.id).unwrap();
+        assert_eq!((db.session_user(&phone), db.session_user(&pc)), (None, Some((id, true))));
+
+        // the password counts for some minutes, then it is needed again
+        let entered = |minutes: i64| {
+            db.c().execute("UPDATE sessions SET confirmed = ?1", params![from_now(-chrono::Duration::minutes(minutes))]).unwrap();
+            db.session_user(&pc).unwrap().1
+        };
+        assert!(entered(CONFIRMED_MINUTES - 1));
+        assert!(!entered(CONFIRMED_MINUTES + 1));
+        db.confirm_session(&pc).unwrap();
+        assert_eq!(db.session_user(&pc), Some((id, true)));
+        // sessions from before this existed
+        db.c().execute("UPDATE sessions SET confirmed = ''", []).unwrap();
+        assert_eq!(db.session_user(&pc), Some((id, false)));
     }
 
     #[test]
@@ -489,7 +670,7 @@ mod tests {
         db.save_shop_settings(&shop).unwrap();
         db.migrate_auth("admin", "pw");
         assert_eq!(db.users().unwrap()[0].username, "admin");
-        assert!(matches!(db.check_login(ip("192.0.2.1"), "admin", "pw").unwrap(), Login::Ok(_)));
+        assert!(matches!(db.check_login(ip("10.1.0.1"), "admin", "pw", "").unwrap(), Login::Ok(..)));
         assert_eq!(db.check_api_token("alt123").map(|t| t.1), Some("shop".into()));
         assert!(db.shop_settings().token.is_empty());
     }

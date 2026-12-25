@@ -15,7 +15,7 @@ fn text<'a>(headers: &'a HeaderMap, name: &str) -> &'a str {
 }
 
 /// Address in the own network: loopback, private, link-local, or a VPN like Tailscale.
-fn private(ip: IpAddr) -> bool {
+pub fn private(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(a) => a.is_loopback() || a.is_private() || a.is_link_local() || (a.octets()[0] == 100 && a.octets()[1] & 0xc0 == 64),
         IpAddr::V6(a) => a.is_loopback() || a.segments()[0] & 0xfe00 == 0xfc00 || a.segments()[0] & 0xffc0 == 0xfe80,
@@ -122,6 +122,7 @@ pub async fn headers(req: Request, next: Next) -> Response {
     set(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     set(header::X_FRAME_OPTIONS, HeaderValue::from_static("SAMEORIGIN"));
     set(header::REFERRER_POLICY, HeaderValue::from_static("same-origin"));
+    set(HeaderName::from_static("x-robots-tag"), HeaderValue::from_static("noindex"));
     if kind.starts_with("application/json") {
         set(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }

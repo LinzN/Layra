@@ -7,8 +7,8 @@ use crate::auth::{self, Caller, Login};
 use crate::guard;
 use crate::preview::render_async;
 use crate::tracker::Live;
-use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State};
-use axum::http::{header, HeaderMap, Method, StatusCode};
+use axum::extract::{DefaultBodyLimit, FromRequestParts, Multipart, Path, Query, Request, State};
+use axum::http::{header, request::Parts, HeaderMap, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -63,6 +63,11 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/setup", post(auth_setup))
         .route("/auth/logout", post(auth_logout))
         .route("/auth/me", get(auth_me))
+        .route("/auth/confirm", get(auth_confirmed).post(auth_confirm))
+        .route("/auth/2fa", get(new_two_factor).post(enable_two_factor).delete(disable_two_factor))
+        .route("/auth/2fa/codes", post(new_recovery_codes))
+        .route("/auth/devices", get(list_devices))
+        .route("/auth/devices/{id}", axum::routing::delete(end_device))
         .route("/users", get(list_users).post(create_user))
         .route("/users/{id}/password", put(set_user_password))
         .route("/users/{id}", axum::routing::delete(delete_user))
@@ -223,9 +228,9 @@ fn bearer(headers: &HeaderMap) -> Option<String> {
 #[derive(Clone, Copy)]
 struct Client(IpAddr);
 
-/// Checks name and password. One login at a time and off the async threads: Argon2 is slow on
+/// `Db::check_login`. One login at a time and off the async threads: Argon2 is slow on
 /// purpose, and a flood of logins must not slow down everything else.
-async fn password_login(db: &Arc<Db>, client: IpAddr, username: &str, password: &str) -> Result<Option<i64>, ApiError> {
+async fn check_login(db: &Arc<Db>, client: IpAddr, username: &str, password: &str, code: &str) -> Result<Login, ApiError> {
     static ONE: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(1)));
     let locked = || ApiError(StatusCode::TOO_MANY_REQUESTS, "Zu viele Fehlversuche. Versuche es in 15 Minuten wieder.".into());
     let failed = |e: String| {
@@ -236,22 +241,33 @@ async fn password_login(db: &Arc<Db>, client: IpAddr, username: &str, password: 
         return Err(locked());
     }
     let permit = ONE.clone().acquire_owned().await.map_err(|e| failed(e.to_string()))?;
-    let (db, username, password) = (db.clone(), username.to_string(), password.to_string());
+    let (db, username, password, code) = (db.clone(), username.to_string(), password.to_string(), code.to_string());
     let login = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        db.check_login(client, &username, &password)
+        db.check_login(client, &username, &password, &code)
     });
     match login.await.map_err(|e| failed(e.to_string()))?.map_err(failed)? {
-        Login::Ok(id) => Ok(Some(id)),
-        Login::Wrong => Ok(None),
         Login::Locked => Err(locked()),
+        login => Ok(login),
+    }
+}
+
+/// Why a login did not work, and whether the code is what is missing.
+fn login_error(login: &Login, client: IpAddr) -> (&'static str, bool) {
+    match login {
+        Login::NeedsCode => ("Gib den Code aus deiner Authenticator-App ein", true),
+        Login::WrongCode => ("Der Code stimmt nicht. Jeder Code gilt nur kurz und nur einmal.", true),
+        Login::CodesLocked => ("Zu viele falsche Codes. Es geht nur noch mit einem Ersatzcode.", true),
+        _ if guard::private(client) => ("Benutzername oder Passwort falsch", false),
+        // also for a correct password without two-factor authentication
+        _ => ("Benutzername oder Passwort falsch. Von außerhalb deines Netzes geht die Anmeldung nur mit eingerichteter Zwei-Faktor-Anmeldung.", false),
     }
 }
 
 /// Who is calling: session cookie, Bearer token or basic auth with a Layra user.
 async fn caller(db: &Arc<Db>, headers: &HeaderMap, client: IpAddr) -> Result<Option<Caller>, ApiError> {
-    if let Some(uid) = cookie(headers, auth::COOKIE).and_then(|t| db.session_user(&t)) {
-        return Ok(Some(Caller::User(uid)));
+    if let Some((id, confirmed)) = cookie(headers, auth::COOKIE).and_then(|t| db.session_user(&t)) {
+        return Ok(Some(Caller::User { id, confirmed }));
     }
     if let Some(t) = bearer(headers) {
         return Ok(db.check_api_token(&t).map(|(id, scope)| Caller::Token { id, scope }));
@@ -263,9 +279,52 @@ async fn caller(db: &Arc<Db>, headers: &HeaderMap, client: IpAddr) -> Result<Opt
         .and_then(|b| base64::engine::general_purpose::STANDARD.decode(b.trim()).ok())
         .and_then(|b| String::from_utf8(b).ok());
     if let Some((user, pass)) = basic.as_deref().and_then(|c| c.split_once(':')) {
-        return Ok(password_login(db, client, user, pass).await?.map(Caller::User));
+        return match check_login(db, client, user, pass, "").await? {
+            Login::Ok(id, _) => Ok(Some(Caller::User { id, confirmed: true })),
+            Login::Wrong => Ok(None),
+            _ => Err(ApiError(StatusCode::UNAUTHORIZED, "Mit Zwei-Faktor-Anmeldung brauchen Programme einen API-Token".into())),
+        };
     }
     Ok(None)
+}
+
+/// The user logged in. Programs with a token are refused: whoever gets hold of a token must not
+/// be able to make further logins with it.
+struct Person(i64);
+
+impl<S: Send + Sync> FromRequestParts<S> for Person {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, ApiError> {
+        match parts.extensions.get::<Caller>() {
+            Some(Caller::User { id, .. }) => Ok(Person(*id)),
+            _ => Err(ApiError(StatusCode::FORBIDDEN, "Das geht nur mit einer Anmeldung, nicht mit einem API-Token".into())),
+        }
+    }
+}
+
+/// For what gives lasting access, or takes or deletes everything at once: an open browser is not
+/// enough, the password must have been entered in the last minutes.
+struct Confirmed;
+
+impl<S: Send + Sync> FromRequestParts<S> for Confirmed {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, ApiError> {
+        parts.extensions.get::<Caller>().map_or(Err(confirm_first()), confirmed).map(|_| Confirmed)
+    }
+}
+
+fn confirmed(who: &Caller) -> Result<(), ApiError> {
+    match who {
+        Caller::User { confirmed: false, .. } => Err(confirm_first()),
+        _ => Ok(()),
+    }
+}
+
+/// On this status the web interface asks for the password (`auth_confirm`) and tries again.
+fn confirm_first() -> ApiError {
+    ApiError(StatusCode::PRECONDITION_REQUIRED, "Bitte erst mit deinem Passwort bestätigen".into())
 }
 
 const PUBLIC: &[&str] = &["/login", "/assets/inter.woff2", "/api/auth/state", "/api/auth/login", "/api/auth/setup", "/api/health"];
@@ -292,7 +351,7 @@ async fn require_login(State(st): State<AppState>, headers: HeaderMap, mut req: 
         return next.run(req).await;
     }
     let allowed = match &who {
-        Some(Caller::User(_)) => true,
+        Some(Caller::User { .. }) => true,
         Some(Caller::Token { scope, .. }) => scope == "admin" || (scope == "shop" && path.starts_with("/api/shop/")),
         None => false,
     };
@@ -312,9 +371,10 @@ async fn require_login(State(st): State<AppState>, headers: HeaderMap, mut req: 
 
 // ---------- status ----------
 
-/// Public: is Layra running (for monitoring and the shop).
-async fn health() -> Json<Value> {
-    Json(json!({ "status": "ok", "app": "layra", "version": env!("CARGO_PKG_VERSION") }))
+/// Public: is Layra running (for monitoring and the shop). Strangers need not know the version.
+async fn health(axum::Extension(Client(client)): axum::Extension<Client>) -> Json<Value> {
+    let version = guard::private(client).then_some(env!("CARGO_PKG_VERSION"));
+    Json(json!({ "status": "ok", "app": "layra", "version": version }))
 }
 
 /// For the shop (shop token): Layra is reachable and the token is valid.
@@ -377,12 +437,16 @@ async fn auth_state(State(st): State<AppState>) -> ApiResult<Value> {
 struct LoginInput {
     username: String,
     password: String,
+    /// From the authenticator app, or a recovery code.
+    #[serde(default)]
+    code: String,
 }
 
-fn login_response(st: &AppState, headers: &HeaderMap, uid: i64) -> Result<Response, ApiError> {
+fn login_response(st: &AppState, headers: &HeaderMap, client: IpAddr, uid: i64, notice: &str) -> Result<Response, ApiError> {
     let agent = headers.get(header::USER_AGENT).and_then(|h| h.to_str().ok()).unwrap_or("");
-    let token = st.db.create_session(uid, agent)?;
-    Ok(([(header::SET_COOKIE, session_cookie(headers, &token, auth::SESSION_DAYS * 86400))], Json(json!({ "ok": true }))).into_response())
+    let token = st.db.create_session(uid, agent, client)?;
+    let cookie = session_cookie(headers, &token, auth::SESSION_DAYS * 86400);
+    Ok(([(header::SET_COOKIE, cookie)], Json(json!({ "ok": true, "notice": notice }))).into_response())
 }
 
 async fn auth_login(
@@ -391,20 +455,35 @@ async fn auth_login(
     headers: HeaderMap,
     Json(l): Json<LoginInput>,
 ) -> Result<Response, ApiError> {
-    match password_login(&st.db, client, &l.username, &l.password).await? {
-        Some(uid) => login_response(&st, &headers, uid),
-        None => Err(ApiError(StatusCode::UNAUTHORIZED, "Benutzername oder Passwort falsch".into())),
+    match check_login(&st.db, client, &l.username, &l.password, &l.code).await? {
+        Login::Ok(uid, notice) => {
+            tracing::info!("Login: {} von {client}", l.username.trim());
+            login_response(&st, &headers, client, uid, &notice)
+        }
+        failed => {
+            let (error, code) = login_error(&failed, client);
+            Ok((StatusCode::UNAUTHORIZED, Json(json!({ "error": error, "code": code }))).into_response())
+        }
     }
 }
 
-/// The first account, only while there is none.
-async fn auth_setup(State(st): State<AppState>, headers: HeaderMap, Json(l): Json<LoginInput>) -> Result<Response, ApiError> {
-    let exists = || ApiError(StatusCode::FORBIDDEN, "Es gibt schon ein Konto. Bitte anmelden.".into());
+/// The first account, only while there is none and only from the own network.
+async fn auth_setup(
+    State(st): State<AppState>,
+    axum::Extension(Client(client)): axum::Extension<Client>,
+    headers: HeaderMap,
+    Json(l): Json<LoginInput>,
+) -> Result<Response, ApiError> {
+    let refuse = |why: &str| ApiError(StatusCode::FORBIDDEN, why.into());
+    let exists = || refuse("Es gibt schon ein Konto. Bitte anmelden.");
     if st.db.has_users() {
         return Err(exists());
     }
+    if !guard::private(client) {
+        return Err(refuse("Das erste Konto lässt sich nur aus deinem eigenen Netz anlegen, oder auf dem Server mit layra --set-password NAME."));
+    }
     let uid = st.db.create_first_user(&l.username, &l.password)?.ok_or_else(exists)?;
-    login_response(&st, &headers, uid)
+    login_response(&st, &headers, client, uid, "")
 }
 
 async fn auth_logout(State(st): State<AppState>, headers: HeaderMap) -> Response {
@@ -416,16 +495,88 @@ async fn auth_logout(State(st): State<AppState>, headers: HeaderMap) -> Response
 
 async fn auth_me(State(st): State<AppState>, axum::Extension(who): axum::Extension<Caller>) -> ApiResult<Value> {
     Ok(Json(match who {
-        Caller::User(id) => json!({ "user": st.db.user(id), "token": null }),
+        Caller::User { id, .. } => json!({ "user": st.db.user(id), "token": null }),
         Caller::Token { id, scope } => json!({ "user": null, "token": { "id": id, "scope": scope } }),
     }))
+}
+
+#[derive(Deserialize)]
+struct ConfirmInput {
+    password: String,
+    #[serde(default)]
+    code: String,
+}
+
+/// The password again, for `Confirmed`. With two-factor authentication also a code.
+async fn auth_confirm(
+    State(st): State<AppState>,
+    axum::Extension(Client(client)): axum::Extension<Client>,
+    Person(uid): Person,
+    headers: HeaderMap,
+    Json(c): Json<ConfirmInput>,
+) -> ApiResult<Value> {
+    let user = st.db.user(uid).ok_or("Benutzer nicht gefunden".to_string())?;
+    match check_login(&st.db, client, &user.username, &c.password, &c.code).await? {
+        Login::Ok(..) => {
+            st.db.confirm_session(&cookie(&headers, auth::COOKIE).unwrap_or_default())?;
+            Ok(Json(json!({ "ok": true })))
+        }
+        // 401 would mean that the session has ended
+        failed => Err(ApiError(StatusCode::FORBIDDEN, login_error(&failed, client).0.replace("Benutzername oder ", ""))),
+    }
+}
+
+/// For the web interface to ask before a download or an upload.
+async fn auth_confirmed(_: Confirmed) -> ApiResult<Value> {
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// A new secret for the authenticator app.
+async fn new_two_factor(State(st): State<AppState>, Person(uid): Person) -> ApiResult<crate::two_factor::Setup> {
+    let user = st.db.user(uid).ok_or("Benutzer nicht gefunden".to_string())?;
+    Ok(Json(crate::two_factor::setup(&user.username)?))
+}
+
+#[derive(Deserialize)]
+struct TwoFactorInput {
+    secret: String,
+    code: String,
+}
+
+/// Switches it on, or moves it to another phone.
+async fn enable_two_factor(State(st): State<AppState>, Person(uid): Person, _: Confirmed, headers: HeaderMap, Json(t): Json<TwoFactorInput>) -> ApiResult<Value> {
+    let codes = st.db.enable_two_factor(uid, &t.secret, &t.code)?;
+    // the other logins were made without it
+    st.db.delete_sessions(uid, cookie(&headers, auth::COOKIE).as_deref());
+    Ok(Json(json!({ "codes": codes })))
+}
+
+async fn disable_two_factor(State(st): State<AppState>, Person(uid): Person, _: Confirmed) -> ApiResult<Value> {
+    st.db.disable_two_factor(uid)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn new_recovery_codes(State(st): State<AppState>, Person(uid): Person, _: Confirmed) -> ApiResult<Value> {
+    if !st.db.user(uid).is_some_and(|u| u.two_factor) {
+        return Err(bad("Die Zwei-Faktor-Anmeldung ist nicht eingeschaltet"));
+    }
+    Ok(Json(json!({ "codes": st.db.new_recovery_codes(uid)? })))
+}
+
+async fn list_devices(State(st): State<AppState>, Person(uid): Person, headers: HeaderMap) -> ApiResult<Value> {
+    Ok(Json(json!({ "devices": st.db.devices(uid, &cookie(&headers, auth::COOKIE).unwrap_or_default())? })))
+}
+
+async fn end_device(State(st): State<AppState>, Person(uid): Person, Path(id): Path<String>) -> ApiResult<Value> {
+    st.db.end_device(uid, &id)?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn list_users(State(st): State<AppState>) -> ApiResult<Value> {
     Ok(Json(json!({ "users": st.db.users()? })))
 }
 
-async fn create_user(State(st): State<AppState>, Json(l): Json<LoginInput>) -> ApiResult<Value> {
+async fn create_user(State(st): State<AppState>, _: Person, _: Confirmed, Json(l): Json<LoginInput>) -> ApiResult<Value> {
     Ok(Json(json!({ "id": st.db.create_user(&l.username, &l.password)? })))
 }
 
@@ -434,15 +585,22 @@ struct PasswordInput {
     password: String,
 }
 
-async fn set_user_password(State(st): State<AppState>, headers: HeaderMap, Path(id): Path<i64>, Json(p): Json<PasswordInput>) -> ApiResult<Value> {
+async fn set_user_password(
+    State(st): State<AppState>,
+    _: Person,
+    _: Confirmed,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(p): Json<PasswordInput>,
+) -> ApiResult<Value> {
     st.db.set_password(id, &p.password)?;
     // everywhere else logged out, this browser stays logged in
     st.db.delete_sessions(id, cookie(&headers, auth::COOKIE).as_deref());
     Ok(Json(json!({ "ok": true })))
 }
 
-async fn delete_user(State(st): State<AppState>, axum::Extension(who): axum::Extension<Caller>, Path(id): Path<i64>) -> ApiResult<Value> {
-    if who == Caller::User(id) {
+async fn delete_user(State(st): State<AppState>, Person(uid): Person, _: Confirmed, Path(id): Path<i64>) -> ApiResult<Value> {
+    if uid == id {
         return Err(bad("Du kannst dich nicht selbst löschen"));
     }
     st.db.delete_user(id)?;
@@ -459,12 +617,12 @@ struct TokenInput {
     scope: String,
 }
 
-async fn create_token(State(st): State<AppState>, Json(t): Json<TokenInput>) -> ApiResult<Value> {
+async fn create_token(State(st): State<AppState>, _: Person, _: Confirmed, Json(t): Json<TokenInput>) -> ApiResult<Value> {
     let (id, token) = st.db.create_api_token(&t.name, &t.scope)?;
     Ok(Json(json!({ "id": id, "token": token })))
 }
 
-async fn revoke_token(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+async fn revoke_token(State(st): State<AppState>, _: Person, Path(id): Path<i64>) -> ApiResult<Value> {
     st.db.revoke_api_token(id)?;
     Ok(Json(json!({ "ok": true })))
 }
@@ -1976,14 +2134,32 @@ fn backup_input(db: &Db, mut s: crate::backup::BackupSettings) -> Result<crate::
     Ok(s)
 }
 
-async fn put_backup_settings(State(st): State<AppState>, Json(s): Json<crate::backup::BackupSettings>) -> ApiResult<Value> {
+/// Backups hold everything, and the stored password is sent along: a new address needs the password.
+fn new_webdav(db: &Db, who: &Caller, s: &crate::backup::BackupSettings) -> Result<(), ApiError> {
+    if s.webdav_url.is_empty() || s.webdav_url == db.backup_settings().webdav_url {
+        return Ok(());
+    }
+    confirmed(who)
+}
+
+async fn put_backup_settings(
+    State(st): State<AppState>,
+    axum::Extension(who): axum::Extension<Caller>,
+    Json(s): Json<crate::backup::BackupSettings>,
+) -> ApiResult<Value> {
     let s = backup_input(&st.db, s)?;
+    new_webdav(&st.db, &who, &s)?;
     st.db.save_backup_settings(&s)?;
     Ok(Json(json!({ "ok": true })))
 }
 
-async fn backup_webdav_test(State(st): State<AppState>, Json(s): Json<crate::backup::BackupSettings>) -> ApiResult<Value> {
+async fn backup_webdav_test(
+    State(st): State<AppState>,
+    axum::Extension(who): axum::Extension<Caller>,
+    Json(s): Json<crate::backup::BackupSettings>,
+) -> ApiResult<Value> {
     let s = backup_input(&st.db, s)?;
+    new_webdav(&st.db, &who, &s)?;
     crate::backup::test_webdav(&s).await?;
     Ok(Json(json!({ "ok": true })))
 }
@@ -2001,7 +2177,7 @@ fn backup_path(db: &Db, name: &str) -> Result<std::path::PathBuf, ApiError> {
     Ok(p)
 }
 
-async fn download_backup(State(st): State<AppState>, Path(name): Path<String>) -> Result<Response, ApiError> {
+async fn download_backup(State(st): State<AppState>, _: Confirmed, Path(name): Path<String>) -> Result<Response, ApiError> {
     let p = backup_path(&st.db, &name)?;
     let data = tokio::task::spawn_blocking(move || std::fs::read(p)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
     Ok((
@@ -2014,20 +2190,21 @@ async fn download_backup(State(st): State<AppState>, Path(name): Path<String>) -
         .into_response())
 }
 
-async fn delete_backup(State(st): State<AppState>, Path(name): Path<String>) -> ApiResult<Value> {
+async fn delete_backup(State(st): State<AppState>, _: Confirmed, Path(name): Path<String>) -> ApiResult<Value> {
     let p = backup_path(&st.db, &name)?;
     std::fs::remove_file(p).map_err(|e| e.to_string())?;
     Ok(Json(json!({ "ok": true })))
 }
 
-async fn restore_backup_file(State(st): State<AppState>, Path(name): Path<String>) -> ApiResult<Value> {
+/// Only for a `Person`: the backup brings its own users along.
+async fn restore_backup_file(State(st): State<AppState>, _: Person, _: Confirmed, Path(name): Path<String>) -> ApiResult<Value> {
     let p = backup_path(&st.db, &name)?;
     let data = tokio::task::spawn_blocking(move || std::fs::read(p)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
     let safety = crate::backup::restore(st.db.clone(), data).await?;
     Ok(Json(json!({ "ok": true, "safety": safety })))
 }
 
-async fn restore_backup_upload(State(st): State<AppState>, body: axum::body::Bytes) -> ApiResult<Value> {
+async fn restore_backup_upload(State(st): State<AppState>, _: Person, _: Confirmed, body: axum::body::Bytes) -> ApiResult<Value> {
     let safety = crate::backup::restore(st.db.clone(), body.to_vec()).await?;
     Ok(Json(json!({ "ok": true, "safety": safety })))
 }
@@ -2041,7 +2218,7 @@ async fn get_reset(State(st): State<AppState>) -> ApiResult<Value> {
     Ok(Json(json!({ "areas": areas, "offers": st.db.running_offers()?, "confirm": crate::reset::CONFIRM })))
 }
 
-async fn post_reset(State(st): State<AppState>, Json(r): Json<crate::reset::ResetInput>) -> ApiResult<Value> {
+async fn post_reset(State(st): State<AppState>, _: Confirmed, Json(r): Json<crate::reset::ResetInput>) -> ApiResult<Value> {
     Ok(Json(json!(crate::reset::run(st.db.clone(), r).await?)))
 }
 
@@ -2140,6 +2317,8 @@ struct ShopCustomer {
 #[serde(default)]
 struct ShopItem {
     file_name: String,
+    /// Filament numbers in the slicer that belong to the `colors`.
+    color_slots: Vec<usize>,
     #[serde(flatten)]
     estimate: crate::shop::EstimateRequest,
 }
@@ -2157,6 +2336,27 @@ struct ShopRequest {
 
 fn bad(msg: impl Into<String>) -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, msg.into())
+}
+
+/// Copy of the customer's file with the chosen filaments, one at a time (the file is unpacked in memory).
+async fn recolor_file(db: &Db, data: Vec<u8>, slots: &[usize], r: &crate::shop::EstimateRequest) -> Result<crate::recolor::Recolored, String> {
+    static ONE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let spools = db.spools(false)?;
+    let hex = |color: &str| {
+        let s = spools.iter().find(|s| s.material.eq_ignore_ascii_case(r.material.trim()) && s.color_name.trim().eq_ignore_ascii_case(color))?;
+        let h = s.color_hex.trim();
+        (h.len() == 7 && h.starts_with('#') && h[1..].bytes().all(|b| b.is_ascii_hexdigit())).then(|| h.to_uppercase())
+    };
+    if slots.contains(&0) {
+        return Err("die Zuordnung der Farben ist nicht eindeutig".into());
+    }
+    let choices: Vec<_> = slots.iter().zip(&r.colors).map(|(&slot, c)| crate::recolor::Choice { slot, color: c.clone(), hex: hex(c) }).collect();
+    let permit = ONE.acquire().await.map_err(|e| e.to_string())?;
+    let copy = tokio::task::spawn_blocking(move || {
+        let _permit = permit; // held until it is done, also when nobody waits any more
+        crate::recolor::recolor(&data, &choices)
+    });
+    copy.await.map_err(|_| "die Datei ließ sich nicht umschreiben".to_string())?
 }
 
 async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResult<Value> {
@@ -2221,6 +2421,22 @@ async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResul
     if !r.customer.phone.trim().is_empty() {
         note += &format!("\nTelefon: {}", r.customer.phone.trim());
     }
+    let slots = std::mem::take(&mut r.item.color_slots);
+    let mut recolored = None;
+    if let Some((name, _, bytes)) = file.as_ref().filter(|_| !slots.is_empty() && slots.len() == r.item.estimate.colors.len()) {
+        match recolor_file(&st.db, bytes.clone(), &slots, &r.item.estimate).await {
+            Ok(c) => {
+                let list: Vec<String> = c.filaments.iter().enumerate().map(|(i, f)| format!("{} = {f}", i + 1)).collect();
+                let copy = crate::recolor::copy_name(name);
+                note += &format!("\nDruckdatei {copy}: Filamente zugeordnet, {}.", list.join(", "));
+                if !c.shows_colors {
+                    note += " Die Farbtöne bitte im Slicer einstellen, in der Datei des Kunden sind keine hinterlegt.";
+                }
+                recolored = Some((copy, c.data));
+            }
+            Err(e) => note += &format!("\nFarben bitte im Slicer selbst zuordnen, es gibt nur die Originaldatei: {e}."),
+        }
+    }
     let order = OrderInput {
         title: format!("Anfrage: {}", print_name(&file_name)),
         customer_name: r.customer.name.clone(),
@@ -2252,6 +2468,9 @@ async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResul
     )?;
     if let Some((name, ct, bytes)) = &file {
         st.db.add_file(id, name, ct, bytes)?;
+    }
+    if let Some((name, bytes)) = &recolored {
+        st.db.add_file(id, name, "model/3mf", bytes)?;
     }
     // discount code: a code that does not fit (any more) does not stop the request
     let mut discount: Option<crate::discounts::DiscountCode> = None;
@@ -2399,10 +2618,18 @@ async fn get_mail_settings(State(st): State<AppState>) -> ApiResult<Value> {
     Ok(Json(json!({ "mail": m, "has_password": has_password })))
 }
 
-async fn put_mail_settings(State(st): State<AppState>, Json(mut m): Json<crate::mail::MailSettings>) -> ApiResult<Value> {
+async fn put_mail_settings(
+    State(st): State<AppState>,
+    axum::Extension(who): axum::Extension<Caller>,
+    Json(mut m): Json<crate::mail::MailSettings>,
+) -> ApiResult<Value> {
     // an empty password field keeps the stored password
     if m.password.is_empty() {
-        m.password = st.db.mail_settings().password;
+        let old = st.db.mail_settings();
+        if !old.password.is_empty() && (&m.host, m.port, &m.security) != (&old.host, old.port, &old.security) {
+            confirmed(&who)?; // it would go to another server
+        }
+        m.password = old.password;
     }
     st.db.save_mail_settings(&m)?;
     Ok(Json(json!({ "ok": true })))
