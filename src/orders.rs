@@ -151,7 +151,7 @@ pub const INVOICE_STATUS: &[&str] = &["offen", "bezahlt", "storniert"];
 #[serde(default)]
 pub struct Company {
     pub name: String,
-    /// Line below the name in the letterhead, e.g. "3D-Druck · Shop · eigene STL drucken".
+    /// Line below the name in the letterhead, e.g. "3D-Druck aus Blieskastel".
     pub tagline: String,
     pub owner: String,
     pub street: String,
