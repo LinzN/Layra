@@ -202,6 +202,9 @@ pub fn router(state: AppState) -> Router {
         .route("/backups/{name}", get(download_backup).delete(delete_backup))
         .route("/backups/{name}/restore", post(restore_backup_file))
         .route("/reset", get(get_reset).post(post_reset))
+        .route("/labels", get(get_labels).put(put_labels))
+        .route("/labels/preview", post(label_preview))
+        .route("/labels/pdf", get(label_pdf))
         .route("/company/logo", get(get_logo).put(put_logo).delete(delete_logo));
 
     Router::new()
@@ -2331,6 +2334,39 @@ async fn delete_logo(State(st): State<AppState>) -> ApiResult<Value> {
     Ok(Json(json!({ "ok": true })))
 }
 
+// ---------- labels ----------
+
+async fn get_labels(State(st): State<AppState>) -> ApiResult<Value> {
+    let c = st.db.company();
+    Ok(Json(json!({
+        "settings": st.db.label_settings(),
+        "default_sheet": crate::labels::Sheet::default(),
+        "has_logo": st.db.logo().is_some(),
+        "website": c.website,
+    })))
+}
+
+async fn put_labels(State(st): State<AppState>, Json(s): Json<crate::labels::LabelSettings>) -> ApiResult<Value> {
+    st.db.save_label_settings(&s)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn label_preview(State(st): State<AppState>, Json(j): Json<crate::labels::Job>) -> ApiResult<Value> {
+    let (svg, warning) = crate::labels::preview(&j.sheet, &j.design, &st.db.company(), st.db.logo().as_deref())?;
+    Ok(Json(json!({ "svg": svg, "warning": warning })))
+}
+
+#[derive(Deserialize)]
+struct LabelQuery {
+    /// The job as JSON.
+    job: String,
+}
+
+async fn label_pdf(State(st): State<AppState>, Query(q): Query<LabelQuery>) -> Result<Response, ApiError> {
+    let job: crate::labels::Job = serde_json::from_str(&q.job).map_err(|e| format!("Ungültige Angaben: {e}"))?;
+    let pdf = crate::labels::render(&job, &st.db.company(), st.db.logo().as_deref())?;
+    Ok(pdf_response(pdf, if job.outline { "Etiketten-Testdruck" } else { "Etiketten" }))
+}
 
 // ---------- shop ----------
 

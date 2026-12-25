@@ -240,6 +240,7 @@ dialog .df { padding: 14px 22px; border-top: 1px solid var(--line); background: 
 .chips { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
 .chip { background: var(--pane); box-shadow: var(--shadow); border-radius: 8px; padding: 4px 12px; font-size: 13px; }
 .calc { display: grid; grid-template-columns: 1fr 380px; gap: 10px; align-items: start; }
+@media (min-width: 901px) { .calc.halves { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
 .result-row { display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
 .price { text-align: center; margin-top: 16px; padding: 16px; background: var(--accent-soft); border-radius: var(--radius-in); }
 .price .v { font-size: 30px; font-weight: 700; color: var(--accent); letter-spacing: -.5px; }
@@ -460,7 +461,7 @@ async function route() {
     setTimeout(() => toast(msg === "ok" ? "Mit Etsy verbunden" : "Etsy: " + msg, msg !== "ok"), 400);
   }
   const m = v.match(/^order-(\d+)$/);
-  document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.v === (m || v === "discounts" ? "orders" : v === "shipping" ? "products" : v === "dryers" ? "stock" : v)));
+  document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.v === (m || v === "discounts" ? "orders" : v === "shipping" || v === "labels" ? "products" : v === "dryers" ? "stock" : v)));
   const cur = document.querySelector("#nav a.active");
   $("#menucur").textContent = cur ? cur.firstChild.textContent.trim() : "Menü";
   setMenu(false);
@@ -2170,7 +2171,7 @@ views.products = async () => {
   const ebayOn = r0.ebay_connected, etsyOn = r0.etsy_connected;
   const shipName = (id) => (sh.methods.find((m) => m.id === id) || {}).name;
   view.innerHTML = `
-    <div class="head"><div><h2>Artikel</h2><span class="muted small">Feste Produkte und Leistungen (Shop-Artikel, Versand, Design), die du schnell in Aufträge übernimmst</span></div><div class="row"><button id="shipping" title="Versandarten mit Preisen, die du Artikeln und Aufträgen zuordnest">Versandarten</button><button class="primary" id="newprod">+ Neuer Artikel</button></div></div>
+    <div class="head"><div><h2>Artikel</h2><span class="muted small">Feste Produkte und Leistungen (Shop-Artikel, Versand, Design), die du schnell in Aufträge übernimmst</span></div><div class="row"><button id="labels" title="Etiketten mit deinem Logo auf Bögen drucken">Etiketten</button><button id="shipping" title="Versandarten mit Preisen, die du Artikeln und Aufträgen zuordnest">Versandarten</button><button class="primary" id="newprod">+ Neuer Artikel</button></div></div>
     <div class="card tablewrap">
     ${products.length ? `<table><thead><tr><th>Name</th><th>Details</th><th class="num">Preis</th><th class="num">Kosten</th><th class="num">Gewinn</th>${sh.methods.length ? "<th>Versand</th>" : ""}<th class="num" title="Fertig gedruckte Teile">Auf Lager</th>${ebayOn ? "<th>eBay</th>" : ""}${etsyOn ? "<th>Etsy</th>" : ""}<th></th></tr></thead><tbody>
       ${products.map((p) => `<tr style="${p.archived ? "opacity:.55" : ""}"><td>${prodThumb(p)}<strong>${esc(p.name)}</strong>${p.archived ? ` <span class="badge">archiviert</span>` : ""}${varSummary(p)}</td>
@@ -2185,6 +2186,7 @@ views.products = async () => {
     </div>`;
   const byId = (id) => products.find((p) => p.id === +id);
   $("#newprod").onclick = () => productDialog(null, null, ebayOn, etsyOn);
+  $("#labels").onclick = () => (location.hash = "#labels");
   $("#shipping").onclick = () => (location.hash = "#shipping");
   view.querySelectorAll("[data-pedit]").forEach((b) => (b.onclick = () => productDialog(byId(b.dataset.pedit), null, ebayOn, etsyOn)));
   if (ebayOn && products.some((p) => p.ebay && p.ebay.status === "aktiv") && !views.products.refreshed) {
@@ -2208,6 +2210,169 @@ views.products = async () => {
     pickOrder("Artikel zu Auftrag hinzufügen", `<p class="muted">${esc(p.name)} · ${priceText(p)}</p>${hasVar(p) ? `<div class="form"><label class="f wide">Variante${varSelect(p)}</label></div>` : ""}`,
       (oid) => api(`/orders/${oid}/products`, { method: "POST", body: { product_id: p.id, variant_id: hasVar(p) ? +$("#dlgForm").elements.pvar.value : null } }));
   }));
+};
+
+// ---------- labels ----------
+const labelDrafts = {
+  Siegel: { style: "siegel", logo: true, name: true, tagline: false, website: true, address: false, qr: true, frame: true },
+  Werbung: { style: "neben", logo: true, name: true, tagline: true, website: true, address: false, qr: true, frame: false },
+  Schlicht: { style: "neben", logo: true, name: true, tagline: true, website: false, address: false, qr: false, frame: false, text: "" },
+};
+const labelJob = { start: 1, count: 0 };
+const mm = (v) => String(+(+v).toFixed(2)).replace(".", ",");
+views.labels = async () => {
+  const view = $("#view");
+  const r = await api("/labels");
+  const st = r.settings, d = st.design;
+  const sheet = () => st.sheets.find((s) => s.id === st.sheet) || st.sheets[0];
+  const check = (n, label, title = "") => `<label class="small" title="${title}"><input type="checkbox" name="${n}" ${d[n] ? "checked" : ""}> ${label}</label>`;
+  view.innerHTML = `
+    <div class="head"><div class="row"><a href="#products" class="small" style="text-decoration:none">← Artikel</a><h2 style="margin-left:8px">Etiketten</h2></div>
+      <div class="row"><a class="btn" id="labtest" target="_blank" title="Mit den Umrissen der Etiketten auf normales Papier drucken und gegen den Bogen halten">Testdruck</a><a class="btn primary" id="labpdf" target="_blank">PDF zum Drucken</a></div></div>
+    <div class="calc halves">
+      <form class="card" id="labf">
+        <h3>Etikett</h3>
+        <div class="row" style="margin-bottom:14px"><span class="small muted">Entwurf</span>${Object.keys(labelDrafts).map((k) => `<button type="button" data-draft="${k}">${k}</button>`).join("")}</div>
+        <div class="form">
+          <label class="f wide">Aufteilung<select name="style"><option value="siegel">Siegel: zwei Hälften, Mitte frei für die Kartonkante</option><option value="neben">Logo neben dem Text</option><option value="oben">Logo über dem Text</option></select></label>
+          <div class="wide row" style="gap:8px 16px">${check("logo", "Logo")}${check("name", "Firmenname")}${check("tagline", "Zeile unter dem Namen")}${check("website", "Webseite")}${check("address", "Anschrift")}${check("qr", "QR-Code")}${check("frame", "Rahmen")}</div>
+          <label class="f wide">Eigener Text<textarea name="text" rows="2" maxlength="500">${esc(d.text)}</textarea></label>
+          <label class="f wide">Link im QR-Code<input name="link" maxlength="300" value="${esc(d.link)}" placeholder="${esc(r.website || "https://…")}" title="Leer = deine Webseite aus Firma & Rechnung"></label>
+          <label class="f">Logogröße (%)<input type="number" name="logo_size" min="20" max="100" step="5" value="${d.logo_size}"></label>
+          <label class="f">Abstand zum Rand (mm)<input type="number" name="padding" min="0" max="50" step="0.5" value="${d.padding}"></label>
+        </div>
+        <p class="small muted">Logo, Name, Zeile, Webseite und Anschrift kommen aus Einstellungen → Firma & Rechnung.${r.has_logo ? "" : " Dort ist noch kein Logo hinterlegt."}</p>
+        <h3 style="margin-top:18px">Bogen</h3>
+        <div class="form">
+          <label class="f wide">Etikettenbogen<select id="labsheet"></select></label>
+        </div>
+        <div class="row" style="margin-top:8px"><button type="button" class="ghost" id="shedit">Maße ändern</button><button type="button" class="ghost" id="shnew">+ Neuer Bogen</button><button type="button" class="ghost danger" id="shdel">Löschen</button></div>
+        <h3 style="margin-top:18px">Drucken</h3>
+        <div class="form">
+          <label class="f">Erstes freies Etikett<input type="number" id="labstart" min="1" step="1"></label>
+          <label class="f">Anzahl<input type="number" id="labcount" min="1" step="1" placeholder="bis der Bogen voll ist"></label>
+        </div>
+        <p class="small muted">Beim Drucken <strong>Tatsächliche Größe</strong> bzw. 100 % wählen, nicht „An Seite anpassen“. Sonst passen die Etiketten nicht.</p>
+      </form>
+      <div class="card">
+        <h3>Vorschau</h3>
+        <div id="labone"></div>
+        <p class="small" id="laberr" style="color:var(--bad)" hidden></p>
+        <p class="small muted" id="labinfo" style="margin:16px 0 8px"></p>
+        <div id="labpage"></div>
+      </div>
+    </div>`;
+  const f = $("#labf").elements;
+  f.style.value = d.style;
+  let content = "", timer = null, run = 0;
+  const draw = () => {
+    const s = sheet(), per = s.columns * s.rows;
+    labelJob.start = Math.min(Math.max(1, labelJob.start), per);
+    $("#labstart").value = labelJob.start; $("#labstart").max = per;
+    $("#labcount").value = labelJob.count || "";
+    $("#labsheet").innerHTML = st.sheets.map((x) => `<option value="${x.id}" ${x === s ? "selected" : ""}>${esc(x.name)}</option>`).join("");
+    $("#shdel").disabled = st.sheets.length < 2;
+    const first = labelJob.start - 1, count = labelJob.count || per - first, pages = Math.ceil((first + count) / per);
+    $("#labinfo").textContent = `${count} ${count === 1 ? "Etikett" : "Etiketten"} auf ${pages} ${pages === 1 ? "Bogen" : "Bögen"}. Bei einem angebrochenen Bogen das erste freie Etikett anklicken.`;
+    const box = (x, y, w, h, inner, extra = "") => `<svg viewBox="${x} ${y} ${w} ${h}" width="100%" ${extra}>${inner}</svg>`;
+    const edge = `rx="2" fill="#fff" stroke="#b6bfd3" stroke-width=".25"`;
+    $("#labone").innerHTML = box(-0.5, -0.5, s.label_width + 1, s.label_height + 1, `<rect width="${s.label_width}" height="${s.label_height}" ${edge}/>${content}`, `role="img" aria-label="Ein Etikett" style="display:block;margin:auto;max-width:640px;max-height:420px"`);
+    let out = `<rect width="${s.page_width}" height="${s.page_height}" fill="#f3f5fa" stroke="#b6bfd3" stroke-width=".4"/>`;
+    for (let i = 0; i < per; i++) {
+      const x = s.margin_left + (i % s.columns) * (s.label_width + s.gap_x), y = s.margin_top + Math.floor(i / s.columns) * (s.label_height + s.gap_y);
+      const used = i >= first && i < first + count;
+      out += `<g data-pos="${i + 1}" transform="translate(${x} ${y})" style="cursor:pointer"><title>Etikett ${i + 1}</title><rect width="${s.label_width}" height="${s.label_height}" ${edge} ${used ? "" : `fill-opacity=".35"`}/>${used ? `<g transform="translate(${s.offset_x} ${s.offset_y})">${content}</g>` : ""}</g>`;
+    }
+    $("#labpage").innerHTML = box(-0.5, -0.5, s.page_width + 1, s.page_height + 1, out, `style="display:block;margin:auto;max-width:460px;max-height:640px"`);
+    view.querySelectorAll("[data-pos]").forEach((g) => (g.onclick = () => { labelJob.start = +g.dataset.pos; draw(); }));
+    const link = (outline) => "/api/labels/pdf?job=" + encodeURIComponent(JSON.stringify({ sheet: s, design: d, start: labelJob.start, count: labelJob.count, outline }));
+    $("#labpdf").href = link(false); $("#labtest").href = link(true);
+  };
+  const problem = (msg) => { $("#laberr").textContent = msg || ""; $("#laberr").hidden = !msg; };
+  const save = () => api("/labels", { method: "PUT", body: st });
+  // new preview from the server, which lays the label out exactly as in the PDF
+  const refresh = async () => {
+    const mine = ++run;
+    draw();
+    const res = await fetch("/api/labels/preview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sheet: sheet(), design: d }) });
+    const j = await res.json().catch(() => ({}));
+    if (mine !== run || !$("#labone")) return;
+    content = j.svg || "";
+    problem(res.ok ? j.warning : j.error || "Vorschau nicht möglich");
+    draw();
+    if (res.ok) await save();
+  };
+  const read = () => {
+    for (const k of ["logo", "name", "tagline", "website", "address", "qr", "frame"]) d[k] = f[k].checked;
+    d.style = f.style.value; d.text = f.text.value; d.link = f.link.value.trim();
+    d.logo_size = +f.logo_size.value || 100; d.padding = +f.padding.value || 0;
+    draw(); // the PDF links follow at once
+    clearTimeout(timer); timer = setTimeout(refresh, 250);
+  };
+  $("#labf").onsubmit = (e) => e.preventDefault();
+  for (const el of f) if (el.name) el.oninput = read;
+  view.querySelectorAll("[data-draft]").forEach((b) => (b.onclick = () => {
+    Object.assign(d, { text: d.text || "Danke für deine Bestellung!" }, labelDrafts[b.dataset.draft]);
+    for (const k of ["logo", "name", "tagline", "website", "address", "qr", "frame"]) f[k].checked = d[k];
+    f.style.value = d.style; f.text.value = d.text;
+    refresh();
+  }));
+  $("#labsheet").onchange = (e) => { st.sheet = +e.target.value; labelJob.start = 1; refresh(); };
+  $("#labstart").onchange = (e) => { labelJob.start = Math.round(+e.target.value) || 1; draw(); };
+  $("#labcount").onchange = (e) => { labelJob.count = Math.max(0, Math.round(+e.target.value) || 0); draw(); };
+  $("#shedit").onclick = () => sheetDialog(sheet(), false);
+  $("#shnew").onclick = () => sheetDialog({ ...sheet(), name: "", offset_x: 0, offset_y: 0, id: Math.max(...st.sheets.map((s) => s.id)) + 1 }, true);
+  $("#shdel").onclick = async () => {
+    const s = sheet();
+    if (!(await confirmDlg("Bogen löschen?", `Die Maße von „${esc(s.name)}“ werden gelöscht.`))) return;
+    st.sheets = st.sheets.filter((x) => x !== s); st.sheet = st.sheets[0].id; labelJob.start = 1;
+    refresh();
+  };
+
+  function sheetDialog(s, isNew) {
+    const inp = (n, label, title = "", min = 0, step = "0.01") => `<label class="f" title="${title}">${label}<input type="number" name="${n}" ${min === null ? "" : `min="${min}"`} step="${step}" required value="${s[n]}"></label>`;
+    dialog(isNew ? "Neuer Etikettenbogen" : "Maße des Bogens", `
+      <p class="small muted" style="margin-top:0">Alle Maße in mm. Sie stehen meist auf der Packung oder in der Artikelbeschreibung.</p>
+      <div class="form">
+        <label class="f wide">Name *<input name="name" required maxlength="80" value="${esc(s.name)}" placeholder="z. B. Avery 63,5 × 38,1 mm"></label>
+        ${inp("label_width", "Etikett Breite", "", 10)}${inp("label_height", "Etikett Höhe", "", 10)}
+        ${inp("columns", "Spalten", "Etiketten nebeneinander", 1, 1)}${inp("rows", "Reihen", "Etiketten untereinander", 1, 1)}
+        ${inp("gap_x", "Abstand der Spalten")}${inp("gap_y", "Abstand der Reihen")}
+        ${inp("margin_left", "Rand links")}${inp("margin_top", "Rand oben")}
+        ${inp("page_width", "Blatt Breite", "A4 = 210", 20)}${inp("page_height", "Blatt Höhe", "A4 = 297", 20)}
+        ${inp("offset_x", "Versatz nach rechts", "Druckt dein Drucker zu weit links, hier z. B. 1 eintragen, zu weit rechts −1", null, "0.1")}${inp("offset_y", "Versatz nach unten", "Druckt dein Drucker zu weit oben, hier z. B. 1 eintragen, zu weit unten −1", null, "0.1")}
+      </div>
+      <div class="row" style="margin-top:12px"><span class="small" id="shrest"></span><span class="spacer"></span><button type="button" class="ghost" id="shmid" title="Setzt Rand links und oben so, dass rechts und unten gleich viel bleibt">Ränder mittig setzen</button></div>`,
+      [{ label: "Abbrechen" }, { label: "Speichern", cls: "primary", submit: true, action: async () => {
+        const n = values();
+        const next = { ...st, sheet: n.id, sheets: isNew ? [...st.sheets, n] : st.sheets.map((x) => (x.id === n.id ? n : x)) };
+        await api("/labels", { method: "PUT", body: next });
+        st.sheet = next.sheet; st.sheets = next.sheets; if (isNew) labelJob.start = 1;
+        toast("Bogen gespeichert"); refresh();
+      } }]);
+    const g = $("#dlgForm").elements;
+    const values = () => {
+      const n = { id: s.id, name: g.name.value.trim() };
+      for (const k of ["page_width", "page_height", "label_width", "label_height", "columns", "rows", "margin_left", "margin_top", "gap_x", "gap_y", "offset_x", "offset_y"]) n[k] = +g[k].value || 0;
+      n.columns = Math.round(n.columns); n.rows = Math.round(n.rows);
+      return n;
+    };
+    const block = (n) => [n.columns * n.label_width + (n.columns - 1) * n.gap_x, n.rows * n.label_height + (n.rows - 1) * n.gap_y];
+    const rest = () => {
+      const n = values(), [w, h] = block(n);
+      const right = n.page_width - n.margin_left - w, bottom = n.page_height - n.margin_top - h;
+      $("#shrest").textContent = `${n.columns * n.rows} Etiketten. Rechts bleiben ${mm(right)} mm, unten ${mm(bottom)} mm.`;
+      $("#shrest").style.color = right < -0.3 || bottom < -0.3 ? "var(--bad)" : "";
+    };
+    for (const el of g) if (el.type === "number") el.oninput = rest;
+    $("#shmid").onclick = () => {
+      const n = values(), [w, h] = block(n);
+      g.margin_left.value = +Math.max(0, (n.page_width - w) / 2).toFixed(2); g.margin_top.value = +Math.max(0, (n.page_height - h) / 2).toFixed(2);
+      rest();
+    };
+    rest();
+  }
+  await refresh();
 };
 
 // ---------- shipping methods ----------

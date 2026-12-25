@@ -373,6 +373,17 @@ Ist eBay verbunden, kommen dazu:
 
 Die Spalte **eBay** zeigt, ob die Richtlinie aktuell ist. **Bei eBay prüfen** fragt eBay direkt, was in jeder Richtlinie steht (Versandservice, Preis, kostenlos, Tage) und welche Richtlinie jedes aktive Angebot gerade hat. Steht dort „alte Richtlinie“, speichere den Artikel einmal. Die Artikelseite in der eBay-Sandbox zeigt den Versand nicht immer richtig an, verlass dich auf diese Prüfung. Meldet eBay fehlende Berechtigung, trenne die eBay-Verbindung und verbinde neu. Artikel und Aufträge ohne Versandart nutzen bei eBay die Standard-Versandrichtlinie aus Einstellungen → eBay.
 
+### Etiketten
+
+Unter **Artikel → Etiketten** druckst du Etiketten mit deinem Logo, zum Beispiel als Siegel für die Verpackung. Das PDF ist für fertige Etikettenbögen gedacht, die du durch deinen normalen Drucker schickst.
+
+- **Entwurf**: **Siegel** hat links Logo und Name, rechts QR-Code und Webseite. Die Mitte bleibt frei, dort läuft die Kante des Kartons durch. **Werbung** zeigt alles nebeneinander, **Schlicht** nur Logo und Name. Danach kannst du jeden Teil einzeln an- und abschalten, einen eigenen Text schreiben und Logogröße und Abstand zum Rand ändern. Änderungen speichert Layra von selbst.
+- **Angaben**: Logo, Name, Zeile, Webseite und Anschrift kommen aus Einstellungen → Firma & Rechnung. Der QR-Code führt zu deiner Webseite oder zu dem Link, den du einträgst.
+- **Etikettenbogen**: Der Bogen von TownStix (99,1 × 38,1 mm, 14 Stück) ist schon angelegt. Für andere Etiketten klickst du auf **+ Neuer Bogen** und trägst Größe, Spalten, Reihen, Ränder und Abstände von der Packung ein. Kennst du die Ränder nicht, hilft **Ränder mittig setzen**.
+- **Angebrochener Bogen**: Klick in der Vorschau auf das erste freie Etikett. Bei **Anzahl** steht, wie viele du brauchst. Leer heißt, bis der Bogen voll ist.
+
+**So passt der Druck:** Mach zuerst einen **Testdruck** auf normales Papier. Er zeigt auch die Umrisse der Etiketten. Halte ihn mit dem Etikettenbogen gegen das Licht. Wähle beim Drucken **Tatsächliche Größe** bzw. 100 %, nicht „An Seite anpassen“. Ist trotzdem alles gleich verschoben, trag die Abweichung unter **Maße ändern** als **Versatz** ein.
+
 ### Lagerbestand fertiger Teile
 
 Hast du Teile schon gedruckt, trägst du sie beim Artikel unter **Auf Lager** ein, dazu optional den **Lagerort**. In der Artikelliste buchst du mit **+** ein Stück ein und mit **−** eines aus. Ist der Artikel bei eBay eingestellt, bietet eBay genau diesen Bestand an, und jede Änderung geht sofort zu eBay.

@@ -74,6 +74,8 @@ Snapmaker U1 ──► snapmaker2mqtt ──► MQTT broker ──► Layra ─�
 - **Orders, quotes & invoices** – orders for a customer with tracked prints, manually entered prints, catalog articles,
   free positions, shipping and discounts; costs and profit per order; quote and invoice as PDF with your logo; paid /
   overdue / cancelled invoices and a CSV export per year (see below).
+- **Labels** – sheets of labels with logo, name, website and QR code as PDF, e.g. as a seal for parcels; the dimensions
+  of any label sheet can be entered, with start position, print offset and a test print (*Artikel → Etiketten*).
 - **Shop requests** – the shop (printlab-shop) gets materials/colors in stock and a non-binding price for uploaded STL
   files from Layra, and its requests become orders with the status *Anfrage*, the STL attached. Layra confirms them to
   the customer by e-mail and notifies you. Quotes and invoices can be sent as PDF by e-mail (SMTP).
@@ -416,6 +418,9 @@ For the shop, with `Authorization: Bearer <token>` (API token with scope `shop` 
 | `GET /api/invoices/{id}/pdf`       | invoice as PDF                                       |
 | `GET/PUT /api/company`             | company data for invoices                            |
 | `GET/PUT/DELETE /api/company/logo` | logo (PUT the raw PNG bytes)                         |
+| `GET/PUT /api/labels`              | label sheets and design                              |
+| `POST /api/labels/preview`         | `{sheet, design}` → one label as SVG elements        |
+| `GET /api/labels/pdf?job=…`        | label sheets as PDF, `job` = JSON `{sheet, design, start, count, outline}` |
 
 ---
 
@@ -430,6 +435,7 @@ src/
 ├── calc.rs      # cost model
 ├── orders.rs    # orders, positions, invoices, company data
 ├── invoice.rs   # invoice layout
+├── labels.rs    # label sheets with logo and QR code
 ├── pdf/         # minimal PDF writer (core fonts, PNG images)
 ├── auth.rs      # users, sessions, API tokens
 ├── two_factor.rs # codes of an authenticator app, recovery codes

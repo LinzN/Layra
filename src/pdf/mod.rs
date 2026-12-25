@@ -63,7 +63,7 @@ pub fn decode_rgb(data: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
 }
 
 /// Text style.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Font {
     Regular,
     Bold,
@@ -281,6 +281,14 @@ impl Page {
         );
     }
 
+    /// Filled rectangles (x, y, w, h) as one shape, e.g. a QR code.
+    pub fn fill_rects(&mut self, rects: impl Iterator<Item = [f64; 4]>) {
+        for [x, y, w, h] in rects {
+            let _ = writeln!(self.ops, "{:.3} {:.3} {:.3} {:.3} re", pt(x), pt(PAGE_H - y - h), pt(w), pt(h));
+        }
+        self.ops.push_str("f\n");
+    }
+
     /// Image number `index` (from [`Pdf::add_image`]) in the box (x, y, w, h).
     pub fn image(&mut self, index: usize, x: f64, y: f64, w: f64, h: f64) {
         let _ = writeln!(
@@ -294,16 +302,17 @@ impl Page {
     }
 }
 
-#[derive(Default)]
 pub struct Pdf {
     pub pages: Vec<Page>,
+    /// Width and height of all pages in mm, A4 unless changed.
+    pub size: (f64, f64),
     images: Vec<Image>,
     title: String,
 }
 
 impl Pdf {
     pub fn new(title: &str) -> Self {
-        Self { title: title.to_string(), ..Default::default() }
+        Self { pages: Vec::new(), size: (PAGE_W, PAGE_H), images: Vec::new(), title: title.to_string() }
     }
 
     pub fn add_image(&mut self, img: Image) -> usize {
@@ -344,9 +353,11 @@ impl Pdf {
             let content_id = first_page + 2 * i + 1;
             objects.push(
                 format!(
-                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.2} {:.2}] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> \
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 {:.2} {:.2} {:.2}] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> \
                      /XObject << {xobjects}>> >> /Contents {content_id} 0 R >>",
-                    pt(PAGE_W),
+                    // y is always counted from the top of an A4 page, other sizes move the lower edge
+                    pt(PAGE_H - self.size.1),
+                    pt(self.size.0),
                     pt(PAGE_H)
                 )
                 .into_bytes(),

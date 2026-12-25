@@ -25,6 +25,7 @@ mod inventory;
 mod invoice;
 mod invoice_mail;
 mod item_calc;
+mod labels;
 mod library;
 mod mail;
 mod order_notice;
