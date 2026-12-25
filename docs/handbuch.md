@@ -950,7 +950,7 @@ Was Layra bei Aufträgen von selbst macht:
 | --- | --- |
 | Drucke am Dateinamen erkennen | ordnet startende Drucke dem Auftrag zu und setzt ihn auf „in Arbeit“ (Standard: an) |
 | Fertige Drucke von Artikeln einlagern | bucht nach einem gelungenen Druck die **Stück je Druck** des Artikels ein, eBay bekommt den neuen Bestand (Standard: an) |
-| Angebote beenden, wenn sie abgelaufen sind | beendet das eBay-Angebot und storniert den Auftrag, sobald die Gültigkeit aus Firma & Rechnung vorbei ist (Standard: an) |
+| Angebote beenden, wenn sie abgelaufen sind | beendet das eBay-Angebot und storniert den Auftrag, sobald die Gültigkeit aus Firma & Rechnung vorbei ist (Standard: an). Ausgeschaltet steht ein abgelaufenes Angebot unter „Zu tun“, ebenso eines, das vor Version 2.55 verschickt wurde |
 | Kunden an offenes Angebot erinnern nach (Tage) | eine einzige E-Mail je Angebot (Standard: 7, mit 0 schreibt Layra nicht) |
 | Anfrage beantworten innerhalb von (Werktage) | Frist für neue Anfragen unter „Zu tun“ (Standard: 2) |
 | Versand nach dem Kauf innerhalb von (Werktage) | Frist für den Versand, wenn eBay keine nennt (Standard: 3) |

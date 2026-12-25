@@ -354,6 +354,27 @@ struct Facts<'a> {
     unsent_invoice: Option<String>,
 }
 
+/// Since when Layra keeps steps: the first start of a version that does. No customer is reminded
+/// of an older quote, and what was shipped before counts as handed over.
+pub fn since(db: &Db) -> DbResult<String> {
+    if let Some(t) = db.setting("quotes_since") {
+        return Ok(t);
+    }
+    db.c()
+        .execute(
+            "INSERT INTO order_steps (order_id, step, done)
+             SELECT e.order_id, 'versand', MAX(CASE WHEN e.shipped = '' THEN e.updated ELSE e.shipped END) FROM ebay_orders e
+             WHERE e.fulfillment = 'FULFILLED' AND EXISTS (SELECT 1 FROM orders o WHERE o.id = e.order_id)
+               AND NOT EXISTS (SELECT 1 FROM order_steps s WHERE s.order_id = e.order_id AND s.step = 'versand')
+             GROUP BY e.order_id",
+            [],
+        )
+        .map_err(err)?;
+    let t = now();
+    db.set_setting("quotes_since", &t)?;
+    Ok(t)
+}
+
 /// Days an order shipped by a label from eBay stays on the list until the parcel is handed over.
 const HANDOVER_DAYS: i64 = 3;
 
@@ -505,7 +526,8 @@ impl<'a> Facts<'a> {
 
     /// Everything is an article from the shelf: prints of the order are history.
     fn all_shelved(&self) -> bool {
-        self.tick("nachdruck").is_none() && self.items.iter().filter(|i| is_ware(i)).all(|i| is_article(i) && !i.to_print)
+        let mut ware = self.items.iter().filter(|i| is_ware(i)).peekable();
+        self.tick("nachdruck").is_none() && ware.peek().is_some() && ware.all(|i| is_article(i) && !i.to_print)
     }
 
     fn calcs_to_print(&self) -> Vec<ItemCalc> {
@@ -606,25 +628,29 @@ impl<'a> Facts<'a> {
                 // eBay lets the seller cancel an unpaid purchase after four days
                 (Some(t), _) if days_since(&t) >= 4 => (State::Open, format!("Seit {} Tagen nicht bezahlt. Du kannst den Kauf bei eBay abbrechen.", days_since(&t))),
                 (Some(t), _) => (State::Waiting, format!("Gekauft am {}, die Zahlung steht noch aus.", short(&t))),
-                (None, Some(t)) => (State::Waiting, self.waiting_for_purchase(t)),
+                (None, Some(t)) => self.waiting_for_purchase(t),
                 (None, None) => (State::Waiting, "Wartet auf den Kauf.".into()),
             };
         }
         s
     }
 
-    /// "Angebot vom 25.12., gültig bis 24.01. Layra erinnert am 01.01."
-    fn waiting_for_purchase(&self, sent: &str) -> String {
-        let Some((from, until)) = crate::quotes::period(self.db, sent) else { return String::new() };
+    /// "Angebot vom 25.12., gültig bis 24.01. Layra erinnert am 01.01." A quote that ran out and
+    /// is not ended by Layra is up to the owner.
+    fn waiting_for_purchase(&self, sent: &str) -> (State, String) {
+        let Some((from, until)) = crate::quotes::period(self.db, sent) else { return (State::Waiting, String::new()) };
         let auto = self.db.automation();
         let show = |d: NaiveDate| d.format("%d.%m.").to_string();
+        if until < today() && !crate::quotes::ends_by_itself(self.db, sent) {
+            return (State::Open, format!("Das Angebot vom {} ist seit dem {} abgelaufen. Schick es noch einmal oder zieh es zurück.", show(from), show(until)));
+        }
         let remind = from + Duration::days(auto.remind_after as i64);
         let more = match self.mail("erinnerung").filter(|m| m.created.as_str() > sent) {
             Some(m) => format!(" Erinnert am {}", short(&m.created)),
             None if auto.remind_after > 0 && remind < until && remind >= today() && !self.o.customer_email.is_empty() => format!(" Layra erinnert am {}", show(remind)),
             None => String::new(),
         };
-        format!("Angebot vom {}, gültig bis {}{more}", show(from), show(until))
+        (State::Waiting, format!("Angebot vom {}, gültig bis {}{more}", show(from), show(until)))
     }
 
     /// Fetching articles from the shelf.
@@ -1649,6 +1675,29 @@ mod tests {
     }
 
     #[test]
+    fn a_quote_that_ran_out_is_up_to_the_owner_unless_layra_ends_it() {
+        let db = Db::open_memory();
+        let id = request(&db, "Halter");
+        db.log_mail(Some(id), "angebot", "max@example.org", "Angebot", None);
+        db.set_order_status(id, "angebot").unwrap();
+        let sent = |days: i64| {
+            let t = (chrono::Utc::now() - Duration::days(days)).format("%Y-%m-%dT%H:%M:%SZ").to_string();
+            db.c().execute("UPDATE mail_log SET created = ?1", params![t]).unwrap();
+            step(&db, id, "kauf")
+        };
+        assert_eq!(sent(40).state, State::Waiting, "Layra ends it today");
+        db.save_automation(&Automation { end_quotes: false, ..Default::default() }).unwrap();
+        assert_eq!(sent(20).state, State::Waiting);
+        let s = sent(40);
+        assert!(s.state == State::Open && s.hint.contains("abgelaufen"), "{}", s.hint);
+        assert_eq!(todo(&db).unwrap()[0].state, State::Open);
+        // sent before Layra looked after quotes
+        db.save_automation(&Automation::default()).unwrap();
+        db.set_setting("quotes_since", &crate::db::now()).unwrap();
+        assert_eq!(sent(40).state, State::Open);
+    }
+
+    #[test]
     fn the_customer_sees_where_the_request_stands() {
         let db = Db::open_memory();
         let id = request(&db, "Halter V2");
@@ -1817,6 +1866,25 @@ mod tests {
     }
 
     #[test]
+    fn parcels_from_before_the_update_are_not_asked_for() {
+        let db = Db::open_memory();
+        let ship = |n: &str| {
+            let mut o = purchase(n, "fremd", 14.5);
+            let id = crate::ebay_orders::import(&db, &o).unwrap().unwrap();
+            o["orderFulfillmentStatus"] = json!("FULFILLED");
+            crate::ebay_orders::import(&db, &o).unwrap();
+            id
+        };
+        let old = ship("4-1");
+        assert_ne!(state(&db, old).current, "");
+        let from = since(&db).unwrap();
+        assert_eq!(state(&db, old).current, "");
+        let new = ship("4-2");
+        assert_eq!(since(&db).unwrap(), from);
+        assert_ne!(state(&db, new).current, "", "the label may just be bought");
+    }
+
+    #[test]
     fn refund_asks_for_the_stock() {
         let db = Db::open_memory();
         let p = db.create_product(&ProductInput { name: "Vase".into(), price: 14.5, stock: Some(3), ..Default::default() }).unwrap();
@@ -1839,6 +1907,7 @@ mod tests {
         let db = Db::open_memory();
         let id = db.create_order(&OrderInput { title: "Halter".into(), customer_name: "Max".into(), ..Default::default() }).unwrap();
         assert_eq!((state(&db, id).current, step(&db, id, "slicen").title), ("slicen", "Positionen anlegen"));
+        assert_eq!(step(&db, id, "drucken").state, State::Open, "nothing there to be printed yet");
         db.add_item(id, &ItemInput { description: "Halter".into(), quantity: Some(1.0), unit_price: 9.0, ..Default::default() }).unwrap();
         assert_eq!(state(&db, id).current, "angebot");
         // no quote needed: no purchase either, but an invoice to write

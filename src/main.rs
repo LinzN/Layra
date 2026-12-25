@@ -164,6 +164,9 @@ async fn main() {
     status::started();
     backup::init(&cfg.database);
     let live: tracker::Live = Default::default();
+    if let Err(e) = workflow::since(&db) {
+        tracing::warn!("Abläufe älterer Aufträge: {e}");
+    }
 
     let meters_changed = Arc::new(tokio::sync::Notify::new());
     tokio::spawn(ebay_orders::run(db.clone()));

@@ -1,7 +1,7 @@
 //! Quotes: sent with one click (eBay listing, PDF and mail), questions and refusals before that,
 //! a reminder when nobody buys, and the end of a quote that ran out.
 
-use crate::db::{now, Db, DbResult};
+use crate::db::{Db, DbResult};
 use crate::ebay::Listing;
 use crate::mail::{Attachment, Draft, Mail, MailLog, EBAY_PLACEHOLDER};
 use crate::orders::{order_number, Order, OrderInput};
@@ -278,16 +278,15 @@ async fn follow_up(db: &Db, o: &Order, sent: &str, today: chrono::NaiveDate) -> 
     Ok(true)
 }
 
+/// Whether Layra ends the quote sent then when it runs out. Else the owner has to look at it.
+pub fn ends_by_itself(db: &Db, sent: &str) -> bool {
+    db.automation().end_quotes && db.setting("quotes_since").is_none_or(|t| sent >= t.as_str())
+}
+
 /// Looks after all open quotes. Only those sent since Layra does this: nobody gets a reminder
 /// for an old quote because of an update.
 pub async fn check(db: &Db, today: chrono::NaiveDate) -> DbResult<usize> {
-    let since = match db.setting("quotes_since") {
-        Some(t) => t,
-        None => {
-            db.set_setting("quotes_since", &now())?;
-            return Ok(0);
-        }
-    };
+    let since = crate::workflow::since(db)?;
     let mut done = 0;
     for o in db.orders()?.into_iter().filter(|o| o.status == "angebot") {
         let (mails, listing) = (db.mail_log(o.id)?, db.ebay_listing(o.id));
