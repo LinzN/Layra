@@ -23,6 +23,7 @@ use tokio::sync::Semaphore;
 
 pub(crate) const INDEX_HTML: &str = include_str!("../static/index.html");
 pub(crate) const LOGIN_HTML: &str = include_str!("../static/login.html");
+const FONT: &[u8] = include_bytes!("../static/inter.woff2");
 const HANDBOOK: &str = include_str!("../docs/handbuch.md");
 /// Largest upload (3D files).
 const UPLOAD_LIMIT: usize = 64 * 1024 * 1024;
@@ -199,6 +200,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(|| async { Html(INDEX_HTML) }))
         .route("/login", get(|| async { Html(LOGIN_HTML) }))
+        .route("/assets/inter.woff2", get(|| async { ([(header::CONTENT_TYPE, "font/woff2"), (header::CACHE_CONTROL, "public, max-age=2592000")], FONT) }))
         .route("/etsy/callback", get(etsy_callback))
         .nest("/api", api)
         .layer(middleware::from_fn_with_state(state.clone(), require_login))
@@ -266,7 +268,7 @@ async fn caller(db: &Arc<Db>, headers: &HeaderMap, client: IpAddr) -> Result<Opt
     Ok(None)
 }
 
-const PUBLIC: &[&str] = &["/login", "/api/auth/state", "/api/auth/login", "/api/auth/setup", "/api/health"];
+const PUBLIC: &[&str] = &["/login", "/assets/inter.woff2", "/api/auth/state", "/api/auth/login", "/api/auth/setup", "/api/health"];
 
 async fn require_login(State(st): State<AppState>, headers: HeaderMap, mut req: Request, next: Next) -> Response {
     let path = req.uri().path().to_string();
