@@ -377,6 +377,8 @@ All data is available as JSON under `/api` (same login as the web UI):
 | `GET/DELETE /api/backups/{name}`   | download / delete a backup ZIP           |
 | `POST /api/backups/{name}/restore` | restore a backup from the list (current state is backed up first) |
 | `POST /api/backups/restore`        | restore an uploaded backup ZIP (raw body) |
+| `GET /api/reset`                   | areas that can be reset (`key, label, hint, on, count`) and running eBay/Etsy offers |
+| `POST /api/reset`                  | `{areas, confirm: "zurücksetzen", force}`: end the offers, make a backup, empty the areas; settings stay |
 | `POST /api/backup-webdav-test`     | write and delete a test file in the WebDAV folder |
 | `POST /api/orders/{id}/files`, `GET/DELETE /api/files/{id}` | files of an order (multipart upload) |
 | `POST /api/orders/{id}/mail-quote`, `POST /api/invoices/{id}/mail` | send quote / invoice as PDF `{to, subject, body}` |
@@ -428,6 +430,7 @@ src/
 ├── mail.rs      # SMTP mails (request confirmation, quote, invoice)
 ├── sql.rs       # database layer: SQLite or PostgreSQL behind one API (SQL translation, value mapping, copy)
 ├── backup.rs    # automatic backups, pruning, WebDAV copy, restore
+├── reset.rs     # resetting the data by area (settings stay)
 ├── zip.rs       # minimal ZIP writer/reader (deflate)
 └── web.rs       # HTTP API and embedded UI
 static/index.html  # web UI

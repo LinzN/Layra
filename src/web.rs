@@ -189,6 +189,7 @@ pub fn router(state: AppState) -> Router {
         .route("/backups/restore", post(restore_backup_upload).layer(DefaultBodyLimit::max(RESTORE_LIMIT)))
         .route("/backups/{name}", get(download_backup).delete(delete_backup))
         .route("/backups/{name}/restore", post(restore_backup_file))
+        .route("/reset", get(get_reset).post(post_reset))
         .route("/company/logo", get(get_logo).put(put_logo).delete(delete_logo));
 
     Router::new()
@@ -2006,6 +2007,19 @@ async fn restore_backup_file(State(st): State<AppState>, Path(name): Path<String
 async fn restore_backup_upload(State(st): State<AppState>, body: axum::body::Bytes) -> ApiResult<Value> {
     let safety = crate::backup::restore(st.db.clone(), body.to_vec()).await?;
     Ok(Json(json!({ "ok": true, "safety": safety })))
+}
+
+/// What a reset would delete, for the dialog.
+async fn get_reset(State(st): State<AppState>) -> ApiResult<Value> {
+    let areas = crate::reset::AREAS
+        .iter()
+        .map(|a| Ok(json!({ "key": a.key, "label": a.label, "hint": a.hint, "on": a.on, "count": st.db.reset_count(a)? })))
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(Json(json!({ "areas": areas, "offers": st.db.running_offers()?, "confirm": crate::reset::CONFIRM })))
+}
+
+async fn post_reset(State(st): State<AppState>, Json(r): Json<crate::reset::ResetInput>) -> ApiResult<Value> {
+    Ok(Json(json!(crate::reset::run(st.db.clone(), r).await?)))
 }
 
 async fn get_company(State(st): State<AppState>) -> ApiResult<Value> {

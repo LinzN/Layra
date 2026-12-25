@@ -44,6 +44,9 @@ h3 { font-size: 14px; font-weight: 650; margin: 0 0 12px; color: var(--text); }
 .bkrow { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
 .bkrow .bkname { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
 .bkrow .bkbtns { display: flex; flex-wrap: wrap; gap: 4px; }
+.rsrow { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-bottom: 1px solid var(--line); cursor: pointer; }
+.rsrow input { margin-top: 3px; flex: none; }
+.rsrow .muted { display: block; }
 button, .btn { font: inherit; font-weight: 500; border: 1px solid var(--line2); background: var(--panel); color: var(--text); border-radius: 6px; padding: 6px 14px; cursor: pointer; transition: background .12s, border-color .12s; }
 button:hover { background: var(--panel2); border-color: #94a3b8; }
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
@@ -271,7 +274,7 @@ const rawFetch = window.fetch.bind(window);
 window.fetch = (url, opts) => {
   if (typeof url !== "string" || !url.startsWith("/api")) return rawFetch(url, opts);
   if (!busyBtn && clickBtn && Date.now() - clickAt < 1500 && clickBtn.isConnected) {
-    busyBtn = clickBtn; busyWas = busyBtn.disabled; busyBtn.classList.add("busy"); busyBtn.disabled = true;
+    busyBtn = clickBtn; busyWas = busyBtn.disabled && !busyBtn.dataset.hold; busyBtn.classList.add("busy"); busyBtn.disabled = true;
   }
   clickBtn = null;
   if (!busyBtn) return rawFetch(url, opts);
@@ -324,7 +327,8 @@ function dialog(title, body, buttons) {
       };
       foot.appendChild(el);
     }
-    d.onclose = () => resolve(undefined);
+    // the event comes late: a dialog opened right after another one must not take it for its own
+    d.onclose = () => { if (!d.open) resolve(undefined); };
     d.showModal();
   });
 }
@@ -2583,7 +2587,7 @@ views.settings = async () => {
         <div class="row" style="margin-top:14px;flex-wrap:wrap;gap:8px"><label class="small"><input type="checkbox" name="enabled" ${bs.enabled ? "checked" : ""}> automatische Backups an</label><span class="spacer"></span>
           <button type="button" id="bkdav">Verbindung testen</button><button type="button" id="bknow">Backup jetzt</button><button class="primary" type="submit">Speichern</button></div>
         <h3 style="margin-top:18px">Vorhandene Backups</h3>
-        ${bk.files.length ? `<div class="bklist">${bk.files.map((f) => `<div class="bkrow"><div class="bkname"><strong>${dt(f.created)}</strong>${f.name.includes("-manuell") ? ` <span class="badge">manuell</span>` : f.name.includes("-vor-wiederherstellung") ? ` <span class="badge b-warn">vor Wiederherstellung</span>` : ""} <span class="small muted">${size(f.size)}</span><div class="small muted">${esc(f.name)}</div></div>
+        ${bk.files.length ? `<div class="bklist">${bk.files.map((f) => `<div class="bkrow"><div class="bkname"><strong>${dt(f.created)}</strong>${f.name.includes("-manuell") ? ` <span class="badge">manuell</span>` : f.name.includes("-vor-wiederherstellung") ? ` <span class="badge b-warn">vor Wiederherstellung</span>` : f.name.includes("-vor-zuruecksetzen") ? ` <span class="badge b-warn">vor Zurücksetzen</span>` : ""} <span class="small muted">${size(f.size)}</span><div class="small muted">${esc(f.name)}</div></div>
           <div class="bkbtns"><a class="btn" href="/api/backups/${encodeURIComponent(f.name)}" download>Herunterladen</a><button type="button" class="ghost" data-bkres="${esc(f.name)}">Einspielen</button><button type="button" class="ghost danger" data-bkdel="${esc(f.name)}">Löschen</button></div></div>`).join("")}</div>`
           : `<div class="muted small">Noch keine Backups im Ordner.</div>`}
         <div class="row" style="margin-top:12px"><span class="small muted">Backup von woanders, z. B. nach einem Serverumzug:</span><span class="spacer"></span><label class="btn" style="cursor:pointer">Backup-Datei einspielen…<input type="file" id="bkfile" accept=".zip,application/zip" style="display:none"></label></div>
@@ -2763,6 +2767,10 @@ views.settings = async () => {
         <tr><td><input id="mn" placeholder="Neues Material"></td><td class="num"><input id="md" type="number" min="0.1" step="0.01" style="width:100px" value="1.24"></td><td class="num"><button id="madd">Hinzufügen</button></td></tr>
         </tbody></table>
       </div>
+      <div class="card"><h3>Daten zurücksetzen</h3>
+        <div class="small muted">Löscht Aufträge, Drucke, Artikel und andere Daten, z. B. nach dem Ausprobieren. Du wählst aus, was weg soll. Einstellungen, Benutzer, Drucker und Verbindungen bleiben. Vorher macht Layra ein Backup.</div>
+        <div class="row" style="margin-top:12px"><span class="spacer"></span><button type="button" class="danger" id="resetbtn">Daten zurücksetzen…</button></div>
+      </div>
     </div>`;
   $("#cf").onsubmit = async (e) => {
     e.preventDefault();
@@ -2809,6 +2817,38 @@ views.settings = async () => {
       if (!r.ok) { const m = j.error || r.statusText; toast(m, true); throw new Error(m); }
       return j;
     });
+  };
+  $("#resetbtn").onclick = async () => {
+    const r = await api("/reset");
+    const offers = (a) => r.offers.filter((o) => o.area === a);
+    let done = null;
+    const p = dialog("Daten zurücksetzen", `
+      <p>Was soll gelöscht werden?</p>
+      <div class="rslist">${r.areas.map((a) => `<label class="rsrow"><input type="checkbox" data-area="${a.key}" ${a.on ? "checked" : ""}><span><strong>${esc(a.label)}</strong> <span class="badge">${num(a.count, 0)}</span>${a.hint ? `<span class="small muted">${esc(a.hint)}</span>` : ""}</span></label>`).join("")}</div>
+      <div id="rsinv" class="small" style="color:var(--warn);margin-top:12px">Hast du schon echte Rechnungen verschickt? Die musst du aufbewahren, und ihre Nummern würden ein zweites Mal vergeben. Dann lass Aufträge und Rechnungen stehen.</div>
+      <div id="rsoff" class="small" style="margin-top:12px"></div>
+      <label class="f" style="margin-top:14px">Zur Bestätigung „${esc(r.confirm)}“ eintippen<input id="rsword" autocomplete="off" autocapitalize="off" required></label>
+      <p class="small muted">Layra macht vorher ein Backup. Was du nicht ankreuzt, bleibt unverändert.</p>`,
+      [{ label: "Abbrechen" }, { label: "Jetzt zurücksetzen", cls: "danger", submit: true, action: async () => {
+        const areas = [...document.querySelectorAll("[data-area]:checked")].map((x) => x.dataset.area);
+        if (!areas.length) { toast("Bitte mindestens einen Bereich ankreuzen", true); return false; }
+        done = await api("/reset", { method: "POST", body: { areas, confirm: $("#rsword").value, force: !!$("#rsforce")?.checked } });
+      } }]);
+    const show = () => {
+      const on = [...document.querySelectorAll("[data-area]:checked")].map((x) => x.dataset.area);
+      const hit = on.flatMap(offers);
+      $("#rsinv").hidden = !on.includes("orders");
+      $("#rsoff").innerHTML = hit.length ? `Diese Angebote laufen noch, Layra beendet sie vorher:<ul style="margin:6px 0">${hit.map((o) => `<li>${esc(o.name)}</li>`).join("")}</ul>
+        <label><input type="checkbox" id="rsforce"> auch löschen, wenn sich ein Angebot nicht beenden lässt (du musst es dann selbst bei eBay oder Etsy beenden)</label>` : "";
+    };
+    document.querySelectorAll("[data-area]").forEach((x) => (x.onchange = show));
+    show();
+    await p;
+    if (!done) return;
+    await dialog("Daten zurückgesetzt", `<p>Die ausgewählten Daten sind gelöscht, deine Einstellungen sind noch da.</p>
+      ${done.left.length ? `<p>Diese Angebote ließen sich nicht beenden. Bitte beende sie selbst:</p><ul>${done.left.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
+      <p class="muted small">Der vorherige Stand liegt als <code>${esc(done.backup)}</code> bei den Backups.</p>`, [{ label: "OK", cls: "primary" }]);
+    location.reload();
   };
   const mailBody = () => {
     const o = { ...ml };

@@ -417,6 +417,22 @@ pub async fn restore(db: Arc<Db>, zip: Vec<u8>) -> Result<String, String> {
     .map_err(|e| e.to_string())?
 }
 
+/// Makes a backup called `kind`, then changes the data with `f`. Without a backup nothing
+/// is changed. Returns the name of the backup.
+pub async fn before<F>(db: Arc<Db>, kind: &'static str, f: F) -> Result<String, String>
+where
+    F: FnOnce(&Db) -> DbResult<()> + Send + 'static,
+{
+    let _guard = RUNNING.lock().await;
+    tokio::task::spawn_blocking(move || {
+        let safety = create(&db, kind)?;
+        f(&db)?;
+        Ok(safety.name)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// The file must be an intact Layra database.
 fn check(path: &Path) -> Result<(), String> {
     let c = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)

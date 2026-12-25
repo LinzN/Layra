@@ -669,6 +669,26 @@ Einstellungen:
 
 Das Backup enthält Kundendaten und Zugangsdaten (eBay, E-Mail). Bewahre es so sicher auf wie den Server selbst.
 
+### Daten zurücksetzen
+
+Hast du Layra mit erfundenen Aufträgen und Artikeln ausprobiert, räumst du sie hier in einem Rutsch weg. **Daten zurücksetzen…** (ganz unten in den Einstellungen) zeigt alle Bereiche mit der Zahl der Einträge:
+
+- Aufträge, Anfragen und Rechnungen
+- Drucke
+- Filamentlager
+- Trocknungen
+- Artikel und Inventar
+- Modell-Bibliothek
+- Rabattcodes
+- Filamenttypen (nicht vorausgewählt, weil es Vorlagen sind)
+
+**Das bleibt immer:** alle Einstellungen, Firmendaten und Logo, Benutzer, API-Tokens, Drucker, Trockner, Strommessgeräte, Materialien, Versandarten und die Verbindungen zu Shop, eBay, Etsy und E-Mail. Auch ein gerade laufender Druck und eine laufende Trocknung bleiben.
+
+- Bereiche ohne Haken bleiben unverändert. Löschst du nur die Drucke, behalten die Spulen ihr jetziges Gewicht. Löschst du nur die Aufträge, behalten die Artikel ihren Bestand.
+- Laufende Angebote bei eBay und Etsy und eBay-Gutscheine beendet Layra vorher. Klappt das nicht, löscht Layra nichts, außer du setzt den Haken **auch löschen, wenn sich ein Angebot nicht beenden lässt**.
+- Rechnungsnummern fangen wieder von vorne an. **Hast du schon echte Rechnungen verschickt, lass diesen Bereich stehen:** Du musst sie aufbewahren, und jede Nummer darf es nur einmal geben.
+- Vorher macht Layra ein Backup („vor Zurücksetzen“). Spielst du es ein, ist alles wieder da. Es wird wie jedes andere Backup irgendwann aufgeräumt. Lade es herunter, wenn du es länger brauchst.
+
 ### E-Mail
 
 Die Daten bekommst du von deinem Mail-Anbieter (SMTP-Server, Port, Benutzername, Passwort).

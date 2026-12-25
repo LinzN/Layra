@@ -30,6 +30,7 @@ mod orders;
 mod preview;
 mod pdf;
 mod power_stats;
+mod reset;
 mod shipping;
 mod shop;
 mod sql;
