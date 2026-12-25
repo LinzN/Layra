@@ -187,8 +187,8 @@ Under **Aufträge** you create an order (title, customer, address). Prints are a
 costs are taken from the print and can be changed. Free positions (shipping, design work, …) work too; the first line
 of a description is the title, further lines are printed smaller below it.
 
-"Rechnung erstellen" freezes the positions into an invoice with the next number (per year, prefix from the settings,
-e.g. `PL-{YYYY}-` → `PL-2026-0001`) and opens the PDF. Invoices are never deleted: under **Rechnungen** they are
+"Rechnung erstellen" freezes the positions into an invoice with a unique number (prefix with the date from the settings
+plus five random digits, e.g. `RE-{YYYY}{MM}{DD}-` → `RE-20261225-48213`) and opens the PDF. Invoices are never deleted: under **Rechnungen** they are
 marked as paid (with date) or cancelled. The PDF is A4 with a DIN 5008 address window, fold marks and the § 19 UStG
 note, and is designed for black-and-white printers.
 

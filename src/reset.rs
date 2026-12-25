@@ -34,7 +34,7 @@ pub const AREAS: &[Area] = &[
     Area {
         key: "orders",
         label: "Aufträge, Anfragen und Rechnungen",
-        hint: "auch hochgeladene Dateien, eBay- und Etsy-Bestellungen und das Mail-Protokoll. Rechnungsnummern fangen wieder von vorne an.",
+        hint: "auch hochgeladene Dateien, eBay- und Etsy-Bestellungen und das Mail-Protokoll",
         on: true,
         main: "orders",
         tables: &["order_items", "order_files", "ebay_listings", "ebay_orders", "etsy_orders", "mail_log", "invoice_mails", "invoices", "orders"],
@@ -332,11 +332,11 @@ mod tests {
         assert!(!db.backup_settings().dir.is_empty());
         assert!(db.setting("ebay_orders_since").unwrap().ends_with(".000Z"));
 
-        // invoice numbers start again
+        // new invoices get the usual number
         let oid = db.create_order(&OrderInput { customer_name: "Neu".into(), ..Default::default() }).unwrap();
         db.add_item(oid, &ItemInput { description: "Vase".into(), unit_price: 10.0, ..Default::default() }).unwrap();
         let inv = db.create_invoice(oid, &Default::default()).unwrap();
-        assert!(db.invoice(inv).unwrap().unwrap().number.ends_with("0001"));
+        assert_eq!(db.invoice(inv).unwrap().unwrap().number.len(), "RE-20261225-48213".len());
 
         // and the backup brings everything back
         let zip = std::fs::read(dir.join(&r.backup)).unwrap();

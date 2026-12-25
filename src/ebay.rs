@@ -1024,7 +1024,7 @@ mod tests {
         // the listing is public: no full names, and no text that a stranger put into the name field
         let public = |name: &str| public_name(&Order { customer_name: name.into(), ..db.order(id).unwrap().unwrap() });
         assert_eq!(public("Max Peter Mustermann"), "Max M.");
-        assert_eq!(public("Gratis auf boese.example"), format!("Auftrag {id}"));
+        assert_eq!(public("Gratis auf boese.example"), format!("Auftrag {}", crate::orders::order_number(id)));
         assert!(desc.contains("2 × 3D-Druck: Halter") && !desc.contains("DHL"));
         assert_eq!(aspects(&EbaySettings { aspects: "Marke: Markenlos\nFarbe: Rot | Blau\nkaputt".into(), ..s })["Farbe"], json!(["Rot", "Blau"]));
     }

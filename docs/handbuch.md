@@ -381,7 +381,7 @@ Ein Auftrag sammelt alles, was ein Kunde bekommt, und wird am Ende zur Rechnung.
 
 **+ Neuer Auftrag** öffnet einen leeren Auftrag. Alternativ entsteht einer, wenn du bei einem Druck, Artikel oder im Kalkulator „Neuer Auftrag“ wählst.
 
-Jeder neue Auftrag bekommt eine eigene, zufällige Nummer mit fünf Stellen, z. B. 48213. Sie steht auf Angebot und Rechnung und in den Mails, und der Kunde fragt damit im Shop den Stand ab. Aufträge aus der Zeit vor Version 2.38 behalten ihre alte Nummer (A-1, A-2 …). Rechnungsnummern sind davon unabhängig und laufen lückenlos weiter.
+Jeder neue Auftrag bekommt eine eindeutige Nummer aus dem Datum und fünf zufälligen Ziffern, z. B. A-20261225-48213. Sie steht auf Angebot und Rechnung und in den Mails, und der Kunde fragt damit im Shop den Stand ab. Ältere Aufträge behalten ihre Nummer (z. B. A-12).
 
 Links trägst du ein:
 
@@ -520,7 +520,7 @@ Layra holt alle 10 Minuten neue eBay-Bestellungen (sofort: Einstellungen → eBa
 
 Im Auftrag auf **Rechnung erstellen** klicken, Rechnungsdatum und Liefer-/Leistungsdatum prüfen, optional einen Hinweis eintragen (z. B. „Abholung am 12.12.“). Layra
 
-- vergibt die nächste fortlaufende Nummer (z. B. PL-2026-0001, pro Jahr neu ab 0001),
+- vergibt eine eindeutige Nummer aus dem Rechnungsdatum und fünf zufälligen Ziffern (z. B. RE-20261225-48213). Ältere Rechnungen behalten ihre Nummer,
 - übernimmt Kunde und Positionen **eingefroren**: spätere Änderungen am Auftrag ändern die Rechnung nicht,
 - setzt das Fälligkeitsdatum (Rechnungsdatum + Zahlungsziel),
 - setzt den Auftrag auf „abgerechnet“
@@ -546,7 +546,7 @@ Lange Rechnungen laufen automatisch auf weitere Seiten, mit Seitenzahlen.
 In **Rechnungen**:
 
 - **Bezahlt**: Datum des Zahlungseingangs eintragen. Das PDF zeigt danach „Der Betrag wurde am … beglichen“ statt der Zahlungsaufforderung. **Offen** nimmt das zurück.
-- **Stornieren**: Die Rechnung bleibt mit ihrer Nummer erhalten (Rechnungen werden nie gelöscht, damit keine Nummer fehlt) und wird als storniert gekennzeichnet. Für den Auftrag kannst du danach eine neue Rechnung erstellen.
+- **Stornieren**: Die Rechnung bleibt mit ihrer Nummer erhalten (Rechnungen werden nie gelöscht, damit keine Nummer doppelt vergeben wird) und wird als storniert gekennzeichnet. Für den Auftrag kannst du danach eine neue Rechnung erstellen.
 - **Überfällig**: offene Rechnungen nach dem Fälligkeitsdatum sind rot markiert und oben gezählt.
 
 ### Rechnung per Mail
@@ -642,7 +642,7 @@ Dichten für die Umrechnung von Millimetern in Gramm (PLA 1,24 g/cm³ …). Neue
 - **Logo**: PNG, JPG oder SVG. Am besten nur das Symbol, der Firmenname steht daneben. Mit dem Haken wird es beim Hochladen in Schwarz-Weiß umgewandelt.
 - **Firmenname** (das erste Wort wird fett gedruckt), **Zeile unter dem Namen**, Inhaber, Anschrift, Kontakt.
 - **Steuernummer**, **Bank**, **IBAN**, **BIC**: stehen in der Fußzeile. Ohne IBAN fehlt die Überweisungsbitte.
-- **Rechnungsnummer-Präfix**: `{YYYY}` wird zum Jahr, `{YY}` zur zweistelligen Jahreszahl. `PL-{YYYY}-` ergibt PL-2026-0001.
+- **Rechnungsnummer-Präfix**: `{YYYY}` wird zum Jahr, `{YY}` zur zweistelligen Jahreszahl, `{MM}` zum Monat und `{DD}` zum Tag der Rechnung. Dahinter setzt Layra fünf zufällige Ziffern: `RE-{YYYY}{MM}{DD}-` ergibt RE-20261225-48213.
 - **Zahlungsziel** in Tagen.
 - **Überschrift**, **Einleitung** (`{name}` wird zum Firmennamen) und **Schlusstext** der Rechnung.
 - **Angebot**: eigene Überschrift, Einleitung und Gültigkeit in Tagen.
@@ -686,7 +686,7 @@ Hast du Layra mit erfundenen Aufträgen und Artikeln ausprobiert, räumst du sie
 
 - Bereiche ohne Haken bleiben unverändert. Löschst du nur die Drucke, behalten die Spulen ihr jetziges Gewicht. Löschst du nur die Aufträge, behalten die Artikel ihren Bestand.
 - Laufende Angebote bei eBay und Etsy und eBay-Gutscheine beendet Layra vorher. Klappt das nicht, löscht Layra nichts, außer du setzt den Haken **auch löschen, wenn sich ein Angebot nicht beenden lässt**.
-- Rechnungsnummern fangen wieder von vorne an. **Hast du schon echte Rechnungen verschickt, lass diesen Bereich stehen:** Du musst sie aufbewahren, und jede Nummer darf es nur einmal geben.
+- **Hast du schon echte Rechnungen verschickt, lass Aufträge und Rechnungen stehen:** Du musst sie aufbewahren.
 - Vorher macht Layra ein Backup („vor Zurücksetzen“). Spielst du es ein, ist alles wieder da. Es wird wie jedes andere Backup irgendwann aufgeräumt. Lade es herunter, wenn du es länger brauchst.
 
 ### E-Mail
@@ -748,7 +748,7 @@ In Layra unter **Einstellungen → eBay**:
 - Nur in der **Sandbox**: Neue Sandbox-Testbenutzer haben keine Geschäftsrichtlinien, und die Sandbox-Seiten von eBay dafür funktionieren nicht zuverlässig. **Sandbox-Richtlinien anlegen** schaltet die Richtlinien für den verbundenen Testbenutzer frei, legt je eine Test-Richtlinie für Zahlung, Rücknahme und Versand an (sofern noch keine da ist) und wählt sie aus. Meldet eBay fehlende Berechtigung, trenne die Verbindung und verbinde neu (Verbindungen vor Layra 2.16.2 dürfen keine Richtlinien anlegen).
 - **Kategorie-Nr.**: die eBay-Kategorie für deine Custom-Drucke. Du findest die Nummer, wenn du auf eBay.de in die Kategorie gehst (Zahl in der Adresse) oder beim Einstellen eines Artikels.
 - **Artikelstandort**: PLZ, Ort und Land, von wo du versendest.
-- **Titel**: Vorlage mit `{kunde}` (Vorname und erster Buchstabe des Nachnamens), `{titel}` (Auftragstitel ohne „Anfrage:“) und `{nr}` (Auftragsnummer, z. B. 48213). eBay erlaubt 80 Zeichen, Layra kürzt.
+- **Titel**: Vorlage mit `{kunde}` (Vorname und erster Buchstabe des Nachnamens), `{titel}` (Auftragstitel ohne „Anfrage:“) und `{nr}` (Auftragsnummer, z. B. A-20261225-48213). eBay erlaubt 80 Zeichen, Layra kürzt.
 - **Artikelmerkmale**: Merkmale, die deine Kategorie verlangt, eins pro Zeile, zum Beispiel `Marke: Markenlos`. Mehrere Werte mit `|` trennen. Fehlt eines, nennt eBay es in der Fehlermeldung beim Einstellen.
 - **Automatisch einstellen**:
   - *nie*: nur mit dem Knopf im Auftrag.
@@ -876,7 +876,7 @@ Wenn deine eufymake2mqtt-Installation unter einem anderen Topic sendet (z. B. `a
 
 **Ich habe mich auf einer Rechnung vertan.** Rechnung stornieren, Auftrag korrigieren, neue Rechnung erstellen. Die stornierte Rechnung bleibt der Vollständigkeit halber in der Liste.
 
-**Kann ich eine Rechnungsnummer selbst festlegen?** Die Nummern laufen automatisch weiter. Das Präfix stellst du unter Firma & Rechnung ein.
+**Kann ich eine Rechnungsnummer selbst festlegen?** Nein, die fünf Ziffern am Ende vergibt Layra zufällig und nie doppelt. Das Präfix stellst du unter Firma & Rechnung ein.
 
 **Die Testmail kommt nicht an.** Prüfe Server, Port und Verschlüsselung (587 mit STARTTLS oder 465 mit SSL/TLS) und ob die Absenderadresse zu deinem Postfach gehört. Die Fehlermeldung des Servers steht im Hinweis. Fehlgeschlagene Mails zu einem Auftrag siehst du dort unter **E-Mails**.
 

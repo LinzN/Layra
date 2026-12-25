@@ -2,8 +2,8 @@
 //!
 //! An order collects tracked prints and free positions (work, shipping, …). An invoice is
 //! a frozen copy of an order at the time it was written: later changes to the order do not
-//! change an issued invoice. Invoices are never deleted, only cancelled, so the numbers
-//! stay without gaps.
+//! change an issued invoice. Invoices are never deleted, only cancelled, so no
+//! number is ever used twice.
 
 use crate::db::{Db, DbResult};
 use crate::sql::{params, OptionalExtension};
@@ -72,35 +72,49 @@ CREATE TABLE IF NOT EXISTS products (
 );
 "#;
 
-/// Smallest random order number. Orders from before 2.38.0 count up from 1.
-const FIRST_RANDOM_ID: i64 = 10_000;
+/// The random part of order and invoice numbers has five digits: 10000 to 99999.
+const RANDOM_FIRST: i64 = 10_000;
+const RANDOM_COUNT: i64 = 90_000;
 
-/// The number customers see: the random id ("48213"), or "A-12" for orders from before 2.38.0,
-/// because their customers already know them by that number.
+fn random_number() -> DbResult<i64> {
+    let mut b = [0u8; 8];
+    getrandom::fill(&mut b).map_err(err)?;
+    Ok(RANDOM_FIRST + (u64::from_le_bytes(b) % RANDOM_COUNT as u64) as i64)
+}
+
+/// The number customers see. The id of an order is its date plus a random number, so
+/// 2026122548213 is "A-20261225-48213". Older orders keep the number their customers know:
+/// "A-12" (before 2.38.0) or just "48213" (2.38.0).
 pub fn order_number(id: i64) -> String {
-    if id < FIRST_RANDOM_ID { format!("A-{id}") } else { id.to_string() }
-}
-
-/// Reads a number as typed by a customer ("48213", "A-12", "a12").
-pub fn parse_order_number(s: &str) -> Option<i64> {
-    s.trim().trim_start_matches(['A', 'a']).trim_start_matches('-').parse().ok()
-}
-
-/// Random id for a new order: five digits, more only once those are nearly used up. Numbers of
-/// deleted orders that an invoice, a mail or a sale still refers to are not given out again.
-fn free_order_id(c: &crate::sql::Conn) -> DbResult<i64> {
-    let mut first = FIRST_RANDOM_ID;
-    loop {
-        for _ in 0..50 {
-            let mut b = [0u8; 8];
-            getrandom::fill(&mut b).map_err(err)?;
-            let id = first + (u64::from_le_bytes(b) % (9 * first as u64)) as i64;
-            if !order_id_used(c, id)? {
-                return Ok(id);
-            }
-        }
-        first *= 10;
+    let (date, random) = (id / 100_000, id % 100_000);
+    match id {
+        _ if date > 0 => format!("A-{date}-{random:05}"),
+        _ if id >= RANDOM_FIRST => id.to_string(),
+        _ => format!("A-{id}"),
     }
+}
+
+/// Reads a number as typed by a customer ("A-20261225-48213", "a 20261225 48213", "A-12").
+pub fn parse_order_number(s: &str) -> Option<i64> {
+    let digits: String = s.trim().trim_start_matches(['A', 'a']).chars().filter(|c| *c != '-' && !c.is_whitespace()).collect();
+    if !digits.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// Id for a new order (see [`order_number`]). Numbers of deleted orders that an invoice, a mail
+/// or a sale still refers to are not given out again.
+fn free_order_id(c: &crate::sql::Conn, date: chrono::NaiveDate) -> DbResult<i64> {
+    use chrono::Datelike;
+    let day = date.year() as i64 * 10_000 + date.month() as i64 * 100 + date.day() as i64;
+    for _ in 0..1000 {
+        let id = day * 100_000 + random_number()?;
+        if !order_id_used(c, id)? {
+            return Ok(id);
+        }
+    }
+    Err("Keine freie Auftragsnummer gefunden".into())
 }
 
 fn order_id_used(c: &crate::sql::Conn, id: i64) -> DbResult<bool> {
@@ -149,7 +163,8 @@ pub struct Company {
     pub bank: String,
     pub iban: String,
     pub bic: String,
-    /// Invoice number prefix, `{YYYY}` becomes the year: `PL-{YYYY}-` → `PL-2026-0001`.
+    /// Start of the invoice number, `{YYYY}`/`{YY}`, `{MM}` and `{DD}` become the invoice date:
+    /// `PL-{YYYY}{MM}{DD}-` → `PL-20261225-48213`.
     pub invoice_prefix: String,
     pub payment_days: u32,
     /// Small business (§ 19 UStG): no VAT, with the legal note on the invoice.
@@ -182,7 +197,7 @@ impl Default for Company {
             bank: String::new(),
             iban: String::new(),
             bic: String::new(),
-            invoice_prefix: "RE-{YYYY}-".into(),
+            invoice_prefix: "RE-{YYYY}{MM}{DD}-".into(),
             payment_days: 14,
             small_business: true,
             greeting: "Vielen Dank für deine Bestellung!".into(),
@@ -424,16 +439,43 @@ fn row_invoice(r: &crate::sql::Row) -> crate::sql::Result<Invoice> {
 const INVOICE_COLS: &str = "id, number, order_id, date, service_date, due_date, customer_name, customer_address, \
      customer_email, items_json, total, note, status, paid_date, created";
 
-/// Next free invoice number for the prefix template, e.g. `PL-2026-0007`.
-pub fn next_number(existing: &[String], prefix_template: &str, year: i32) -> String {
-    let prefix = prefix_template.replace("{YYYY}", &year.to_string()).replace("{YY}", &format!("{:02}", year % 100));
-    let max = existing
+/// Fills in the date: `RE-{YYYY}{MM}{DD}-` → `RE-20261225-`.
+fn fill_prefix(template: &str, date: chrono::NaiveDate) -> String {
+    [("{YYYY}", "%Y"), ("{YY}", "%y"), ("{MM}", "%m"), ("{DD}", "%d")]
         .iter()
-        .filter_map(|n| n.strip_prefix(&prefix))
-        .filter_map(|rest| rest.parse::<u32>().ok())
-        .max()
-        .unwrap_or(0);
-    format!("{prefix}{:04}", max + 1)
+        .fold(template.to_string(), |s, (key, f)| s.replace(key, &date.format(f).to_string()))
+}
+
+/// Number of a new invoice: prefix plus a random number, `RE-20261225-48213`. Invoices are never
+/// deleted, so no number is given out twice.
+pub fn new_invoice_number(existing: &[String], prefix_template: &str, date: chrono::NaiveDate) -> DbResult<String> {
+    let prefix = fill_prefix(prefix_template, date);
+    for _ in 0..1000 {
+        let number = format!("{prefix}{}", random_number()?);
+        if !existing.contains(&number) {
+            return Ok(number);
+        }
+    }
+    Err("Keine freie Rechnungsnummer gefunden, bitte das Präfix ändern".into())
+}
+
+/// Until 2.38 invoices were counted per year (`RE-{YYYY}-`). Puts month and day into the stored
+/// prefix, once: whoever takes them out again later keeps it that way.
+pub fn date_invoice_prefix(c: &crate::sql::Conn) -> DbResult<()> {
+    let get = |key: &str| c.query_row("SELECT value FROM settings WHERE key = ?1", params![key], |r| r.get::<_, String>(0)).optional().map_err(err);
+    if get("invoice_prefix_dated")?.is_some() {
+        return Ok(());
+    }
+    if let Some(mut company) = get("company")?.and_then(|v| serde_json::from_str::<Company>(&v).ok()) {
+        let p = &company.invoice_prefix;
+        if !p.contains("{MM}") && !p.contains("{DD}") {
+            let year = if p.contains("{YYYY}") { "{YYYY}" } else { "{YY}" };
+            company.invoice_prefix = p.replacen(year, &format!("{year}{{MM}}{{DD}}"), 1);
+            c.execute("UPDATE settings SET value = ?1 WHERE key = 'company'", params![serde_json::to_string(&company).map_err(err)?]).map_err(err)?;
+        }
+    }
+    c.execute("INSERT INTO settings (key, value) VALUES ('invoice_prefix_dated', '1')", []).map_err(err)?;
+    Ok(())
 }
 
 impl Db {
@@ -519,7 +561,7 @@ impl Db {
             return Err("Ungültiger Status".into());
         }
         let c = self.c();
-        let id = free_order_id(&c)?;
+        let id = free_order_id(&c, today())?;
         c.execute(
             "INSERT INTO orders (id, title, customer_name, customer_address, customer_email, note, status, created)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -991,7 +1033,6 @@ impl Db {
             })
             .collect();
         let total = round2(frozen.iter().map(|i| i.total).sum());
-        use chrono::Datelike;
 
         let mut c = self.c();
         let tx = c.transaction().map_err(err)?;
@@ -1000,7 +1041,7 @@ impl Db {
             let rows = st.query_map([], |r| r.get(0)).map_err(err)?;
             rows.collect::<Result<_, _>>().map_err(err)?
         };
-        let number = next_number(&existing, &company.invoice_prefix, date.year());
+        let number = new_invoice_number(&existing, &company.invoice_prefix, date)?;
         tx.execute(
             "INSERT INTO invoices (number, order_id, date, service_date, due_date, customer_name, customer_address,
                  customer_email, items_json, total, note, created)
@@ -1053,16 +1094,33 @@ mod tests {
 
     #[test]
     fn numbering() {
-        let ex = vec!["PL-2026-0001".to_string(), "PL-2026-0009".into(), "PL-2025-0042".into(), "X".into()];
-        assert_eq!(next_number(&ex, "PL-{YYYY}-", 2026), "PL-2026-0010");
-        assert_eq!(next_number(&ex, "PL-{YYYY}-", 2027), "PL-2027-0001");
-        assert_eq!(next_number(&[], "RE", 2026), "RE0001");
+        let d = chrono::NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
+        assert_eq!(fill_prefix("RE-{YYYY}{MM}{DD}-", d), "RE-20261205-");
+        assert_eq!(fill_prefix("{YY}/{MM}", d), "26/12");
+        // all but one number of the day are taken: only the free one or an error, never a duplicate
+        let mut ex: Vec<String> = (10_000..100_000).map(|n| format!("RE-20261205-{n}")).collect();
+        assert!(new_invoice_number(&ex[..1000], "RE-{YYYY}{MM}{DD}-", d).is_ok_and(|n| !ex[..1000].contains(&n)));
+        let free = ex.pop().unwrap();
+        assert!(new_invoice_number(&ex, "RE-{YYYY}{MM}{DD}-", d).map_or(true, |n| n == free));
+    }
+
+    #[test]
+    fn old_invoice_prefix_gets_the_date_once() {
+        let db = Db::open_memory();
+        let prefix = |db: &Db| db.company().invoice_prefix;
+        db.save_company(&Company { invoice_prefix: "RE-{YYYY}-".into(), name: "PrintLab".into(), ..Company::default() }).unwrap();
+        db.c().execute("DELETE FROM settings WHERE key = 'invoice_prefix_dated'", []).unwrap();
+        date_invoice_prefix(&db.c()).unwrap();
+        assert_eq!((prefix(&db).as_str(), db.company().name.as_str()), ("RE-{YYYY}{MM}{DD}-", "PrintLab"));
+        db.save_company(&Company { invoice_prefix: "RE-{YYYY}-".into(), ..Company::default() }).unwrap();
+        date_invoice_prefix(&db.c()).unwrap();
+        assert_eq!(prefix(&db), "RE-{YYYY}-", "changed back by the user");
     }
 
     #[test]
     fn order_to_invoice() {
         let db = Db::open_memory();
-        db.save_company(&Company { invoice_prefix: "PL-{YYYY}-".into(), ..Company::default() }).unwrap();
+        db.save_company(&Company { invoice_prefix: "PL-{YYYY}{MM}{DD}-".into(), ..Company::default() }).unwrap();
         let o = db.create_order(&OrderInput { title: "Hasen".into(), ..OrderInput::default() }).unwrap();
         assert!(db.create_invoice(o, &InvoiceInput::default()).unwrap_err().contains("Kundenname"));
         db.update_order(o, &OrderInput { customer_name: "Max Muster".into(), customer_address: "Weg 1\n12345 Ort".into(), ..OrderInput::default() }).unwrap();
@@ -1071,12 +1129,12 @@ mod tests {
         let job = db.create_job("u1", "bunny.gcode", Some(0)).unwrap();
         db.add_item(o, &ItemInput { job_id: Some(job), description: "Bunny schwarz".into(), quantity: Some(2.0), unit_price: 12.99, cost: 3.1 }).unwrap();
         let o2 = db.create_order(&OrderInput::default()).unwrap();
-        assert!(db.add_item(o2, &ItemInput { job_id: Some(job), ..ItemInput::default() }).unwrap_err().contains(&o.to_string()));
+        assert!(db.add_item(o2, &ItemInput { job_id: Some(job), ..ItemInput::default() }).unwrap_err().contains(&order_number(o)));
         db.add_item(o, &ItemInput { description: "Versand".into(), unit_price: 4.5, ..ItemInput::default() }).unwrap();
 
         let id = db.create_invoice(o, &InvoiceInput { date: Some("2026-12-06".into()), ..InvoiceInput::default() }).unwrap();
         let inv = db.invoice(id).unwrap().unwrap();
-        assert_eq!(inv.number, "PL-2026-0001");
+        assert!(inv.number.starts_with("PL-20261206-") && inv.number.len() == 17, "{}", inv.number);
         assert_eq!(inv.items.len(), 2);
         assert!((inv.total - 30.48).abs() < 1e-9);
         assert_eq!(inv.due_date, "2026-12-20");
@@ -1087,7 +1145,7 @@ mod tests {
         db.update_item(items[0].id, &ItemInput { description: "geändert".into(), quantity: Some(1.0), unit_price: 1.0, ..ItemInput::default() }).unwrap();
         assert_eq!(db.invoice(id).unwrap().unwrap().items[0].description, "Bunny schwarz");
         let id2 = db.create_invoice(o, &InvoiceInput { date: Some("2026-12-07".into()), ..InvoiceInput::default() }).unwrap();
-        assert_eq!(db.invoice(id2).unwrap().unwrap().number, "PL-2026-0002");
+        assert!(db.invoice(id2).unwrap().unwrap().number.starts_with("PL-20261207-"));
 
         db.set_invoice_status(id, "bezahlt", Some("2026-12-10")).unwrap();
         assert_eq!(db.invoice(id).unwrap().unwrap().paid_date.as_deref(), Some("2026-12-10"));
@@ -1142,7 +1200,7 @@ mod tests {
         assert_eq!(db.items(o).unwrap()[0].description, "Rabatt");
 
         let q = db.quote(o).unwrap();
-        assert_eq!(q.number, o.to_string());
+        assert_eq!(q.number, order_number(o));
         assert!((q.total - 12.0).abs() < 1e-9);
         let pdf = crate::invoice::render_doc(&q, &db.company(), None, crate::invoice::Kind::Quote).unwrap();
         assert!(pdf.starts_with(b"%PDF"));
@@ -1159,15 +1217,28 @@ mod tests {
     fn order_numbers() {
         assert_eq!(order_number(12), "A-12");
         assert_eq!(order_number(48213), "48213");
-        for (s, id) in [(" 48213 ", 48213), ("A-12", 12), ("a12", 12), ("A-48213", 48213)] {
+        assert_eq!(order_number(2026122548213), "A-20261225-48213");
+        for (s, id) in [
+            (" A-20261225-48213 ", 2026122548213),
+            ("a 20261225 48213", 2026122548213),
+            ("20261225-48213", 2026122548213),
+            ("48213", 48213),
+            ("A-12", 12),
+            ("a12", 12),
+        ] {
             assert_eq!(parse_order_number(s), Some(id));
         }
         assert_eq!(parse_order_number("A-"), None);
+        assert_eq!(parse_order_number("A-+12"), None);
 
         let db = Db::open_memory();
         let ids: std::collections::HashSet<i64> = (0..200).map(|_| db.create_order(&OrderInput::default()).unwrap()).collect();
         assert_eq!(ids.len(), 200);
-        assert!(ids.iter().all(|id| (10_000..100_000).contains(id)));
+        for id in &ids {
+            let n = order_number(*id);
+            assert_eq!(n.len(), "A-20261225-48213".len(), "{n}");
+            assert_eq!(parse_order_number(&n), Some(*id));
+        }
 
         // the number of a deleted order stays reserved while an invoice shows it
         let o = db.create_order(&OrderInput { customer_name: "Max".into(), customer_address: "Weg 1".into(), ..OrderInput::default() }).unwrap();

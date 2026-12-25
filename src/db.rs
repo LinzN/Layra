@@ -675,6 +675,7 @@ impl Db {
             )
             .map_err(err)?;
         }
+        crate::orders::date_invoice_prefix(conn)?;
         Ok(())
     }
 

@@ -250,8 +250,8 @@ dialog .df { padding: 14px 22px; border-top: 1px solid var(--line); background: 
 // ---------- helpers ----------
 const $ = (s, el = document) => el.querySelector(s);
 const nf = (d) => new Intl.NumberFormat("de-DE", { minimumFractionDigits: d, maximumFractionDigits: d });
-// Order number as customers see it (like orders::order_number): orders from before 2.38.0 are "A-12"
-const onr = (id) => (id < 10000 ? `A-${id}` : `${id}`);
+// Order number as customers see it, same as orders::order_number: 2026122548213 is "A-20261225-48213"
+const onr = (id) => (id >= 1e5 ? `A-${Math.floor(id / 1e5)}-${String(id % 1e5).padStart(5, "0")}` : id >= 1e4 ? `${id}` : `A-${id}`);
 const eur = (v) => nf(2).format(v || 0) + " €";
 const grams = (v) => (Math.abs(v) >= 1000 ? nf(2).format(v / 1000) + " kg" : nf(0).format(v || 0) + " g");
 const num = (v, d = 1) => nf(d).format(v || 0);
@@ -1553,7 +1553,7 @@ views.order = async (id) => {
   };
   $("#oinv").onclick = async () => {
     if ($("#of").querySelector("[name=customer_name]").value !== ord.customer_name) { toast("Bitte zuerst den Auftrag speichern", true); return; }
-    await dialog("Rechnung erstellen", `<p class="muted">Kunde und ${o.positions.length} Position(en) über ${eur(o.total)} werden auf die Rechnung übernommen. Die Rechnungsnummer wird fortlaufend vergeben.</p>
+    await dialog("Rechnung erstellen", `<p class="muted">Kunde und ${o.positions.length} Position(en) über ${eur(o.total)} werden auf die Rechnung übernommen. Die Rechnungsnummer vergibt Layra automatisch.</p>
       <div class="form"><label class="f">Rechnungsdatum<input type="date" name="date" value="${today()}"></label>
       <label class="f">Liefer-/Leistungsdatum<input type="date" name="service_date" value="${today()}"></label>
       <label class="f wide">Hinweis auf der Rechnung (optional)<textarea name="note" rows="2"></textarea></label></div>`,
@@ -2554,7 +2554,7 @@ views.settings = async () => {
           ${cf("bank", "Bank")}
           ${cf("iban", "IBAN")}
           ${cf("bic", "BIC")}
-          ${cf("invoice_prefix", "Rechnungsnummer-Präfix", "RE-{YYYY}-")}
+          ${cf("invoice_prefix", "Rechnungsnummer-Präfix", "RE-{YYYY}{MM}{DD}-")}
           <label class="f">Zahlungsziel (Tage)<input type="number" min="0" step="1" name="payment_days" value="${c.payment_days}"></label>
           ${cf("greeting", "Überschrift", "", true)}
           ${cf("intro", "Einleitung ({name} = Firmenname)", "", true)}
@@ -2564,7 +2564,7 @@ views.settings = async () => {
           <label class="f">Angebot gültig (Tage)<input type="number" min="1" step="1" name="quote_days" value="${c.quote_days}"></label>
         </div>
         <div class="row" style="margin-top:14px"><label class="small"><input type="checkbox" name="small_business" ${c.small_business ? "checked" : ""}> Kleinunternehmer gem. § 19 UStG (keine Umsatzsteuer)</label><span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
-        <div class="small muted" style="margin-top:6px">Präfix: <code>{YYYY}</code> wird zum Jahr, z. B. <code>PL-{YYYY}-</code> → PL-2026-0001.</div>
+        <div class="small muted" style="margin-top:6px">Präfix: <code>{YYYY}</code>, <code>{MM}</code> und <code>{DD}</code> werden zum Rechnungsdatum, dahinter kommt eine zufällige, einmalige Nummer, z. B. <code>RE-{YYYY}{MM}{DD}-</code> → RE-20261225-48213.</div>
       </form>
       <form class="card" id="bkf"><h3>Backups</h3>
         <div class="small muted" style="margin-bottom:10px">Layra sichert automatisch alle Daten: Aufträge, Rechnungen, Kunden, Artikel mit Bildern, Lager, Einstellungen. Jedes Backup ist eine ZIP-Datei, in der zusätzlich alle Rechnungen als PDF liegen, nach Jahren sortiert. Die kannst du auch ohne Layra öffnen.</div>
@@ -2825,7 +2825,7 @@ views.settings = async () => {
     const p = dialog("Daten zurücksetzen", `
       <p>Was soll gelöscht werden?</p>
       <div class="rslist">${r.areas.map((a) => `<label class="rsrow"><input type="checkbox" data-area="${a.key}" ${a.on ? "checked" : ""}><span><strong>${esc(a.label)}</strong> <span class="badge">${num(a.count, 0)}</span>${a.hint ? `<span class="small muted">${esc(a.hint)}</span>` : ""}</span></label>`).join("")}</div>
-      <div id="rsinv" class="small" style="color:var(--warn);margin-top:12px">Hast du schon echte Rechnungen verschickt? Die musst du aufbewahren, und ihre Nummern würden ein zweites Mal vergeben. Dann lass Aufträge und Rechnungen stehen.</div>
+      <div id="rsinv" class="small" style="color:var(--warn);margin-top:12px">Hast du schon echte Rechnungen verschickt? Die musst du aufbewahren. Dann lass Aufträge und Rechnungen stehen.</div>
       <div id="rsoff" class="small" style="margin-top:12px"></div>
       <label class="f" style="margin-top:14px">Zur Bestätigung „${esc(r.confirm)}“ eintippen<input id="rsword" autocomplete="off" autocapitalize="off" required></label>
       <p class="small muted">Layra macht vorher ein Backup. Was du nicht ankreuzt, bleibt unverändert.</p>`,
