@@ -1,0 +1,242 @@
+//! Internal calculation of an order position: how its price came about (print time, grams,
+//! filament, power, wear, labor, margin, eBay fee). Only for the owner: it is stored in its own
+//! column of order_items and never goes into quotes, invoices, mails, eBay or the shop API.
+//! The values can be replaced with the real ones from the slicer and calculated again.
+
+use crate::calc::{CalcFilament, CalcRequest, CalcResult};
+use crate::db::{Db, DbResult};
+use crate::orders::round2;
+use crate::sql::{params, OptionalExtension};
+use serde::{Deserialize, Serialize};
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+pub const MIGRATIONS: &[(&str, &str, &str)] = &[("order_items", "calc", "TEXT NOT NULL DEFAULT ''")];
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Filament {
+    /// "PLA Schwarz", only for the display.
+    pub label: String,
+    /// For all pieces together.
+    pub grams: f64,
+    pub price_per_kg: f64,
+}
+
+/// The inputs of a position's calculation, as the shop or the calculator used them.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ItemCalc {
+    /// "shop" (estimate of a shop request) or "kalkulator".
+    pub source: String,
+    /// Print time for all pieces, in hours.
+    pub hours: f64,
+    pub quantity: u32,
+    pub filaments: Vec<Filament>,
+    pub labor_minutes: f64,
+    pub extras: f64,
+    /// Printer and material for the learned power (empty = any).
+    pub printer: String,
+    pub material: String,
+    pub cover: Option<bool>,
+    /// Chamber heater (None = learned).
+    pub heater_w: Option<f64>,
+    /// Surcharge for further colors (shop), on the whole position.
+    pub color_fee: f64,
+    /// Lowest price of the whole position (shop).
+    pub min_price: f64,
+    /// "ebay", "etsy" or "direkt": the channel's fees go on top of the price.
+    pub channel: String,
+    /// Shipping the buyer pays, the fees are charged on it, too.
+    pub shipping: f64,
+    /// true: every piece is one sale (calculator), false: the position is one sale (shop request).
+    pub per_piece_sale: bool,
+    /// What the values are based on, e.g. "Qualität Standard, 14 g/h geschätzt".
+    pub note: String,
+    /// The values were replaced by hand (e.g. from the slicer).
+    pub edited: bool,
+    /// Result when it was last calculated.
+    pub result: Option<ItemCalcResult>,
+}
+
+impl Default for ItemCalc {
+    fn default() -> Self {
+        Self {
+            source: "kalkulator".into(),
+            hours: 0.0,
+            quantity: 1,
+            filaments: Vec::new(),
+            labor_minutes: 0.0,
+            extras: 0.0,
+            printer: String::new(),
+            material: String::new(),
+            cover: None,
+            heater_w: None,
+            color_fee: 0.0,
+            min_price: 0.0,
+            channel: "ebay".into(),
+            shipping: 0.0,
+            per_piece_sale: true,
+            note: String::new(),
+            edited: false,
+            result: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ItemCalcResult {
+    pub filament_grams: f64,
+    pub filament: f64,
+    pub energy_kwh: f64,
+    pub electricity: f64,
+    pub printer_w: f64,
+    pub heater_w: f64,
+    pub printer_basis: String,
+    pub wear: f64,
+    pub failure: f64,
+    pub labor: f64,
+    pub extras: f64,
+    pub total_cost: f64,
+    pub margin: f64,
+    /// Raised to the minimum price (shop).
+    pub min_price_added: f64,
+    pub color_fee: f64,
+    /// Price without the channel's fees.
+    pub net: f64,
+    /// The channel's fees for the whole position (estimated).
+    pub fee: f64,
+    /// Price of the whole position, rounded to cents.
+    pub price: f64,
+    pub price_per_piece: f64,
+    pub cost_per_piece: f64,
+    /// When it was calculated (RFC 3339).
+    pub at: String,
+}
+
+/// Calculates the position again, with today's settings (power, prices, fee rates).
+pub fn compute(db: &Db, c: &ItemCalc) -> ItemCalcResult {
+    let qty = c.quantity.max(1);
+    let req = CalcRequest {
+        hours: c.hours.max(0.0),
+        minutes: 0.0,
+        filaments: c.filaments.iter().map(|f| CalcFilament { grams: f.grams.max(0.0), price_per_kg: f.price_per_kg.max(0.0) }).collect(),
+        labor_minutes: c.labor_minutes.max(0.0),
+        extras: c.extras.max(0.0),
+        quantity: qty,
+        power_w: None,
+        heater_w: c.heater_w,
+        printer: Some(c.printer.clone()).filter(|p| !p.is_empty()),
+        material: Some(c.material.clone()).filter(|m| !m.is_empty()),
+        cover: c.cover,
+        ..CalcRequest::default()
+    };
+    let r: CalcResult = crate::power_stats::calculate(db, &req, &db.settings());
+    let base = r.price.max(c.min_price.max(0.0));
+    let color_fee = c.color_fee.max(0.0);
+    let net = base + color_fee;
+    let fees = match c.channel.as_str() {
+        "ebay" => Some(db.ebay_settings().channel_fees()),
+        "etsy" => Some(db.etsy_settings().channel_fees()),
+        _ => None,
+    };
+    let shipping = c.shipping.max(0.0);
+    let (price, fee) = match fees {
+        Some(f) if net > 0.0 && c.per_piece_sale => {
+            let p = f.gross_up(net / qty as f64, shipping);
+            (p * qty as f64, f.fee(p + shipping) * qty as f64)
+        }
+        Some(f) if net > 0.0 => {
+            let p = f.gross_up(net, shipping);
+            (p, f.fee(p + shipping))
+        }
+        _ => (net, 0.0),
+    };
+    let per_piece = round2(price / qty as f64);
+    ItemCalcResult {
+        filament_grams: r.filament_grams,
+        filament: r.filament,
+        energy_kwh: r.energy_kwh,
+        electricity: r.electricity,
+        printer_w: r.printer_w,
+        heater_w: r.heater_w,
+        printer_basis: r.printer_basis,
+        wear: r.wear,
+        failure: r.failure,
+        labor: r.labor,
+        extras: r.extras,
+        total_cost: r.total_cost,
+        margin: r.margin,
+        min_price_added: base - r.price,
+        color_fee,
+        net,
+        fee: round2(fee),
+        price: round2(per_piece * qty as f64),
+        price_per_piece: per_piece,
+        cost_per_piece: r.cost_per_piece,
+        at: crate::db::now(),
+    }
+}
+
+impl Db {
+    pub fn item_calc(&self, item_id: i64) -> DbResult<Option<ItemCalc>> {
+        let raw: Option<String> = self
+            .c()
+            .query_row("SELECT calc FROM order_items WHERE id = ?1", params![item_id], |r| r.get(0))
+            .optional()
+            .map_err(err)?;
+        Ok(raw.filter(|s| !s.is_empty()).and_then(|s| serde_json::from_str(&s).ok()))
+    }
+
+    pub fn set_item_calc(&self, item_id: i64, c: &ItemCalc) -> DbResult<()> {
+        let json = serde_json::to_string(c).map_err(err)?;
+        self.c().execute("UPDATE order_items SET calc = ?2 WHERE id = ?1", params![item_id, json]).map_err(err)?;
+        Ok(())
+    }
+
+    /// Stores the calculation with a fresh result.
+    pub fn save_item_calc(&self, item_id: i64, mut c: ItemCalc) -> DbResult<ItemCalc> {
+        c.quantity = c.quantity.max(1);
+        c.result = Some(compute(self, &c));
+        self.set_item_calc(item_id, &c)?;
+        Ok(c)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::orders::{ItemInput, OrderInput};
+
+    #[test]
+    fn stored_apart_and_recalculated() {
+        let db = Db::open_memory();
+        let o = db.create_order(&OrderInput { title: "Test".into(), ..Default::default() }).unwrap();
+        let id = db.add_item(o, &ItemInput { description: "Druck".into(), quantity: Some(2.0), unit_price: 9.0, cost: 3.0, ..Default::default() }).unwrap();
+        assert!(db.item_calc(id).unwrap().is_none());
+        let c = ItemCalc {
+            hours: 3.0,
+            quantity: 2,
+            filaments: vec![Filament { label: "PLA Schwarz".into(), grams: 80.0, price_per_kg: 20.0 }],
+            labor_minutes: 15.0,
+            channel: "direkt".into(),
+            ..Default::default()
+        };
+        let saved = db.save_item_calc(id, c.clone()).unwrap();
+        let r = saved.result.clone().unwrap();
+        assert!((r.filament - 1.6).abs() < 1e-9 && r.fee == 0.0);
+        assert_eq!(r.price, round2(r.price_per_piece * 2.0));
+        let back = db.item_calc(id).unwrap().unwrap();
+        assert_eq!((back.hours, back.filaments.clone(), back.result.map(|r| r.price)), (saved.hours, saved.filaments.clone(), Some(r.price)));
+        // on eBay the fee goes on top, the cost stays
+        let e = compute(&db, &ItemCalc { channel: "ebay".into(), shipping: 4.0, ..c.clone() });
+        assert!(e.price > r.price && e.fee > 0.0);
+        assert!((e.cost_per_piece - r.cost_per_piece).abs() < 1e-9);
+        // the position the quote and invoice show knows nothing of it
+        let item = db.items(o).unwrap().remove(0);
+        assert!(!serde_json::to_string(&item).unwrap().contains("filament"));
+    }
+}

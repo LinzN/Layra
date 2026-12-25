@@ -479,6 +479,8 @@ Rechts stehen die Positionen. Du kannst hinzufügen:
 
 Mit **↑** und **↓** änderst du die Reihenfolge, **Bearbeiten** ändert Text, Menge, Preis und Kosten, **Entfernen** nimmt die Position heraus (der Druck selbst bleibt erhalten und ist wieder frei).
 
+**Kalkulation** (nur für dich): zeigt, wie der Preis einer Position zustande kam, mit Druckzeit, Gramm je Filament, Filament, Strom, Verschleiß, Fehldruck-Puffer, Arbeitszeit, Extras, Marge, Mindestpreis, Farbaufschlag und eBay-Gebühr. Layra speichert das für Positionen aus Shop-Anfragen (geschätzt aus dem Modell) und aus dem Kalkulator. Hast du das Modell im Slicer vorbereitet, trägst du dort die echte Druckzeit und die Gramm pro Filament ein (mit **+ Filament** eine Zeile je Farbe), dazu Arbeitszeit oder Extras. Layra rechnet sofort neu und zeigt den Preis im Auftrag neben dem neu berechneten. **Nur Kosten übernehmen** ändert nur die Kosten (der Preis für den Kunden bleibt), **Preis und Kosten übernehmen** auch den Einzelpreis. Läuft der Auftrag als eBay-Angebot, geht nur „Nur Kosten“; ist das Angebot verschickt oder schon eine Rechnung geschrieben, weist Layra darauf hin. Bei älteren Positionen ist keine Kalkulation gespeichert; dann trägst du die Werte selbst ein. Die Kalkulation steht nie auf Angebot, Rechnung, in Mails, bei eBay oder im Shop.
+
 Unten siehst du **Kosten**, **Gewinn** und **Summe** des Auftrags. Bei eBay-Bestellungen und laufenden eBay-Angeboten steht dazwischen **eBay-Gebühren**, die Layra vom Gewinn abzieht (mit „~“ geschätzt, sonst wie von eBay berechnet; siehe Einstellungen → eBay). Kosten und Gebühren stehen nie auf Angebot oder Rechnung.
 
 ### Rabattcodes

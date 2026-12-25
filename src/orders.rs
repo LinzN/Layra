@@ -746,7 +746,7 @@ impl Db {
     }
 
     /// Order of a position and whether it is the discount position.
-    fn item_order(&self, id: i64) -> DbResult<(i64, bool)> {
+    pub(crate) fn item_order(&self, id: i64) -> DbResult<(i64, bool)> {
         self.c()
             .query_row("SELECT order_id, discount FROM order_items WHERE id = ?1", params![id], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)))
             .optional()

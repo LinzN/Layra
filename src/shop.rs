@@ -212,6 +212,9 @@ pub struct Estimate {
     pub binding: bool,
     /// eBay fees in the price (every sale runs through an eBay listing), for the whole request.
     pub fee: f64,
+    /// How the price came about, stored with the order position (internal, never sent to the shop).
+    #[serde(skip)]
+    pub calc: Option<crate::item_calc::ItemCalc>,
 }
 
 /// eBay fees for the shop estimate: the request is sold as one eBay listing, its shipping
@@ -330,6 +333,26 @@ pub fn estimate(
         available: every_color && in_stock > 0.0 && in_stock >= grams * qty as f64,
         binding: false,
         fee: round2(fees.map(|f| f.fees.fee(price + f.shipping)).unwrap_or(0.0)),
+        calc: Some(crate::item_calc::ItemCalc {
+            source: "shop".into(),
+            hours: total_hours,
+            quantity: qty,
+            filaments: vec![crate::item_calc::Filament {
+                label: format!("{} {}", material.name, wanted.join(", ")).trim().to_string(),
+                grams: grams * qty as f64,
+                price_per_kg,
+            }],
+            labor_minutes: shop.labor_minutes,
+            extras: 0.0,
+            material: material.name.clone(),
+            color_fee,
+            min_price: shop.min_price,
+            channel: if fees.is_some() { "ebay".into() } else { "direkt".into() },
+            shipping: fees.map(|f| f.shipping).unwrap_or(0.0),
+            per_piece_sale: false,
+            note: format!("Geschätzt aus dem Modell: Qualität {}, {:.1} g/h Durchsatz, {:.0} % Füllung", quality.name, quality.speed_g_h, quality.infill_pct),
+            ..Default::default()
+        }),
     })
 }
 

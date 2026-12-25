@@ -1426,6 +1426,98 @@ function itemDialog(orderId, it) {
     }}]);
 }
 
+// Internal calculation of a position: shows how the price came about and lets you put in the
+// real values from the slicer. Never shown on quotes, invoices or eBay.
+async function itemCalcDialog(itemId) {
+  const r = await api(`/items/${itemId}/calc`);
+  const it = r.item;
+  const stored = r.calc;
+  const c = stored ? JSON.parse(JSON.stringify(stored)) : { source: "kalkulator", hours: 0, quantity: Math.max(1, Math.round(it.quantity)), filaments: [{ label: "", grams: 0, price_per_kg: 20 }], labor_minutes: 0, extras: 0, printer: "", material: "", cover: null, heater_w: null, color_fee: 0, min_price: 0, channel: "ebay", shipping: 0, per_piece_sale: true, note: "" };
+  if (!c.filaments.length) c.filaments.push({ label: "", grams: 0, price_per_kg: 20 });
+  const old = stored && stored.result;
+  const src = { shop: "Preisschätzung der Shop-Anfrage", kalkulator: "Kalkulator" }[c.source] || c.source;
+  const hm = (h) => { const m = Math.round((+h || 0) * 60); return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min`; };
+  const body = `
+    <p class="small muted" style="margin:0 0 10px">${stored ? `Aus: ${esc(src)}${c.edited ? " · von dir angepasst" : ""}${c.note ? `<br>${esc(c.note)}` : ""}` : "Für diese Position ist keine Kalkulation gespeichert (ältere Aufträge, freie Positionen oder erfasste Drucke). Trag die Werte aus dem Slicer ein, dann rechnet Layra sie aus."}
+      <br>Nur für dich: steht nie auf Angebot, Rechnung, in Mails oder bei eBay.</p>
+    ${r.locked ? `<p class="small" style="color:var(--bad);margin:0 0 10px">${esc(r.locked)}</p>` : r.warn ? `<p class="small" style="color:var(--warn, #b45309);margin:0 0 10px">${esc(r.warn)}</p>` : ""}
+    <div class="form">
+      <label class="f">Druckzeit Stunden<input type="number" min="0" step="1" name="h" value="${Math.floor(c.hours)}"></label>
+      <label class="f">Minuten<input type="number" min="0" max="59" step="1" name="m" value="${Math.round((c.hours - Math.floor(c.hours)) * 60)}"></label>
+      <label class="f">Stückzahl<input type="number" min="1" step="1" name="q" value="${c.quantity}"></label>
+      <label class="f">Arbeitszeit (min)<input type="number" min="0" step="1" name="lab" value="${c.labor_minutes}"></label>
+      <label class="f">Extras (€)<input type="number" min="0" step="0.1" name="ex" value="${c.extras}"></label>
+      <label class="f" title="Aufschlag des Shops für weitere Farben, auf die ganze Position">Farbaufschlag (€)<input type="number" min="0" step="0.1" name="cf" value="${c.color_fee}"></label>
+      <label class="f">Mindestpreis (€)<input type="number" min="0" step="0.5" name="mp" value="${c.min_price}"></label>
+      <label class="f">Verkauf über<select name="ch">${[["ebay", "eBay"], ["etsy", "Etsy"], ["direkt", "direkt"]].map(([k, t]) => `<option value="${k}" ${c.channel === k ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+      <label class="f" title="Was der Käufer für den Versand zahlt, die Gebühren fallen auch darauf an">Versand (€)<input type="number" min="0" step="0.01" name="sh" value="${c.shipping}"></label>
+    </div>
+    <h3 style="margin:14px 0 6px">Filament (alle Stück zusammen)</h3>
+    <table class="nostack"><thead><tr><th>Filament</th><th class="num">Menge (g)</th><th class="num">€/kg</th><th></th></tr></thead><tbody id="icfil"></tbody></table>
+    <button type="button" class="ghost" id="icaddf" style="margin-top:6px">+ Filament</button>
+    <div id="icres" style="margin-top:14px"></div>`;
+  const filRows = () => {
+    $("#icfil").innerHTML = c.filaments.map((f, i) => `<tr><td><input data-fl="${i}" value="${esc(f.label)}" placeholder="z. B. PLA Schwarz" style="width:100%"></td>
+      <td class="num"><input type="number" min="0" step="0.1" data-fg="${i}" value="${+(+f.grams).toFixed(1)}" style="width:90px"></td>
+      <td class="num"><input type="number" min="0" step="0.1" data-fp="${i}" value="${+(+f.price_per_kg).toFixed(2)}" style="width:90px"></td>
+      <td>${c.filaments.length > 1 ? `<button type="button" class="ghost" data-frm="${i}" title="Entfernen">✕</button>` : ""}</td></tr>`).join("");
+    $("#icfil").querySelectorAll("[data-fl]").forEach((el) => (el.oninput = () => { c.filaments[+el.dataset.fl].label = el.value; }));
+    $("#icfil").querySelectorAll("[data-fg]").forEach((el) => (el.oninput = () => { c.filaments[+el.dataset.fg].grams = +el.value || 0; calc(); }));
+    $("#icfil").querySelectorAll("[data-fp]").forEach((el) => (el.oninput = () => { c.filaments[+el.dataset.fp].price_per_kg = +el.value || 0; calc(); }));
+    $("#icfil").querySelectorAll("[data-frm]").forEach((b) => (b.onclick = () => { c.filaments.splice(+b.dataset.frm, 1); filRows(); calc(); }));
+  };
+  const read = () => {
+    const f = $("#dlgForm").elements;
+    c.hours = (+f.h.value || 0) + (+f.m.value || 0) / 60; c.quantity = Math.max(1, Math.round(+f.q.value || 1));
+    c.labor_minutes = +f.lab.value || 0; c.extras = +f.ex.value || 0; c.color_fee = +f.cf.value || 0; c.min_price = +f.mp.value || 0;
+    c.channel = f.ch.value; c.shipping = +f.sh.value || 0;
+    return { ...c, result: null };
+  };
+  let latest = null, timer = 0;
+  const show = (n) => {
+    const row = (k, v, cls = "") => `<div class="result-row ${cls}"><span>${k}</span><span>${v}</span></div>`;
+    const ch = n.fee > 0 ? (c.channel === "etsy" ? "Etsy" : "eBay") : "";
+    const cmp = (label, a, b) => `<tr><td>${label}</td><td class="num muted">${a}</td><td class="num"><strong>${b}</strong></td></tr>`;
+    $("#icres").innerHTML = `<div class="grid" style="grid-template-columns:1fr 1fr;gap:16px;align-items:start">
+      <div>
+        ${row(`Druckzeit`, hm(c.hours))}
+        ${row(`Filament (${grams(n.filament_grams)})`, eur(n.filament))}
+        ${row(`Strom (${num(n.energy_kwh, 2)} kWh, Drucker Ø ${num(n.printer_w, 0)} W${n.heater_w > 0 ? `, Heizung ${num(n.heater_w, 0)} W` : ""})`, eur(n.electricity))}
+        ${row("Verschleiß", eur(n.wear))}
+        ${row("Fehldruck-Puffer", eur(n.failure))}
+        ${row("Arbeitszeit", eur(n.labor))}
+        ${row("Extras", eur(n.extras))}
+        <div class="result-row"><strong>Selbstkosten</strong><strong>${eur(n.total_cost)}</strong></div>
+        ${row("Marge", eur(n.margin))}
+        ${n.min_price_added > 0.004 ? row("bis Mindestpreis", eur(n.min_price_added)) : ""}
+        ${n.color_fee > 0 ? row("Farbaufschlag", eur(n.color_fee)) : ""}
+        ${ch ? row(`${ch}-Gebühren (geschätzt)`, eur(n.fee)) : ""}
+        <div class="result-row"><strong>Preis der Position</strong><strong>${eur(n.price)}</strong></div>
+      </div>
+      <div><table class="nostack"><thead><tr><th></th><th class="num">jetzt im Auftrag</th><th class="num">neu berechnet</th></tr></thead><tbody>
+        ${cmp("Einzelpreis", eur(it.unit_price), eur(n.price_per_piece))}
+        ${cmp("Menge", num(it.quantity, 0), num(c.quantity, 0))}
+        ${cmp("Kosten je Stück", eur(it.cost), eur(n.cost_per_piece))}
+        ${cmp("Summe", eur(it.unit_price * it.quantity), eur(n.price))}
+      </tbody></table>
+      ${old ? `<div class="small muted" style="margin-top:8px">Gespeichert berechnet am ${dt(old.at)}: ${eur(old.price)}. Neu gerechnet wird mit deinen heutigen Einstellungen (Strompreis, Marge, Gebühren).</div>` : ""}</div></div>`;
+  };
+  const calc = () => { clearTimeout(timer); timer = setTimeout(async () => { const res = await api(`/items/${itemId}/calc`, { method: "PUT", body: { calc: read() } }); latest = res.result; show(latest); }, 250); };
+  const apply = async (mode) => {
+    await api(`/items/${itemId}/calc`, { method: "PUT", body: { calc: read(), apply: mode } });
+    toast(mode === "price" ? "Preis und Kosten übernommen" : "Kosten übernommen"); route();
+  };
+  const buttons = [{ label: "Schließen" }];
+  buttons.push({ label: "Nur Kosten übernehmen", action: () => apply("cost") });
+  if (!r.locked) buttons.push({ label: r.warn ? "Preis trotzdem übernehmen" : "Preis und Kosten übernehmen", cls: "primary", action: () => apply("price") });
+  const p = dialog(`Kalkulation: ${it.description.split("\n")[0]}`, body, buttons);
+  $("#dlgForm").addEventListener("input", (e) => { if (e.target.name) calc(); });
+  $("#dlgForm").addEventListener("change", (e) => { if (e.target.name === "ch") calc(); });
+  $("#icaddf").onclick = () => { c.filaments.push({ label: "", grams: 0, price_per_kg: c.filaments[0] ? c.filaments[0].price_per_kg : 20 }); filRows(); };
+  filRows(); calc();
+  return p;
+}
+
 views.order = async (id) => {
   const view = $("#view");
   const [o, jobs, { customers }, { products }, { methods: ships }] = await Promise.all([api(`/orders/${id}`), api("/jobs?limit=300"), api("/customers"), api("/products"), api("/shipping-methods")]);
@@ -1466,7 +1558,7 @@ views.order = async (id) => {
               <button class="ghost icon" data-up="${p.item.id}" title="nach oben" ${i ? "" : "disabled"}>↑</button><button class="ghost icon" data-down="${p.item.id}" title="nach unten" ${i < o.positions.length - 1 ? "" : "disabled"}>↓</button></td><td><div>${esc(p.item.description.split("\n")[0])}</div>${p.item.description.includes("\n") ? `<div class="small muted" style="white-space:pre-line">${esc(p.item.description.split("\n").slice(1).join("\n"))}</div>` : ""}${p.item.job_id ? `<div class="small muted">Druck #${p.item.job_id}</div>` : ""}</td>
             <td class="num">${num(p.item.quantity, p.item.quantity % 1 ? 2 : 0)}</td><td class="num">${eur(p.item.unit_price)}</td><td class="num"><strong>${eur(p.total)}</strong></td>
             <td class="num muted">${p.item.cost ? eur(p.item.cost * p.item.quantity) : "–"}</td>
-            <td class="num">${p.item.discount ? "" : `<button class="ghost" data-edit="${p.item.id}">Bearbeiten</button>`}<button class="ghost danger" data-rm="${p.item.id}">Entfernen</button></td></tr>`).join("")}
+            <td class="num">${p.item.discount ? "" : `${/^versand/i.test(p.item.description) ? "" : `<button class="ghost" data-calc="${p.item.id}" title="Wie der Preis berechnet wurde, nur für dich">Kalkulation</button>`}<button class="ghost" data-edit="${p.item.id}">Bearbeiten</button>`}<button class="ghost danger" data-rm="${p.item.id}">Entfernen</button></td></tr>`).join("")}
           </tbody></table>
           <div class="row" style="justify-content:flex-end;gap:24px;margin-top:12px;font-variant-numeric:tabular-nums">
             <span class="muted">Kosten ${eur(o.cost)}</span>${o.fees ? `<span class="muted" title="${o.fees.estimated ? (o.fees.platform === "etsy" ? "Geschätzt mit den Gebühren aus Einstellungen → Etsy (Transaktion, Zahlungsabwicklung, Einstellgebühr, USt auf Etsy-Gebühren)" : `Geschätzt mit den Gebühren aus Einstellungen → eBay${o.fees.source === "angebot" ? " auf den Angebotspreis, falls der Kunde bei eBay kauft" : o.fees.source === "auftrag" ? " auf die Summe des Auftrags (ohne Versandposition zzgl. der günstigsten Versandart), weil alles über eBay verkauft wird" : ""}. Sobald eBay die echten Gebühren meldet, nimmt Layra diese`) : "Wie von eBay berechnet"}. Nur intern, steht nicht auf der Rechnung.">${feeName(o.fees)}-Gebühren ${o.fees.estimated ? "~" : ""}${eur(o.fees.amount)}</span>` : ""}<span class="muted">Gewinn <strong style="color:${o.profit < 0 ? "var(--bad)" : "var(--ok)"}">${eur(o.profit)}</strong></span>
@@ -1628,6 +1720,7 @@ views.order = async (id) => {
     window.open(`/api/orders/${id}/quote`, "_blank");
   };
   view.querySelectorAll("[data-edit]").forEach((b) => (b.onclick = () => itemDialog(id, o.positions.find((p) => p.item.id === +b.dataset.edit).item)));
+  view.querySelectorAll("[data-calc]").forEach((b) => (b.onclick = () => itemCalcDialog(+b.dataset.calc)));
   view.querySelectorAll("[data-rm]").forEach((b) => (b.onclick = async () => { await api(`/items/${b.dataset.rm}`, { method: "DELETE" }); route(); }));
   $("#odel").onclick = async () => {
     if (!(await confirmDlg("Auftrag löschen?", `Auftrag ${o.number} und seine Positionen werden gelöscht. Die Drucke und bereits erstellte Rechnungen bleiben erhalten.`))) return;
@@ -2564,7 +2657,12 @@ views.calc = async () => {
       <div class="small muted" style="margin-top:10px">Strompreis, Verschleiß, Stundensatz und Marge kommen aus den Einstellungen, die Leistung aus gemessenen Drucken oder den Einstellungen. Kleinunternehmer gem. § 19 UStG – ohne USt.</div>`;
     const desc = () => (c.name.trim() || "3D-Druck") + "\n" + c.filaments.map((f) => { const sp = spoolCache.find((x) => String(x.id) === String(f.spool_id)); return sp ? sp.label : ""; }).filter(Boolean).join(", ");
     $("#c2order").onclick = () => pickOrder("Kalkulation zu Auftrag hinzufügen", `<p class="muted">${esc(c.name || "3D-Druck")} · ${c.quantity} × ${eur(r.price_per_piece)}</p>`,
-      (oid) => api(`/orders/${oid}/items`, { method: "POST", body: { description: desc().trim(), quantity: c.quantity, unit_price: Math.round(r.price_per_piece * 100) / 100, cost: r.cost_per_piece } }), c.name);
+      (oid) => api(`/orders/${oid}/items`, { method: "POST", body: { description: desc().trim(), quantity: c.quantity, unit_price: Math.round(r.price_per_piece * 100) / 100, cost: r.cost_per_piece,
+        // kept internal: how the price came about (Kalkulation in the order)
+        calc: { source: "kalkulator", hours: (+c.hours || 0) + (+c.minutes || 0) / 60, quantity: Math.max(1, +c.quantity || 1), labor_minutes: +c.labor_minutes || 0, extras: +c.extras || 0,
+          filaments: c.filaments.map((f) => { const sp = spoolCache.find((x) => String(x.id) === String(f.spool_id)); return { label: sp ? sp.label : "", grams: +f.grams || 0, price_per_kg: +f.price_per_kg || 0 }; }),
+          printer: c.printer || "", material: c.material || autoMat() || "", cover: c.cover, heater_w: c.heater_w === "" ? null : +c.heater_w,
+          channel: c.channel, shipping: c.channel === "direkt" ? 0 : +c.shipping || 0, per_piece_sale: true } } }), c.name);
     $("#c2prod").onclick = () => productDialog(null, { name: c.name || "3D-Druck", description: desc().split("\n").slice(1).join("\n"), price: Math.round(r.price_per_piece * 100) / 100, cost: r.cost_per_piece }, false);
   };
   view.querySelectorAll("[data-k]").forEach((el) => (el.oninput = () => { c[el.dataset.k] = +el.value; recalc(); }));

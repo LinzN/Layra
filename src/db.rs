@@ -657,6 +657,7 @@ impl Db {
         ]
         .into_iter()
         .chain(crate::orders::MIGRATIONS.iter().copied())
+        .chain(crate::item_calc::MIGRATIONS.iter().copied())
         .chain(crate::discounts::MIGRATIONS.iter().copied())
         .chain(crate::shipping::MIGRATIONS.iter().copied())
         .chain(crate::library::MIGRATIONS.iter().copied())

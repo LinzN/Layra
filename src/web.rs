@@ -113,6 +113,7 @@ pub fn router(state: AppState) -> Router {
         .route("/discount-codes/ebay-sync", post(sync_discount_codes))
         .route("/items/{id}", put(update_item).delete(delete_item))
         .route("/items/{id}/move", post(move_item))
+        .route("/items/{id}/calc", get(get_item_calc).put(put_item_calc))
         .route("/customers", get(list_customers))
         .route("/products", get(list_products).post(create_product))
         .route("/products/{id}", put(update_product).delete(delete_product))
@@ -1213,8 +1214,84 @@ fn print_name(filename: &str) -> String {
     stem.replace(['_', '-'], " ").trim().to_string()
 }
 
-async fn add_item(State(st): State<AppState>, Path(id): Path<i64>, Json(i): Json<ItemInput>) -> ApiResult<Value> {
-    Ok(Json(json!({ "id": add_item_to(&st.db, id, i)? })))
+async fn add_item(State(st): State<AppState>, Path(id): Path<i64>, Json(mut body): Json<Value>) -> ApiResult<Value> {
+    // the calculator sends how it calculated the position (kept internal)
+    let calc = body.as_object_mut().and_then(|o| o.remove("calc")).filter(|c| !c.is_null());
+    let i: ItemInput = serde_json::from_value(body).map_err(|e| bad(e.to_string()))?;
+    let item = add_item_to(&st.db, id, i)?;
+    if let Some(c) = calc {
+        let c: crate::item_calc::ItemCalc = serde_json::from_value(c).map_err(|e| bad(e.to_string()))?;
+        st.db.save_item_calc(item, c)?;
+    }
+    Ok(Json(json!({ "id": item })))
+}
+
+/// Why the price of a position should not change by itself: hard (running eBay listing) or
+/// soft (quote sent, invoice written; asks first).
+fn price_lock(db: &Db, order_id: i64) -> (Option<String>, Option<String>) {
+    if db.ebay_listing(order_id).is_some_and(|l| l.status == "aktiv") {
+        return (Some("Der Auftrag läuft gerade als eBay-Angebot. Beende es zuerst, sonst passt der Preis bei eBay nicht mehr. Die Kosten kannst du trotzdem übernehmen.".into()), None);
+    }
+    let order = db.order(order_id).ok().flatten();
+    if db.invoices().unwrap_or_default().iter().any(|i| i.order_id == Some(order_id) && i.status != "storniert") {
+        return (None, Some("Zu diesem Auftrag gibt es schon eine Rechnung. Sie bleibt unverändert.".into()));
+    }
+    if order.is_some_and(|o| o.status == "angebot") {
+        return (None, Some("Das Angebot ist schon verschickt. Der Kunde kennt den alten Preis.".into()));
+    }
+    (None, None)
+}
+
+async fn get_item_calc(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    let (order_id, _) = st.db.item_order(id)?;
+    let item = st.db.items(order_id)?.into_iter().find(|i| i.id == id).ok_or_else(|| bad("Position nicht gefunden"))?;
+    let (hard, soft) = price_lock(&st.db, order_id);
+    Ok(Json(json!({ "calc": st.db.item_calc(id)?, "item": item, "locked": hard, "warn": soft })))
+}
+
+#[derive(Deserialize)]
+struct ItemCalcInput {
+    calc: crate::item_calc::ItemCalc,
+    /// "" = only calculate, "cost" = take over the cost, "price" = price and cost.
+    #[serde(default)]
+    apply: String,
+}
+
+/// Calculates a position again with changed values (e.g. from the slicer); with `apply` it
+/// takes over the cost or price and cost and stores the calculation.
+async fn put_item_calc(State(st): State<AppState>, Path(id): Path<i64>, Json(r): Json<ItemCalcInput>) -> ApiResult<Value> {
+    let (order_id, discount) = st.db.item_order(id)?;
+    if discount {
+        return Err(bad("Diese Position kommt vom Rabattcode"));
+    }
+    let item = st.db.items(order_id)?.into_iter().find(|i| i.id == id).ok_or_else(|| bad("Position nicht gefunden"))?;
+    let mut calc = r.calc;
+    calc.quantity = calc.quantity.clamp(1, 10_000);
+    calc.filaments.truncate(16);
+    let result = crate::item_calc::compute(&st.db, &calc);
+    if r.apply.is_empty() {
+        return Ok(Json(json!({ "result": result })));
+    }
+    if r.apply == "price" && price_lock(&st.db, order_id).0.is_some() {
+        return Err(bad("Das eBay-Angebot läuft noch: übernimm nur die Kosten oder beende es zuerst"));
+    }
+    let mut input = ItemInput {
+        job_id: item.job_id,
+        description: item.description.clone(),
+        quantity: Some(calc.quantity as f64),
+        unit_price: item.unit_price,
+        cost: crate::orders::round2(result.cost_per_piece),
+    };
+    if r.apply == "price" {
+        input.unit_price = result.price_per_piece;
+    } else {
+        // only the cost: the quantity stays as well
+        input.quantity = Some(item.quantity);
+    }
+    st.db.update_item(id, &input)?;
+    calc.edited = true;
+    let saved = st.db.save_item_calc(id, calc)?;
+    Ok(Json(json!({ "calc": saved })))
 }
 
 /// Add a position; a print fills in description, price and costs.
@@ -2465,7 +2542,7 @@ async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResul
     };
     let id = st.db.create_request(&order, "shop", &r.reference, &r.message, &r.language)?;
     let [x, y, z] = r.item.estimate.size_mm;
-    st.db.add_item(
+    let item_id = st.db.add_item(
         id,
         &ItemInput {
             job_id: None,
@@ -2484,6 +2561,10 @@ async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResul
             cost: estimate.cost_per_piece,
         },
     )?;
+    // how the price came about, for the owner only
+    if let Some(c) = estimate.calc.clone() {
+        let _ = st.db.save_item_calc(item_id, c);
+    }
     if let Some((name, ct, bytes)) = &file {
         st.db.add_file(id, name, ct, bytes)?;
     }
