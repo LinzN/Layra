@@ -87,7 +87,8 @@ pub const AREAS: &[Area] = &[
 
 /// Tables that a reset never empties. A new table belongs here or into [`AREAS`] (a test checks it).
 #[cfg(test)]
-const KEPT: &[&str] = &["settings", "materials", "printers", "users", "sessions", "api_tokens", "shipping_methods", "dryers", "dryer_slots"];
+const KEPT: &[&str] =
+    &["settings", "materials", "printers", "users", "recovery_codes", "sessions", "api_tokens", "shipping_methods", "dryers", "dryer_slots"];
 
 /// Ids that go on after a reset: they are in the SKUs of eBay and Etsy (`LAYRA-P7-V3`), and an
 /// offer that is still known there must not match a new article. (SQLite reuses free ids anyway.)

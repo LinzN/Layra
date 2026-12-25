@@ -44,6 +44,8 @@ h3 { font-size: 14px; font-weight: 650; margin: 0 0 12px; color: var(--text); }
 .bkrow { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
 .bkrow .bkname { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
 .bkrow .bkbtns { display: flex; flex-wrap: wrap; gap: 4px; }
+.qr { display: block; width: 220px; max-width: 100%; margin: 12px auto; }
+.codes { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; margin: 14px 0; font-size: 15px; text-align: center; }
 .rsrow { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-bottom: 1px solid var(--line); cursor: pointer; }
 .rsrow input { margin-top: 3px; flex: none; }
 .rsrow .muted { display: block; }
@@ -243,6 +245,12 @@ dialog .df { padding: 14px 22px; border-top: 1px solid var(--line); background: 
 <main id="view"></main>
 
 <dialog id="dlg"><form method="dialog" id="dlgForm"><div class="dh" id="dlgTitle"></div><div class="db" id="dlgBody"></div><div class="df" id="dlgFoot"></div></form></dialog>
+<dialog id="pwdlg"><form method="dialog" id="pwForm"><div class="dh">Bitte bestätigen</div><div class="db">
+  <p>Dafür braucht Layra noch einmal dein Passwort.</p>
+  <div class="form"><label class="f wide">Dein Passwort<input type="password" name="password" autocomplete="current-password" required></label>
+    <label class="f wide" id="pwCode">Code aus der Authenticator-App (oder ein Ersatzcode)<input name="code" autocomplete="one-time-code"></label></div>
+  <p class="small" id="pwErr" style="color:var(--bad);min-height:1.5em;margin:10px 0 0"></p></div>
+  <div class="df"><button type="button" id="pwCancel">Abbrechen</button><button class="primary">Bestätigen</button></div></form></dialog>
 <div id="toast"></div>
 
 <script>
@@ -266,21 +274,49 @@ function toast(msg, err = false) {
 }
 // While a button's API calls run, it shows a spinner and cannot be clicked again.
 let clickBtn = null, clickAt = 0, busyBtn = null, busyWas = false, inflight = 0, idleTimer = 0;
-const noteBtn = (b) => { if (b && b.tagName === "BUTTON") { clickBtn = b; clickAt = Date.now(); } };
+const noteBtn = (b) => { if (b && b.tagName === "BUTTON" && !b.closest("#pwdlg")) { clickBtn = b; clickAt = Date.now(); } };
 document.addEventListener("click", (e) => noteBtn(e.target.closest && e.target.closest("button")), true);
 document.addEventListener("submit", (e) => noteBtn(e.submitter), true);
 const releaseBusy = () => { if (busyBtn && !busyBtn.dataset.hold) { busyBtn.classList.remove("busy"); busyBtn.disabled = busyWas; } busyBtn = null; };
 const rawFetch = window.fetch.bind(window);
+// What gives lasting access, or takes or deletes everything, needs the password again. Until it was
+// entered the server answers 428; then the same request goes through.
+let asking = null;
+const askPassword = () => (asking ??= new Promise((done) => {
+  const d = $("#pwdlg"), f = $("#pwForm"), { password, code } = f.elements, ok = $(".primary", f);
+  f.reset(); $("#pwErr").textContent = "";
+  code.required = !!(me && me.two_factor); $("#pwCode").hidden = !code.required;
+  f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    ok.disabled = true;
+    try {
+      const r = await rawFetch("/api/auth/confirm", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: password.value, code: code.value }) });
+      if (r.status === 401) { location.href = "/login"; return; }
+      if (!r.ok) { code.value = ""; throw new Error((await r.json().catch(() => ({}))).error || r.statusText); }
+      done(true); d.close();
+    } catch (e) { $("#pwErr").textContent = e.message; } finally { ok.disabled = false; }
+  };
+  $("#pwCancel").onclick = () => d.close();
+  d.onclose = () => { if (!d.open) done(false); };
+  d.showModal();
+}).finally(() => (asking = null)));
+const send = async (url, opts) => {
+  const r = await rawFetch(url, opts);
+  return r.status === 428 && (await askPassword()) ? rawFetch(url, opts) : r;
+};
 window.fetch = (url, opts) => {
   if (typeof url !== "string" || !url.startsWith("/api")) return rawFetch(url, opts);
   if (!busyBtn && clickBtn && Date.now() - clickAt < 1500 && clickBtn.isConnected) {
     busyBtn = clickBtn; busyWas = busyBtn.disabled && !busyBtn.dataset.hold; busyBtn.classList.add("busy"); busyBtn.disabled = true;
   }
   clickBtn = null;
-  if (!busyBtn) return rawFetch(url, opts);
+  if (!busyBtn) return send(url, opts);
   inflight++; clearTimeout(idleTimer);
-  return rawFetch(url, opts).finally(() => { if (--inflight === 0) idleTimer = setTimeout(releaseBusy, 200); });
+  return send(url, opts).finally(() => { if (--inflight === 0) idleTimer = setTimeout(releaseBusy, 200); });
 };
+// The user logged in
+let me = null;
+const loadMe = async () => { me = (await api("/auth/me")).user; $("#who").textContent = me ? me.username : ""; };
 async function api(path, opts = {}) {
   const o = { ...opts, headers: { "Content-Type": "application/json" } };
   if (o.body && typeof o.body !== "string") o.body = JSON.stringify(o.body);
@@ -367,7 +403,7 @@ function setMenu(open) {
   $("#menubtn").setAttribute("aria-expanded", open ? "true" : "false");
 }
 $("#menubtn").onclick = (e) => { e.stopPropagation(); setMenu(!document.querySelector("header").classList.contains("open")); };
-document.addEventListener("click", (e) => { if (!e.target.closest("header")) setMenu(false); });
+document.addEventListener("click", (e) => { if (!e.target.closest?.("header")) setMenu(false); }); // Escape sends a click without an element
 $("#nav").addEventListener("click", (e) => { if (e.target.closest("a")) setMenu(false); });
 let timer = null;
 async function route() {
@@ -2498,12 +2534,36 @@ views.calc = async () => {
 };
 
 // ---------- settings ----------
+// "Firefox auf Windows" from what the browser says about itself
+function deviceName(agent) {
+  const find = (list) => (list.find(([re]) => re.test(agent)) || [])[1];
+  const browser = find([[/Edg/, "Edge"], [/OPR/, "Opera"], [/Firefox|FxiOS/, "Firefox"], [/Chrome|CriOS/, "Chrome"], [/Safari/, "Safari"]]);
+  const system = find([[/Android/, "Android"], [/iPhone/, "iPhone"], [/iPad/, "iPad"], [/Windows/, "Windows"], [/Mac OS/, "Mac"], [/Linux/, "Linux"]]);
+  return browser && system ? `${browser} auf ${system}` : agent || "Unbekanntes Gerät";
+}
+function showCodes(codes) {
+  const text = `Layra: Ersatzcodes für die Anmeldung, jeder gilt einmal\n\n${codes.join("\n")}\n`;
+  return dialog("Deine Ersatzcodes", `<p>Ist dein Handy weg, meldest du dich mit einem dieser Codes an. Jeder gilt nur einmal.</p>
+    <div class="codes">${codes.map((c) => `<code>${esc(c)}</code>`).join("")}</div>
+    <p><strong>Sichere sie jetzt</strong>, zum Beispiel ausgedruckt oder in deinem Passwortmanager. Layra zeigt sie nicht noch einmal an.</p>`, [
+    { label: "Kopieren", action: async () => {
+      try { await navigator.clipboard.writeText(text); toast("Ersatzcodes kopiert"); } catch { toast("Kopieren erlaubt der Browser hier nicht. Speichere sie als Datei.", true); }
+      return false;
+    } },
+    { label: "Als Datei speichern", action: () => {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([text], { type: "text/plain" })); a.download = "layra-ersatzcodes.txt"; a.click();
+      return false;
+    } },
+    { label: "Ich habe sie gesichert", cls: "primary" },
+  ]);
+}
 views.settings = async () => {
   loadStatus();
   const view = $("#view");
   const [{ settings: s, printers }, mats, comp, shop, ms] = await Promise.all([api("/settings"), api("/materials"), api("/company"), api("/shop-settings"), api("/mail-settings")]);
   const [eb, ai, et] = await Promise.all([api("/ebay-settings"), api("/ai-settings"), api("/etsy-settings")]);
-  const [{ users }, { tokens }, bk] = await Promise.all([api("/users"), api("/tokens"), api("/backup-settings")]);
+  const [{ users }, { tokens }, bk, { devices }] = await Promise.all([api("/users"), api("/tokens"), api("/backup-settings"), api("/auth/devices"), loadMe()]);
   const ml = ms.mail;
   const bs = bk.settings, bst = bk.state;
   const size = (b) => b >= 1048576 ? `${num(b / 1048576, 1)} MB` : `${num(b / 1024, 0)} kB`;
@@ -2592,7 +2652,7 @@ views.settings = async () => {
           <button type="button" id="bkdav">Verbindung testen</button><button type="button" id="bknow">Backup jetzt</button><button class="primary" type="submit">Speichern</button></div>
         <h3 style="margin-top:18px">Vorhandene Backups</h3>
         ${bk.files.length ? `<div class="bklist">${bk.files.map((f) => `<div class="bkrow"><div class="bkname"><strong>${dt(f.created)}</strong>${f.name.includes("-manuell") ? ` <span class="badge">manuell</span>` : f.name.includes("-vor-wiederherstellung") ? ` <span class="badge b-warn">vor Wiederherstellung</span>` : f.name.includes("-vor-zuruecksetzen") ? ` <span class="badge b-warn">vor Zurücksetzen</span>` : ""} <span class="small muted">${size(f.size)}</span><div class="small muted">${esc(f.name)}</div></div>
-          <div class="bkbtns"><a class="btn" href="/api/backups/${encodeURIComponent(f.name)}" download>Herunterladen</a><button type="button" class="ghost" data-bkres="${esc(f.name)}">Einspielen</button><button type="button" class="ghost danger" data-bkdel="${esc(f.name)}">Löschen</button></div></div>`).join("")}</div>`
+          <div class="bkbtns"><a class="btn" href="/api/backups/${encodeURIComponent(f.name)}" data-bkget>Herunterladen</a><button type="button" class="ghost" data-bkres="${esc(f.name)}">Einspielen</button><button type="button" class="ghost danger" data-bkdel="${esc(f.name)}">Löschen</button></div></div>`).join("")}</div>`
           : `<div class="muted small">Noch keine Backups im Ordner.</div>`}
         <div class="row" style="margin-top:12px"><span class="small muted">Backup von woanders, z. B. nach einem Serverumzug:</span><span class="spacer"></span><label class="btn" style="cursor:pointer">Backup-Datei einspielen…<input type="file" id="bkfile" accept=".zip,application/zip" style="display:none"></label></div>
       </form>
@@ -2732,12 +2792,23 @@ views.settings = async () => {
       </form>
       <div class="card"><h3>Benutzer</h3>
         <div class="small muted" style="margin-bottom:10px">Wer sich an Layra anmelden darf. Ändert jemand sein Passwort, wird er überall sonst abgemeldet.</div>
-        <table><tbody>${users.map((u) => `<tr><td><strong>${esc(u.username)}</strong>${me && me.id === u.id ? ` <span class="badge">du</span>` : ""}</td><td class="small muted">${u.last_login ? `zuletzt angemeldet ${dt(u.last_login)}` : "noch nie angemeldet"}</td>
-          <td class="num"><button class="ghost" data-upw="${u.id}">Passwort ändern</button>${me && me.id === u.id ? "" : `<button class="ghost danger" data-udel="${u.id}">Löschen</button>`}</td></tr>`).join("")}</tbody></table>
+        <div class="bklist">${users.map((u) => `<div class="bkrow"><div class="bkname"><strong>${esc(u.username)}</strong>${me.id === u.id ? ` <span class="badge">du</span>` : ""}${u.two_factor ? ` <span class="badge b-ok">Zwei-Faktor an</span>` : ""}
+          <div class="small muted">${u.last_login ? `zuletzt angemeldet ${dt(u.last_login)}` : "noch nie angemeldet"}</div></div>
+          <div class="bkbtns"><button type="button" class="ghost" data-upw="${u.id}">Passwort ändern</button>${me.id === u.id ? "" : `<button type="button" class="ghost danger" data-udel="${u.id}">Löschen</button>`}</div></div>`).join("")}</div>
         <div class="row" style="margin-top:12px"><span class="spacer"></span><button type="button" id="unew">+ Benutzer</button></div>
+        <h3 style="margin-top:18px">Deine Zwei-Faktor-Anmeldung ${me.two_factor ? `<span class="badge b-ok">an</span>` : `<span class="badge b-warn">aus</span>`}</h3>
+        ${me.two_factor
+          ? `<div class="small muted">Nach dem Passwort fragt Layra nach einem Code aus deiner Authenticator-App. Du hast noch ${me.recovery_codes} Ersatzcodes für den Fall, dass dein Handy weg ist.</div>
+        <div class="row" style="margin-top:12px;flex-wrap:wrap;gap:8px"><span class="spacer"></span><button type="button" class="ghost danger" id="tfoff">Ausschalten</button><button type="button" id="tfcodes">Neue Ersatzcodes</button><button type="button" id="tfnew">Anderes Handy</button></div>`
+          : `<div class="small muted">Nach dem Passwort fragt Layra dann nach einem Code aus einer App auf deinem Handy. Ein erratenes oder gestohlenes Passwort reicht damit nicht mehr. Ohne sie kannst du dich nur aus deinem eigenen Netz anmelden, nicht von unterwegs.</div>
+        <div class="row" style="margin-top:12px"><span class="spacer"></span><button type="button" class="primary" id="tfnew">Einrichten</button></div>`}
+        <h3 style="margin-top:18px">Wo du angemeldet bist</h3>
+        <div class="bklist">${devices.map((d) => `<div class="bkrow"><div class="bkname"><strong title="${esc(d.agent)}">${esc(deviceName(d.agent))}</strong>${d.current ? ` <span class="badge">dieses Gerät</span>` : ""}
+          <div class="small muted">angemeldet ${dt(d.created)}${d.address ? ` von ${esc(d.address)}` : ""}, zuletzt benutzt am ${d.last_used.split("-").reverse().join(".")}</div></div>
+          ${d.current ? "" : `<div class="bkbtns"><button type="button" class="ghost danger" data-dend="${d.id}">Abmelden</button></div>`}</div>`).join("")}</div>
       </div>
       <div class="card"><h3>API-Tokens</h3>
-        <div class="small muted" style="margin-bottom:10px">Zugänge für andere Programme. <strong>Shop</strong> darf nur die Shop-Schnittstelle nutzen (Preise, Anfragen), <strong>Admin</strong> die ganze Layra-API. Der Token wird nur einmal angezeigt; Layra speichert nur einen Fingerabdruck.</div>
+        <div class="small muted" style="margin-bottom:10px">Zugänge für andere Programme. <strong>Shop</strong> darf nur die Shop-Schnittstelle nutzen (Preise, Anfragen), <strong>Admin</strong> die ganze Layra-API außer Benutzern, Tokens und dem Einspielen von Backups. Der Token wird nur einmal angezeigt; Layra speichert nur einen Fingerabdruck.</div>
         ${tokens.length ? `<table><thead><tr><th>Name</th><th>Berechtigung</th><th>Token</th><th>Zuletzt benutzt</th><th></th></tr></thead><tbody>${tokens.map((t) => `<tr style="${t.revoked ? "opacity:.5" : ""}"><td><strong>${esc(t.name)}</strong></td>
           <td><span class="badge ${t.scope === "admin" ? "b-warn" : ""}">${t.scope === "admin" ? "Admin" : "Shop"}</span></td><td><code>${esc(t.prefix)}…</code></td>
           <td class="small muted">${t.revoked ? `widerrufen ${dt(t.revoked)}` : t.last_used ? dt(t.last_used) : "noch nie"}</td>
@@ -2798,10 +2869,14 @@ views.settings = async () => {
     try { const r = await api("/backups", { method: "POST" }); toast(r.state.remote_error ? "Backup gespeichert, aber die externe Kopie ging nicht" : `Backup gespeichert (${size(r.file.size)})`, !!r.state.remote_error); }
     finally { loadStatus(); views.settings(); }
   };
-  const bkRestore = async (what, send) => {
+  view.querySelectorAll("[data-bkget]").forEach((a) => (a.onclick = async (e) => {
+    e.preventDefault(); await api("/auth/confirm"); location.href = a.href;
+  }));
+  const bkRestore = async (what, upload) => {
+    await api("/auth/confirm");
     if (!(await confirmDlg("Backup einspielen?", `Alle Daten in Layra werden durch den Stand von ${what} ersetzt. Alles, was danach dazukam, ist dann weg. Layra sichert den jetzigen Stand vorher als eigenes Backup, du kannst also zurück.`, "Einspielen"))) return;
-    const r = await send();
-    await dialog("Backup eingespielt", `<p>Layra arbeitet jetzt mit dem Stand von ${what}.</p><p class="muted small">Der vorherige Stand liegt als <code>${esc(r.safety)}</code> bei den Backups. Falls du abgemeldet wirst: das Backup enthält die Benutzer von damals, melde dich mit dem damaligen Passwort an.</p>`, [{ label: "OK", cls: "primary" }]);
+    const r = await upload();
+    await dialog("Backup eingespielt", `<p>Layra arbeitet jetzt mit dem Stand von ${what}.</p><p class="muted small">Der vorherige Stand liegt als <code>${esc(r.safety)}</code> bei den Backups. Falls du abgemeldet wirst: das Backup enthält die Benutzer von damals, melde dich mit dem damaligen Passwort an. Auch die Zwei-Faktor-Anmeldung ist auf dem Stand von damals, sieh unter Einstellungen → Benutzer nach.</p>`, [{ label: "OK", cls: "primary" }]);
     location.reload();
   };
   view.querySelectorAll("[data-bkres]").forEach((b) => (b.onclick = () => {
@@ -3010,6 +3085,32 @@ views.settings = async () => {
     [{ label: "Abbrechen" }, { label: "Anlegen", cls: "primary", submit: true, action: async () => {
       const f = $("#dlgForm").elements; await api("/users", { method: "POST", body: { username: f.u.value, password: f.p.value } }); toast("Benutzer angelegt"); views.settings();
     }}]);
+  $("#tfnew").onclick = async () => {
+    const s = await api("/auth/2fa");
+    let codes = null;
+    await dialog("Zwei-Faktor-Anmeldung einrichten", `
+      <p><strong>1.</strong> Öffne auf deinem Handy eine Authenticator-App (z. B. Google Authenticator, Microsoft Authenticator, 2FAS oder Aegis) und scanne damit dieses Bild:</p>
+      <img class="qr" alt="QR-Code für die Authenticator-App" src="data:image/svg+xml,${encodeURIComponent(s.qr)}">
+      <p class="small muted">Hast du Layra gerade auf dem Handy offen, geht es <a href="${esc(s.link)}">direkt in die App</a>. Du kannst den Schlüssel auch abtippen: <code id="tfsecret">${s.secret.match(/.{4}/g).join(" ")}</code></p>
+      <label class="f"><span><strong>2.</strong> Code, den die App jetzt anzeigt</span><input id="tfcode" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required></label>`,
+      [{ label: "Abbrechen" }, { label: "Einschalten", cls: "primary", submit: true, action: async () => {
+        codes = (await api("/auth/2fa", { method: "POST", body: { secret: s.secret, code: $("#tfcode").value } })).codes;
+      } }]);
+    if (codes) { await showCodes(codes); views.settings(); }
+  };
+  if (me.two_factor) {
+    $("#tfcodes").onclick = async () => {
+      if (!(await confirmDlg("Neue Ersatzcodes?", "Deine bisherigen Ersatzcodes gelten danach nicht mehr.", "Neue Codes"))) return;
+      await showCodes((await api("/auth/2fa/codes", { method: "POST" })).codes); views.settings();
+    };
+    $("#tfoff").onclick = async () => {
+      if (!(await confirmDlg("Zwei-Faktor-Anmeldung ausschalten?", "Danach kannst du dich von außerhalb deines Netzes nicht mehr anmelden, und zu Hause reicht das Passwort.", "Ausschalten"))) return;
+      await api("/auth/2fa", { method: "DELETE" }); toast("Zwei-Faktor-Anmeldung ausgeschaltet"); views.settings();
+    };
+  }
+  view.querySelectorAll("[data-dend]").forEach((b) => (b.onclick = async () => {
+    await api(`/auth/devices/${b.dataset.dend}`, { method: "DELETE" }); toast("Abgemeldet"); views.settings();
+  }));
   view.querySelectorAll("[data-upw]").forEach((b) => (b.onclick = () => dialog("Passwort ändern", `<div class="form"><label class="f wide">Neues Passwort (mindestens 8 Zeichen)<input type="password" name="p" required minlength="8" autocomplete="new-password"></label>
       <label class="f wide">Wiederholen<input type="password" name="p2" required autocomplete="new-password"></label></div>`,
     [{ label: "Abbrechen" }, { label: "Speichern", cls: "primary", submit: true, action: async () => {
@@ -3182,8 +3283,7 @@ loadStatus();
 setInterval(() => loadStatus(), 60000);
 fitHeader();
 route();
-let me = null;
-api("/auth/me").then((r) => { me = r.user; $("#who").textContent = r.user ? r.user.username : ""; }).catch(() => {});
+loadMe().catch(() => {});
 $("#logout").onclick = async () => { await fetch("/api/auth/logout", { method: "POST" }); location.href = "/login"; };
 </script>
 </body>

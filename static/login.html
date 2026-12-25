@@ -20,6 +20,9 @@ input:focus { outline: 2px solid #bfd0fb; border-color: var(--accent); }
 button { width: 100%; margin-top: 18px; padding: 10px; border: 0; border-radius: 7px; background: var(--accent); color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
 button:hover { background: var(--accent-hover); }
 button:disabled { opacity: .6; cursor: default; }
+button.link { width: auto; margin-top: 8px; padding: 0; background: none; color: var(--accent); font-size: 13px; font-weight: 500; }
+button.link:hover { background: none; text-decoration: underline; }
+#c { font-size: 18px; letter-spacing: .08em; }
 .err { color: var(--bad); font-size: 13px; margin-top: 12px; min-height: 1em; }
 </style>
 </head>
@@ -28,9 +31,15 @@ button:disabled { opacity: .6; cursor: default; }
   <div class="logo"><svg viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#1d4ed8"/><rect x="8" y="20" width="16" height="3.5" rx="1.2" fill="#fff"/><rect x="10" y="14.5" width="12" height="3.5" rx="1.2" fill="#fff" opacity=".8"/><rect x="12" y="9" width="8" height="3.5" rx="1.2" fill="#fff" opacity=".6"/></svg>Layra</div>
   <h1 id="t">Anmelden</h1>
   <p id="d">Melde dich mit deinem Layra-Konto an.</p>
-  <label for="u">Benutzername</label><input id="u" name="username" autocomplete="username" required autofocus>
-  <label for="p">Passwort</label><input id="p" name="password" type="password" autocomplete="current-password" required>
-  <div id="p2w" hidden><label for="p2">Passwort wiederholen</label><input id="p2" type="password" autocomplete="new-password"></div>
+  <div id="s1">
+    <label for="u">Benutzername</label><input id="u" name="username" autocomplete="username" required autofocus>
+    <label for="p">Passwort</label><input id="p" name="password" type="password" autocomplete="current-password" required>
+    <div id="p2w" hidden><label for="p2">Passwort wiederholen</label><input id="p2" type="password" autocomplete="new-password"></div>
+  </div>
+  <div id="s2" hidden>
+    <label for="c" id="cl">Code</label><input id="c" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="20">
+    <button type="button" class="link" id="alt">Handy nicht da? Ersatzcode verwenden</button>
+  </div>
   <button id="b">Anmelden</button>
   <div class="err" id="e"></div>
 </form>
@@ -45,16 +54,36 @@ fetch("/api/auth/state").then((r) => r.json()).then((s) => {
   $("#p").autocomplete = "new-password"; $("#p").minLength = 8; $("#p2w").hidden = false; $("#p2").required = true;
   $("#b").textContent = "Konto anlegen";
 });
+// Second step: a code from the app, or a recovery code (letters and digits)
+let recovery = false;
+function askCode() {
+  $("#t").textContent = "Zweiter Schritt";
+  $("#d").textContent = recovery ? "Gib einen deiner Ersatzcodes ein. Jeder gilt nur einmal." : "Gib den 6-stelligen Code ein, den deine Authenticator-App gerade anzeigt.";
+  $("#cl").textContent = recovery ? "Ersatzcode" : "Code aus der App";
+  $("#alt").textContent = recovery ? "Doch den Code aus der App verwenden" : "Handy nicht da? Ersatzcode verwenden";
+  $("#s1").hidden = true; $("#s2").hidden = false;
+  $("#c").inputMode = recovery ? "text" : "numeric"; $("#c").required = true; $("#c").value = ""; $("#c").focus();
+}
+$("#alt").onclick = () => { recovery = !recovery; $("#e").textContent = ""; askCode(); };
+$("#c").oninput = () => { if (!recovery && !$("#b").disabled && /^\d{3} ?\d{3}$/.test($("#c").value.trim())) $("#f").requestSubmit(); };
 $("#f").onsubmit = async (ev) => {
   ev.preventDefault();
   $("#e").textContent = "";
   if (setup && $("#p").value !== $("#p2").value) { $("#e").textContent = "Die Passwörter sind nicht gleich."; return; }
   $("#b").disabled = true;
   try {
-    const r = await fetch(setup ? "/api/auth/setup" : "/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: $("#u").value, password: $("#p").value }) });
+    const r = await fetch(setup ? "/api/auth/setup" : "/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: $("#u").value, password: $("#p").value, code: $("#c").value }) });
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.error || r.statusText);
-    location.href = "/";
+    $("#b").disabled = false;
+    if (!r.ok) {
+      const first = j.code && $("#s2").hidden;
+      if (j.code) askCode();
+      if (!first) $("#e").textContent = j.error || r.statusText;
+      return;
+    }
+    if (!j.notice) { location.href = "/"; return; }
+    $("#t").textContent = "Angemeldet"; $("#d").textContent = j.notice; $("#s2").hidden = true; $("#b").textContent = "Weiter";
+    $("#f").onsubmit = (e) => { e.preventDefault(); location.href = "/"; };
   } catch (e) { $("#e").textContent = e.message; $("#b").disabled = false; }
 };
 </script>

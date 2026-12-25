@@ -27,8 +27,16 @@ Snapmaker U1 ──► snapmaker2mqtt ──► MQTT broker ──► Layra ─�
 - **Login** – own login page with user accounts (Argon2 passwords, 30-day sessions, lockout after 5 failures per
   address and name, so nobody can lock you out from elsewhere; requests from other websites are refused), first
   admin account created in the browser, `--set-password USER` (password on stdin) for a forgotten password. API tokens
-  with scope `shop` (only `/api/shop/`) or `admin` (whole API), shown once and stored as hash, revocable. API
-  clients may also use basic auth with a Layra user.
+  with scope `shop` (only `/api/shop/`) or `admin` (whole API except users, tokens and restoring backups), shown once
+  and stored as hash, revocable. API clients may also use basic auth with a Layra user without two-factor
+  authentication.
+- **Two-factor authentication** (TOTP, RFC 6238) with any authenticator app and ten recovery codes, switched on per user
+  under *Einstellungen → Benutzer*; `--reset-2fa USER` if phone and recovery codes are lost. From outside the own
+  network (by the visitor's address, also behind a reverse proxy) only users with a second factor get in, and the first
+  account can only be created from inside. The settings list where you are logged in. Changing accounts, creating
+  tokens, downloading, restoring or deleting backups and resetting the data need the password again (15 minutes).
+  How to reach Layra from outside (HTTPS address or VPN, Apache and nginx examples) is in the
+  [manual](docs/handbuch.md).
 - **Inventory of finished prints** – each article has a stock and a storage place; book pieces in straight from a print
   (*Ins Inventar*, also several prints as one object), take them out for an order, see every change with its reason. eBay always offers exactly this stock.
 - **eBay articles and orders** – catalog articles marked "bei eBay anbieten" are listed and kept in sync (price, texts,
@@ -313,7 +321,7 @@ All data is available as JSON under `/api` (same login as the web UI):
 
 | Method & path                      | Description                                          |
 |------------------------------------|------------------------------------------------------|
-| `GET /api/health`                  | public, no login: `{status:"ok", app, version}` (monitoring) |
+| `GET /api/health`                  | public, no login: `{status:"ok", app, version}` (monitoring; `version` only in the own network) |
 | `GET /api/status`                  | header status: `{version, started, systems:[{key, name, level: ok/warn/bad/off, text, detail}]}` for MQTT, shop (asks `<shop url>/health.php`), eBay (refresh token valid, last sync) and backup (age of the last backup, WebDAV copy); `?fresh=1` checks again |
 | `GET /api/overview`                | printers, live state, toolheads with spools          |
 | `GET/POST /api/spools`             | inventory incl. summary / add spools (`count`)       |
@@ -341,7 +349,10 @@ All data is available as JSON under `/api` (same login as the web UI):
 | `PUT/POST /api/products/{id}/etsy` | Etsy settings of an article and sync / sync now      |
 | `POST /api/etsy/orders/sync`       | fetch Etsy orders now and sync the articles          |
 | `POST /api/orders/{id}/etsy/ship`  | `{"carrier":"DHL","tracking":"…"}` report shipping to Etsy |
-| `POST /api/auth/login`, `/logout`, `GET /api/auth/me` | session login (cookie) |
+| `POST /api/auth/login`, `/logout`, `GET /api/auth/me` | session login (cookie): `{username, password, code?}` → `{ok, notice}`, or 401 `{error, code}` (`code: true` = the password is right, the code from the app or a recovery code is missing or wrong) |
+| `GET/POST /api/auth/confirm`       | password again: requests that need it answer 428 until `{password, code?}` was sent here (counts for 15 minutes); GET asks whether it still counts |
+| `GET/POST/DELETE /api/auth/2fa`, `POST /api/auth/2fa/codes` | two-factor authentication: new secret `{secret, link, qr}` / switch on `{secret, code}` → recovery codes / switch off; new recovery codes |
+| `GET /api/auth/devices`, `DELETE /api/auth/devices/{id}` | where the user is logged in / log out there |
 | `GET/POST /api/users`, `PUT /api/users/{id}/password`, `DELETE /api/users/{id}` | user accounts |
 | `GET/POST /api/tokens`, `DELETE /api/tokens/{id}` | API tokens (`{"name","scope":"shop"|"admin"}`, the token is returned once) |
 | `GET/POST /api/filament-types`     | filament types (templates) with stock / add one      |
@@ -421,6 +432,7 @@ src/
 ├── invoice.rs   # invoice layout
 ├── pdf/         # minimal PDF writer (core fonts, PNG images)
 ├── auth.rs      # users, sessions, API tokens
+├── two_factor.rs # codes of an authenticator app, recovery codes
 ├── guard.rs     # visitor address behind proxies, requests of other websites, security headers
 ├── ebay.rs      # eBay connection and custom-order listings (Sell Inventory API)
 ├── ebay_products.rs # catalog articles on eBay

@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, HashSet};
 
 /// The whole archive is held unpacked.
 const MAX_UNPACKED: usize = 200 * 1024 * 1024;
+/// Settings are taken apart, which needs up to 20 times their size.
+const MAX_SETTINGS: usize = 8 * 1024 * 1024;
 const MODEL_SETTINGS: &str = "metadata/model_settings.config";
 const PROJECT_SETTINGS: &str = "metadata/project_settings.config";
 const LAYER_CHANGES: &str = "metadata/custom_gcode_per_layer.xml";
@@ -67,7 +69,8 @@ pub fn recolor(zip: &[u8], choices: &[Choice]) -> Result<Recolored, String> {
         if key.ends_with('/') {
             continue;
         }
-        let mut data = reader.read(name, MAX_UNPACKED)?.ok_or("die Datei ist beschädigt")?;
+        let max = if key == MODEL_SETTINGS || key == PROJECT_SETTINGS { MAX_SETTINGS } else { MAX_UNPACKED };
+        let mut data = reader.read(name, max)?.ok_or("die Datei ist beschädigt")?;
         if key.starts_with("metadata/slic3r_pe") {
             return Err("sie stammt aus PrusaSlicer".into());
         }
@@ -272,6 +275,8 @@ mod tests {
             assert!(try_with(("Metadata/model_settings.config", &settings(&bad))).is_err(), "{bad}");
         }
         assert!(try_with(("Metadata/model_settings.config", "<config/>")).is_err());
+        let huge = "[],".repeat(MAX_SETTINGS / 3 + 1);
+        assert!(try_with(("Metadata/project_settings.config", &huge)).unwrap_err().contains("zu groß"));
         assert!(recolor(&pack(&base[..1]), &two).is_err(), "no slicer project");
         assert!(recolor(b"solid x", &two).is_err());
     }
