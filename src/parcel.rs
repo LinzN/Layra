@@ -344,6 +344,8 @@ impl Db {
 pub struct Advice {
     /// "etwa 640 g mit Verpackung, 24 × 16 × 9 cm", empty if the weight is not known.
     pub parcel: String,
+    /// Weight and size of everything in it are known.
+    pub known: bool,
     /// The cheapest method that fits.
     pub suggested: Option<i64>,
     /// Postage that takes the parcel, if no method does.
@@ -377,7 +379,7 @@ pub fn advise(db: &Db, load: &Load, chosen: Option<i64>) -> DbResult<Advice> {
     let best = p.cheapest(&open);
     let takes = |d: &&Postage| p.fit(&Limits { grams: Some(d.grams), size: Some(d.size) }).0 == Fit::Yes;
     let postage = if best.is_none() { DHL.iter().find(takes) } else { None };
-    let mut a = Advice { suggested: best.map(|m| m.id), postage, ..Default::default() };
+    let mut a = Advice { known: load.weighed && load.measured, suggested: best.map(|m| m.id), postage, ..Default::default() };
     for m in db.shipping_methods()?.iter().filter(|m| !m.archived || Some(m.id) == chosen) {
         let (fit, parcel) = p.fit(&m.limits);
         let why = match (fit, m.limits.grams, m.limits.size) {
@@ -499,7 +501,7 @@ mod tests {
         let l = db.order_load(o).unwrap();
         assert_eq!((l.grams, l.weighed, l.measured), (800.0, false, false));
         let a = advise(&db, &l, Some(m)).unwrap();
-        assert_eq!((a.parcel.as_str(), a.unfit.len()), ("", 0));
+        assert_eq!((a.parcel.as_str(), a.known, a.unfit.len()), ("", false, 0));
         db.set_item_calc(part, &ItemCalc { size_mm: [80.0, 60.0, 40.0], ..calc(300.0, 2) }).unwrap();
         let l = db.order_load(o).unwrap();
         assert_eq!((l.grams, l.weighed, l.goods.len()), (1100.0, true, 1));

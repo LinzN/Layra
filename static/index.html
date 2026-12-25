@@ -280,6 +280,8 @@ nav a .cnt.calm { background: var(--accent); }
 /* What there is to do */
 .todo { display: grid; grid-template-columns: 9px minmax(0, 1.4fr) minmax(0, 1fr) 128px; gap: 2px 14px; align-items: center; padding: 10px 22px; border-top: 1px solid var(--line); color: inherit; text-decoration: none; }
 .todo:hover { background: rgba(49,103,237,.045); }
+.todor { display: flex; align-items: center; border-top: 1px solid var(--line); } .todor > .todo { flex: 1; min-width: 0; border-top: 0; }
+.todor > .tk { flex: 0 0 116px; padding-right: 22px; text-align: right; } .todor > .tk button { padding: 6px 12px; font-size: 13px; white-space: nowrap; }
 .todo > span { min-width: 0; } .todo > .badge { justify-self: end; } .todo .small { display: block; }
 .dot.t-open { background: var(--accent); box-shadow: none; } .dot.t-problem { background: #dc2626; box-shadow: none; } .dot.t-running { background: #16a34a; box-shadow: none; } .dot.t-waiting { background: #d97706; box-shadow: none; }
 .todocard { margin-bottom: 10px; padding: 0 0 6px !important; }
@@ -289,6 +291,7 @@ nav a .cnt.calm { background: var(--accent); }
   .todo { grid-template-columns: 9px minmax(0, 1fr) auto; padding: 10px 14px; } .todo > .to { grid-column: 2 / -1; }
   .todo > .badge { grid-area: 1 / 3; align-self: start; }
   .todocard > .row, .todocard details > summary { padding-left: 14px; padding-right: 14px; }
+  .todor { display: block; } .todor > .tk { display: block; padding: 0 14px 12px 37px; text-align: left; } .todor > .tk:empty { display: none; }
 }
 .filters { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; } .filters button.on { background: var(--cta); color: #fff; box-shadow: inset 1px 1px 0 rgba(255,255,255,.28), 0 8px 18px -10px #2339c1; }
 dialog { border: 0; border-radius: 18px; padding: 0; background: rgba(252,253,255,.96); color: var(--text); width: min(720px, calc(100vw - 24px)); box-shadow: var(--rim), var(--hair), 0 40px 80px -24px rgba(11,18,48,.55); }
@@ -569,12 +572,14 @@ function dueBadge(iso) {
   const [cls, text] = n < -1 ? ["b-bad", `${-n} Tage überfällig`] : n === -1 ? ["b-bad", "seit gestern fällig"] : n === 0 ? ["b-warn", "heute fällig"] : n === 1 ? ["b-warn", "bis morgen"] : ["", `bis ${iso.slice(8)}.${iso.slice(5, 7)}.`];
   return `<span class="badge ${cls}" title="Bis ${dateDe(iso)}">${text}</span>`;
 }
-function todoRow(t) {
+// `room`: some rows have a button that ticks the step off
+function todoRow(t, room) {
   const src = { shop: "Shop", ebay: "eBay", etsy: "Etsy" }[t.source];
-  return `<a class="todo" href="${t.order_id ? `#order-${t.order_id}` : "#products"}"${t.order_id ? "" : ` data-article="${t.product_id}" data-key="${t.key}" data-job="${t.job_id || ""}"`}><span class="dot t-${t.state}"></span>
+  const row = `<a class="todo" href="${t.order_id ? `#order-${t.order_id}` : "#products"}"${t.order_id ? "" : ` data-article="${t.product_id}" data-key="${t.key}" data-job="${t.job_id || ""}"`}><span class="dot t-${t.state}"></span>
     <span><strong>${esc(t.title)}</strong>${t.hint || t.warn ? `<span class="small muted">${esc(t.hint)}${t.warn ? ` <span style="color:var(--warn)">${esc(t.warn)}.</span>` : ""}</span>` : ""}</span>
     <span class="to">${esc(t.name || "ohne Titel")}<span class="small muted">${[t.number, t.customer, src].filter(Boolean).map(esc).join(" · ")}</span></span>
     ${dueBadge(t.due)}</a>`;
+  return room ? `<div class="todor">${row}<span class="tk">${t.tick ? `<button type="button" data-tick="${t.key}" data-order="${t.order_id}" title="${esc(t.title)}: erledigt. Zurücknehmen kannst du es im Auftrag.">${t.tick}</button>` : ""}</span></div>` : row;
 }
 // Card with everything that waits for the owner; `quietly` hides it when there is nothing at all.
 async function todoCard(box, quietly = false, which = () => true) {
@@ -584,10 +589,17 @@ async function todoCard(box, quietly = false, which = () => true) {
   const mine = list.filter(myTurn), rest = list.filter((t) => !myTurn(t));
   const open = !!box.querySelector("details[open]");
   if (!list.length && quietly) { box.innerHTML = ""; return; }
-  const run = rest.filter((t) => t.state === "running").length, wait = rest.length - run;
+  const run = rest.filter((t) => t.state === "running").length, wait = rest.length - run, room = mine.some((t) => t.tick);
   box.innerHTML = `<div class="card todocard"><div class="row"><h3 style="margin:0">Zu tun</h3>${mine.length ? `<span class="badge b-run">${mine.length}</span>` : `<span class="small muted">Gerade wartet nichts auf dich.</span>`}</div>
-    ${mine.map(todoRow).join("")}
-    ${rest.length ? `<details ${open ? "open" : ""}><summary>${[wait ? `${wait} ${wait === 1 ? "Auftrag wartet" : "Aufträge warten"} auf den Kunden` : "", run ? `${run} ${run === 1 ? "wird" : "werden"} gerade gedruckt` : ""].filter(Boolean).join(", ")}</summary>${rest.map(todoRow).join("")}</details>` : ""}</div>`;
+    ${mine.map((t) => todoRow(t, room)).join("")}
+    ${rest.length ? `<details ${open ? "open" : ""}><summary>${[wait ? `${wait} ${wait === 1 ? "Auftrag wartet" : "Aufträge warten"} auf den Kunden` : "", run ? `${run} ${run === 1 ? "wird" : "werden"} gerade gedruckt` : ""].filter(Boolean).join(", ")}</summary>${rest.map((t) => todoRow(t)).join("")}</details>` : ""}</div>`;
+  box.querySelectorAll("[data-tick]").forEach((b) => (b.onclick = async () => {
+    const { flow } = await api(`/orders/${b.dataset.order}/steps`, { method: "POST", body: { step: b.dataset.tick } });
+    const next = flow.steps.find((s) => s.key === flow.current);
+    toast(next ? `Erledigt. Als Nächstes: ${next.title}` : "Erledigt, der Auftrag ist fertig");
+    todoAt = 0;
+    location.hash === "#orders" ? views.orders() : todoCard(box, quietly, which);
+  }));
   box.querySelectorAll("[data-article]").forEach((a) => (a.onclick = async (e) => {
     e.preventDefault();
     const r = await api("/products"), p = r.products.find((x) => x.id === +a.dataset.article);
@@ -2886,14 +2898,16 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
     if (!x.n.value.trim() && (models.length || photos.length)) x.n.value = (models[0] || photos[0]).name.replace(/(\.gcode)?\.[^.]+$/i, "").replace(/[_-]+/g, " ").trim();
     titleCount(); ebayFacts();
   };
-  // A new article ships like the newest one, unless its parcel is too big or heavy for that.
+  // A new article ships with the cheapest method that takes its parcel. Did the owner choose another
+  // one for the newest article, for example with tracking, that one goes first.
   const usualShipping = async () => {
     const x = f.elements;
     if (pr || (+x.sh.value && +x.sh.value !== autoShip)) return;
     if (usual === null) {
       const last = (await api("/products")).products.filter((y) => !y.archived && ships.some((m) => m.id === y.shipping_id && !m.archived)).sort((a, b) => b.id - a.id)[0];
       // the only one, if there is nothing to go by
-      usual = last ? last.shipping_id : (shipSel.length === 1 ? shipSel[0].id : 0);
+      usual = { id: last ? last.shipping_id : shipSel.length === 1 ? shipSel[0].id : 0 };
+      if (last) { const a = await api("/parcel", { method: "POST", body: { calc: last.calc, product_id: last.id } }); usual.chosen = a.known && a.suggested && a.suggested !== last.shipping_id; }
       // and goes to eBay like it
       const le = last && last.ebay;
       if (x.eb && !x.eb.checked && dropped.length && le && le.enabled) {
@@ -2902,8 +2916,8 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
         x.eb.dispatchEvent(new Event("change")); demandHint();
       }
     }
-    const none = parcel && parcel.unfit[usual];
-    pickShip((usual && !none) ? usual : (parcel && parcel.suggested) || usual);
+    const best = parcel && parcel.suggested, fits = !(parcel && parcel.unfit[usual.id]);
+    pickShip(best && (!usual.id || !fits || (parcel.known && !usual.chosen)) ? best : usual.id);
   };
   bindDrop($("#pdrop"), takeFiles);
   f.elements.pp.addEventListener("input", recalcSoon);

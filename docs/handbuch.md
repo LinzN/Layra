@@ -347,7 +347,7 @@ Zieh Druckdatei, 3D-Modell und Fotos auf die Artikelliste oder auf das Feld oben
 - **3D-Modell** (3MF, STL, OBJ, AMF): kommt an den Artikel und liefert das Vorschaubild. Ein geslictes Projekt ist beides, Druckdatei und Modell.
 - **Fotos** (JPG, PNG, WebP): werden die Bilder des Artikels.
 
-Stimmt etwas nicht, klapp **Druckzeit, Filament und Arbeitszeit ändern** auf. Kosten und Preisvorschlag rechnen sofort mit. Ein neuer Artikel übernimmt Arbeitszeit, Versandart und den Haken **Bei eBay anbieten** vom letzten. Passt das Paket nicht in diese Versandart, nimmt Layra die günstigste, in die es passt.
+Stimmt etwas nicht, klapp **Druckzeit, Filament und Arbeitszeit ändern** auf. Kosten und Preisvorschlag rechnen sofort mit. Ein neuer Artikel übernimmt die Arbeitszeit und den Haken **Bei eBay anbieten** vom letzten. Als Versandart nimmt Layra die günstigste, in die das Paket passt. Hast du beim letzten Artikel eine andere gewählt, zum Beispiel eine mit Sendungsverfolgung, nimmt Layra diese wieder.
 
 Bei mehreren Druckdateien überlegt Layra, was gemeint ist. Liegt es falsch, stellst du es unter dem Preisvorschlag um:
 
@@ -501,7 +501,7 @@ Ein Auftrag sammelt alles, was ein Kunde bekommt, und wird am Ende zur Rechnung.
 
 ### Zu tun
 
-Oben auf der Seite **Aufträge** und in der **Übersicht** steht, was gerade auf dich wartet: der nächste Schritt jedes Auftrags, der Kunde und, wenn es eine Frist gibt, bis wann. Ein Klick öffnet den Auftrag an der richtigen Stelle. Überfälliges, fehlgeschlagene Drucke und Stornowünsche stehen vorn. Was auf den Kunden wartet oder gerade druckt, ist darunter eingeklappt. Die Zahl bei **Aufträge** in der Leiste zählt dasselbe. Sie wird rot, wenn etwas heute fällig oder schiefgegangen ist.
+Oben auf der Seite **Aufträge** und in der **Übersicht** steht, was gerade auf dich wartet: der nächste Schritt jedes Auftrags, der Kunde und, wenn es eine Frist gibt, bis wann. Ein Klick öffnet den Auftrag an der richtigen Stelle. **Geholt**, **Verpackt** und **Abgegeben** hakst du gleich in der Liste ab. Überfälliges, fehlgeschlagene Drucke und Stornowünsche stehen vorn. Was auf den Kunden wartet oder gerade druckt, ist darunter eingeklappt. Die Zahl bei **Aufträge** in der Leiste zählt dasselbe. Sie wird rot, wenn etwas heute fällig oder schiefgegangen ist.
 
 Die Frist kommt bei eBay-Bestellungen von eBay („Versand bis“), sonst rechnet Layra sie aus (Einstellungen → Automatik).
 

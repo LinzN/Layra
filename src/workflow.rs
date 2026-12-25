@@ -140,6 +140,8 @@ pub struct Todo {
     pub due: Option<String>,
     /// Days left until `due`, negative when it is late.
     pub days: Option<i64>,
+    /// Button that ticks the step off right in the list, empty if the step needs the order page.
+    pub tick: &'static str,
 }
 
 // ---------- dates ----------
@@ -1230,6 +1232,18 @@ pub fn link_print(db: &Db, job_id: i64, order_id: Option<i64>) -> DbResult<()> {
     Ok(())
 }
 
+/// Button for steps that take nothing but a tick.
+fn quick_tick(s: &Step) -> &'static str {
+    match s.key {
+        _ if s.state != State::Open || !s.manual => "",
+        "holen" => "Geholt",
+        "packen" => "Verpackt",
+        "versand" if s.title == "Übergeben" => "Übergeben",
+        "versand" => "Abgegeben",
+        _ => "",
+    }
+}
+
 /// Everything that is not finished, what the owner has to do first.
 pub fn todo(db: &Db) -> DbResult<Vec<Todo>> {
     let cutoff = (chrono::Utc::now() - Duration::days(30)).format("%Y-%m-%dT%H:%M:%SZ").to_string();
@@ -1264,6 +1278,7 @@ pub fn todo(db: &Db) -> DbResult<Vec<Todo>> {
             state: s.state,
             due: f.due.clone(),
             days,
+            tick: quick_tick(s),
             ..Default::default()
         });
     }
@@ -1710,10 +1725,17 @@ mod tests {
         let id = crate::ebay_orders::import(&db, &o).unwrap().unwrap();
         assert_eq!(keys(&db, id), ["kauf", "holen", "packen", "label", "versand"]);
         assert_eq!((state(&db, id).current, step(&db, id, "holen").hint.as_str()), ("holen", "Vase, Lagerort Regal 2"));
+        let quick = || todo(&db).unwrap()[0].tick;
+        assert_eq!(quick(), "Geholt");
         // broken on the way out: print a new one
         tick(&db, id, "holen", true).unwrap();
         assert_eq!(db.order(id).unwrap().unwrap().status, "in_arbeit");
+        assert_eq!(quick(), "Verpackt");
         tick(&db, id, "packen", true).unwrap();
+        assert_eq!(quick(), "", "the label is dropped on the order");
+        tick(&db, id, "label", true).unwrap();
+        assert_eq!(quick(), "", "eBay wants to know the tracking number");
+        tick(&db, id, "label", false).unwrap();
         tick(&db, id, "nachdruck", true).unwrap();
         assert_eq!((state(&db, id).current, db.order(id).unwrap().unwrap().status.as_str()), ("drucken", "in_arbeit"));
         assert_eq!(keys(&db, id), ["kauf", "drucken", "packen", "label", "versand"]);

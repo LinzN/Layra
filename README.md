@@ -94,6 +94,7 @@ Snapmaker U1 ──► snapmaker2mqtt ──► MQTT broker ──► Layra ─�
 - **Order flow and to-do list** – every order shows its steps from the request to the parcel. Layra ticks off what it
   sees itself (quote sent, bought, paid, printed, shipped), the rest takes one click, and the status follows. Everything
   that waits for you is listed with its deadline (eBay's ship-by date or working days from *Einstellungen → Automatik*).
+  Taken from the shelf, packed and handed over are ticked off right in the list.
 - **Reminder by mail** – at most once a day and only if something waits for you: what is due or went wrong comes the next
   morning, the rest every few days, with links to the orders (*Einstellungen → E-Mail*).
 - **Sliced files** – drop the G-code (Snapmaker Orca, Orca, Bambu Studio, PrusaSlicer, Cura) or a sliced 3MF project on
@@ -413,13 +414,13 @@ All data is available as JSON under `/api` (same login as the web UI):
 | `POST /api/orders/{id}/copy`       | copy an order                                        |
 | `GET /api/orders/{id}/quote`       | quote as PDF                                         |
 | `GET /api/orders/{id}/delivery-note` | delivery note as PDF: the goods without prices, manufacturer, model numbers |
-| `GET /api/todo`                    | what waits for the owner, most urgent first: `{todo:[{order_id, number, name, customer, source, key, title, hint, warn, state, due, days, product_id, job_id}]}`; entries of articles have `order_id` 0 |
+| `GET /api/todo`                    | what waits for the owner, most urgent first: `{todo:[{order_id, number, name, customer, source, key, title, hint, warn, state, due, days, tick, product_id, job_id}]}`; entries of articles have `order_id` 0, `tick` is the label of the button for steps that only need a tick |
 | `POST /api/orders/{id}/steps`      | tick a step of the flow off: `{"step":"packen","done":true}`; `bestand` with `book:true` puts the pieces back on stock, `nachdruck` (optional `item_id`) prints again |
 | `PUT /api/jobs/{id}/order`         | `{"order_id": 7}` links a print to an order without a position, `null` takes the link away |
 | `PUT /api/jobs/{id}/stock`         | `{"skip": true}`: the print of an article does not go on stock |
 | `POST /api/slice/read`             | what sliced files (multipart) say about an article: `{name, details, print_pieces, mode, names:[{file, name}], variants, shortage, calc, parts}`, `calc` is `null` without values of a slicer; `parts` are the sizes `{mm, count}` in the 3D models among the files; `?mode=teile\|varianten\|einzeln` for several files |
 | `POST /api/slice/calc`             | calculates a print again (cost, price, fees); nothing is stored |
-| `POST /api/parcel`                 | parcel of one piece of an article `{calc?, parts?, product_id?}` → `{parcel, suggested, postage, unfit}`: weight and size as text, the cheapest shipping method that fits, else postage of DHL, reasons by the id of the methods that do not fit |
+| `POST /api/parcel`                 | parcel of one piece of an article `{calc?, parts?, product_id?}` → `{parcel, known, suggested, postage, unfit}`: weight and size as text, whether both are known, the cheapest shipping method that fits, else postage of DHL, reasons by the id of the methods that do not fit |
 | `GET/POST /api/shipping-methods`, `PUT/DELETE /api/shipping-methods/{id}` | shipping methods `{name, price, cost, max_g, max_size:[l,w,h], service, …}`; the list adds `limits` (own or known by the name) and the `postage` of DHL |
 | `POST /api/orders/{id}/slice`      | read print time and filament from sliced files of the order: `{files:[id], item_id?, pieces?}` |
 | `POST /api/orders/{id}/send-quote` | quote with one click `{ebay, shipping_id?}`: eBay listing, PDF and mail |
