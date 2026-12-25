@@ -166,6 +166,9 @@ pub const COLOR_OPEN: &str = "nach Absprache";
 /// Most colors of a part in one request.
 pub const MAX_COLORS: usize = 16;
 
+/// Most different filaments in one print (Snapmaker U1: four toolheads); the shop has the same limit.
+pub const MAX_FILAMENTS: usize = 4;
+
 /// Most pieces of a part in one request.
 pub const MAX_QUANTITY: u32 = 10_000;
 
@@ -284,7 +287,7 @@ pub fn estimate(
     let mut used: Vec<String> = r.colors.iter().map(|c| c.trim().to_lowercase()).collect();
     used.sort();
     used.dedup_by(|a, b| !a.is_empty() && a == b);
-    let color_fee = shop.color_fee.max(0.0) * used.len().saturating_sub(1) as f64;
+    let color_fee = shop.color_fee.max(0.0) * used.len().min(MAX_FILAMENTS).saturating_sub(1) as f64;
     let price = calc.price.max(shop.min_price) + color_fee;
     let spread = shop.spread_pct.clamp(0.0, 90.0) / 100.0;
     let low = floor_half(price * (1.0 - spread)).max(shop.min_price.min(price));
@@ -359,6 +362,7 @@ mod tests {
         assert!(red.price < both.price && both.price < white.price, "{red:?} {both:?} {white:?}");
         let (same, open) = (multi(&["Rot", "rot"]), multi(&["Rot", "", ""]));
         assert!(same.price == red.price && (open.price - red.price - 1.0).abs() < 0.011, "{same:?} {open:?}");
+        assert_eq!(multi(&[""; 7]).price, multi(&[""; 4]).price);
         assert!(both.available && multi(&["Rot", ""]).available && !multi(&["Rot", "Grün"]).available);
 
         let big = EstimateRequest { size_mm: [300.0, 10.0, 10.0], ..req.clone() };
