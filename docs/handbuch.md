@@ -490,7 +490,7 @@ Ist Etsy verbunden, holt Layra alle 10 Minuten die bezahlten Etsy-Bestellungen (
 
 - **Bestand**: Die verkauften Stück gehen vom Bestand ab (bei Varianten von der gekauften Variante), im Inventar-Verlauf als „Etsy-Verkauf“. Etsy hat seine eigene Menge schon gesenkt, das eBay-Angebot des Artikels bekommt den neuen Bestand sofort.
 - **Versand**: In der Karte **Etsy-Bestellung** Versanddienst wählen, Sendungsnummer eintragen, **Versand an Etsy melden**. Ohne Sendungsnummer meldet Layra die Bestellung nur als versendet. Der Auftrag geht auf **abgerechnet** (ohne Rechnung auf **fertig**). Hast du den Versand direkt bei Etsy gemeldet, übernimmt Layra das beim nächsten Abgleich.
-- **Rechnung**: Layra schreibt zu jeder Etsy-Bestellung eine Rechnung mit der Zahlungsart („Zahlungsart: Kreditkarte (über Etsy)“), gleich als **bezahlt**, denn Etsy gibt Bestellungen erst nach der Zahlung weiter. Abschalten kannst du das unter Einstellungen → Etsy.
+- **Rechnung**: Layra schreibt zu jeder Etsy-Bestellung eine Rechnung mit der Zahlungsart („Zahlungsart: Kreditkarte (über Etsy)“), gleich als **bezahlt**, denn Etsy gibt Bestellungen erst nach der Zahlung weiter. Abschalten kannst du das unter Einstellungen → Etsy. Sobald die Bestellung bezahlt ist, schickt Layra die Rechnung automatisch per Mail an den Käufer (siehe Rechnung per Mail).
 - **Storno**: Wird die Bestellung bei Etsy storniert oder voll erstattet, setzt Layra Auftrag und Rechnung auf **storniert**. Den Bestand bucht Layra dabei nicht zurück: Lege die Teile selbst wieder ein, wenn sie noch da sind.
 - **Etsy-Gebühren**: Etsy meldet keine Gebühren pro Bestellung. Layra schätzt sie mit den Werten aus Einstellungen → Etsy (Transaktionsgebühr, Zahlungsabwicklung, Einstellgebühr je Stück, Umsatzsteuer auf die Etsy-Gebühren) und zieht sie vom Gewinn ab (immer mit „~“, in der Auftragsliste „davon Etsy“). Sie stehen nie auf der Rechnung. Die genauen Beträge findest du in deiner monatlichen Etsy-Rechnung.
 
@@ -501,7 +501,7 @@ Layra holt alle 10 Minuten neue eBay-Bestellungen (sofort: Einstellungen → eBa
 - Kauft ein Kunde sein **Custom-Angebot** („Reserviert für …“), legt Layra keinen neuen Auftrag an, sondern setzt den bestehenden auf **offen** und übernimmt die Lieferanschrift.
 - In der Karte **eBay-Bestellung** meldest du den Versand: Versanddienst wählen, Sendungsnummer eintragen, **Versand an eBay melden**. Der Käufer sieht die Sendungsverfolgung bei eBay, der Auftrag geht auf **fertig**.
 - Wird die Bestellung auf eBay storniert, setzt Layra den Auftrag auf **storniert** (außer er ist schon abgerechnet).
-- **Rechnung**: Layra schreibt zu jeder eBay-Bestellung automatisch eine Rechnung mit der Zahlungsart aus eBay (z. B. „Zahlungsart: PayPal (über eBay)“). Ist die Zahlung schon da (PayPal, Kreditkarte …), steht die Rechnung gleich auf **bezahlt**, mit dem Zahlungsdatum von eBay. Bei Überweisung bleibt sie **offen** („Die Zahlung ist noch offen“), bis eBay den Zahlungseingang meldet, dann setzt Layra sie auf bezahlt. Wird die Bestellung storniert, wird auch die Rechnung storniert. Die Karte zeigt einen Link zur Rechnung. Abschalten kannst du das unter Einstellungen → eBay.
+- **Rechnung**: Layra schreibt zu jeder eBay-Bestellung automatisch eine Rechnung mit der Zahlungsart aus eBay (z. B. „Zahlungsart: PayPal (über eBay)“). Ist die Zahlung schon da (PayPal, Kreditkarte …), steht die Rechnung gleich auf **bezahlt**, mit dem Zahlungsdatum von eBay. Bei Überweisung bleibt sie **offen** („Die Zahlung ist noch offen“), bis eBay den Zahlungseingang meldet, dann setzt Layra sie auf bezahlt. Wird die Bestellung storniert, wird auch die Rechnung storniert. Die Karte zeigt einen Link zur Rechnung. Abschalten kannst du das unter Einstellungen → eBay. Sobald die Bestellung bezahlt ist, schickt Layra die Rechnung automatisch per Mail an den Käufer (siehe Rechnung per Mail).
 - **eBay-Gutscheine**: Hat der Käufer einen Gutschein oder Rabatt von eBay genutzt, übernimmt Layra ihn als Position „eBay-Rabatt: Name“, damit Auftrag und Rechnung zum bezahlten Betrag passen. War es ein Gutschein, den Layra aus einem Rabattcode angelegt hat, steht der Code am Auftrag und die Bestellung zählt beim Code mit (siehe Rabattcodes bei eBay).
 - **eBay-Gebühren**: Layra zieht Verkaufsprovision und Fixgebühr der Bestellung vom Gewinn ab, in der Auftragsliste unter Kosten („davon eBay“). Bis eBay die Gebühren der Bestellung meldet, sind sie mit den Werten aus Einstellungen → eBay geschätzt (mit „~“), danach nimmt Layra die echten. Bei stornierten Bestellungen rechnet Layra keine Gebühren (eBay schreibt sie gut). Die Gebühren erscheinen nie auf der Rechnung.
 - Der Auftrag bleibt bis zum Versand in **offen**, damit du siehst, was noch zu drucken und zu verschicken ist. Meldest du den Versand, geht er auf **abgerechnet** (ohne Rechnung auf **fertig**).
@@ -550,6 +550,10 @@ In **Rechnungen**:
 ### Rechnung per Mail
 
 Mit **Per Mail** (in der Rechnungsliste und im Auftrag) schickst du die Rechnung als PDF an den Kunden. Der Text enthält Betrag und Zahlungsziel bzw. den Dank für die Zahlung und lässt sich vorher ändern.
+
+Bei **eBay- und Etsy-Bestellungen** geht die Rechnung von selbst raus, spätestens etwa eine Minute nachdem Layra die Zahlung gesehen hat (Layra fragt eBay und Etsy alle 10 Minuten ab). Voraussetzung ist ein eingerichtetes Mail-Konto. Jede Rechnung wird nur einmal automatisch verschickt, und nicht mehr, wenn du sie vorher selbst per Mail geschickt hast oder sie storniert ist. Klappt der Versand nicht, versucht Layra es noch viermal. Das Ergebnis steht im Auftrag unter **E-Mails**, auch wenn die Bestellung keine Mailadresse enthält. Abschalten kannst du den Versand unter Einstellungen → eBay und Einstellungen → Etsy.
+
+Rechnungen für andere Aufträge verschickst du immer selbst.
 
 ### Jahresfilter und CSV-Export
 
@@ -730,6 +734,7 @@ In Layra unter **Einstellungen → eBay**:
   - *sofort bei neuer Shop-Anfrage*: Layra stellt jede passende Anfrage direkt zum Richtpreis ein. Der Kunde bekommt den Link in der Eingangsbestätigung („Wenn du gleich zum voraussichtlichen Preis bestellen möchtest …“). Das ist bequem, aber ungeprüft: Der Preis ist nur geschätzt. Anfragen, die nicht in den Bauraum passen, werden nicht eingestellt.
 - **Versand-Positionen nicht in den eBay-Preis**: an lassen, wenn deine Versandrichtlinie den Versand berechnet.
 - **Für jede eBay-Bestellung automatisch eine Rechnung schreiben**: siehe Aufträge → eBay-Bestellungen.
+- **Diese Rechnung automatisch per Mail an den Käufer schicken**: siehe Rechnungen → Rechnung per Mail.
 
 Unter der Karte steht, wann Layra zuletzt Bestellungen und Verkäufe abgerufen hat (alle 10 Minuten). **Bestellungen jetzt abrufen** holt sie sofort.
 
@@ -759,6 +764,7 @@ In Layra unter **Einstellungen → Etsy**:
 - **Hergestellt von** und **Hergestellt**: Angaben, die Etsy bei jedem Artikel verlangt. Für eigene 3D-Drucke passt „mir“ und „auf Bestellung“.
 - **Tags für alle Artikel**: kommen zu den Tags jedes Artikels dazu.
 - **Für jede Etsy-Bestellung automatisch eine Rechnung schreiben**: siehe Aufträge → Etsy-Bestellungen.
+- **Diese Rechnung automatisch per Mail an den Käufer schicken**: siehe Rechnungen → Rechnung per Mail.
 
 **Etsy-Gebühren (nur intern)**: Etsy meldet keine Gebühren je Bestellung, Layra schätzt sie für den Gewinn. Voreingestellt sind die Werte für Verkäufer in Deutschland (Stand 2026): **6,5 %** Transaktionsgebühr auf den Gesamtbetrag inkl. Versand, Zahlungsabwicklung **4 % + 0,30 €**, Einstellgebühr **0,18 €** (0,20 USD) je verkauftem Stück, weil sich das Angebot nach jedem Verkauf verlängert, und **19 %** Umsatzsteuer auf die Etsy-Gebühren (nicht auf die Zahlungsabwicklung). Die Umsatzsteuer berechnet Etsy, wenn bei Etsy keine USt-IdNr. hinterlegt ist; als Kleinunternehmer kannst du sie nicht als Vorsteuer abziehen. Hast du eine USt-IdNr. bei Etsy hinterlegt, rechnet Etsy ohne Umsatzsteuer ab, du schuldest sie aber selbst ans Finanzamt (Reverse-Charge); dann lass die 19 % stehen. Prüfe die Werte mit deiner ersten Etsy-Rechnung. Die einmalige Einstellgebühr beim ersten Einstellen, Etsy Ads und Offsite Ads rechnet Layra nicht mit.
 

@@ -72,6 +72,8 @@ pub struct EtsySettings {
     pub tags: String,
     /// Write an invoice for every Etsy order.
     pub auto_invoice: bool,
+    /// Mail this invoice to the buyer once the order is paid.
+    pub mail_invoice: bool,
     pub fee_transaction: f64,
     pub fee_payment_percent: f64,
     pub fee_payment_fixed: f64,
@@ -105,6 +107,7 @@ impl Default for EtsySettings {
             when_made: "made_to_order".into(),
             tags: "3D Druck".into(),
             auto_invoice: true,
+            mail_invoice: true,
             fee_transaction: FEES.transaction,
             fee_payment_percent: FEES.payment_percent,
             fee_payment_fixed: FEES.payment_fixed,

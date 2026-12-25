@@ -85,6 +85,8 @@ pub struct EbaySettings {
     pub exclude_shipping: bool,
     /// Write an invoice for every eBay order (paid or open, as eBay reports it).
     pub auto_invoice: bool,
+    /// Mail this invoice to the buyer once the order is paid.
+    pub mail_invoice: bool,
     /// eBay fees, only for the profit overview (never on an invoice): "gewerblich" or "privat".
     pub fee_seller: String,
     /// Sales commission in percent of the order total (incl. shipping), as eBay charges it.
@@ -124,6 +126,7 @@ impl Default for EbaySettings {
             auto: AUTO_MAIL.into(),
             exclude_shipping: true,
             auto_invoice: true,
+            mail_invoice: true,
             fee_seller: "gewerblich".into(),
             fee_percent: FEE_BUSINESS.0,
             fee_fixed: FEE_BUSINESS.1,

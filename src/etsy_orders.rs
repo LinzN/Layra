@@ -207,6 +207,13 @@ pub fn import(db: &Db, r: &Value, touched: &mut Vec<i64>) -> DbResult<Option<i64
     let method = payment_method(r);
     let paid_date = date(r, "update_timestamp").or(date(r, "create_timestamp"));
     let settings = db.etsy_settings();
+    let mail_invoice = |inv: i64| {
+        if settings.mail_invoice {
+            if let Err(e) = db.queue_invoice_mail(inv) {
+                tracing::warn!("Etsy: Rechnung {inv} nicht zum Versand vorgemerkt: {e}");
+            }
+        }
+    };
 
     if let Some((order_id, old_paid, old_shipped, old_cancel, invoice)) = db.etsy_order_known(&id)? {
         if (old_paid, old_shipped, old_cancel) == (paid, shipped, cancelled) {
@@ -221,6 +228,7 @@ pub fn import(db: &Db, r: &Value, touched: &mut Vec<i64>) -> DbResult<Option<i64
         if settings.auto_invoice && paid && !old_paid && !cancelled && invoice.is_none() {
             if let Some(inv) = write_invoice(db, order_id, &id, &method, paid_date.as_deref()) {
                 db.c().execute("UPDATE etsy_orders SET invoice_id = ?2 WHERE receipt_id = ?1", params![id, inv]).map_err(err)?;
+                mail_invoice(inv);
             }
         }
         if let Some(ord) = db.order(order_id)? {
@@ -323,6 +331,11 @@ pub fn import(db: &Db, r: &Value, touched: &mut Vec<i64>) -> DbResult<Option<i64
     }
     db.set_order_status(oid, "offen")?;
     let invoice = if settings.auto_invoice { write_invoice(db, oid, &id, &method, paid_date.as_deref()) } else { None };
+    // the first sync also brings orders of the last weeks: those already shipped get no mail
+    let old = shipped && db.setting("etsy_orders_since").is_none();
+    if let Some(inv) = invoice.filter(|_| !old) {
+        mail_invoice(inv);
+    }
     if shipped {
         db.set_order_status(oid, shipped_status(db, oid))?;
     }
@@ -459,6 +472,19 @@ mod tests {
     }
 
     #[test]
+    fn no_invoice_mail_when_switched_off_or_shipped_long_ago() {
+        let db = Db::open_memory();
+        let mut old = receipt(1, "x", 1);
+        old["is_shipped"] = json!(true);
+        import(&db, &old, &mut Vec::new()).unwrap().unwrap();
+        assert_eq!(db.waiting_invoice_mails(), Vec::<i64>::new(), "shipped before the first sync");
+        db.set_setting("etsy", &json!({ "mail_invoice": false }).to_string()).unwrap();
+        import(&db, &receipt(2, "x", 1), &mut Vec::new()).unwrap().unwrap();
+        assert_eq!(db.invoices().unwrap().len(), 2);
+        assert_eq!(db.waiting_invoice_mails(), Vec::<i64>::new(), "switched off");
+    }
+
+    #[test]
     fn imports_receipts_lowers_stock_and_follows_status() {
         let db = Db::open_memory();
         let pid = db.create_product(&ProductInput { name: "Vase".into(), price: 10.25, cost: 2.0, ..Default::default() }).unwrap();
@@ -481,6 +507,7 @@ mod tests {
         assert_eq!((items[0].unit_price, items[0].cost), (10.25, 2.0));
         let inv = db.invoices().unwrap().into_iter().find(|i| i.order_id == Some(oid)).unwrap();
         assert_eq!((inv.status.as_str(), inv.paid_date.as_deref()), ("bezahlt", Some("2025-12-12")));
+        assert_eq!(db.waiting_invoice_mails(), vec![inv.id]);
         assert!(inv.note.starts_with("Zahlungsart: Kreditkarte (über Etsy)."));
         let e = db.etsy_order_for(oid).unwrap();
         assert_eq!((e.pieces, e.total), (2, 24.49));

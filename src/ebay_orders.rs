@@ -298,7 +298,15 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
 
     let method = payment_method(o);
     let paid = payment == "PAID";
-    let auto_invoice = db.ebay_settings().auto_invoice;
+    let settings = db.ebay_settings();
+    let auto_invoice = settings.auto_invoice;
+    let mail_invoice = |inv: i64| {
+        if settings.auto_invoice && settings.mail_invoice && paid && !cancelled {
+            if let Err(e) = db.queue_invoice_mail(inv) {
+                tracing::warn!("eBay: Rechnung {inv} nicht zum Versand vorgemerkt: {e}");
+            }
+        }
+    };
 
     if let Some((order_id, old_ful, old_cancel, old_pay, invoice)) = db.ebay_order_known(&id)? {
         if let Some(f) = fee {
@@ -327,12 +335,21 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
         if let Some(inv) = invoice.and_then(|i| db.invoice(i).ok().flatten()) {
             if cancelled && !old_cancel && inv.status != "storniert" {
                 let _ = db.set_invoice_status(inv.id, "storniert", None);
-            } else if paid && old_pay != "PAID" && inv.status == "offen" {
-                let _ = db.set_invoice_status(inv.id, "bezahlt", paid_date(o).as_deref());
+            } else if paid && old_pay != "PAID" && inv.status != "storniert" {
+                if inv.status == "offen" {
+                    let _ = db.set_invoice_status(inv.id, "bezahlt", paid_date(o).as_deref());
+                }
+                // the PDF must not say any more that the payment is open
+                let _ = db.c().execute(
+                    "UPDATE invoices SET note = ?2 WHERE id = ?1 AND note LIKE '%Die Zahlung ist noch offen.%'",
+                    params![inv.id, invoice_note(&id, &method, true)],
+                );
+                mail_invoice(inv.id);
             }
         } else if auto_invoice && !cancelled && invoice.is_none() && (paid || payment == "PENDING") && old_pay != payment {
             if let Some(inv) = write_invoice(db, order_id, &id, &method, paid, paid_date(o).as_deref()) {
                 let _ = db.c().execute("UPDATE ebay_orders SET invoice_id = ?2 WHERE ebay_order_id = ?1", params![id, inv]);
+                mail_invoice(inv);
             }
         }
         return Ok(Some(order_id));
@@ -350,14 +367,16 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
         if ord.status == "anfrage" || ord.status == "angebot" {
             db.set_order_status(oid, "offen")?;
         }
-        if ord.customer_address.trim().is_empty() && !address.is_empty() {
+        let no_address = ord.customer_address.trim().is_empty() && !address.is_empty();
+        let no_email = ord.customer_email.trim().is_empty() && !email.is_empty();
+        if no_address || no_email {
             db.update_order(
                 oid,
                 &OrderInput {
                     title: ord.title.clone(),
                     customer_name: ord.customer_name.clone(),
-                    customer_address: address.clone(),
-                    customer_email: ord.customer_email.clone(),
+                    customer_address: if no_address { address.clone() } else { ord.customer_address.clone() },
+                    customer_email: if no_email { email.clone() } else { ord.customer_email.clone() },
                     status: None,
                     note: ord.note.clone(),
                 },
@@ -434,6 +453,11 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
         oid
     };
     let invoice = if auto_invoice && !cancelled { write_invoice(db, order_id, &id, &method, paid, paid_date(o).as_deref()) } else { None };
+    // the first sync also brings orders of the last weeks: those already shipped get no mail
+    let old = fulfillment == "FULFILLED" && db.setting("ebay_orders_since").is_none();
+    if let Some(inv) = invoice.filter(|_| !old) {
+        mail_invoice(inv);
+    }
     let t = now();
     db.c()
         .execute(
@@ -636,6 +660,7 @@ mod tests {
         let inv = db.invoices().unwrap().into_iter().find(|i| i.order_id == Some(oid)).unwrap();
         assert_eq!(inv.status, "offen");
         assert!(inv.note.contains("Überweisung") && inv.note.contains("noch offen"));
+        assert_eq!(db.waiting_invoice_mails(), Vec::<i64>::new(), "not paid yet");
         assert_eq!(db.ebay_order_for(oid).unwrap().payment_method, "Überweisung");
         // the money arrives
         o1["orderPaymentStatus"] = json!("PAID");
@@ -643,6 +668,8 @@ mod tests {
         assert_eq!(import(&db, &o1).unwrap(), Some(oid));
         let inv = db.invoice(inv.id).unwrap().unwrap();
         assert_eq!((inv.status.as_str(), inv.paid_date.as_deref()), ("bezahlt", Some("2026-12-08")));
+        assert_eq!(inv.note, "Zahlungsart: Überweisung (über eBay). eBay-Bestellung 1-1.");
+        assert_eq!(db.waiting_invoice_mails(), vec![inv.id], "paid: the buyer gets the invoice");
         let o = db.order(oid).unwrap().unwrap();
         assert_eq!((o.source.as_str(), o.status.as_str(), o.customer_name.as_str()), ("ebay", "offen", "Max Muster"));
         assert_eq!(o.customer_address, "Weg 1\n10115 Berlin");

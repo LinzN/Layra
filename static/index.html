@@ -2653,7 +2653,8 @@ views.settings = async () => {
           <label class="f wide">Automatisch einstellen<select name="auto">${[["aus", "nie, nur mit dem Knopf im Auftrag"], ["angebot", "beim Senden des Angebots per Mail (Link in der Mail)"], ["anfrage", "sofort bei neuer Shop-Anfrage zum Richtpreis (Link in der Eingangsbestätigung)"]].map(([k, t]) => `<option value="${k}" ${eb.auto === k ? "selected" : ""}>${t}</option>`).join("")}</select></label>
         </div>
         <div style="margin-top:10px;display:grid;gap:6px"><label class="small"><input type="checkbox" name="exclude_shipping" ${eb.exclude_shipping ? "checked" : ""}> Versand-Positionen nicht in den eBay-Preis (der Versand kommt aus der Versandrichtlinie)</label>
-          <label class="small"><input type="checkbox" name="auto_invoice" ${eb.auto_invoice ? "checked" : ""}> Für jede eBay-Bestellung automatisch eine Rechnung schreiben (mit Zahlungsart; bezahlt, sobald eBay die Zahlung meldet)</label></div>
+          <label class="small"><input type="checkbox" name="auto_invoice" ${eb.auto_invoice ? "checked" : ""}> Für jede eBay-Bestellung automatisch eine Rechnung schreiben (mit Zahlungsart; bezahlt, sobald eBay die Zahlung meldet)</label>
+          <label class="small"><input type="checkbox" name="mail_invoice" ${eb.mail_invoice ? "checked" : ""}> Diese Rechnung automatisch per Mail an den Käufer schicken, sobald die Bestellung bezahlt ist</label></div>
         <h3 style="margin-top:16px">eBay-Gebühren (nur intern)</h3>
         <div class="small muted" style="margin-bottom:10px">Layra zieht die eBay-Gebühren in Aufträgen und Artikeln vom Gewinn ab. Sie stehen nie auf einer Rechnung. Bei eBay-Bestellungen nimmt Layra die echten Gebühren, sobald eBay sie meldet, sonst schätzt sie sie mit diesen Werten auf den Gesamtbetrag inkl. Versand. eBay.de berechnet Verkäufern in Deutschland die Gebühren inkl. Umsatzsteuer.</div>
         <div class="form">
@@ -2687,7 +2688,8 @@ views.settings = async () => {
           <label class="f">Hergestellt<select name="when_made">${[["made_to_order", "auf Bestellung"], [et.when_made, et.when_made]].filter(([k], i) => i === 0 || (k && k !== "made_to_order")).map(([k, t]) => `<option value="${esc(k)}" ${et.when_made === k ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>
           <label class="f wide">Tags für alle Artikel (mit Komma getrennt)<input name="tags" value="${esc(et.tags)}" placeholder="z. B. 3D Druck, Geschenk"></label>
         </div>
-        <div style="margin-top:10px"><label class="small"><input type="checkbox" name="auto_invoice" ${et.auto_invoice ? "checked" : ""}> Für jede Etsy-Bestellung automatisch eine Rechnung schreiben (mit Zahlungsart, als bezahlt)</label></div>
+        <div style="margin-top:10px;display:grid;gap:6px"><label class="small"><input type="checkbox" name="auto_invoice" ${et.auto_invoice ? "checked" : ""}> Für jede Etsy-Bestellung automatisch eine Rechnung schreiben (mit Zahlungsart, als bezahlt)</label>
+          <label class="small"><input type="checkbox" name="mail_invoice" ${et.mail_invoice ? "checked" : ""}> Diese Rechnung automatisch per Mail an den Käufer schicken, sobald die Bestellung bezahlt ist</label></div>
         <h3 style="margin-top:16px">Etsy-Gebühren (nur intern)</h3>
         <div class="small muted" style="margin-bottom:10px">Etsy meldet keine Gebühren pro Bestellung, Layra schätzt sie mit diesen Werten auf den Gesamtbetrag inkl. Versand und zieht sie in Aufträgen vom Gewinn ab. Sie stehen nie auf einer Rechnung. Ohne USt-IdNr. bei Etsy berechnet Etsy Umsatzsteuer auf seine Gebühren (nicht auf die Zahlungsabwicklung).</div>
         <div class="form">

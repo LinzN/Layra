@@ -23,6 +23,7 @@ mod filament_types;
 mod guard;
 mod inventory;
 mod invoice;
+mod invoice_mail;
 mod library;
 mod mail;
 mod orders;
@@ -137,6 +138,7 @@ async fn main() {
     let meters_changed = Arc::new(tokio::sync::Notify::new());
     tokio::spawn(ebay_orders::run(db.clone()));
     tokio::spawn(etsy_orders::run(db.clone()));
+    tokio::spawn(invoice_mail::run(db.clone()));
     tokio::spawn(backup::scheduler(db.clone()));
     tokio::spawn(dryers::scheduler(db.clone()));
     tokio::spawn(tracker::run(cfg.mqtt.clone(), cfg.eufymake.clone(), db.clone(), live.clone(), meters_changed.clone()));

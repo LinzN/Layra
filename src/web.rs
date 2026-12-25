@@ -2655,20 +2655,12 @@ async fn mail_quote(State(st): State<AppState>, Path(id): Path<i64>, Json(t): Js
 
 async fn mail_invoice(State(st): State<AppState>, Path(id): Path<i64>, Json(t): Json<MailText>) -> ApiResult<Value> {
     let inv = st.db.invoice(id)?.ok_or_else(|| "Rechnung nicht gefunden".to_string())?;
-    let pdf = crate::invoice::render(&inv, &st.db.company(), st.db.logo().as_deref())?;
     let to = if t.to.trim().is_empty() { inv.customer_email.clone() } else { t.to.trim().to_string() };
     if to.is_empty() {
         return Err("Die Rechnung hat keine E-Mail-Adresse".to_string().into());
     }
-    let name: String = inv.number.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
-    let m = crate::mail::Mail {
-        to,
-        subject: t.subject,
-        body: t.body,
-        reply_to: None,
-        attachments: vec![crate::mail::Attachment { name: format!("Rechnung-{name}.pdf"), content_type: "application/pdf".into(), data: pdf }],
-        to_customer: true,
-    };
+    let m = crate::invoice_mail::with_pdf(&st.db, &inv, to, t.subject, t.body)?;
     crate::mail::send_logged(&st.db, inv.order_id, "rechnung", m).await?;
+    st.db.invoice_mail_sent(id)?;
     Ok(Json(json!({ "ok": true })))
 }

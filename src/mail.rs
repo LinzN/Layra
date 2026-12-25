@@ -190,7 +190,7 @@ pub async fn send_logged(db: &Db, order_id: Option<i64>, kind: &str, m: Mail) ->
     r
 }
 
-fn signature(c: &Company) -> String {
+pub(crate) fn signature(c: &Company) -> String {
     [c.owner.trim(), c.name.trim(), c.website.trim()].iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join("\n")
 }
 
