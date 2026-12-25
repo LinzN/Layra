@@ -2138,6 +2138,8 @@ struct ShopCustomer {
 #[serde(default)]
 struct ShopItem {
     file_name: String,
+    /// Filament numbers in the slicer that belong to the `colors`.
+    color_slots: Vec<usize>,
     #[serde(flatten)]
     estimate: crate::shop::EstimateRequest,
 }
@@ -2155,6 +2157,23 @@ struct ShopRequest {
 
 fn bad(msg: impl Into<String>) -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, msg.into())
+}
+
+/// Copy of the customer's file with the chosen filaments, one at a time (the file is unpacked in memory).
+async fn recolor_file(db: &Db, data: Vec<u8>, slots: &[usize], r: &crate::shop::EstimateRequest) -> Result<crate::recolor::Recolored, String> {
+    static ONE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let spools = db.spools(false)?;
+    let hex = |color: &str| {
+        let s = spools.iter().find(|s| s.material.eq_ignore_ascii_case(r.material.trim()) && s.color_name.trim().eq_ignore_ascii_case(color))?;
+        let h = s.color_hex.trim();
+        (h.len() == 7 && h.starts_with('#') && h[1..].bytes().all(|b| b.is_ascii_hexdigit())).then(|| h.to_uppercase())
+    };
+    if slots.contains(&0) {
+        return Err("die Zuordnung der Farben ist nicht eindeutig".into());
+    }
+    let choices: Vec<_> = slots.iter().zip(&r.colors).map(|(&slot, c)| crate::recolor::Choice { slot, color: c.clone(), hex: hex(c) }).collect();
+    let _permit = ONE.acquire().await.map_err(|e| e.to_string())?;
+    tokio::task::spawn_blocking(move || crate::recolor::recolor(&data, &choices)).await.map_err(|_| "die Datei ließ sich nicht umschreiben".to_string())?
 }
 
 async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResult<Value> {
@@ -2219,6 +2238,22 @@ async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResul
     if !r.customer.phone.trim().is_empty() {
         note += &format!("\nTelefon: {}", r.customer.phone.trim());
     }
+    let slots = std::mem::take(&mut r.item.color_slots);
+    let mut recolored = None;
+    if let Some((name, _, bytes)) = file.as_ref().filter(|_| !slots.is_empty() && slots.len() == r.item.estimate.colors.len()) {
+        match recolor_file(&st.db, bytes.clone(), &slots, &r.item.estimate).await {
+            Ok(c) => {
+                let list: Vec<String> = c.filaments.iter().enumerate().map(|(i, f)| format!("{} = {f}", i + 1)).collect();
+                let copy = crate::recolor::copy_name(name);
+                note += &format!("\nDruckdatei {copy}: Filamente zugeordnet, {}.", list.join(", "));
+                if !c.shows_colors {
+                    note += " Die Farbtöne bitte im Slicer einstellen, in der Datei des Kunden sind keine hinterlegt.";
+                }
+                recolored = Some((copy, c.data));
+            }
+            Err(e) => note += &format!("\nFarben bitte im Slicer selbst zuordnen, es gibt nur die Originaldatei: {e}."),
+        }
+    }
     let order = OrderInput {
         title: format!("Anfrage: {}", print_name(&file_name)),
         customer_name: r.customer.name.clone(),
@@ -2250,6 +2285,9 @@ async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResul
     )?;
     if let Some((name, ct, bytes)) = &file {
         st.db.add_file(id, name, ct, bytes)?;
+    }
+    if let Some((name, bytes)) = &recolored {
+        st.db.add_file(id, name, "model/3mf", bytes)?;
     }
     // discount code: a code that does not fit (any more) does not stop the request
     let mut discount: Option<crate::discounts::DiscountCode> = None;

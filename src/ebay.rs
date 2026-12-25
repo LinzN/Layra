@@ -868,7 +868,10 @@ async fn publish(db: &Db, s: &EbaySettings, o: &Order, l: &mut Listing, title: &
         }
     }
     // after the photos a preview of every 3D model of the order (STL, 3MF …), without any the logo
-    for f in db.files(o.id)?.iter().filter(|f| crate::preview::is_model(&f.name)) {
+    // (of a file with a copy in the chosen colors only the copy)
+    let files = db.files(o.id)?;
+    let has_copy = |name: &str| files.iter().any(|c| c.name == crate::recolor::copy_name(name));
+    for f in files.iter().filter(|f| crate::preview::is_model(&f.name) && !has_copy(&f.name)) {
         if images.len() >= 12 {
             break;
         }
