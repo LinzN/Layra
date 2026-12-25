@@ -410,6 +410,13 @@ fn track(db: &Db, printer: &str, v: &Value, now: f64) -> Result<(), String> {
                 // only what goes beyond the highest value so far is booked
             }
             db.update_job_progress(job.id, last, duration, toolhead)?;
+            // the material the printer reports (RFID / touchscreen), for the learned power of
+            // prints without an assigned spool
+            if let Some(m) = toolhead.or(job.active_toolhead).and_then(|t| v.get(format!("toolhead{t}FilamentType"))).and_then(Value::as_str) {
+                if !m.trim().is_empty() {
+                    db.set_job_material(job.id, &m.trim().to_uppercase())?;
+                }
+            }
             // with an own meter of the heater, its energy is booked by process_meter_at
             let heater_metered = db.printer(printer)?.is_some_and(|p| !p.heater_meter.topic.is_empty());
             if let Some(w) = heater_power(db, printer, v).filter(|_| !heater_metered) {

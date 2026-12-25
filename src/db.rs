@@ -335,6 +335,9 @@ pub struct MeasuredJob {
     /// `heater_wh` comes from the heater's own meter (not from the estimate).
     pub heater_measured: bool,
     pub cover: bool,
+    /// Material the printer reported during the print (empty = unknown).
+    pub material: String,
+    pub filename: String,
 }
 
 /// A print entered by hand, e.g. from a printer without MQTT or from before Layra.
@@ -637,6 +640,7 @@ impl Db {
             ("jobs", "manual", "INTEGER NOT NULL DEFAULT 0"),
             ("jobs", "heater_measured", "INTEGER NOT NULL DEFAULT 0"),
             ("jobs", "cover", "INTEGER NOT NULL DEFAULT 0"),
+            ("jobs", "material", "TEXT NOT NULL DEFAULT ''"),
             ("printers", "cover", "INTEGER NOT NULL DEFAULT 0"),
             ("printers", "cover_w", "REAL"),
             ("printers", "toolheads", "INTEGER"),
@@ -1013,6 +1017,25 @@ impl Db {
         Ok(())
     }
 
+    /// Remember the material the printer reports for a print, once (first value wins).
+    pub fn set_job_material(&self, id: i64, material: &str) -> DbResult<()> {
+        self.c()
+            .execute("UPDATE jobs SET material = ?2 WHERE id = ?1 AND material = ''", params![id, material])
+            .map_err(err)?;
+        Ok(())
+    }
+
+    /// Finished prints of at least `min_seconds` (for the learned power hint).
+    pub fn finished_jobs_count(&self, min_seconds: f64) -> DbResult<i64> {
+        self.c()
+            .query_row(
+                "SELECT COUNT(*) FROM jobs WHERE status != 'running' AND manual = 0 AND print_duration >= ?1",
+                params![min_seconds],
+                |r| r.get(0),
+            )
+            .map_err(err)
+    }
+
     /// Change whether a print ran with the active cover (wrongly set at the start).
     pub fn set_job_cover(&self, id: i64, cover: bool) -> DbResult<()> {
         self.c().execute("UPDATE jobs SET cover = ?2 WHERE id = ?1", params![id, cover as i64]).map_err(err)?;
@@ -1282,7 +1305,7 @@ impl Db {
         let c = self.c();
         let mut st = c
             .prepare(
-                "SELECT id, printer, print_duration, meter_wh, heater_wh, heater_measured, cover FROM jobs
+                "SELECT id, printer, print_duration, meter_wh, heater_wh, heater_measured, cover, material, filename FROM jobs
                  WHERE status != 'running' AND manual = 0 AND print_duration >= ?1
                    AND (meter_wh IS NOT NULL OR heater_measured = 1)
                  ORDER BY id DESC LIMIT ?2",
@@ -1298,6 +1321,8 @@ impl Db {
                     heater_wh: r.get(4)?,
                     heater_measured: r.get::<_, i64>(5)? != 0,
                     cover: r.get::<_, i64>(6)? != 0,
+                    material: r.get(7)?,
+                    filename: r.get(8)?,
                 })
             })
             .map_err(err)?;

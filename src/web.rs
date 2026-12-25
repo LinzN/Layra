@@ -1111,7 +1111,9 @@ async fn calculate(State(st): State<AppState>, Json(req): Json<CalcRequest>) -> 
 /// Learned power per printer and material (Kalkulator).
 async fn power_stats(State(st): State<AppState>) -> ApiResult<Value> {
     let s = crate::power_stats::stats(&st.db);
-    Ok(Json(json!({ "rows": s.rows, "min_prints": crate::power_stats::MIN_PRINTS })))
+    let finished = st.db.finished_jobs_count(900.0).unwrap_or(0);
+    let measured = crate::power_stats::samples(&st.db).map(|v| v.len()).unwrap_or(0);
+    Ok(Json(json!({ "rows": s.rows, "min_prints": crate::power_stats::MIN_PRINTS, "finished": finished, "measured": measured })))
 }
 
 // ---------- orders & invoices ----------

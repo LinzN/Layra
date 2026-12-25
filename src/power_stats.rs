@@ -96,6 +96,7 @@ pub struct Stats {
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Row {
     pub printer: String,
+    /// Empty = all materials.
     pub material: String,
     pub cover: bool,
     #[serde(flatten)]
@@ -118,8 +119,9 @@ impl Stats {
         }
         let rows = acc
             .iter()
+            // per printer + material + cover, and per printer + cover over all materials
             .filter_map(|((p, m, c), a)| {
-                Some(Row { printer: p.clone()?, material: m.clone()?, cover: (*c)?, learned: a.learned() })
+                Some(Row { printer: p.clone()?, material: m.clone().unwrap_or_default(), cover: (*c)?, learned: a.learned() })
             })
             .collect();
         Stats { groups: acc.iter().map(|(k, a)| (k.clone(), a.learned())).collect(), rows }
@@ -187,6 +189,7 @@ pub fn samples(db: &Db) -> DbResult<Vec<Sample>> {
         db.printers()?.into_iter().map(|p| (p.name.clone(), p.meter.includes_heater)).collect();
     let rows = db.measured_jobs(MIN_SECONDS, MAX_PRINTS)?;
     let materials = db.job_main_materials()?;
+    let known: Vec<String> = db.materials()?.into_iter().map(|m| m.name.to_uppercase()).collect();
     Ok(rows
         .into_iter()
         .map(|j| {
@@ -199,7 +202,13 @@ pub fn samples(db: &Db) -> DbResult<Vec<Sample>> {
                 m => m,
             };
             Sample {
-                material: materials.get(&j.id).cloned().unwrap_or_default(),
+                // spool, else what the printer reported, else the file name ("Box_PLA_34m.gcode")
+                material: materials
+                    .get(&j.id)
+                    .cloned()
+                    .or_else(|| (!j.material.is_empty()).then(|| j.material.clone()))
+                    .or_else(|| material_from_name(&j.filename, &known))
+                    .unwrap_or_default(),
                 printer: j.printer,
                 hours,
                 printer_wh,
@@ -208,6 +217,25 @@ pub fn samples(db: &Db) -> DbResult<Vec<Sample>> {
             }
         })
         .collect())
+}
+
+/// Material named in a file name like `Platte_PLA_4h18m.gcode` (whole words only;
+/// the longest match wins, so "PLA+" or "PETG-CF" beat "PLA" and "PETG").
+pub fn material_from_name(filename: &str, known: &[String]) -> Option<String> {
+    let words: Vec<String> = filename
+        .rsplit_once('.')
+        .map_or(filename, |(stem, _)| stem)
+        .split(|c: char| c == '_' || c == ' ' || c == '.')
+        .map(|w| w.to_uppercase())
+        .collect();
+    let mut found: Option<&String> = None;
+    for m in known {
+        let hit = words.iter().any(|w| w == m || w.starts_with(&format!("{m}-")));
+        if hit && found.is_none_or(|f| m.len() > f.len()) {
+            found = Some(m);
+        }
+    }
+    found.cloned()
 }
 
 /// Calculator request with learned power filled in, and the result with its basis.
@@ -338,6 +366,34 @@ mod tests {
         let r = calculate(&db, &crate::calc::CalcRequest { cover: Some(false), ..req }, &crate::calc::Settings::default());
         assert!((r.printer_w - 120.0).abs() < 1e-9, "{r:?}");
         assert_eq!(r.printer_basis, "U1, 3 Drucke");
+    }
+
+    #[test]
+    fn material_in_file_names() {
+        let known: Vec<String> = ["PLA", "PLA+", "PETG", "TPU"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(material_from_name("Platte_PLA_4h18m.gcode", &known).as_deref(), Some("PLA"));
+        assert_eq!(material_from_name("sh2_PETG_3h10m.gcode", &known).as_deref(), Some("PETG"));
+        assert_eq!(material_from_name("halter_pla+_1h.3mf", &known).as_deref(), Some("PLA+"));
+        assert_eq!(material_from_name("Cereal Dry Box for round.gcode", &known), None);
+        assert_eq!(material_from_name("Gemini_Generatemaqdnh.gcode", &known), None);
+    }
+
+    #[test]
+    fn prints_without_spool_still_count() {
+        let db = Db::open_memory();
+        db.update_printer("u1", "U1", None, None, &Default::default(), &Default::default()).unwrap();
+        for name in ["Box_PLA_1h.gcode", "Platte_PLA_2h.gcode", "Cereal Box.gcode"] {
+            let id = db.create_job("u1", name, Some(0)).unwrap();
+            db.add_usage(id, 0, None, 1000.0).unwrap();
+            db.update_job_progress(id, 1000.0, 3600.0, Some(0)).unwrap();
+            db.add_meter_energy(id, 90.0).unwrap();
+            db.finish_job(id, "finished").unwrap();
+        }
+        let st = stats(&db);
+        // the printer's average counts all three, PLA only the two named ones
+        assert!((st.lookup(Some("u1"), Some("PETG"), None).printer_w.unwrap() - 90.0).abs() < 1e-9);
+        assert!(st.rows.iter().any(|r| r.printer == "u1" && r.material.is_empty() && r.learned.printer_prints == 3));
+        assert!(st.rows.iter().any(|r| r.material == "PLA" && r.learned.printer_prints == 2));
     }
 
     #[test]

@@ -299,7 +299,7 @@ Ab **3 Drucken** nimmt Layra den Durchschnitt (Wattstunden ÷ Druckstunden der l
 3. der Drucker über alle Materialien
 4. die eingetragene Leistung des Druckers, sonst die Ø Leistung aus den Einstellungen
 
-Drucke mit und ohne aktives Cover lernt Layra getrennt, weil das Cover mehr Strom braucht. Gibt es mit Cover noch keine 3 gemessenen Drucke, nimmt Layra die eingetragene Leistung plus die Cover-Leistung. Die Heizung lernt Layra nur pro Material (Schritt 1 und 2), weil sie bei PLA meist aus ist und bei PETG oder ABS läuft. Unter dem Strom im Ergebnis steht, welche Leistung verwendet wurde und woher sie kommt, z. B. „Drucker Ø 140 W (gelernt: Snapmaker U1, PETG, 3 Drucke)“. Die Tabelle **Gelernter Stromverbrauch** unten im Kalkulator zeigt alle gelernten Werte.
+Drucke mit und ohne aktives Cover lernt Layra getrennt, weil das Cover mehr Strom braucht. Gibt es mit Cover noch keine 3 gemessenen Drucke, nimmt Layra die eingetragene Leistung plus die Cover-Leistung. Die Heizung lernt Layra nur pro Material (Schritt 1 und 2), weil sie bei PLA meist aus ist und bei PETG oder ABS läuft. Eine Spule muss dem Druck nicht zugeordnet sein: Das Material nimmt Layra dann aus der Meldung des Druckers (RFID oder Touchscreen) oder aus dem Dateinamen, etwa „Platte_PLA_4h18m.gcode“. Ohne erkennbares Material zählt der Druck nur für den Drucker, in der Tabelle in der Zeile „alle“. Unter dem Strom im Ergebnis steht, welche Leistung verwendet wurde und woher sie kommt, z. B. „Drucker Ø 140 W (gelernt: Snapmaker U1, PETG, 3 Drucke)“. Die Tabelle **Gelernter Stromverbrauch** unten im Kalkulator zeigt alle gelernten Werte.
 
 Die Preisschätzung im Shop (Druckservice) nutzt dieselben Werte für das gewählte Material, über alle Drucker.
 
