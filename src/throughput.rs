@@ -53,7 +53,7 @@ pub fn learn(prints: &[Print]) -> (Option<f64>, usize) {
     let used: Vec<&Print> = prints.iter().filter(|p| p.usable()).take(MAX_PRINTS).collect();
     let grams: f64 = used.iter().map(|p| p.grams_per_toolhead.iter().sum::<f64>()).sum();
     let hours: f64 = used.iter().map(|p| (p.seconds / 3600.0 - OVERHEAD_H).max(0.1)).sum();
-    let g_h = (used.len() >= MIN_PRINTS && hours > 0.0).then(|| grams / hours);
+    let g_h = (used.len() >= MIN_PRINTS && hours > 0.0).then_some(grams / hours);
     (g_h, used.len())
 }
 
