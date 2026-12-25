@@ -378,6 +378,10 @@ pub fn since(db: &Db) -> DbResult<String> {
 /// Days an order shipped by a label from eBay stays on the list until the parcel is handed over.
 const HANDOVER_DAYS: i64 = 3;
 
+/// eBay puts a single article back on sale by itself when its purchase is cancelled. Layra would
+/// not know that listing.
+const NO_RELIST: &str = "Fragt eBay, ob der Artikel wieder eingestellt werden soll, nimm „Nein“. Darum kümmert sich Layra.";
+
 fn is_article(i: &Item) -> bool {
     i.product_id.is_some()
 }
@@ -395,9 +399,9 @@ impl<'a> Facts<'a> {
             prints: db.order_prints(o.id)?,
             mails: db.mail_log(o.id)?,
             listing: db.ebay_listing(o.id),
-            ebay: db.ebay_order_for(o.id).filter(|e| !e.cancelled || o.status == "storniert"),
+            ebay: db.ebay_order_for(o.id),
             etsy: db.etsy_order_for(o.id),
-            label: !db.ship_labels(o.id)?.is_empty(),
+            label: db.ship_labels(o.id)?.iter().any(|l| !l.old),
             invoice: db.order_invoice(o.id)?,
             unsent_invoice: db.unsent_invoice(o.id)?,
             db,
@@ -626,7 +630,9 @@ impl<'a> Facts<'a> {
         } else if s.state != State::Done {
             (s.state, s.hint) = match (bought, self.quoted()) {
                 // eBay lets the seller cancel an unpaid purchase after four days
-                (Some(t), _) if days_since(&t) >= 4 => (State::Open, format!("Seit {} Tagen nicht bezahlt. Du kannst den Kauf bei eBay abbrechen.", days_since(&t))),
+                (Some(t), _) if days_since(&t) >= 4 => {
+                    (State::Open, format!("Seit {} Tagen nicht bezahlt. Du kannst den Kauf bei eBay abbrechen. {NO_RELIST}", days_since(&t)))
+                }
                 (Some(t), _) => (State::Waiting, format!("Gekauft am {}, die Zahlung steht noch aus.", short(&t))),
                 (None, Some(t)) => self.waiting_for_purchase(t),
                 (None, None) => (State::Waiting, "Wartet auf den Kauf.".into()),
@@ -795,7 +801,8 @@ impl<'a> Facts<'a> {
     /// The buyer wants to cancel: that has to be answered on eBay.
     fn cancel_request(&self) -> Option<Step> {
         self.ebay.as_ref().filter(|e| e.cancel_asked && e.fulfillment != "FULFILLED")?;
-        let mut s = self.step("storno", "Stornowunsch beantworten", "Der Käufer möchte die Bestellung stornieren. Beantworte das bei eBay, bevor du weitermachst.");
+        let hint = format!("Der Käufer möchte die Bestellung stornieren. Beantworte das bei eBay, bevor du weitermachst. {NO_RELIST}");
+        let mut s = self.step("storno", "Stornowunsch beantworten", hint);
         (s.state, s.manual) = (State::Problem, false);
         Some(s)
     }
@@ -1192,6 +1199,42 @@ pub fn back_on_stock(db: &Db, order_id: i64) -> DbResult<Vec<i64>> {
         }
     }
     Ok(articles)
+}
+
+/// Takes up a cancelled order again where it stood: the customer buys after all, or a purchase
+/// was cancelled so that it can be done again with another address.
+pub fn reopen(db: &Db, order_id: i64) -> DbResult<()> {
+    let o = db.order(order_id)?.ok_or("Auftrag nicht gefunden")?;
+    if o.status != "storniert" || Facts::load(db, &o)?.market() {
+        return Err("Wieder aufnehmen geht nur bei einem stornierten Auftrag, der nicht als Bestellung von eBay oder Etsy kam".into());
+    }
+    take_up(db, order_id)?;
+    db.set_order_status(order_id, "offen")
+}
+
+/// Opens the steps that have to be done again when a cancelled order goes on.
+pub fn take_up(db: &Db, order_id: i64) -> DbResult<()> {
+    let o = db.order(order_id)?.ok_or("Auftrag nicht gefunden")?;
+    let f = Facts::load(db, &o)?;
+    if f.market() {
+        return Ok(());
+    }
+    // articles that went back on stock have to be fetched again
+    for ((product, variant), n) in from_shelf(&f) {
+        if db.taken_for(order_id, product, variant)? < n {
+            db.set_tick(order_id, "holen", false)?;
+            db.set_tick(order_id, "packen", false)?;
+        }
+    }
+    db.set_tick(order_id, "bestand", false)?;
+    // the next purchase needs its own quote and label
+    if f.ebay.as_ref().is_some_and(|e| e.cancelled) {
+        for step in ["angebot", "kauf", "label", "versand"] {
+            db.set_tick(order_id, step, false)?;
+        }
+        db.drop_purchase(order_id)?;
+    }
+    Ok(())
 }
 
 /// The articles an order needs printed (with their number) and its finished prints.
@@ -1837,11 +1880,75 @@ mod tests {
         assert_eq!((keys(&db, id), todo(&db).unwrap()[0].order_id), (vec!["bestand"], id));
         back_on_stock(&db, id).unwrap();
         assert_eq!((stock(), todo(&db).unwrap().len()), (3, 0));
+        // wanted after all: fetched again
+        reopen(&db, id).unwrap();
+        assert_eq!((state(&db, id).current, db.order(id).unwrap().unwrap().status.as_str(), stock()), ("holen", "offen", 3));
+        assert!(reopen(&db, id).is_err());
+        tick(&db, id, "holen", true).unwrap();
+        assert_eq!((state(&db, id).current, stock()), ("packen", 1));
         // cancelled before anything was fetched
         let id = db.create_order(&OrderInput { title: "Doch nicht".into(), ..Default::default() }).unwrap();
         db.add_product_item(id, p, 1.0, None).unwrap();
         db.set_order_status(id, "storniert").unwrap();
         assert!(keys(&db, id).is_empty());
+    }
+
+    #[test]
+    fn a_cancelled_purchase_can_be_quoted_again() {
+        let db = Db::open_memory();
+        let id = request(&db, "Halter V2");
+        let status = || (db.order(id).unwrap().unwrap().status, db.ebay_listing(id).unwrap().status);
+        let is = |a: &str, b: &str| (a.to_string(), b.to_string());
+        let offer = |n: i64| {
+            let l = Listing {
+                order_id: id, sku: format!("LAYRA-A{id}-{n}"), offer_id: "O".into(), listing_id: "777".into(), url: "https://www.ebay.de/itm/777".into(),
+                price: 15.0, status: "aktiv".into(), error: String::new(), checked: now(), created: now(),
+            };
+            db.save_listing(&l).unwrap();
+            db.log_mail(Some(id), "angebot", "max@example.org", "Angebot", None);
+            db.set_order_status(id, "angebot").unwrap();
+        };
+        let buy = |nr: &str, n: i64| {
+            let o = purchase(nr, &format!("LAYRA-A{id}-{n}"), 20.49);
+            crate::ebay_orders::import(&db, &o).unwrap();
+            o
+        };
+        tick(&db, id, "slicen", true).unwrap();
+        offer(1);
+        let mut first = buy("1-1", 1);
+        db.add_ship_label(id, "falsch.pdf", b"%PDF-1").unwrap();
+        assert_eq!((status(), step(&db, id, "label").state), (is("offen", "verkauft"), State::Done));
+
+        // cancelled because of the address, then taken up again
+        first["cancelStatus"] = json!({ "cancelState": "CANCELED" });
+        crate::ebay_orders::import(&db, &first).unwrap();
+        assert_eq!((status(), keys(&db, id).is_empty()), (is("storniert", "beendet"), true));
+        reopen(&db, id).unwrap();
+        assert_eq!((state(&db, id).current, step(&db, id, "angebot").hint.as_str()), ("angebot", "Das eBay-Angebot ist beendet. Schick ein neues oder sag ab."));
+        assert!(db.order_fees(id, &db.ebay_settings()).unwrap().amount > 1.0, "the cancelled purchase does not count any more");
+
+        // the second purchase needs its own label
+        offer(2);
+        assert_eq!(state(&db, id).current, "kauf");
+        let mut second = buy("1-2", 2);
+        assert_eq!((status(), step(&db, id, "label").state), (is("offen", "verkauft"), State::Open));
+        // eBay pays the first one back and ends its label: nothing changes for the second
+        first["orderPaymentStatus"] = json!("FULLY_REFUNDED");
+        first["orderFulfillmentStatus"] = json!("FULFILLED");
+        crate::ebay_orders::import(&db, &first).unwrap();
+        assert_eq!((status(), db.ebay_order_for(id).unwrap().ebay_order_id), (is("offen", "verkauft"), "1-2".to_string()));
+
+        // cancelled as well, but eBay put the article back on sale and somebody buys it
+        second["cancelStatus"] = json!({ "cancelState": "CANCELED" });
+        crate::ebay_orders::import(&db, &second).unwrap();
+        assert_eq!(status(), is("storniert", "beendet"));
+        buy("1-3", 2);
+        assert_eq!((status(), db.ebay_order_for(id).unwrap().ebay_order_id), (is("offen", "verkauft"), "1-3".to_string()));
+
+        // orders that came from eBay are over
+        let sale = crate::ebay_orders::import(&db, &purchase("2-1", "x", 20.49)).unwrap().unwrap();
+        db.set_order_status(sale, "storniert").unwrap();
+        assert!(reopen(&db, sale).is_err());
     }
 
     #[test]

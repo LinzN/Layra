@@ -19,7 +19,7 @@ fn outdated(db: &Db, days: u32, now: DateTime<Utc>) -> DbResult<Vec<Order>> {
             continue;
         }
         let listing = db.ebay_listing(o.id);
-        if db.ebay_order_for(o.id).is_some() || db.etsy_order_for(o.id).is_some() || listing.as_ref().is_some_and(|l| matches!(l.status.as_str(), "aktiv" | "verkauft")) {
+        if db.bought_on_ebay(o.id)? || db.etsy_order_for(o.id).is_some() || listing.as_ref().is_some_and(|l| matches!(l.status.as_str(), "aktiv" | "verkauft")) {
             continue;
         }
         let mails = db.mail_log(o.id)?;
@@ -89,13 +89,23 @@ mod tests {
         let invoiced = order("shop", "r6", "offen");
         db.create_invoice(invoiced, &InvoiceInput::default()).unwrap();
         db.set_order_status(invoiced, "storniert").unwrap();
+        // the purchase was cancelled and nobody took the second quote
+        let bought = order("shop", "r8", "storniert");
+        let purchase = serde_json::json!({
+            "orderId": "1-1", "orderPaymentStatus": "PAID", "orderFulfillmentStatus": "NOT_STARTED", "cancelStatus": { "cancelState": "CANCELED" },
+            "pricingSummary": { "total": { "value": "15.00" } }, "lineItems": [{ "sku": format!("LAYRA-A{bought}-1"), "quantity": 1 }],
+        });
+        crate::ebay_orders::import(&db, &purchase).unwrap();
+        crate::workflow::reopen(&db, bought).unwrap();
+        db.set_order_status(bought, "storniert").unwrap();
+        assert!(db.ebay_order_for(bought).is_none());
 
         assert_eq!(clean_up(&db, now).unwrap(), 0, "all are from today");
         // a quote from yesterday is still good
         let later = now + Duration::days(181);
         assert_eq!(clean_up(&db, later).unwrap(), 3);
         let left: Vec<i64> = db.orders().unwrap().iter().map(|o| o.id).collect();
-        assert!(gone.iter().all(|id| !left.contains(id)) && [sold, own, online, invoiced].iter().all(|id| left.contains(id)));
+        assert!(gone.iter().all(|id| !left.contains(id)) && [sold, own, online, invoiced, bought].iter().all(|id| left.contains(id)));
         for id in gone {
             assert!(db.files(id).unwrap().is_empty() && db.mail_log(id).unwrap().is_empty() && db.ebay_listing(id).is_none());
         }

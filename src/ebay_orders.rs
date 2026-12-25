@@ -41,6 +41,8 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("ebay_orders", "refunded", "REAL NOT NULL DEFAULT 0"),
     ("ebay_orders", "cancel_asked", "INTEGER NOT NULL DEFAULT 0"),
     ("ebay_orders", "asked_name", "TEXT"),
+    // cancelled, and the order went on without this purchase
+    ("ebay_orders", "dropped", "INTEGER NOT NULL DEFAULT 0"),
 ];
 
 /// Carriers eBay knows (shippingCarrierCode), for the ship dialog.
@@ -113,12 +115,14 @@ pub fn order_url(id: &str, sandbox: bool) -> String {
 }
 
 impl Db {
+    /// The purchase an order is about: the latest one, a cancelled one only if there is no other
+    /// and the order was not taken up again.
     pub fn ebay_order_for(&self, order_id: i64) -> Option<EbayOrder> {
         self.c()
             .query_row(
                 "SELECT ebay_order_id, order_id, buyer, total, payment, fulfillment, cancelled, carrier, tracking, shipped, created,
                         payment_method, invoice_id, fee, ship_by, refunded, cancel_asked, updated, asked_name
-                 FROM ebay_orders WHERE order_id = ?1 ORDER BY created DESC LIMIT 1",
+                 FROM ebay_orders WHERE order_id = ?1 AND dropped = 0 ORDER BY cancelled, created DESC LIMIT 1",
                 params![order_id],
                 |r| {
                     Ok(EbayOrder {
@@ -149,6 +153,21 @@ impl Db {
             .flatten()
     }
 
+    /// Whether an order was ever bought on eBay, also if the purchase was cancelled.
+    pub fn bought_on_ebay(&self, order_id: i64) -> DbResult<bool> {
+        let c = self.c();
+        let row = c.query_row("SELECT ebay_order_id FROM ebay_orders WHERE order_id = ?1 LIMIT 1", params![order_id], |r| r.get::<_, String>(0));
+        Ok(row.optional().map_err(err)?.is_some())
+    }
+
+    /// The order goes on without the purchase that was cancelled, its label is of no use any more.
+    pub fn drop_purchase(&self, order_id: i64) -> DbResult<()> {
+        let c = self.c();
+        c.execute("UPDATE ebay_orders SET dropped = 1 WHERE order_id = ?1 AND cancelled = 1", params![order_id]).map_err(err)?;
+        c.execute("UPDATE ship_labels SET old = 1 WHERE order_id = ?1", params![order_id]).map_err(err)?;
+        Ok(())
+    }
+
     /// eBay fees of an order: the real ones once eBay reports them, else estimated from the
     /// settings on the eBay total (incl. shipping). A running custom listing is estimated on
     /// its price. None for orders that have nothing to do with eBay.
@@ -168,24 +187,24 @@ impl Db {
                 None => OrderFees { amount: settings.estimate_fee(e.total), estimated: true, source: "bestellung", platform: "ebay" },
             });
         }
-        if let Some(l) = self.ebay_listing(order_id).filter(|l| l.status == "aktiv") {
-            return Some(OrderFees { amount: settings.estimate_fee(l.price), estimated: true, source: "angebot", platform: "ebay" });
-        }
-        // everything is sold on eBay: estimate on the order total; without a shipping position
-        // the buyer pays the shipping on eBay, too (the cheapest method, as the shop estimate)
-        if !settings.fee_all_orders {
-            return None;
-        }
         let order = self.order(order_id).ok().flatten()?;
-        if order.status == "storniert" {
+        let listing = self.ebay_listing(order_id).filter(|l| l.status == "aktiv");
+        // everything is sold on eBay, so orders without a listing are estimated on their total
+        if listing.is_none() && (!settings.fee_all_orders || order.status == "storniert") {
             return None;
         }
         let items = self.items(order_id).ok()?;
-        let mut total: f64 = items.iter().map(|i| i.total()).sum();
-        if !items.iter().any(|i| crate::discounts::is_shipping(&i.description)) {
+        let shipping: Vec<f64> = items.iter().filter(|i| crate::discounts::is_shipping(&i.description)).map(|i| i.total()).collect();
+        let (mut total, source) = match &listing {
+            // eBay takes its share of the shipping, too, which the buyer pays on top of the price
+            Some(l) => (l.price + if settings.exclude_shipping { shipping.iter().sum() } else { 0.0 }, "angebot"),
+            None => (items.iter().map(|i| i.total()).sum(), "auftrag"),
+        };
+        // without a shipping position the cheapest method, as the shop estimate
+        if shipping.is_empty() {
             total += self.cheapest_shipping();
         }
-        Some(OrderFees { amount: settings.estimate_fee(total), estimated: true, source: "auftrag", platform: "ebay" })
+        Some(OrderFees { amount: settings.estimate_fee(total), estimated: true, source, platform: "ebay" })
     }
 
     /// Cheapest shipping method the buyer pays.
@@ -450,6 +469,16 @@ fn forget_buyer(db: &Db, ord: &crate::orders::Order, asked: &str, o: &Value) -> 
     Ok(())
 }
 
+/// The custom listing that was bought is over: "verkauft", or "beendet" if the purchase was
+/// cancelled, so that the next quote makes a new one. A newer listing of the order stays.
+fn close_listing(db: &Db, order_id: i64, items: &[Value], status: &str) -> DbResult<()> {
+    if let Some(mut l) = db.ebay_listing(order_id).filter(|l| items.iter().any(|i| s(i, "/sku") == l.sku)) {
+        (l.status, l.checked) = (status.into(), now());
+        db.save_listing(&l)?;
+    }
+    Ok(())
+}
+
 /// "LAYRA-A12-1700000000" → 12 (custom listing of order 12)
 fn custom_order_id(sku: &str) -> Option<i64> {
     sku.strip_prefix("LAYRA-A")?.split('-').next()?.parse().ok()
@@ -520,7 +549,8 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
                 if let Some(asked) = &asked {
                     forget_buyer(db, &ord, asked, o)?;
                 }
-            } else if fulfillment == "FULFILLED" && NOT_SHIPPED.contains(&ord.status.as_str()) {
+                close_listing(db, order_id, &items, "beendet")?;
+            } else if !cancelled && fulfillment == "FULFILLED" && NOT_SHIPPED.contains(&ord.status.as_str()) {
                 db.set_order_status(order_id, shipped_status(db, order_id))?;
             }
         }
@@ -565,7 +595,11 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
     let order_id = if let Some(oid) = linked {
         let ord = db.order(oid)?.ok_or("Auftrag nicht gefunden")?;
         if !cancelled {
-            if ord.status == "anfrage" || ord.status == "angebot" {
+            if ord.status == "storniert" {
+                // eBay puts the article of a cancelled purchase back on sale by itself
+                crate::workflow::take_up(db, oid)?;
+            }
+            if matches!(ord.status.as_str(), "anfrage" | "angebot" | "storniert") {
                 db.set_order_status(oid, "offen")?;
             }
             fits = settle_custom_order(db, oid, o, &items)?;
@@ -605,10 +639,7 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
                 },
             )?;
         }
-        if let Some(mut l) = db.ebay_listing(oid) {
-            l.status = if cancelled { "beendet" } else { "verkauft" }.into();
-            db.save_listing(&l)?;
-        }
+        close_listing(db, oid, &items, if cancelled { "beendet" } else { "verkauft" })?;
         oid
     } else {
         let first = items.first().map(|l| s(l, "/title").to_string()).unwrap_or_default();
@@ -912,6 +943,16 @@ mod tests {
         assert_eq!((f.amount, f.estimated, f.source), (3.44, true, "auftrag"));
         let off = crate::ebay::EbaySettings { fee_all_orders: false, ..db.ebay_settings() };
         assert!(db.order_fees(plain, &off).is_none(), "only eBay orders when switched off");
+        // offered on eBay, the shipping comes on top of the price and costs a fee as well
+        let mut listing = crate::ebay::Listing {
+            order_id: plain, sku: format!("LAYRA-A{plain}-1"), offer_id: "O".into(), listing_id: "7".into(), url: String::new(),
+            price: 15.87, status: "aktiv".into(), error: String::new(), checked: now(), created: now(),
+        };
+        db.save_listing(&listing).unwrap();
+        let f = db.order_fees(plain, &off).unwrap();
+        assert_eq!((f.amount, f.estimated, f.source), (3.44, true, "angebot"));
+        listing.status = "beendet".into();
+        db.save_listing(&listing).unwrap();
         db.set_order_status(plain, "storniert").unwrap();
         assert!(db.order_fees(plain, &db.ebay_settings()).is_none());
     }

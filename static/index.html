@@ -2033,11 +2033,13 @@ function flowPanel(c, s) {
       main = (done || !o.same_parcel.length ? "" : `<p class="warn">Vom selben Käufer ist noch offen: ${o.same_parcel.map((x) => `<a href="#order-${x.id}">${esc(x.number)} ${esc(x.title)}</a>`).join(", ")}. Beides passt vielleicht in ein Paket.</p>`) + goodsLines(o, "Nochmal drucken");
       b = (done ? "" : act("ok", "Verpackt", "primary")) + act("slip", "Lieferschein drucken", "", "Für das Paket, ohne Preise, mit Hersteller und Modellnummer") + (main.includes("data-freprint") ? "" : act("reprint", "Nicht in Ordnung, nochmal drucken", "ghost"));
       break;
-    case "label":
-      main = `${done || o.ship_labels.length ? "" : parcelNote(o, ships, o.shipping_id)}${o.ship_labels.map((l) => `<div class="row"><button type="button" class="${done ? "" : "primary"}" data-slprint="${l.id}">Drucken</button><a href="/api/ship-labels/${l.id}" title="Original herunterladen">${esc(l.name)}</a><span class="small muted">${dt(l.created)}</span><button type="button" class="ghost danger" data-sldel="${l.id}">Löschen</button></div>`).join("")}
-        ${dropZone("flabel", o.ship_labels.length ? "Weiteres Label hierher ziehen" : "Versandlabel hierher ziehen oder auswählen", "PDF oder PNG, zum Beispiel von eBay. Layra bringt es auf die Größe deiner Etiketten.", ".pdf,.png,application/pdf,image/png")}`;
-      b = (sale && !done ? link(sale.url, o.ebay_order ? "Bei eBay kaufen" : "Bei Etsy öffnen", o.ship_labels.length ? "btn" : "btn primary") : "") + (done ? "" : act("ok", "Ohne Label weiter", "ghost"));
+    case "label": {
+      const labels = o.ship_labels.filter((l) => !l.old);
+      main = `${done || labels.length ? "" : parcelNote(o, ships, o.shipping_id)}${o.ship_labels.map((l) => `<div class="row">${l.old ? `<span class="small muted">Gilt nicht mehr, Kauf abgebrochen:</span>` : `<button type="button" class="${done ? "" : "primary"}" data-slprint="${l.id}">Drucken</button>`}<a href="/api/ship-labels/${l.id}" title="Original herunterladen">${esc(l.name)}</a><span class="small muted">${dt(l.created)}</span><button type="button" class="ghost danger" data-sldel="${l.id}">Löschen</button></div>`).join("")}
+        ${dropZone("flabel", labels.length ? "Weiteres Label hierher ziehen" : "Versandlabel hierher ziehen oder auswählen", "PDF oder PNG, zum Beispiel von eBay. Layra bringt es auf die Größe deiner Etiketten.", ".pdf,.png,application/pdf,image/png")}`;
+      b = (sale && !done ? link(sale.url, o.ebay_order ? "Bei eBay kaufen" : "Bei Etsy öffnen", labels.length ? "btn" : "btn primary") : "") + (done ? "" : act("ok", "Ohne Label weiter", "ghost"));
       break;
+    }
     case "versand":
       if (done) break;
       if (sale && !s.manual) {
@@ -2061,7 +2063,7 @@ function flowPanel(c, s) {
   if (s.ticked) b += act("undo", "Doch nicht erledigt", "ghost");
   const warn = o.flow.warn && !done && ["pruefen", "slicen", "angebot", "drucken"].includes(s.key) ? `<p class="warn">Filament: ${esc(o.flow.warn)}.</p>` : "";
   // everybody can buy the listing of a custom order
-  const other = sale && sale.asked_by && s.key === o.flow.current ? `<p class="warn">Angefragt hatte ${esc(sale.asked_by)}, gekauft hat ${esc(ord.customer_name)}. Kennst du den Käufer nicht, brich den Kauf bei eBay ab.</p>` : "";
+  const other = sale && sale.asked_by && s.key === o.flow.current ? `<p class="warn">Angefragt hatte ${esc(sale.asked_by)}, gekauft hat ${esc(ord.customer_name)}. Kennst du den Käufer nicht, brich den Kauf bei eBay ab und nimm bei „Artikel wiedereinstellen?“ Nein. Danach kannst du das Angebot neu senden.</p>` : "";
   // the price stands in the fields already
   const hint = s.key === "angebot" && s.state === "open" && /^\d/.test(s.hint) ? "" : s.hint;
   const text = [done && s.at ? `Erledigt am ${dt(s.at)}.` : "", hint].filter(Boolean).join(" ") || (done ? "Erledigt." : "");
@@ -2070,11 +2072,12 @@ function flowPanel(c, s) {
 
 function flowCard(c) {
   const { flow: f, order: ord } = c.o;
-  if (!f.steps.length) return "";
+  const again = ord.status === "storniert" && !["ebay", "etsy"].includes(ord.source) ? `<span class="muted">Der Auftrag ist storniert.</span><span class="spacer"></span><button type="button" data-fa="again" title="Macht weiter, wo der Auftrag stand, zum Beispiel mit einem neuen Angebot">Wieder aufnehmen</button>` : "";
+  if (!f.steps.length) return again ? `<div class="card" id="flowcard"><div class="row"><h3 style="margin:0">Ablauf</h3>${again}</div></div>` : "";
   const open = flowSel.order === ord.id && f.steps.some((s) => s.key === flowSel.step) ? flowSel.step : f.current;
   const at = f.steps.findIndex((s) => s.key === open);
   const icon = (s, i) => ({ done: "✓", problem: "!", waiting: s.key === f.current ? "…" : i + 1, running: "" })[s.state] ?? i + 1;
-  return `<div class="card" id="flowcard"><div class="row" style="margin-bottom:10px"><h3 style="margin:0">Ablauf</h3>${f.current ? dueBadge(f.due) : `<span class="badge b-ok">alles erledigt</span>`}</div>
+  return `<div class="card" id="flowcard"><div class="row" style="margin-bottom:10px"><h3 style="margin:0">Ablauf</h3>${f.current ? dueBadge(f.due) : `<span class="badge b-ok">alles erledigt</span>`}${again}</div>
     <div class="flow" style="--n:${f.steps.length};--i:${at}">${f.steps.map((s, i) => `<button type="button" class="fs ${s.state}${i ? "" : " first"}${s.key === f.current ? " now" : ""}${i === at ? " sel" : ""}" data-fs="${s.key}" style="order:${2 * i}" ${s.key === f.current ? `aria-current="step"` : ""} aria-expanded="${i === at}"><span class="fi" aria-hidden="true">${icon(s, i)}</span><span>${esc(s.title)}</span><span class="fd">${s.state === "done" && s.at ? shortDay(s.at) : ""}</span></button>`).join("")}
       ${at >= 0 ? `<div class="fp" style="order:${2 * at + 1}">${flowPanel(c, f.steps[at])}</div>` : ""}</div></div>`;
 }
@@ -2113,6 +2116,7 @@ function bindFlow(c) {
       } catch { /* toast shown, the step tells what is missing */ }
       route();
     },
+    again: () => go(() => api(`/orders/${id}/reopen`, { method: "POST" }), "Der Auftrag läuft wieder"),
     ship: () => go(() => api(`/orders/${id}/${o.ebay_order ? "ebay" : "etsy"}/ship`, { method: "POST", body: { carrier: $("#fcar").value, tracking: $("#ftrk").value } }), `Versand an ${o.ebay_order ? "eBay" : "Etsy"} gemeldet`),
   };
   card.querySelectorAll("[data-fa]").forEach((b) => (b.onclick = () => acts[b.dataset.fa]()));

@@ -29,6 +29,9 @@ CREATE TABLE IF NOT EXISTS ship_labels (
 CREATE INDEX IF NOT EXISTS ship_labels_order ON ship_labels(order_id);
 "#;
 
+/// Columns added later (table, column, definition).
+pub const MIGRATIONS: &[(&str, &str, &str)] = &[("ship_labels", "old", "INTEGER NOT NULL DEFAULT 0")];
+
 const MAX_BYTES: usize = 20 * 1024 * 1024;
 /// Longest side of a page in mm and of a picture in pixels.
 const MAX_MM: f64 = 600.0;
@@ -57,6 +60,8 @@ pub struct ShipLabel {
     pub content_type: String,
     pub size: i64,
     pub created: String,
+    /// Bought for a purchase that was cancelled.
+    pub old: bool,
 }
 
 impl Db {
@@ -79,11 +84,19 @@ impl Db {
     pub fn ship_labels(&self, order_id: i64) -> DbResult<Vec<ShipLabel>> {
         let c = self.c();
         let mut st = c
-            .prepare("SELECT id, order_id, name, content_type, size, created FROM ship_labels WHERE order_id = ?1 ORDER BY id")
+            .prepare("SELECT id, order_id, name, content_type, size, created, old FROM ship_labels WHERE order_id = ?1 ORDER BY id")
             .map_err(err)?;
         let rows = st
             .query_map(params![order_id], |r| {
-                Ok(ShipLabel { id: r.get(0)?, order_id: r.get(1)?, name: r.get(2)?, content_type: r.get(3)?, size: r.get(4)?, created: r.get(5)? })
+                Ok(ShipLabel {
+                    id: r.get(0)?,
+                    order_id: r.get(1)?,
+                    name: r.get(2)?,
+                    content_type: r.get(3)?,
+                    size: r.get(4)?,
+                    created: r.get(5)?,
+                    old: r.get::<_, i64>(6)? != 0,
+                })
             })
             .map_err(err)?;
         rows.collect::<Result<_, _>>().map_err(err)

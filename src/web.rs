@@ -105,6 +105,7 @@ pub fn router(state: AppState) -> Router {
         .route("/orders", get(list_orders).post(create_order))
         .route("/orders/{id}", get(get_order).put(update_order).delete(delete_order))
         .route("/orders/{id}/steps", post(tick_step))
+        .route("/orders/{id}/reopen", post(reopen_order))
         .route("/orders/{id}/slice", post(slice_order))
         .route("/slice/read", post(read_slices).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
         .route("/slice/calc", post(calc_print))
@@ -1286,6 +1287,11 @@ async fn tick_step(State(st): State<AppState>, Path(id): Path<i64>, Json(t): Jso
     Ok(Json(json!({ "status": o.status, "stock": stock, "flow": crate::workflow::flow(&st.db, &o)? })))
 }
 
+async fn reopen_order(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    crate::workflow::reopen(&st.db, id)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
 #[derive(Deserialize)]
 struct JobOrder {
     order_id: Option<i64>,
@@ -1501,11 +1507,16 @@ async fn take_slice(
 }
 
 async fn update_order(State(st): State<AppState>, Path(id): Path<i64>, Json(o): Json<OrderInput>) -> ApiResult<Value> {
+    let cancelled = || Ok::<_, String>(st.db.order(id)?.is_some_and(|x| x.status == "storniert"));
+    let was = cancelled()?;
     st.db.update_order(id, &o)?;
+    if was && !cancelled()? {
+        crate::workflow::take_up(&st.db, id)?;
+    }
     crate::workflow::take_from_stock(&st.db, id)?;
     // a cancelled order must not stay buyable on eBay
     let mut ebay_ended = false;
-    if st.db.order(id)?.is_some_and(|x| x.status == "storniert") && st.db.ebay_listing(id).is_some_and(|l| l.status == "aktiv") {
+    if cancelled()? && st.db.ebay_listing(id).is_some_and(|l| l.status == "aktiv") {
         match crate::ebay::end_listing(&st.db, id).await {
             Ok(_) => ebay_ended = true,
             Err(e) => return Err(format!("Auftrag gespeichert, aber das eBay-Angebot ließ sich nicht beenden: {e}").into()),

@@ -416,6 +416,7 @@ All data is available as JSON under `/api` (same login as the web UI):
 | `GET /api/orders/{id}/delivery-note` | delivery note as PDF: the goods without prices, manufacturer, model numbers |
 | `GET /api/todo`                    | what waits for the owner, most urgent first: `{todo:[{order_id, number, name, customer, source, key, title, hint, warn, state, due, days, tick, product_id, job_id}]}`; entries of articles have `order_id` 0, `tick` is the label of the button for steps that only need a tick |
 | `POST /api/orders/{id}/steps`      | tick a step of the flow off: `{"step":"packen","done":true}`; `bestand` with `book:true` puts the pieces back on stock, `nachdruck` (optional `item_id`) prints again |
+| `POST /api/orders/{id}/reopen`     | take up a cancelled order again where it stood (not those bought on eBay or Etsy) |
 | `PUT /api/jobs/{id}/order`         | `{"order_id": 7}` links a print to an order without a position, `null` takes the link away |
 | `PUT /api/jobs/{id}/stock`         | `{"skip": true}`: the print of an article does not go on stock |
 | `POST /api/slice/read`             | what sliced files (multipart) say about an article: `{name, details, print_pieces, mode, names:[{file, name}], variants, shortage, calc, parts}`, `calc` is `null` without values of a slicer; `parts` are the sizes `{mm, count}` in the 3D models among the files; `?mode=teile\|varianten\|einzeln` for several files |
