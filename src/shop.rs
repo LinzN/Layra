@@ -50,6 +50,8 @@ pub struct ShopSettings {
     pub labor_minutes: f64,
     /// Lowest price of a request.
     pub min_price: f64,
+    /// Surcharge per request for every color after the first (purge waste and time of the color changes).
+    pub color_fee: f64,
     /// Price range shown to the customer: ± this percentage.
     pub spread_pct: f64,
     /// Largest part that fits the printers (x, y, z in mm).
@@ -69,6 +71,7 @@ impl Default for ShopSettings {
             min_stock_g: 100.0,
             labor_minutes: 15.0,
             min_price: 5.0,
+            color_fee: 0.5,
             spread_pct: 15.0,
             max_size_mm: [270.0, 270.0, 270.0],
             wall_mm: 1.2,
@@ -277,7 +280,12 @@ pub fn estimate(
         },
         settings,
     );
-    let price = calc.price.max(shop.min_price);
+    // two parts in the same color need one filament; every open color counts
+    let mut used: Vec<String> = r.colors.iter().map(|c| c.trim().to_lowercase()).collect();
+    used.sort();
+    used.dedup_by(|a, b| !a.is_empty() && a == b);
+    let color_fee = shop.color_fee.max(0.0) * used.len().saturating_sub(1) as f64;
+    let price = calc.price.max(shop.min_price) + color_fee;
     let spread = shop.spread_pct.clamp(0.0, 90.0) / 100.0;
     let low = floor_half(price * (1.0 - spread)).max(shop.min_price.min(price));
     let high = ceil_half(price * (1.0 + spread)).max(low);
@@ -349,6 +357,8 @@ mod tests {
         };
         let (red, both, white) = (multi(&["Rot"]), multi(&["rot", "Weiß"]), multi(&["Weiß"]));
         assert!(red.price < both.price && both.price < white.price, "{red:?} {both:?} {white:?}");
+        let (same, open) = (multi(&["Rot", "rot"]), multi(&["Rot", "", ""]));
+        assert!(same.price == red.price && (open.price - red.price - 1.0).abs() < 0.011, "{same:?} {open:?}");
         assert!(both.available && multi(&["Rot", ""]).available && !multi(&["Rot", "Grün"]).available);
 
         let big = EstimateRequest { size_mm: [300.0, 10.0, 10.0], ..req.clone() };

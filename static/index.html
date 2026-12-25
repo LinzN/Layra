@@ -2623,6 +2623,7 @@ views.settings = async () => {
           <label class="f">Farbe anbieten ab (g Rest)<input type="number" name="min_stock_g" min="0" step="10" value="${shop.min_stock_g}"></label>
           <label class="f">Arbeitszeit je Anfrage (min)<input type="number" name="labor_minutes" min="0" step="1" value="${shop.labor_minutes}"></label>
           <label class="f">Mindestpreis (€)<input type="number" name="min_price" min="0" step="0.5" value="${shop.min_price}"></label>
+          <label class="f">Aufschlag je weitere Farbe (€)<input type="number" name="color_fee" min="0" step="0.1" value="${shop.color_fee}"></label>
           <label class="f">Preisspanne ± (%)<input type="number" name="spread_pct" min="0" max="90" step="1" value="${shop.spread_pct}"></label>
           <label class="f">Max. Größe X (mm)<input type="number" name="mx" min="1" step="1" value="${shop.max_size_mm[0]}"></label>
           <label class="f">Y (mm)<input type="number" name="my" min="1" step="1" value="${shop.max_size_mm[1]}"></label>
@@ -2869,7 +2870,7 @@ views.settings = async () => {
   const saveShop = async (token) => {
     const f = $("#shopf").elements;
     const o = { ...shop, token: token ?? shop.token, max_size_mm: [+f.mx.value, +f.my.value, +f.mz.value] };
-    for (const k of ["min_stock_g", "labor_minutes", "min_price", "spread_pct", "wall_mm", "fallback_price_kg"]) o[k] = +f[k].value;
+    for (const k of ["min_stock_g", "labor_minutes", "min_price", "color_fee", "spread_pct", "wall_mm", "fallback_price_kg"]) o[k] = +f[k].value;
     o.url = f.url.value.trim();
     o.qualities = shop.qualities.map((q, i) => { const tr = view.querySelector(`tr[data-q="${i}"]`); return { ...q, name: $("[name=name]", tr).value, name_en: $("[name=name_en]", tr).value, layer_mm: +$("[name=layer_mm]", tr).value, infill_pct: +$("[name=infill_pct]", tr).value, speed_g_h: +$("[name=speed_g_h]", tr).value }; });
     await api("/shop-settings", { method: "PUT", body: o });
