@@ -987,15 +987,8 @@ fn to_srgb(x: f32) -> u8 {
     (x.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0).round() as u8
 }
 
-/// Background: white at the top, a light grey at the bottom.
-fn background(y: u32, h: u32) -> Rgb {
-    let t = y as f32 / h as f32;
-    [0, 1, 2].map(|i| {
-        let top = [255.0, 255.0, 255.0][i];
-        let bottom = [236.0, 239.0, 243.0][i];
-        (top + (bottom - top) * t).round() as u8
-    })
-}
+/// Pure white, so the preview fits into eBay pictures and white product photos.
+const BACKGROUND: Rgb = [255, 255, 255];
 
 /// `None` if it would take more than `budget` rows and pixels.
 fn draw(tris: &[Tri], size: u32, mut budget: u64) -> Option<Vec<u8>> {
@@ -1117,7 +1110,7 @@ fn draw(tris: &[Tri], size: u32, mut budget: u64) -> Option<Vec<u8>> {
         for x in 0..w {
             let i = y * w + x;
             if zbuf[i] == f32::NEG_INFINITY {
-                out[i] = background((y / SS as usize) as u32, size);
+                out[i] = BACKGROUND;
                 continue;
             }
             let mut edge = 1.0f32;
@@ -1251,7 +1244,8 @@ mod tests {
         // middle is the grey model, corner is background
         let mid = (SIZE as usize / 2 * SIZE as usize + SIZE as usize / 2) * 3;
         assert!(img[mid] < 200, "model visible");
-        assert!(img[0] > 250, "white background");
+        let last = img.len() - 3;
+        assert!(img[..3].iter().chain(&img[last..]).all(|&v| v == 255), "pure white background");
 
         let ascii = "solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n";
         assert_eq!(stl(ascii.as_bytes()).unwrap().len(), 1);

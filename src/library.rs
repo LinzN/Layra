@@ -13,6 +13,39 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
+/// Version of the preview drawing; stored previews of an older one are drawn again once.
+/// 2: pure white background (eBay pictures).
+const PREVIEW_STYLE: &str = "2";
+
+/// Draws the stored previews of library models and article models again after the look of
+/// the previews changed. Runs once in the background, one model after the other.
+pub async fn redraw_previews(db: std::sync::Arc<Db>) {
+    if db.setting("preview_style").as_deref() == Some(PREVIEW_STYLE) {
+        return;
+    }
+    let (mut models, mut articles) = (0, 0);
+    for id in db.model_ids_with_preview().unwrap_or_default() {
+        let Ok(Some((name, data))) = db.model_source(id) else { continue };
+        if let Ok(png) = crate::preview::render_async(name, data).await {
+            if db.set_model_preview(id, &png).is_ok() {
+                models += 1;
+            }
+        }
+    }
+    for pid in db.product_model_ids().unwrap_or_default() {
+        let Ok(Some((name, _, data))) = db.product_model_file(pid) else { continue };
+        if let Ok(png) = crate::preview::render_async(name, data).await {
+            if db.set_product_model_preview(pid, &png).is_ok() {
+                articles += 1;
+            }
+        }
+    }
+    if models + articles > 0 {
+        tracing::info!("Vorschaubilder neu gezeichnet: {models} Modelle, {articles} Artikel");
+    }
+    let _ = db.set_setting("preview_style", PREVIEW_STYLE);
+}
+
 pub const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS models (
     id           INTEGER PRIMARY KEY,
@@ -216,6 +249,41 @@ impl Db {
             .map_err(err)
     }
 
+    fn model_ids_with_preview(&self) -> DbResult<Vec<i64>> {
+        let c = self.c();
+        let mut st = c.prepare("SELECT id FROM models WHERE length(preview) > 0 ORDER BY id").map_err(err)?;
+        let rows = st.query_map(params![], |r| r.get(0)).map_err(err)?;
+        rows.collect::<Result<_, _>>().map_err(err)
+    }
+
+    /// (file name, file) of a library model.
+    fn model_source(&self, id: i64) -> DbResult<Option<(String, Vec<u8>)>> {
+        self.c()
+            .query_row("SELECT file_name, data FROM models WHERE id = ?1", params![id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()
+            .map_err(err)
+    }
+
+    fn set_model_preview(&self, id: i64, preview: &[u8]) -> DbResult<()> {
+        self.c().execute("UPDATE models SET preview = ?2 WHERE id = ?1", params![id, preview]).map_err(err)?;
+        Ok(())
+    }
+
+    fn product_model_ids(&self) -> DbResult<Vec<i64>> {
+        let c = self.c();
+        let mut st = c.prepare("SELECT product_id FROM product_models ORDER BY product_id").map_err(err)?;
+        let rows = st.query_map(params![], |r| r.get(0)).map_err(err)?;
+        rows.collect::<Result<_, _>>().map_err(err)
+    }
+
+    /// New preview of an article's model; eBay gets it with the next upload of the article.
+    fn set_product_model_preview(&self, product_id: i64, preview: &[u8]) -> DbResult<()> {
+        self.c()
+            .execute("UPDATE product_models SET preview = ?2, eps_url = '' WHERE product_id = ?1", params![product_id, preview])
+            .map_err(err)?;
+        Ok(())
+    }
+
     pub fn model_preview(&self, id: i64) -> DbResult<Option<Vec<u8>>> {
         Ok(self
             .c()
@@ -330,6 +398,25 @@ mod tests {
         assert_eq!(stem("plate.3mf"), "plate");
         assert_eq!(name_from_file("Halter_V2.gcode.3mf"), "Halter V2");
         assert_eq!(name_from_file("Vase.stl"), "Vase");
+    }
+
+    #[tokio::test]
+    async fn old_previews_are_drawn_again_once() {
+        let db = std::sync::Arc::new(Db::open_memory());
+        let stl = b"solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n";
+        let id = db.add_model(&ModelInput::default(), "Teil.stl", "model/stl", stl, b"OLD").unwrap();
+        let pid = db.create_product(&crate::orders::ProductInput { name: "Teil".into(), ..Default::default() }).unwrap();
+        db.set_product_model(pid, "teil.stl", "model/stl", stl, b"OLD").unwrap();
+        db.set_model_url(pid, "https://i.ebayimg.com/alt").unwrap();
+        redraw_previews(db.clone()).await;
+        let png = db.model_preview(id).unwrap().unwrap();
+        assert!(png.starts_with(b"\x89PNG"));
+        assert_eq!(db.product_model_preview(pid).unwrap().unwrap(), (png, String::new()), "new picture, uploaded to eBay again");
+        assert_eq!(db.setting("preview_style").as_deref(), Some(PREVIEW_STYLE));
+        // only once
+        db.set_product_model(pid, "teil.stl", "model/stl", stl, b"OLD").unwrap();
+        redraw_previews(db.clone()).await;
+        assert_eq!(db.product_model_preview(pid).unwrap().unwrap().0, b"OLD");
     }
 
     #[test]

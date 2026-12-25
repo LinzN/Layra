@@ -244,7 +244,7 @@ impl Db {
             .map_err(err)
     }
 
-    fn set_model_url(&self, product_id: i64, url: &str) -> DbResult<()> {
+    pub(crate) fn set_model_url(&self, product_id: i64, url: &str) -> DbResult<()> {
         self.c().execute("UPDATE product_models SET eps_url = ?2 WHERE product_id = ?1", params![product_id, url]).map_err(err)?;
         Ok(())
     }

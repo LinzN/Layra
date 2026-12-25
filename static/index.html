@@ -1276,7 +1276,7 @@ function ebayCard(l, ready, ord, price) {
     ${l && l.url ? `<div><a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.url)}</a></div><div class="small muted">Preis ${eur(l.price)} · Artikel ${esc(l.listing_id)} · eingestellt ${dt(l.created)}</div>` : ""}
     ${l && l.status === "fehler" ? `<div class="small" style="color:var(--bad);margin-top:6px">${esc(l.error)}</div>` : ""}
     ${l && l.status === "verkauft" ? `<div class="small muted" style="margin-top:6px">Der Kunde hat gekauft. Die Bezahlung läuft über eBay.</div>` : ""}
-    ${!l ? `<div class="small muted">Stellt den Auftrag als Sofort-Kaufen-Angebot „Reserviert für ${esc(ord.customer_name || "…")}“ mit Menge 1 ein. Preis = Summe der Positionen ohne Versand. Bild: Fotos aus „Dateien“, sonst eine Vorschau des 3D-Modells, sonst dein Logo.</div>` : ""}
+    ${!l ? `<div class="small muted">Stellt den Auftrag als Sofort-Kaufen-Angebot „Reserviert für ${esc(ord.customer_name || "…")}“ mit Menge 1 ein. Preis = Summe der Positionen ohne Versand. Bilder: Fotos aus „Dateien“, danach eine Vorschau jeder 3D-Datei auf weißem Hintergrund, ohne beides dein Logo.</div>` : ""}
   </div>`;
 }
 

@@ -867,13 +867,13 @@ async fn publish(db: &Db, s: &EbaySettings, o: &Order, l: &mut Listing, title: &
             }
         }
     }
-    // no photo: a preview of the order's 3D model (STL, 3MF …), else the logo
-    if images.is_empty() {
-        for f in db.files(o.id)?.iter().filter(|f| crate::preview::is_model(&f.name)) {
-            if let Some(png) = model_preview(db, f.id).await {
-                images.push(api.upload_image("vorschau.png", "image/png", png).await?);
-                break;
-            }
+    // after the photos a preview of every 3D model of the order (STL, 3MF …), without any the logo
+    for f in db.files(o.id)?.iter().filter(|f| crate::preview::is_model(&f.name)) {
+        if images.len() >= 12 {
+            break;
+        }
+        if let Some(png) = model_preview(db, f.id).await {
+            images.push(api.upload_image("vorschau.png", "image/png", png).await?);
         }
     }
     if images.is_empty() {

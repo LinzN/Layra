@@ -140,6 +140,7 @@ async fn main() {
     tokio::spawn(etsy_orders::run(db.clone()));
     tokio::spawn(invoice_mail::run(db.clone()));
     tokio::spawn(backup::scheduler(db.clone()));
+    tokio::spawn(library::redraw_previews(db.clone()));
     tokio::spawn(dryers::scheduler(db.clone()));
     tokio::spawn(tracker::run(cfg.mqtt.clone(), cfg.eufymake.clone(), db.clone(), live.clone(), meters_changed.clone()));
 
