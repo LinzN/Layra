@@ -2152,6 +2152,10 @@ async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResul
     r.message = clean_text(&r.message, 5000);
     r.discount_code = clean_line(&r.discount_code, 60);
     r.item.estimate.color = clean_line(&r.item.estimate.color, 60);
+    // "Andere" in the form of the shop
+    if r.item.estimate.color == "other" {
+        r.item.estimate.color.clear();
+    }
     if r.customer.name.is_empty() || r.customer.email.len() > 254 || r.customer.email.parse::<lettre::Address>().is_err() {
         return Err(bad("Name oder gültige E-Mail-Adresse des Kunden fehlt"));
     }
@@ -2168,7 +2172,7 @@ async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResul
         .find(|q| q.key.eq_ignore_ascii_case(r.item.estimate.quality.trim()))
         .map(|q| q.name.clone())
         .unwrap_or_else(|| r.item.estimate.quality.clone());
-    let color = if r.item.estimate.color.is_empty() { "nach Absprache".to_string() } else { r.item.estimate.color.clone() };
+    let color = if r.item.estimate.color.is_empty() { crate::shop::COLOR_OPEN.to_string() } else { r.item.estimate.color.clone() };
     let material = r.item.estimate.material.trim().to_uppercase();
     let qty = r.item.estimate.quantity.max(1);
 

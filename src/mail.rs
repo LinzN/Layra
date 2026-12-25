@@ -214,9 +214,9 @@ pub struct RequestInfo<'a> {
 /// With a price (shop request at the guide price) the line says so.
 pub fn with_ebay_link(body: &str, url: &str, language: &str, price: Option<f64>) -> String {
     let text = match (language == "en", price) {
-        (true, Some(p)) => format!("If you want to order right away at the guide price of €{p:.2}, you can buy it directly on eBay (reserved for you): {url}"),
+        (true, Some(p)) => format!("If you want to order right away at the estimated price of €{p:.2}, you can buy it directly on eBay (reserved for you): {url}"),
         (true, None) => format!("You can also buy it directly on eBay (reserved for you): {url}"),
-        (false, Some(p)) => format!("Wenn du gleich zum Richtpreis von {} bestellen möchtest, kannst du direkt auf eBay kaufen (für dich reserviert): {url}", money(p)),
+        (false, Some(p)) => format!("Wenn du gleich zum voraussichtlichen Preis von {} bestellen möchtest, kannst du direkt auf eBay kaufen (für dich reserviert): {url}", money(p)),
         (false, None) => format!("Du kannst es auch direkt auf eBay kaufen (für dich reserviert): {url}"),
     };
     let marks = ["\nViele Grüße", "\nBest regards"];
@@ -235,6 +235,35 @@ pub fn plain_name(name: &str) -> Option<&str> {
     (!name.is_empty() && name.chars().count() <= 60 && letters && !address).then_some(name)
 }
 
+/// Longest part of the customer's message repeated in the confirmation.
+const MESSAGE_MAX: usize = 1000;
+
+/// The customer's message as a quote for the confirmation. Nothing in it may become a link,
+/// for the same reason as in `plain_name`; the words themselves stay readable.
+fn quoted_message(message: &str) -> Option<String> {
+    let message = message.trim();
+    if message.is_empty() {
+        return None;
+    }
+    let cut = message.chars().count() > MESSAGE_MAX;
+    let short: String = message.chars().take(MESSAGE_MAX).collect();
+    let mut text = String::new();
+    let mut chars = short.trim_end().chars().peekable();
+    while let Some(c) = chars.next() {
+        let next = chars.peek().copied();
+        match c {
+            '@' => text += " (at) ",
+            ':' if next == Some('/') => text += ": ",
+            '.' | '\u{ff0e}' | '\u{3002}' | '\u{ff61}' if next.is_some_and(char::is_alphabetic) => text += ". ",
+            _ => text.push(c),
+        }
+    }
+    if cut {
+        text += " …";
+    }
+    Some(text.lines().map(|l| format!("> {l}").trim_end().to_string()).collect::<Vec<_>>().join("\n"))
+}
+
 /// Confirmation to the customer with the non-binding price.
 pub fn request_confirmation(c: &Company, o: &Order, r: &RequestInfo) -> (String, String) {
     let name = if c.name.is_empty() { "uns" } else { &c.name };
@@ -246,14 +275,16 @@ pub fn request_confirmation(c: &Company, o: &Order, r: &RequestInfo) -> (String,
     let e = &e;
     let greeting = plain_name(&o.customer_name).map(|n| format!(" {n}")).unwrap_or_default();
     let file = r.file_name.replace(' ', "_"); // no part of it may look like a web address
+    let message = quoted_message(&o.message);
     let range = if (e.high - e.low).abs() < 0.01 { money(e.low) } else { format!("{} – {}", money(e.low), money(e.high)) };
     if o.language == "en" {
         let en_money = |v: f64| format!("€{v:.2}");
         let range = if (e.high - e.low).abs() < 0.01 { en_money(e.low) } else { format!("{} – {}", en_money(e.low), en_money(e.high)) };
+        let color = if r.color == crate::shop::COLOR_OPEN { "to be agreed" } else { r.color };
         let subject = format!("Your request A-{} at {}", o.id, if c.name.is_empty() { "our shop" } else { &c.name });
         let mut body = format!(
-            "Hello{},\n\nthank you for your request! We received it as number A-{}.\n\nFile: {}\nMaterial: {}, colour: {}, quality: {}, quantity: {}\nEstimate: about {:.0} g and {:.1} h printing time per piece\n\nNon-binding guide price: {} (total, plus shipping)\n",
-            greeting, o.id, file, r.material, r.color, r.quality, r.quantity, e.grams, e.hours, range
+            "Hello{},\n\nthank you for your request! We received it as number A-{}.\n\nFile: {}\nMaterial: {}, colour: {}, quality: {}, quantity: {}\nEstimate: about {:.0} g and {:.1} h printing time per piece\n\nEstimated price: {} (non-binding, total, plus shipping)\n",
+            greeting, o.id, file, r.material, color, r.quality, r.quantity, e.grams, e.hours, range
         );
         if let Some(d) = r.discount {
             body += &format!("Discount code {} ({}) is already deducted.\n", d.code, d.short().replace(',', "."));
@@ -264,6 +295,9 @@ pub fn request_confirmation(c: &Company, o: &Order, r: &RequestInfo) -> (String,
         if !e.fits {
             body += "\nNote: the model is larger than our build volume. We will contact you about options.\n";
         }
+        if let Some(m) = &message {
+            body += &format!("\nYour message to us:\n{m}\n");
+        }
         body += &format!(
             "\nThe price is an automatic estimate. We will check your model and send you a binding quote.\n\nBest regards\n{}\n",
             signature(c)
@@ -272,7 +306,7 @@ pub fn request_confirmation(c: &Company, o: &Order, r: &RequestInfo) -> (String,
     }
     let subject = format!("Deine Anfrage A-{} bei {}", o.id, name);
     let mut body = format!(
-        "Hallo{},\n\nvielen Dank für deine Anfrage! Wir haben sie unter der Nummer A-{} erhalten.\n\nDatei: {}\nMaterial: {}, Farbe: {}, Qualität: {}, Stückzahl: {}\nGeschätzt: ca. {} g und {} h Druckzeit pro Stück\n\nUnverbindlicher Richtpreis: {} (gesamt, zzgl. Versand)\n",
+        "Hallo{},\n\nvielen Dank für deine Anfrage! Wir haben sie unter der Nummer A-{} erhalten.\n\nDatei: {}\nMaterial: {}, Farbe: {}, Qualität: {}, Stückzahl: {}\nGeschätzt: ca. {} g und {} h Druckzeit pro Stück\n\nVoraussichtlicher Preis: {} (unverbindlich, gesamt, zzgl. Versand)\n",
         greeting, o.id, file, r.material, r.color, r.quality, r.quantity, number(e.grams, 0), number(e.hours, 1), range
     );
     if let Some(d) = r.discount {
@@ -283,6 +317,9 @@ pub fn request_confirmation(c: &Company, o: &Order, r: &RequestInfo) -> (String,
     }
     if !e.fits {
         body += "\nHinweis: Das Modell ist größer als unser Bauraum. Wir melden uns mit Möglichkeiten bei dir.\n";
+    }
+    if let Some(m) = &message {
+        body += &format!("\nDeine Nachricht an uns:\n{m}\n");
     }
     body += &format!(
         "\nDer Preis ist eine automatische Schätzung. Wir prüfen dein Modell und schicken dir ein verbindliches Angebot.\n\nViele Grüße\n{}\n",
@@ -335,12 +372,58 @@ mod name_tests {
 }
 
 #[cfg(test)]
+mod message_tests {
+    use super::*;
+
+    #[test]
+    fn message_is_quoted_without_links() {
+        assert_eq!(quoted_message(" \n "), None);
+        assert_eq!(quoted_message("Bitte in Rot, 0.5 mm dünner.\n\nDanke!").unwrap(), "> Bitte in Rot, 0.5 mm dünner.\n>\n> Danke!");
+        assert_eq!(quoted_message("https://www.example.com/x a@b.de").unwrap(), "> https: //www. example. com/x a (at) b. de");
+        assert_eq!(quoted_message(&"ä".repeat(MESSAGE_MAX + 1)).unwrap(), format!("> {} …", "ä".repeat(MESSAGE_MAX)));
+    }
+
+    #[test]
+    fn confirmation_repeats_the_message() {
+        let db = Db::open(":memory:").unwrap();
+        let input = crate::orders::OrderInput {
+            title: "Anfrage".into(),
+            customer_name: "Max".into(),
+            customer_address: String::new(),
+            customer_email: "max@example.com".into(),
+            status: None,
+            note: String::new(),
+        };
+        let estimate = Estimate { low: 11.0, high: 16.0, fits: true, ..Default::default() };
+        let info = RequestInfo {
+            file_name: "a.3mf",
+            material: "PLA",
+            color: crate::shop::COLOR_OPEN,
+            quality: "Fein",
+            quantity: 1,
+            estimate: &estimate,
+            discount: None,
+        };
+        let mail = |message: &str, language: &str| {
+            let id = db.create_request(&input, "shop", "", message, language).unwrap();
+            request_confirmation(&Company::default(), &db.order(id).unwrap().unwrap(), &info).1
+        };
+        let de = mail("Schrift in Gold", "de");
+        assert!(de.contains("\nDeine Nachricht an uns:\n> Schrift in Gold\n\nDer Preis ist"), "{de}");
+        assert!(de.contains("Farbe: nach Absprache") && de.contains("Voraussichtlicher Preis: 11,00"), "{de}");
+        let en = mail("Gold letters", "en");
+        assert!(en.contains("\nYour message to us:\n> Gold letters\n\nThe price is") && en.contains("colour: to be agreed"), "{en}");
+        assert!(!mail("", "de").contains("Deine Nachricht"));
+    }
+}
+
+#[cfg(test)]
 mod ebay_link_tests {
     #[test]
     fn link_goes_before_the_greeting() {
         let b = super::with_ebay_link("Hallo Max,\n\nText.\n\nViele Grüße\nNiklas\n", "https://e/1", "de", None);
         assert_eq!(b, "Hallo Max,\n\nText.\n\nDu kannst es auch direkt auf eBay kaufen (für dich reserviert): https://e/1\n\nViele Grüße\nNiklas\n");
         let b = super::with_ebay_link("Hi", "https://e/1", "en", Some(9.5));
-        assert!(b.starts_with("Hi\n\nIf you want to order right away at the guide price of €9.50"));
+        assert!(b.starts_with("Hi\n\nIf you want to order right away at the estimated price of €9.50"));
     }
 }

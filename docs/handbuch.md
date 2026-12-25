@@ -563,7 +563,7 @@ Kunden können im Shop unter „Eigenes Modell drucken“ eine 3D-Datei hochlade
 2. **Unverbindlicher Preis**: Aus Volumen, Oberfläche und Größe des Modells schätzt Layra Gewicht und Druckzeit und rechnet mit deinem Kalkulator (Spulenpreis, Strom, Verschleiß, Fehldruckquote, Arbeitszeit, Marge) einen Richtpreis. Der Kunde sieht eine Preisspanne (z. B. 7,50 – 10,50 €) und den Hinweis, dass sie unverbindlich ist. Passt das Modell nicht in den Bauraum, sagt der Shop das gleich.
 3. **Rabattcode**: Der Kunde kann einen Rabattcode eingeben (siehe Aufträge → Rabattcodes). Der Shop prüft ihn bei Layra und zeigt den Preis mit Rabatt.
 4. **Anfrage**: Schickt der Kunde die Anfrage ab, legt Layra einen Auftrag mit Status **Anfrage** an, mit Kunde, Nachricht, einer Position zum Richtpreis, dem Rabattcode als eigene Position und der 3D-Datei.
-5. **Mails**: Ist ein E-Mail-Konto eingerichtet, bekommt der Kunde sofort eine Eingangsbestätigung mit Auftragsnummer und unverbindlichem Preis (mit Rabatt, falls ein Code genutzt wurde) (auf Deutsch oder Englisch, je nach Shop-Sprache), und du eine Benachrichtigung mit der 3D-Datei im Anhang. „Antworten“ auf die Benachrichtigung geht direkt an den Kunden. Mit Namen spricht die Bestätigung den Kunden nur an, wenn das Feld wie ein Name aussieht. So kann niemand über das Formular Werbung oder Links an fremde Adressen verschicken lassen.
+5. **Mails**: Ist ein E-Mail-Konto eingerichtet, bekommt der Kunde sofort eine Eingangsbestätigung mit Auftragsnummer und unverbindlichem Preis (mit Rabatt, falls ein Code genutzt wurde) und seiner Nachricht aus dem Formular (auf Deutsch oder Englisch, je nach Shop-Sprache), und du eine Benachrichtigung mit der 3D-Datei im Anhang. „Antworten“ auf die Benachrichtigung geht direkt an den Kunden. Mit Namen spricht die Bestätigung den Kunden nur an, wenn das Feld wie ein Name aussieht. In der Nachricht macht Layra Links und E-Mail-Adressen unanklickbar und kürzt sie auf 1000 Zeichen. So kann niemand über das Formular Links an fremde Adressen verschicken lassen.
 
 Neue Anfragen erkennst du an der roten Zahl bei **Aufträge** und unter dem Filter **Anfragen**.
 
@@ -727,7 +727,7 @@ In Layra unter **Einstellungen → eBay**:
 - **Automatisch einstellen**:
   - *nie*: nur mit dem Knopf im Auftrag.
   - *beim Senden des Angebots per Mail* (Standard): Der Haken im Mail-Fenster ist schon gesetzt.
-  - *sofort bei neuer Shop-Anfrage*: Layra stellt jede passende Anfrage direkt zum Richtpreis ein. Der Kunde bekommt den Link in der Eingangsbestätigung („Wenn du gleich zum Richtpreis bestellen möchtest …“). Das ist bequem, aber ungeprüft: Der Preis ist nur geschätzt. Anfragen, die nicht in den Bauraum passen, werden nicht eingestellt.
+  - *sofort bei neuer Shop-Anfrage*: Layra stellt jede passende Anfrage direkt zum Richtpreis ein. Der Kunde bekommt den Link in der Eingangsbestätigung („Wenn du gleich zum voraussichtlichen Preis bestellen möchtest …“). Das ist bequem, aber ungeprüft: Der Preis ist nur geschätzt. Anfragen, die nicht in den Bauraum passen, werden nicht eingestellt.
 - **Versand-Positionen nicht in den eBay-Preis**: an lassen, wenn deine Versandrichtlinie den Versand berechnet.
 - **Für jede eBay-Bestellung automatisch eine Rechnung schreiben**: siehe Aufträge → eBay-Bestellungen.
 

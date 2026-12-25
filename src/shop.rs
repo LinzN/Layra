@@ -157,6 +157,9 @@ pub fn clean_line(s: &str, max: usize) -> String {
     clean_text(&s.split_whitespace().collect::<Vec<_>>().join(" "), max)
 }
 
+/// Color of a request without a certain color.
+pub const COLOR_OPEN: &str = "nach Absprache";
+
 /// Most pieces of a part in one request.
 pub const MAX_QUANTITY: u32 = 10_000;
 
