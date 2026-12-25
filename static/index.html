@@ -90,6 +90,21 @@ tbody tr:hover td { background: rgba(49,103,237,.045); }
 tr:last-child td { border-bottom: none; }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .tablewrap { overflow-x: auto; }
+/* Row buttons side by side while there is room, else in two rows */
+.acts { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 2px; min-width: 178px; }
+.acts > * { white-space: nowrap; }
+/* Prints have many columns: tighter on laptops, the parts of the cost are in the tooltip */
+@media (min-width: 601px) and (max-width: 1560px) {
+  .jobs th, .jobs td { padding-left: 7px; padding-right: 7px; }
+  .jobs .parts { display: none; }
+  .jobs .usage .uspool { max-width: 112px; }
+  .jobs .usage select { width: 132px !important; }
+  .jobs .jfile { max-width: 210px !important; }
+}
+/* A table that still does not fit scrolls, its row buttons stay in view (class set by pinActions) */
+@media (min-width: 601px) {
+  .pinned > table > tbody > tr > td:last-child:has(button, a, select) { position: sticky; right: 0; z-index: 1; background: #f9fbff; box-shadow: -12px 0 14px -12px rgba(21,34,99,.3); }
+}
 .card.tablewrap { padding: 0 !important; overflow-x: auto; }
 .card.tablewrap th:first-child, .card.tablewrap td:first-child, .card:has(> table:only-child) td:first-child { padding-left: 20px; }
 .sw { display: inline-block; width: 18px; height: 18px; border-radius: 50%; border: 1px solid rgba(15,23,42,.18); vertical-align: middle; flex: none; }
@@ -230,6 +245,8 @@ dialog .df { padding: 14px 22px; border-top: 1px solid var(--line); background: 
 .price .v { font-size: 30px; font-weight: 700; color: var(--accent); letter-spacing: -.5px; }
 .usage { display: flex; align-items: center; gap: 6px; white-space: nowrap; font-size: 13px; }
 .usage + .usage { margin-top: 4px; }
+.usage .uspool { max-width: 170px; overflow: hidden; text-overflow: ellipsis; }
+.parts { white-space: normal; min-width: 128px; } .parts span { white-space: nowrap; }
 .usage .uhead { min-width: 5.5em; font-variant-numeric: tabular-nums; }
 @media (max-width: 900px) { .calc { grid-template-columns: 1fr; } .printers { grid-template-columns: 1fr; } .logo .sub { display: none; } }
 @media (max-width: 520px) { .heads { grid-template-columns: 1fr; } .bar { gap: 12px; } }
@@ -403,7 +420,16 @@ function stackTables(root) {
     }
   }
 }
-new MutationObserver(() => stackTables(document.body)).observe(document.body, { childList: true, subtree: true });
+// Tables wider than their card: keep the buttons of each row in view.
+function pinActions() {
+  for (const t of document.querySelectorAll("#view table")) {
+    const box = t.parentElement;
+    if (box.matches(".card, .tablewrap")) box.classList.toggle("pinned", box.scrollWidth > box.clientWidth + 1);
+  }
+}
+new MutationObserver(() => { stackTables(document.body); pinActions(); }).observe(document.body, { childList: true, subtree: true });
+window.addEventListener("resize", pinActions);
+document.fonts?.ready.then(pinActions);
 // Switch to the menu button as soon as the navigation does not fit completely,
 // whatever makes it tight (window width, zoom, long user name, status texts).
 function fitHeader() {
@@ -845,26 +871,26 @@ views.jobs = async () => {
     </div>
     <div id="jselbar" class="card row" style="display:none;gap:12px;align-items:center;padding:10px 16px;margin-bottom:12px"></div>
     <div class="card tablewrap">
-    ${r.jobs.length ? `<table>
+    ${r.jobs.length ? `<table class="jobs">
       <thead><tr><th title="Mehrere Drucke auswählen, die zusammen ein Objekt ergeben"></th><th>Start</th><th>Drucker</th><th>Datei</th><th>Status</th><th class="num">Dauer</th><th>Filament</th><th class="num">Kosten</th><th class="num">VK-Vorschlag</th><th>Auftrag</th><th></th></tr></thead>
       <tbody>${r.jobs.map((j) => `<tr>
         <td><input type="checkbox" data-jsel="${j.id}" ${jobSel.has(j.id) ? "checked" : ""} title="Auswählen"></td>
         <td class="small">${dt(j.started)}</td>
         <td>${esc(j.printer_name)}</td>
-        <td style="max-width:260px"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(j.filename)}">${j.manual ? `<span class="badge" title="von Hand eingetragen">manuell</span> ` : ""}${j.cover ? `<span class="badge" title="mit aktivem Cover gedruckt">Cover</span> ` : ""}${esc(j.filename) || "–"}</div>${j.model_id ? `<a class="mchip" href="#models" data-jmodel="${j.id}" title="Modell aus der Bibliothek – klicken zum Ändern">${j.model_preview ? `<img src="/api/models/${j.model_id}/preview" alt="" loading="lazy">` : "▣"}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(j.model_name)}</span></a>` : ""}${j.note ? `<div class="small muted">${esc(j.note)}</div>` : ""}</td>
+        <td class="jfile" style="max-width:260px"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(j.filename)}">${j.manual ? `<span class="badge" title="von Hand eingetragen">manuell</span> ` : ""}${j.cover ? `<span class="badge" title="mit aktivem Cover gedruckt">Cover</span> ` : ""}${esc(j.filename) || "–"}</div>${j.model_id ? `<a class="mchip" href="#models" data-jmodel="${j.id}" title="Modell aus der Bibliothek – klicken zum Ändern">${j.model_preview ? `<img src="/api/models/${j.model_id}/preview" alt="" loading="lazy">` : "▣"}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(j.model_name)}</span></a>` : ""}${j.note ? `<div class="small muted">${esc(j.note)}</div>` : ""}</td>
         <td>${badge(statusBadge, j.status)}</td>
         <td class="num">${dur(j.print_duration)}</td>
         <td>${j.usages.map((u) => `<div class="usage">
             <span class="sw" style="width:12px;height:12px;background:${u.color_hex ? esc(u.color_hex) : "transparent"};${u.color_hex ? "" : "border-style:dashed"}"></span>
             <span class="uhead">T${u.toolhead + 1} · ${grams(u.grams)}</span>
-            ${u.spool_id ? `<span class="muted">${esc(u.spool_label)}</span>` : `<select data-usage="${u.id}" style="padding:2px 4px;font-size:12px;width:150px">${spoolOptions(null)}</select>`}
+            ${u.spool_id ? `<span class="muted uspool" title="${esc(u.spool_label)}">${esc(u.spool_label)}</span>` : `<select data-usage="${u.id}" style="padding:2px 26px 2px 7px;font-size:12px;width:150px">${spoolOptions(null)}</select>`}
             ${u.spool_id ? `<button class="ghost small" data-reassign="${u.id}" title="Andere Spule zuordnen">ändern</button>` : ""}
           </div>`).join("") || `<span class="muted">–</span>`}</td>
         <td class="num" title="Filament ${eur(j.cost.filament)} · Strom ${eur(j.cost.electricity)} (${num(j.cost.energy_kwh, 2)} kWh ${j.cost.measured ? "gemessen, Ø Drucker " + num(j.cost.avg_power_w, 0) + " W" : "geschätzt"}${j.cost.heater_kwh > 0 ? ", davon Bauraumheizung " + num(j.cost.heater_kwh, 2) + " kWh" : ""}) · Verschleiß ${eur(j.cost.wear)}">${eur(j.cost.total)}
-          <div class="small muted">F ${eur(j.cost.filament)} · S ${eur(j.cost.electricity)}${j.cost.measured ? " ⚡" : ""} · V ${eur(j.cost.wear)}</div>${j.cost.heater_kwh >= 0.005 ? `<div class="small muted">inkl. Heizung ${num(j.cost.heater_kwh, 2)} kWh</div>` : ""}</td>
+          <div class="small muted parts"><span>F ${eur(j.cost.filament)} ·</span> <span>S ${eur(j.cost.electricity)}${j.cost.measured ? " ⚡" : ""} ·</span> <span>V ${eur(j.cost.wear)}</span></div>${j.cost.heater_kwh >= 0.005 ? `<div class="small muted parts">inkl. Heizung ${num(j.cost.heater_kwh, 2)} kWh</div>` : ""}</td>
         <td class="num">${eur(j.cost.suggested_price)}</td>
-        <td>${j.order_id ? `<a class="badge b-run" href="#order-${j.order_id}" style="text-decoration:none">${onr(j.order_id)}</a>` : `<button class="ghost" data-toorder="${j.id}">+ Auftrag</button>`}</td>
-        <td class="num">${j.stocked ? `<a class="badge b-ok" href="#inventory" style="text-decoration:none" title="Ins Inventar gebucht">Inventar ${j.stocked}×</a>` : ""}<button class="ghost" data-stockjob="${j.id}" title="Fertige Teile aus diesem Druck ins Inventar buchen">Ins Inventar</button>${j.model_id ? "" : `<button class="ghost" data-jmodel="${j.id}" title="Mit einem Modell aus der Bibliothek verknüpfen">Modell</button>`}<button class="ghost" data-note="${j.id}">Notiz</button><button class="ghost danger" data-del="${j.id}">Löschen</button></td>
+        <td>${j.order_id ? `<a class="badge b-run" href="#order-${j.order_id}" style="text-decoration:none">${onr(j.order_id)}</a>` : `<button class="ghost" data-toorder="${j.id}" style="white-space:nowrap">+ Auftrag</button>`}</td>
+        <td><div class="acts">${j.stocked ? `<a class="badge b-ok" href="#inventory" style="text-decoration:none" title="Ins Inventar gebucht">Inventar ${j.stocked}×</a>` : ""}<button class="ghost" data-stockjob="${j.id}" title="Fertige Teile aus diesem Druck ins Inventar buchen">Ins Inventar</button>${j.model_id ? "" : `<button class="ghost" data-jmodel="${j.id}" title="Mit einem Modell aus der Bibliothek verknüpfen">Modell</button>`}<button class="ghost" data-note="${j.id}">Notiz</button><button class="ghost danger" data-del="${j.id}">Löschen</button></div></td>
       </tr>`).join("")}</tbody></table>`
       : `<div class="empty">Noch keine Drucke erfasst.</div>`}
     </div>`;
