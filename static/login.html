@@ -86,9 +86,9 @@ $("#f").onsubmit = async (ev) => {
       if (!first) $("#e").textContent = j.error || r.statusText;
       return;
     }
-    if (!j.notice) { location.href = "/"; return; }
+    if (!j.notice) { location.href = "/" + location.hash; return; }
     $("#t").textContent = "Angemeldet"; $("#d").textContent = j.notice; $("#s2").hidden = true; $("#b").textContent = "Weiter";
-    $("#f").onsubmit = (e) => { e.preventDefault(); location.href = "/"; };
+    $("#f").onsubmit = (e) => { e.preventDefault(); location.href = "/" + location.hash; };
   } catch (e) { $("#e").textContent = e.message; $("#b").disabled = false; }
 };
 </script>

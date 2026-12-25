@@ -389,7 +389,7 @@ const askPassword = () => (asking ??= new Promise((done) => {
     ok.disabled = true;
     try {
       const r = await rawFetch("/api/auth/confirm", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: password.value, code: code.value }) });
-      if (r.status === 401) { location.href = "/login"; return; }
+      if (r.status === 401) { location.href = "/login" + location.hash; return; }
       if (!r.ok) { code.value = ""; throw new Error((await r.json().catch(() => ({}))).error || r.statusText); }
       done(true); d.close();
     } catch (e) { $("#pwErr").textContent = e.message; } finally { ok.disabled = false; }
@@ -419,7 +419,7 @@ async function api(path, opts = {}) {
   const o = { ...opts, headers: { "Content-Type": "application/json" } };
   if (o.body && typeof o.body !== "string") o.body = JSON.stringify(o.body);
   const r = await fetch("/api" + path, o);
-  if (r.status === 401) { location.href = "/login"; throw new Error("Bitte anmelden"); }
+  if (r.status === 401) { location.href = "/login" + location.hash; throw new Error("Bitte anmelden"); }
   const j = await r.json().catch(() => ({}));
   if (!r.ok) { const e = j.error || r.statusText; toast(e, true); throw new Error(e); }
   return j;
@@ -1525,10 +1525,19 @@ function shipLabelCard(labels) {
 }
 
 // Print a shipping label: the part of its page on the left, the place on the sheet on the right.
-let shipPosition = 1;
 async function shipLabelDialog(id) {
   const { settings: st } = await api("/labels");
   const sheet = () => st.sheets.find((s) => s.id === st.ship_sheet) || st.sheets[0];
+  // places that are printed already; a full sheet makes room for a new one
+  let used = [], full = false, shipPosition = 1;
+  const takeSheet = (list) => {
+    const all = Array.from({ length: sheet().columns * sheet().rows }, (_, i) => i + 1);
+    used = all.filter((n) => list.includes(n)); full = used.length === all.length;
+    if (full) used = [];
+    shipPosition = all.find((n) => !used.includes(n));
+  };
+  takeSheet(st.ship_used);
+  const saveUsed = () => api("/labels/ship-used", { method: "PUT", body: { used } });
   let page = null, area = null, plan = null, run = 0;
   const job = (outline) => encodeURIComponent(JSON.stringify({ sheet: sheet(), position: shipPosition, page, area, outline }));
   dialog("Versandlabel drucken", `
@@ -1539,7 +1548,7 @@ async function shipLabelDialog(id) {
         <p class="small muted">Das blaue Feld wird gedruckt. Passt es nicht, zieh mit der Maus ein neues auf.</p></div>
       <div><h3 style="margin-top:0">Stelle auf dem Bogen</h3>
         <div id="slsheet"></div>
-        <p class="small muted">Klick auf ein freies Etikett.</p>
+        <p class="small muted" id="slused"></p>
         <label class="f">Etikettenbogen<select id="slsel">${st.sheets.map((x) => `<option value="${x.id}" ${x === sheet() ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label></div>
     </div>
     <p class="small" id="slwarn" style="color:var(--bad)" hidden></p>
@@ -1557,18 +1566,19 @@ async function shipLabelDialog(id) {
     let out = `<rect width="${s.page_width}" height="${s.page_height}" fill="#f3f5fa" stroke="#b6bfd3" stroke-width=".4"/>`;
     for (let i = 0; i < s.columns * s.rows; i++) {
       const x = s.margin_left + (i % s.columns) * (s.label_width + s.gap_x), y = s.margin_top + Math.floor(i / s.columns) * (s.label_height + s.gap_y);
-      const on = i + 1 === shipPosition;
+      const on = i + 1 === shipPosition, gone = !on && used.includes(i + 1);
       const cut = (w, h) => `<svg width="${w}" height="${h}" viewBox="${a.x} ${a.y} ${a.w} ${a.h}" preserveAspectRatio="none"><image href="${img()}" width="${plan.width}" height="${plan.height}"/></svg>`;
       const content = plan.turned ? `<g transform="translate(${p.x + p.w} ${p.y}) rotate(90)">${cut(p.h, p.w)}</g>` : `<g transform="translate(${p.x} ${p.y})">${cut(p.w, p.h)}</g>`;
-      out += `<g data-slpos="${i + 1}" transform="translate(${x} ${y})" style="cursor:pointer"><title>Etikett ${i + 1}</title><rect width="${s.label_width}" height="${s.label_height}" rx="2" fill="#fff" stroke="${on ? "#2f6bff" : "#b6bfd3"}" stroke-width="${on ? 1 : 0.4}"/>${on ? content : `<text x="${s.label_width / 2}" y="${s.label_height / 2}" text-anchor="middle" dominant-baseline="central" font-size="${Math.min(s.label_width, s.label_height) / 5}" fill="#b6bfd3">${i + 1}</text>`}</g>`;
+      out += `<g data-slpos="${i + 1}" transform="translate(${x} ${y})" style="cursor:pointer"><title>Etikett ${i + 1}${gone ? ", schon bedruckt" : ""}</title><rect width="${s.label_width}" height="${s.label_height}" rx="2" fill="${gone ? "#dfe4ee" : "#fff"}" stroke="${on ? "#2f6bff" : "#b6bfd3"}" stroke-width="${on ? 1 : 0.4}"/>${on ? content : `<text x="${s.label_width / 2}" y="${s.label_height / 2}" text-anchor="middle" dominant-baseline="central" font-size="${Math.min(s.label_width, s.label_height) / (gone ? 9 : 5)}" fill="${gone ? "#76819a" : "#b6bfd3"}">${gone ? "bedruckt" : i + 1}</text>`}</g>`;
     }
     $("#slsheet").innerHTML = `<svg viewBox="-0.5 -0.5 ${s.page_width + 1} ${s.page_height + 1}" width="100%" style="display:block;margin:auto;max-height:380px">${out}</svg>`;
     document.querySelectorAll("[data-slpos]").forEach((g) => (g.onclick = () => { shipPosition = +g.dataset.slpos; drawSheet(); }));
+    $("#slused").innerHTML = full ? "Der letzte Bogen ist voll, leg einen neuen ein." : `Klick auf ein freies Etikett. Welche bedruckt sind, merkt sich Layra.${used.length ? ` <button type="button" class="ghost small" id="slnew">Neuer Bogen</button>` : ""}`;
+    if ($("#slnew")) $("#slnew").onclick = () => { takeSheet([]); saveUsed(); refresh(); };
     $("#slpdf").href = `/api/ship-labels/${id}/pdf?job=${job(false)}`; $("#sltest").href = `/api/ship-labels/${id}/pdf?job=${job(true)}`;
   };
   const refresh = async () => {
     const mine = ++run, s = sheet();
-    shipPosition = Math.min(shipPosition, s.columns * s.rows);
     let p;
     try { p = await api(`/ship-labels/${id}/plan?job=${job(false)}`); } catch { if (plan) { area = plan.area; drawPage(area); } return; }
     if (mine !== run || !$("#slpage")) return;
@@ -1581,7 +1591,8 @@ async function shipLabelDialog(id) {
   };
   $("#slauto").onclick = () => { page = null; area = null; refresh(); };
   $("#slall").onclick = () => { if (!plan) return; page = plan.page; area = { x: 0, y: 0, w: plan.width, h: plan.height }; refresh(); };
-  $("#slsel").onchange = async (e) => { st.ship_sheet = +e.target.value; await refresh(); await api("/labels", { method: "PUT", body: st }); };
+  $("#slsel").onchange = async (e) => { st.ship_sheet = +e.target.value; takeSheet([]); await refresh(); await api("/labels", { method: "PUT", body: st }); };
+  $("#slpdf").addEventListener("click", () => { if (used.includes(shipPosition)) return; used.push(shipPosition); full = false; saveUsed(); drawSheet(); });
   // draw a new area with the mouse or a finger
   let from = null;
   const at = (e) => {
@@ -1620,6 +1631,7 @@ async function invoiceMailDialog(ctx) {
       toast("E-Mail gesendet"); route();
     }}]);
 }
+const mailInvoice = (o, i) => invoiceMailDialog({ invoiceId: i.id, number: i.number, name: i.customer_name, email: i.customer_email, total: i.total, due: i.due_date, paid: i.status === "bezahlt", language: o.order.language });
 const mailFields = (to, subject, body, extra = "") => `<div class="form">
       <label class="f wide">An<input type="email" name="to" required value="${esc(to)}"></label>
       <label class="f wide">Betreff<input name="subject" required value="${esc(subject)}"></label>
@@ -1994,7 +2006,11 @@ function flowPanel(c, s) {
       } else b = act("ok", s.title === "Übergeben" ? "Übergeben" : "Ist abgegeben", "primary");
       break;
     case "rechnung":
-      b = done ? "" : act("invoice", "Rechnung schreiben", "primary") + act("ok", "Ohne Rechnung", "ghost");
+      if (sale) {
+        const inv = o.invoices.find((i) => i.status === "bezahlt");
+        b = done || !inv ? "" : (o.mail_ready ? act("mailinv", "Rechnung per Mail senden", "primary") : "") + link(`/api/invoices/${inv.id}/pdf`, "PDF öffnen") + act("ok", "Käufer hat sie", "ghost", "Zum Beispiel über eine Nachricht bei eBay geschickt");
+      }
+      else b = done ? "" : act("invoice", "Rechnung schreiben", "primary") + act("ok", "Ohne Rechnung", "ghost");
       break;
     case "bestand":
       b = done ? "" : act("book", "Zurück in den Bestand", "primary") + act("ok", "Kommt nicht zurück", "ghost");
@@ -2041,7 +2057,7 @@ function bindFlow(c) {
     book: () => go(() => api(`/orders/${id}/steps`, { method: "POST", body: { step: "bestand", book: true } }), "Zurück in den Bestand gebucht"),
     ask: async () => { await c.flush(); customerDialog(o, "rueckfrage"); },
     decline: async () => { await c.flush(); customerDialog(o, "absage"); },
-    calc: () => itemCalcDialog(c.calcItem), item: () => itemDialog(id, null), invoice: () => $("#oinv").click(), pdf: () => $("#oquote").click(), slip: () => window.open(`/api/orders/${id}/delivery-note`, "_blank"),
+    calc: () => itemCalcDialog(c.calcItem), item: () => itemDialog(id, null), invoice: () => $("#oinv").click(), mailinv: async () => { await c.flush(); mailInvoice(o, o.invoices.find((i) => i.status === "bezahlt")); }, pdf: () => $("#oquote").click(), slip: () => window.open(`/api/orders/${id}/delivery-note`, "_blank"),
     copylink: async () => { try { await navigator.clipboard.writeText(o.ebay.url); toast("Link kopiert"); } catch { toast(o.ebay.url); } },
     text: async () => { await c.flush(); quoteMailDialog(o, shipping(), $("#fqebay") ? $("#fqebay").checked : undefined); },
     send: async () => {
@@ -2241,10 +2257,7 @@ views.order = async (id) => {
     if (!o.positions.length) { toast("Der Auftrag hat keine Positionen", true); return; }
     await flow.flush(); quoteMailDialog(o, null);
   };
-  view.querySelectorAll("[data-imail]").forEach((b) => (b.onclick = () => {
-    const i = o.invoices.find((x) => x.id === +b.dataset.imail);
-    invoiceMailDialog({ invoiceId: i.id, number: i.number, name: i.customer_name, email: i.customer_email, total: i.total, due: i.due_date, paid: i.status === "bezahlt", language: ord.language });
-  }));
+  view.querySelectorAll("[data-imail]").forEach((b) => (b.onclick = () => mailInvoice(o, o.invoices.find((x) => x.id === +b.dataset.imail))));
   const ebayGo = async (btn, path, msg) => {
     btn.disabled = true; btn.textContent = "bitte warten …";
     try { await api(path, { method: "POST" }); toast(msg); } catch { /* toast shown */ }
@@ -2285,7 +2298,7 @@ views.order = async (id) => {
   view.querySelectorAll("textarea[data-grow]").forEach((t) => { const fit = () => { t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight + 4, 600) + "px"; }; t.addEventListener("input", fit); fit(); });
   view.querySelectorAll("[data-rm]").forEach((b) => (b.onclick = async () => { await api(`/items/${b.dataset.rm}`, { method: "DELETE" }); route(); }));
   $("#odel").onclick = async () => {
-    if (!(await confirmDlg("Auftrag löschen?", `Auftrag ${o.number} und seine Positionen werden gelöscht. Die Drucke und bereits erstellte Rechnungen bleiben erhalten.`))) return;
+    if (!(await confirmDlg("Auftrag löschen?", `Auftrag ${o.number} wird mit Positionen, Dateien und Mails gelöscht${o.ebay && o.ebay.status === "aktiv" ? ", das eBay-Angebot wird beendet" : ""}. Die Drucke und bereits erstellte Rechnungen bleiben erhalten.`))) return;
     await api(`/orders/${id}`, { method: "DELETE" }); location.hash = "#orders";
   };
   $("#oinv").onclick = async () => {
@@ -3926,11 +3939,12 @@ views.settings = async () => {
           <label class="f">Kunden an offenes Angebot erinnern nach (Tage)<input type="number" min="0" max="60" step="1" name="remind_after" value="${au.remind_after}" title="Eine E-Mail je Angebot, 0 = nie"></label>
           <label class="f">Anfrage beantworten innerhalb von (Werktage)<input type="number" min="1" max="30" step="1" name="quote_within" value="${au.quote_within}"></label>
           <label class="f">Versand nach dem Kauf innerhalb von (Werktage)<input type="number" min="1" max="30" step="1" name="ship_within" value="${au.ship_within}" title="Nur wenn eBay kein Datum nennt"></label>
+          <label class="f">Shop-Anfragen ohne Kauf löschen nach (Tage)<input type="number" min="0" max="3650" step="1" name="delete_requests_after" value="${au.delete_requests_after}" title="Mit Dateien, Mails und Adresse. Die Datenschutzerklärung im Shop verspricht spätestens 180 Tage. 0 = nie"></label>
         </div>
-        <div class="row" style="margin-top:14px"><span class="small muted">Erinnern mit 0 schaltet die E-Mail aus.</span><span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
+        <div class="row" style="margin-top:14px"><span class="small muted">0 schaltet das Erinnern oder das Löschen aus. Deine eigene Erinnerung stellst du unter E-Mail ein.</span><span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
       </form>
       <form class="card" id="mailf"><h3>E-Mail</h3>
-        <div class="small muted" style="margin-bottom:10px">Damit verschickt Layra Eingangsbestätigungen für Shop-Anfragen, Angebote und Rechnungen und sagt dir Bescheid, wenn eine Anfrage oder Bestellung eingeht. Die Zugangsdaten bekommst du von deinem Mail-Anbieter (SMTP).</div>
+        <div class="small muted" style="margin-bottom:10px">Damit verschickt Layra Eingangsbestätigungen für Shop-Anfragen, Angebote und Rechnungen. Außerdem sagt Layra dir Bescheid, wenn eine Anfrage oder Bestellung eingeht, und erinnert dich an Offenes. Die Zugangsdaten bekommst du von deinem Mail-Anbieter (SMTP).</div>
         <div class="form">
           <label class="f">SMTP-Server<input name="host" value="${esc(ml.host)}" placeholder="z. B. smtp.strato.de"></label>
           <label class="f">Port<input type="number" name="port" min="1" max="65535" value="${ml.port}"></label>
@@ -3946,8 +3960,15 @@ views.settings = async () => {
           <label class="small"><input type="checkbox" name="notify_owner" ${ml.notify_owner ? "checked" : ""}> Mich über neue Shop-Anfragen benachrichtigen (mit 3D-Datei im Anhang)</label>
           <label class="small"><input type="checkbox" name="notify_orders" ${ml.notify_orders ? "checked" : ""}> Mich über neue eBay- und Etsy-Bestellungen benachrichtigen</label>
           <label class="small"><input type="checkbox" name="bcc_self" ${ml.bcc_self ? "checked" : ""}> Kopie (BCC) jeder Mail an Kunden an mich</label>
+          <label class="small"><input type="checkbox" name="remind_owner" ${ml.remind_owner ? "checked" : ""}> Mich erinnern, wenn unter „Zu tun“ noch etwas auf mich wartet</label>
         </div>
-        <div class="row" style="margin-top:14px"><button type="button" id="mailtest">Testmail senden</button><span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
+        <div class="form" id="remindf" style="margin-top:12px">
+          <label class="f">Erinnern alle (Tage)<input type="number" name="remind_days" min="1" max="60" step="1" value="${ml.remind_days}"></label>
+          <label class="f">Frühestens um (Uhr)<input type="number" name="remind_hour" min="0" max="21" step="1" value="${ml.remind_hour}"></label>
+          <label class="f wide">Adresse von Layra für Links in den Mails an dich<input name="layra_url" value="${esc(ml.layra_url ?? location.origin)}" placeholder="leer = keine Links"></label>
+          <div class="wide small muted">Es kommt höchstens eine Erinnerung am Tag, und nur, wenn etwas offen ist. Was bis morgen fällig oder schiefgegangen ist, meldet Layra schon am nächsten Morgen.</div>
+        </div>
+        <div class="row" style="margin-top:14px;flex-wrap:wrap;gap:8px"><button type="button" id="mailtest">Testmail senden</button><button type="button" id="remindnow">Erinnerung jetzt schicken</button><span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
       </form>
       <form class="card" id="shopf"><h3>Shop-Anbindung</h3>
         <div class="small muted" style="margin-bottom:10px">Der Shop holt hier Materialien, Farben und den unverbindlichen Richtpreis für eigene 3D-Dateien und legt Anfragen als Auftrag an. Er meldet sich mit einem API-Token an (in der config.php des Shops eintragen).</div>
@@ -4224,6 +4245,11 @@ views.settings = async () => {
     return o;
   };
   $("#mailf").onsubmit = async (e) => { e.preventDefault(); await api("/mail-settings", { method: "PUT", body: mailBody() }); toast("E-Mail-Einstellungen gespeichert"); views.settings(); };
+  $("#remindnow").onclick = async () => {
+    await api("/mail-settings", { method: "PUT", body: mailBody() });
+    const { points } = await api("/reminder", { method: "POST" });
+    toast(points ? `Erinnerung mit ${points === 1 ? "einem Punkt" : `${points} Punkten`} ist raus` : "Gerade wartet nichts auf dich, es ging keine Mail raus");
+  };
   $("#mailtest").onclick = () => dialog("Testmail senden", `<p class="muted">Speichert die Einstellungen und schickt eine Testmail.</p><label class="f">An<input type="email" name="to" required value="${esc(ml.owner_email || ml.from_email)}"></label>`,
     [{ label: "Abbrechen" }, { label: "Senden", cls: "primary", submit: true, action: async () => {
       const to = $("#dlgForm").elements.to.value;
@@ -4515,7 +4541,7 @@ const sysLevelText = { ok: "in Ordnung", warn: "Hinweis", bad: "Störung", off: 
 async function loadStatus(fresh = false) {
   try {
     const r = await fetch("/api/status" + (fresh ? "?fresh=1" : ""), { headers: { Accept: "application/json" } });
-    if (r.status === 401) { location.href = "/login"; return; }
+    if (r.status === 401) { location.href = "/login" + location.hash; return; }
     if (!r.ok) throw new Error("HTTP " + r.status);
     sysState = await r.json();
   } catch (e) {

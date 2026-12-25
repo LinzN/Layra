@@ -52,11 +52,13 @@ pub struct Automation {
     pub end_quotes: bool,
     /// Put the pieces of a finished print of an article on stock (eBay follows).
     pub stock_prints: bool,
+    /// Days after which a shop request that was not bought is deleted (0 = never).
+    pub delete_requests_after: u32,
 }
 
 impl Default for Automation {
     fn default() -> Self {
-        Self { link_prints: true, quote_within: 2, ship_within: 3, remind_after: 7, end_quotes: true, stock_prints: true }
+        Self { link_prints: true, quote_within: 2, ship_within: 3, remind_after: 7, end_quotes: true, stock_prints: true, delete_requests_after: 180 }
     }
 }
 
@@ -274,6 +276,18 @@ impl Db {
             .map_err(err)
     }
 
+    /// Number of a paid invoice whose mail to the buyer failed for good.
+    fn unsent_invoice(&self, order_id: i64) -> DbResult<Option<String>> {
+        self.c()
+            .query_row(
+                "SELECT i.number FROM invoices i JOIN invoice_mails m ON m.invoice_id = i.id WHERE i.order_id = ?1 AND i.status = 'bezahlt' AND m.status = 'fehler' LIMIT 1",
+                params![order_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(err)
+    }
+
     /// Number of an invoice of the order that is not cancelled.
     fn order_invoice(&self, order_id: i64) -> DbResult<Option<String>> {
         self.c()
@@ -335,6 +349,7 @@ struct Facts<'a> {
     etsy: Option<EtsyOrder>,
     label: bool,
     invoice: Option<String>,
+    unsent_invoice: Option<String>,
 }
 
 /// Days an order shipped by a label from eBay stays on the list until the parcel is handed over.
@@ -361,6 +376,7 @@ impl<'a> Facts<'a> {
             etsy: db.etsy_order_for(o.id),
             label: !db.ship_labels(o.id)?.is_empty(),
             invoice: db.order_invoice(o.id)?,
+            unsent_invoice: db.unsent_invoice(o.id)?,
             db,
             o,
         })
@@ -693,8 +709,18 @@ impl<'a> Facts<'a> {
         s
     }
 
-    /// Only if Layra does not write the invoice by itself when the order is bought.
+    /// Only if Layra does not write the invoice by itself when the order is bought, or if it could
+    /// not send it.
     fn bill(&self, bought_later: bool) -> Option<Step> {
+        if let Some(n) = &self.unsent_invoice {
+            let mut s = self.step("rechnung", "Rechnung schicken", "");
+            if s.state != State::Done {
+                let why = self.mails.iter().find(|m| m.kind == "rechnung").and_then(|m| m.error.as_deref()).map(|e| format!(" ({e})")).unwrap_or_default();
+                s.state = State::Problem;
+                s.hint = format!("Rechnung {n} kam nicht beim Käufer an{why}. Schick sie unter Rechnungen noch einmal oder häng das PDF an eine Nachricht bei eBay.");
+            }
+            return Some(s);
+        }
         if if self.sold() { self.invoice.is_some() } else { self.invoice.is_none() && bought_later && self.db.ebay_settings().auto_invoice } {
             return None;
         }
@@ -737,7 +763,7 @@ impl<'a> Facts<'a> {
     fn cancel_request(&self) -> Option<Step> {
         self.ebay.as_ref().filter(|e| e.cancel_asked && e.fulfillment != "FULFILLED")?;
         let mut s = self.step("storno", "Stornowunsch beantworten", "Der Käufer möchte die Bestellung stornieren. Beantworte das bei eBay, bevor du weitermachst.");
-        s.manual = false;
+        (s.state, s.manual) = (State::Problem, false);
         Some(s)
     }
 
@@ -1771,6 +1797,23 @@ mod tests {
         assert_eq!(step(&db, id, "angebot").state, State::Done);
         db.save_listing(&Listing { checked: "2999-01-01T00:00:00Z".into(), ..listing("beendet") }).unwrap();
         assert_eq!(step(&db, id, "angebot").state, State::Open);
+    }
+
+    #[test]
+    fn an_invoice_that_did_not_arrive() {
+        let db = Db::open_memory();
+        let id = crate::ebay_orders::import(&db, &purchase("5-5", "x", 19.99)).unwrap().unwrap();
+        assert!(!keys(&db, id).contains(&"rechnung"), "Layra wrote and sends it");
+        let inv = db.invoices().unwrap()[0].id;
+        db.c().execute("INSERT INTO invoice_mails (invoice_id, status, next_try, created) VALUES (?1, 'fehler', ?2, ?2) ON CONFLICT(invoice_id) DO UPDATE SET status = 'fehler'", params![inv, now()]).unwrap();
+        db.log_mail(Some(id), "rechnung", "max@example.org", "Rechnung", Some("Postfach voll"));
+        let s = step(&db, id, "rechnung");
+        assert!(s.state == State::Problem && s.hint.contains("(Postfach voll)"), "{s:?}");
+        tick(&db, id, "rechnung", true).unwrap();
+        assert_eq!(step(&db, id, "rechnung").state, State::Done, "handed over another way");
+        tick(&db, id, "rechnung", false).unwrap();
+        db.invoice_mail_sent(inv).unwrap();
+        assert!(!keys(&db, id).contains(&"rechnung"));
     }
 
     #[test]

@@ -89,6 +89,8 @@ Snapmaker U1 ──► snapmaker2mqtt ──► MQTT broker ──► Layra ─�
 - **Order flow and to-do list** – every order shows its steps from the request to the parcel. Layra ticks off what it
   sees itself (quote sent, bought, paid, printed, shipped), the rest takes one click, and the status follows. Everything
   that waits for you is listed with its deadline (eBay's ship-by date or working days from *Einstellungen → Automatik*).
+- **Reminder by mail** – at most once a day and only if something waits for you: what is due or went wrong comes the next
+  morning, the rest every few days, with links to the orders (*Einstellungen → E-Mail*).
 - **Sliced files** – drop the G-code (Snapmaker Orca, Orca, Bambu Studio, PrusaSlicer, Cura) or a sliced 3MF project on
   an order: print time and grams per filament go into its calculation, costs and price follow, missing filament is
   reported.
@@ -97,11 +99,13 @@ Snapmaker U1 ──► snapmaker2mqtt ──► MQTT broker ──► Layra ─�
 - **Quotes with one click** – eBay listing, PDF and mail in one go after you checked the price; one reminder and the end
   of quotes that ran out (both can be switched off), questions and refusals as prepared mails.
 - **Labels** – sheets of labels with logo, name, website and QR code as PDF, e.g. as a seal for parcels; the dimensions
-  of any label sheet can be entered, with start position, print offset and a test print (*Artikel → Etiketten*).
+  of any label sheet can be entered, with start position, print offset and a test print (*Artikel → Etiketten*). For
+  shipping labels Layra remembers which places of the sheet are printed.
 - **Shop requests** – the shop (printlab-shop) gets materials/colors in stock and a non-binding price for uploaded STL
   files from Layra, and its requests become orders with the status *Anfrage*, the STL attached. Layra confirms them to
   the customer by e-mail and notifies you. Quotes and invoices can be sent as PDF by e-mail (SMTP). The status page of
-  the shop shows the customer the steps of the request, the open eBay listing and the tracking number.
+  the shop shows the customer the steps of the request, the open eBay listing and the tracking number. Requests that were
+  not bought are deleted after 180 days (configurable).
 - **Delivery note** – PDF for the parcel without prices, with the manufacturer and a model number for each article as the
   EU's product safety regulation (GPSR) asks for.
 - **Manual prints** – prints from printers without MQTT (or from before Layra) are entered by hand and deducted from
@@ -413,7 +417,7 @@ All data is available as JSON under `/api` (same login as the web UI):
 | `POST /api/orders/{id}/slice`      | read print time and filament from sliced files of the order: `{files:[id], item_id?, pieces?}` |
 | `POST /api/orders/{id}/send-quote` | quote with one click `{ebay, shipping_id?}`: eBay listing, PDF and mail |
 | `GET/POST /api/orders/{id}/message` | suggested mail `?kind=angebot\|rueckfrage\|absage` / send a question or refusal `{kind, mail, to, subject, body}` |
-| `GET/PUT /api/automation`          | `{link_prints, stock_prints, quote_within, ship_within, remind_after, end_quotes}` |
+| `GET/PUT /api/automation`          | `{link_prints, stock_prints, quote_within, ship_within, remind_after, end_quotes, delete_requests_after}` |
 | `PUT /api/orders/{id}/discount`    | `{"code":"DENNIS10"}` uses a discount code (empty removes it) |
 | `GET/POST /api/discount-codes`, `PUT/DELETE /api/discount-codes/{id}` | discount codes `{code, kind:"prozent"\|"betrag", value, min_total, valid_from, valid_until, max_uses, active, note, ebay}`; list adds `uses`, `given`, `revenue`, `ebay_promotion_id`, `ebay_status`, `ebay_error`. `ebay:true` keeps an eBay coded coupon (Marketing API, private, all listings) in line |
 | `POST /api/discount-codes/ebay-sync` | sync all eBay coupons now (else every 10 minutes) |
@@ -421,7 +425,8 @@ All data is available as JSON under `/api` (same login as the web UI):
 | `GET/POST /api/products`, `PUT/DELETE /api/products/{id}` | catalog articles              |
 | `GET /api/invoices/export.csv?year=2026` | invoices as CSV                                |
 | `GET /api/handbook`                | user manual (Markdown)                               |
-| `GET/PUT /api/mail-settings`, `POST /api/mail-test` | SMTP account                                |
+| `GET/PUT /api/mail-settings`, `POST /api/mail-test` | SMTP account, notices and reminder of the owner |
+| `POST /api/reminder`               | mail the owner now what is open, returns the number of `points` |
 | `GET/PUT /api/shop-settings`       | qualities, estimate parameters           |
 | `GET/PUT /api/backup-settings`     | backup interval, retention, folder, WebDAV (password never returned; empty keeps, `-` deletes); GET also returns `state` and `files` |
 | `POST /api/backups`                | make a backup now                        |
@@ -457,6 +462,7 @@ For the shop, with `Authorization: Bearer <token>` (API token with scope `shop` 
 | `GET/PUT /api/company`             | company data for invoices                            |
 | `GET/PUT/DELETE /api/company/logo` | logo (PUT the raw PNG bytes)                         |
 | `GET/PUT /api/labels`              | label sheets and design                              |
+| `PUT /api/labels/ship-used`        | `{used:[1,2]}` printed places of the sheet with shipping labels |
 | `POST /api/labels/preview`         | `{sheet, design}` → one label as SVG elements        |
 | `GET /api/labels/pdf?job=…`        | label sheets as PDF, `job` = JSON `{sheet, design, start, count, outline}` |
 

@@ -497,6 +497,16 @@ Die Frist kommt bei eBay-Bestellungen von eBay („Versand bis“), sonst rechne
 
 Auch Artikel stehen dort und auf der Seite **Artikel**, wenn sie dich brauchen: **Nachdrucken**, wenn der Mindestbestand unterschritten ist, **Druck einlagern**, wenn Layra die Variante nicht erkannt hat oder nicht weiß, ob ein Druck gelungen ist, und **eBay-Angebot prüfen**, wenn eBay etwas abgelehnt hat.
 
+### Erinnerung per E-Mail
+
+Damit nichts liegen bleibt, schickt dir Layra die Liste ab und zu als Mail, morgens ab 8 Uhr und höchstens einmal am Tag:
+
+- Was bis morgen fällig, seit gestern überfällig oder schiefgegangen ist, meldet Layra am nächsten Morgen.
+- Alles andere nennt Layra, wenn es 3 Tage offen ist, danach alle 3 Tage.
+- Ist nichts offen, kommt keine Mail.
+
+In der Mail steht zu jedem Punkt, was zu tun ist und bis wann, mit einem Link direkt zum Auftrag. Auch eine getrennte Verbindung (eBay, Etsy, Shop, MQTT) oder ein fehlgeschlagenes Backup steht dort. Tage, Uhrzeit und den Schalter findest du unter Einstellungen → E-Mail. **Erinnerung jetzt schicken** probiert es gleich aus.
+
 ### Ablauf
 
 Jeder Auftrag hat oben die Karte **Ablauf** mit allen Schritten von der Anfrage bis zum Paket. Der Schritt, der dran ist, ist aufgeklappt und hat gleich die passenden Knöpfe. Ein Klick auf einen anderen Schritt zeigt ihn an. Vieles hakt Layra selbst ab: das Angebot ist verschickt, der Kunde hat gekauft und bezahlt, der Druck ist fertig, das Paket ist gemeldet. Den Rest bestätigst du mit einem Klick, **Doch nicht erledigt** nimmt ihn zurück. Der Status des Auftrags geht dabei von selbst mit.
@@ -696,7 +706,7 @@ Layra holt alle 10 Minuten neue eBay-Bestellungen (sofort: Einstellungen → eBa
 eBay gibt gekaufte Labels nicht an andere Programme weiter. Lade das Label deshalb bei eBay als PDF herunter und zieh es im Auftrag in den Schritt **Versandlabel**. PNG geht auch. Es bleibt beim Auftrag gespeichert, **Drucken** öffnet es jederzeit wieder.
 
 - **Ausschnitt**: Bei eBay liegt das Label auf einer Hälfte einer A4-Seite. Layra sucht die Strichcodes und nimmt nur diesen Teil, das blaue Feld. Stimmt es nicht, zieh mit der Maus ein neues Feld auf. **Automatisch** stellt den Vorschlag wieder her.
-- **Stelle auf dem Bogen**: Klick auf das Etikett, das noch frei ist. So kannst du auch angebrochene Bögen aufbrauchen.
+- **Stelle auf dem Bogen**: Layra nimmt das nächste freie Etikett. Sobald du auf **PDF zum Drucken** klickst, gilt es als bedruckt, der Testdruck zählt nicht. Mit einem Klick wählst du ein anderes, **Neuer Bogen** macht alle wieder frei. Ist ein Bogen voll, fängt Layra von selbst einen neuen an.
 - **Etikettenbogen**: Der Bogen mit 4 Etiketten (102 × 145,5 mm) ist schon angelegt. Andere Bögen legst du unter Artikel → Etiketten an.
 - **Größe**: Layra dreht das Label, wenn es nötig ist, und verkleinert es so, dass rundum 4 mm frei bleiben. Größer als im Original wird es nie, verzerrt wird es auch nicht.
 
@@ -706,7 +716,9 @@ Mach vor dem ersten Label einen **Testdruck** auf normales Papier und halte ihn 
 
 **Kopieren** legt einen neuen offenen Auftrag mit denselben Kundendaten und Positionen an (ohne Verknüpfung zu den Drucken). Praktisch für Stammkunden und Nachbestellungen.
 
-**Löschen** entfernt den Auftrag und seine Positionen. Drucke und bereits erstellte Rechnungen bleiben erhalten.
+**Löschen** entfernt den Auftrag mit Positionen, Dateien und Mails. Läuft dazu noch ein eBay-Angebot, beendet Layra es vorher. Drucke und bereits erstellte Rechnungen bleiben erhalten.
+
+Shop-Anfragen, aus denen kein Kauf wurde, löscht Layra nach 180 Tagen von selbst, so wie es die Datenschutzerklärung im Shop verspricht. Nicht gelöscht wird, was gekauft oder berechnet wurde oder noch als Angebot läuft. Die Frist änderst du unter Einstellungen → Automatik.
 
 ## Rechnungen
 
@@ -908,11 +920,15 @@ Die Daten bekommst du von deinem Mail-Anbieter (SMTP-Server, Port, Benutzername,
 | SMTP-Server, Port, Verschlüsselung | z. B. Port 587 mit STARTTLS oder Port 465 mit SSL/TLS |
 | Benutzername, Passwort | Zugang zum Postfach. Das gespeicherte Passwort wird nicht angezeigt, ein leeres Feld behält es |
 | Absendername, Absenderadresse | so erscheinen die Mails beim Kunden |
-| Benachrichtigungen an | wohin Hinweise auf neue Anfragen und Bestellungen gehen (leer = Absenderadresse) |
+| Benachrichtigungen an | wohin Hinweise auf neue Anfragen und Bestellungen und die Erinnerungen gehen (leer = Absenderadresse) |
 | Shop-Anfragen automatisch bestätigen | Eingangsbestätigung mit unverbindlichem Preis an den Kunden |
 | Über neue Anfragen benachrichtigen | Mail an dich, mit der 3D-Datei im Anhang (bis 20 MB; lehnt der Mailserver sie ab, kommt die Mail ohne Datei) |
 | Über neue eBay- und Etsy-Bestellungen benachrichtigen | Mail an dich mit Artikeln, Betrag, Zahlungsstand und Lieferadresse, spätestens gut 10 Minuten nach der Bestellung (so oft fragt Layra eBay und Etsy ab). Klappt der Versand nicht, versucht Layra es mehrmals erneut |
 | Kopie (BCC) an mich | jede Mail an Kunden auch an dich |
+| Mich erinnern, wenn unter „Zu tun“ noch etwas auf mich wartet | Mail mit allem, was offen ist, höchstens einmal am Tag (Standard: an, siehe Aufträge → Erinnerung per E-Mail) |
+| Erinnern alle (Tage) | Abstand bei Dingen, die nicht eilen (Standard: 3) |
+| Frühestens um (Uhr) | ab wann die Erinnerung kommt (Standard: 8) |
+| Adresse von Layra | macht aus den Aufträgen in den Mails an dich Links. Vorgeschlagen ist die Adresse, unter der du Layra gerade geöffnet hast. Sie gilt, sobald du speicherst |
 
 Mit **Testmail senden** prüfst du die Einstellungen. Solange kein Konto eingerichtet ist, verschickt Layra nichts und die Knöpfe „per Mail“ fehlen.
 
@@ -928,6 +944,7 @@ Was Layra bei Aufträgen von selbst macht:
 | Kunden an offenes Angebot erinnern nach (Tage) | eine einzige E-Mail je Angebot (Standard: 7, mit 0 schreibt Layra nicht) |
 | Anfrage beantworten innerhalb von (Werktage) | Frist für neue Anfragen unter „Zu tun“ (Standard: 2) |
 | Versand nach dem Kauf innerhalb von (Werktage) | Frist für den Versand, wenn eBay keine nennt (Standard: 3) |
+| Shop-Anfragen ohne Kauf löschen nach (Tage) | löscht sie mit Dateien, Mails und Adresse (Standard: 180, frühestens nach 30, mit 0 nie) |
 
 E-Mails an Kunden verschickt Layra dabei nur zwischen 9 und 19 Uhr. Als Werktage zählen Montag bis Samstag, Feiertage kennt Layra nicht. Angebote gehen nie von selbst raus, außer du hast unter Einstellungen → eBay das automatische Einstellen gewählt.
 

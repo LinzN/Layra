@@ -119,7 +119,8 @@ fn order_text(db: &Db, o: &Order, platform: &str, reference: &str) -> DbResult<(
     if !o.message.trim().is_empty() {
         body += &format!("\nNachricht:\n{}\n", o.message.trim());
     }
-    body += &format!("\nDu findest die Bestellung in Layra unter Aufträge › {number}.\n");
+    let link = db.mail_settings().page(&format!("#order-{}", o.id));
+    body += &if link.is_empty() { format!("\nDu findest die Bestellung in Layra unter Aufträge › {number}.\n") } else { format!("\nZur Bestellung in Layra: {link}\n") };
     Ok((format!("Neue {shop}-Bestellung {number}: {title} ({total})"), body))
 }
 
@@ -166,7 +167,7 @@ pub async fn run(db: std::sync::Arc<Db>) {
 /// Tells the owner about a request from the shop, with the customer's file (name, type, data).
 /// If the mail server refuses the mail with the file, it goes out without it.
 pub async fn send_request(db: &Db, o: &Order, info: &RequestInfo<'_>, file: Option<(String, String, Vec<u8>)>) {
-    let (subject, body) = crate::mail::request_notification(o, info);
+    let (subject, body) = crate::mail::request_notification(o, info, &db.mail_settings().page(&format!("#order-{}", o.id)));
     let mail = |attachments: Vec<Attachment>, body: String| Mail {
         to: db.mail_settings().owner_email_or_from(),
         subject: subject.clone(),

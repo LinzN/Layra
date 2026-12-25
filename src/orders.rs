@@ -715,8 +715,12 @@ impl Db {
     }
 
     /// Deletes an order and its positions (the prints stay). Invoices are kept.
+    /// With positions, files, mails and all else that names the customer. Invoices stay.
     pub fn delete_order(&self, id: i64) -> DbResult<()> {
-        self.c().execute("DELETE FROM orders WHERE id = ?1", params![id]).map_err(err)?;
+        let c = self.c();
+        for sql in ["DELETE FROM mail_log WHERE order_id = ?1", "DELETE FROM ebay_listings WHERE order_id = ?1", "DELETE FROM orders WHERE id = ?1"] {
+            c.execute(sql, params![id]).map_err(err)?;
+        }
         Ok(())
     }
 

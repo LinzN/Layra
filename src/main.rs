@@ -36,7 +36,9 @@ mod pdf;
 mod power_stats;
 mod quotes;
 mod recolor;
+mod reminder;
 mod reset;
+mod retention;
 mod ship_labels;
 mod shipping;
 mod shop;
@@ -168,6 +170,8 @@ async fn main() {
     tokio::spawn(invoice_mail::run(db.clone()));
     tokio::spawn(order_notice::run(db.clone()));
     tokio::spawn(quotes::run(db.clone()));
+    tokio::spawn(reminder::run(db.clone()));
+    tokio::spawn(retention::run(db.clone()));
     tokio::spawn(backup::scheduler(db.clone()));
     tokio::spawn(library::redraw_previews(db.clone()));
     tokio::spawn(dryers::scheduler(db.clone()));

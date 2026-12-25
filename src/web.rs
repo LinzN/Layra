@@ -171,6 +171,7 @@ pub fn router(state: AppState) -> Router {
         .route("/throughput", get(get_throughput))
         .route("/mail-settings", get(get_mail_settings).put(put_mail_settings))
         .route("/mail-test", post(mail_test))
+        .route("/reminder", post(send_reminder))
         .route("/ebay-settings", get(get_ebay_settings).put(put_ebay_settings))
         .route("/ai-settings", get(get_ai_settings).put(put_ai_settings))
         .route("/ai/generate", post(ai_generate).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
@@ -221,6 +222,7 @@ pub fn router(state: AppState) -> Router {
         .route("/ship-labels/{id}/preview/{page}", get(ship_label_preview))
         .route("/ship-labels/{id}/pdf", get(ship_label_pdf))
         .route("/labels", get(get_labels).put(put_labels))
+        .route("/labels/ship-used", put(put_ship_used))
         .route("/labels/preview", post(label_preview))
         .route("/labels/pdf", get(label_pdf))
         .route("/company/logo", get(get_logo).put(put_logo).delete(delete_logo));
@@ -1237,6 +1239,10 @@ async fn get_automation(State(st): State<AppState>) -> ApiResult<crate::workflow
 }
 
 async fn put_automation(State(st): State<AppState>, Json(a): Json<crate::workflow::Automation>) -> ApiResult<Value> {
+    let min = crate::retention::MIN_DAYS;
+    if (1..min).contains(&a.delete_requests_after) {
+        return Err(bad(format!("Anfragen lassen sich frühestens nach {min} Tagen löschen")));
+    }
     st.db.save_automation(&a)?;
     Ok(Json(json!({ "ok": true })))
 }
@@ -1469,6 +1475,10 @@ async fn update_order(State(st): State<AppState>, Path(id): Path<i64>, Json(o): 
 }
 
 async fn delete_order(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    // nobody should buy what Layra no longer knows
+    if st.db.ebay_listing(id).is_some_and(|l| l.status == "aktiv") {
+        crate::ebay::end_listing(&st.db, id).await?;
+    }
     st.db.delete_order(id)?;
     Ok(Json(json!({ "ok": true })))
 }
@@ -2709,6 +2719,15 @@ async fn put_labels(State(st): State<AppState>, Json(s): Json<crate::labels::Lab
     Ok(Json(json!({ "ok": true })))
 }
 
+#[derive(Deserialize)]
+struct UsedPlaces {
+    used: Vec<usize>,
+}
+
+async fn put_ship_used(State(st): State<AppState>, Json(u): Json<UsedPlaces>) -> ApiResult<Value> {
+    Ok(Json(json!({ "used": st.db.set_ship_used(&u.used)? })))
+}
+
 async fn label_preview(State(st): State<AppState>, Json(j): Json<crate::labels::Job>) -> ApiResult<Value> {
     let (svg, warning) = crate::labels::preview(&j.sheet, &j.design, &st.db.company(), st.db.logo().as_deref())?;
     Ok(Json(json!({ "svg": svg, "warning": warning })))
@@ -3189,6 +3208,7 @@ async fn put_mail_settings(
         }
         m.password = old.password;
     }
+    m.check()?;
     st.db.save_mail_settings(&m)?;
     Ok(Json(json!({ "ok": true })))
 }
@@ -3210,6 +3230,11 @@ async fn mail_test(State(st): State<AppState>, Json(t): Json<MailTest>) -> ApiRe
     };
     crate::mail::send(&st.db.mail_settings(), m).await?;
     Ok(Json(json!({ "ok": true })))
+}
+
+/// Mails the owner what waits for them right now.
+async fn send_reminder(State(st): State<AppState>) -> ApiResult<Value> {
+    Ok(Json(json!({ "points": crate::reminder::send_now(&st.db).await? })))
 }
 
 // ---------- files ----------

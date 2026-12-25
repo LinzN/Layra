@@ -34,6 +34,14 @@ pub struct MailSettings {
     pub notify_owner: bool,
     /// Tell the owner about new eBay and Etsy orders.
     pub notify_orders: bool,
+    /// Remind the owner of what waits for them.
+    pub remind_owner: bool,
+    /// Days between two reminders of things that can wait.
+    pub remind_days: u32,
+    /// Hour of the day from which the reminder may go out.
+    pub remind_hour: u32,
+    /// Address of Layra for links in the mails to the owner. None = never set, empty = no links.
+    pub layra_url: Option<String>,
 }
 
 impl Default for MailSettings {
@@ -51,6 +59,10 @@ impl Default for MailSettings {
             confirm_requests: true,
             notify_owner: true,
             notify_orders: true,
+            remind_owner: true,
+            remind_days: 3,
+            remind_hour: 8,
+            layra_url: None,
         }
     }
 }
@@ -62,6 +74,26 @@ impl MailSettings {
 
     pub fn owner_email_or_from(&self) -> String {
         if self.owner_email.trim().is_empty() { self.from_email.trim() } else { self.owner_email.trim() }.to_string()
+    }
+
+    /// Address of a page of Layra ("#order-12"), empty if Layra's own address is not known.
+    pub fn page(&self, page: &str) -> String {
+        self.layra_url.as_deref().filter(|u| !u.is_empty()).map(|u| format!("{u}/{page}")).unwrap_or_default()
+    }
+
+    /// Checks what was typed in.
+    pub fn check(&mut self) -> Result<(), String> {
+        if let Some(url) = &self.layra_url {
+            let url = url.trim().split(['#', '?']).next().unwrap_or("").trim_end_matches('/').to_string();
+            let host = url.strip_prefix("https://").or(url.strip_prefix("http://"));
+            if !url.is_empty() && host.is_none_or(|h| h.is_empty() || h.contains(char::is_whitespace)) {
+                return Err("Die Adresse von Layra fängt mit https:// oder http:// an".into());
+            }
+            self.layra_url = Some(url);
+        }
+        self.remind_days = self.remind_days.clamp(1, 60);
+        self.remind_hour = self.remind_hour.min(crate::reminder::LAST_HOUR);
+        Ok(())
     }
 }
 
@@ -336,11 +368,12 @@ pub fn request_confirmation(c: &Company, o: &Order, r: &RequestInfo) -> (String,
 }
 
 /// Notification to the owner about a new request.
-pub fn request_notification(o: &Order, r: &RequestInfo) -> (String, String) {
+/// `link`: page of the order in Layra, may be empty.
+pub fn request_notification(o: &Order, r: &RequestInfo, link: &str) -> (String, String) {
     let e = r.estimate;
     let subject = format!("Neue Anfrage {}: {} ({})", crate::orders::order_number(o.id), r.file_name, o.customer_name);
     let body = format!(
-        "Neue Anfrage aus dem Shop\n\nAuftrag: {}\nKunde: {} <{}>\n{}\n\nDatei: {}\nMaterial: {}, Farbe: {}, Qualität: {}, Stückzahl: {}\nSchätzung: {} g, {} h pro Stück, Richtpreis {} ({} – {}){}{}{}\n\nNachricht:\n{}\n\nIn Layra unter Aufträge › {} prüfen, slicen, Preis anpassen und das Angebot schicken.\n",
+        "Neue Anfrage aus dem Shop\n\nAuftrag: {}\nKunde: {} <{}>\n{}\n\nDatei: {}\nMaterial: {}, Farbe: {}, Qualität: {}, Stückzahl: {}\nSchätzung: {} g, {} h pro Stück, Richtpreis {} ({} – {}){}{}{}\n\nNachricht:\n{}\n\nIn Layra unter Aufträge › {} prüfen, slicen, Preis anpassen und das Angebot schicken.\n{}",
         crate::orders::order_number(o.id),
         o.customer_name,
         o.customer_email,
@@ -359,7 +392,8 @@ pub fn request_notification(o: &Order, r: &RequestInfo) -> (String, String) {
         if e.available { "" } else { "\nACHTUNG: Filament nicht ausreichend auf Lager" },
         r.discount.map(|d| format!("\nRabattcode: {} ({})", d.code, d.short())).unwrap_or_default(),
         if o.message.trim().is_empty() { "–" } else { o.message.trim() },
-        crate::orders::order_number(o.id)
+        crate::orders::order_number(o.id),
+        if link.is_empty() { String::new() } else { format!("{link}\n") }
     );
     (subject, body)
 }

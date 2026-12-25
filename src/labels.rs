@@ -209,13 +209,15 @@ pub struct LabelSettings {
     pub sheet: u32,
     /// Id of the sheet for shipping labels, 0 = not set up yet (before 2.54).
     pub ship_sheet: u32,
+    /// Places of that sheet that are printed already, from 1.
+    pub ship_used: Vec<usize>,
     pub sheets: Vec<Sheet>,
     pub design: Design,
 }
 
 impl Default for LabelSettings {
     fn default() -> Self {
-        Self { sheet: 1, ship_sheet: 2, sheets: vec![Sheet::default(), Sheet::shipping(2)], design: Design::default() }
+        Self { sheet: 1, ship_sheet: 2, ship_used: Vec::new(), sheets: vec![Sheet::default(), Sheet::shipping(2)], design: Design::default() }
     }
 }
 
@@ -237,7 +239,24 @@ impl Db {
         s
     }
 
+    /// The printed places stay as they are, see [`Db::set_ship_used`].
     pub fn save_label_settings(&self, s: &LabelSettings) -> DbResult<()> {
+        let old = self.label_settings();
+        // another sheet is a new one
+        let ship_used = if s.ship_sheet == old.ship_sheet { old.ship_used } else { Vec::new() };
+        self.write_label_settings(&LabelSettings { ship_used, ..s.clone() })
+    }
+
+    /// Remembers which places of the sheet with shipping labels are printed.
+    pub fn set_ship_used(&self, used: &[usize]) -> DbResult<Vec<usize>> {
+        let mut s = self.label_settings();
+        let places = s.sheets.iter().find(|x| x.id == s.ship_sheet).map_or(0, |x| x.columns * x.rows);
+        s.ship_used = (1..=places).filter(|n| used.contains(n)).collect();
+        self.write_label_settings(&s)?;
+        Ok(s.ship_used)
+    }
+
+    fn write_label_settings(&self, s: &LabelSettings) -> DbResult<()> {
         if s.sheets.is_empty() || s.sheets.len() > 50 {
             return Err("Es muss 1 bis 50 Etikettenbögen geben".into());
         }
@@ -841,5 +860,18 @@ mod tests {
         s.sheets.pop();
         db.save_label_settings(&s).unwrap();
         assert_eq!(db.label_settings().sheets.len(), 1);
+    }
+
+    #[test]
+    fn printed_places_belong_to_the_sheet() {
+        let db = Db::open_memory();
+        assert_eq!(db.set_ship_used(&[2, 1, 2, 9]).unwrap(), [1, 2], "the sheet has four places");
+        // the page with the labels was open all the time and knows nothing of it
+        let mut s = LabelSettings { ship_used: Vec::new(), ..db.label_settings() };
+        db.save_label_settings(&s).unwrap();
+        assert_eq!(db.label_settings().ship_used, [1, 2]);
+        s.ship_sheet = 1;
+        db.save_label_settings(&s).unwrap();
+        assert!(db.label_settings().ship_used.is_empty(), "another sheet");
     }
 }
