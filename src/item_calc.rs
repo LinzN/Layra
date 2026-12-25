@@ -129,6 +129,50 @@ pub struct ItemCalcResult {
     pub at: String,
 }
 
+impl ItemCalc {
+    /// The same print for `quantity` pieces: as many whole prints as it takes.
+    pub fn for_pieces(&self, quantity: u32) -> Self {
+        let runs = quantity.max(1).div_ceil(self.quantity.max(1));
+        let mut c = self.clone();
+        c.quantity = quantity.max(1);
+        c.hours *= runs as f64;
+        for f in &mut c.filaments {
+            f.grams *= runs as f64;
+        }
+        c.prints = self.prints.max(1) * runs;
+        c.result = None;
+        c
+    }
+}
+
+/// Calculation of a tracked print from its real data.
+pub fn from_job(db: &Db, job: &crate::db::Job, quantity: u32) -> DbResult<ItemCalc> {
+    let mut filaments = Vec::new();
+    for u in db.usages(job.id)?.iter().filter(|u| u.grams > 0.0) {
+        let spool = u.spool_id.map(|s| db.spool(s)).transpose()?.flatten();
+        filaments.push(Filament {
+            label: spool.as_ref().map_or_else(|| format!("Kopf {}", u.toolhead + 1), |s| s.label()),
+            grams: u.grams,
+            price_per_kg: u.cost / u.grams * 1000.0,
+            material: spool.as_ref().map(|s| s.material.clone()).unwrap_or_default(),
+            color: spool.map(|s| s.color_hex).unwrap_or_default(),
+        });
+    }
+    let channel = if db.ebay_settings().fee_all_orders { "ebay" } else { "direkt" };
+    Ok(ItemCalc {
+        source: "druck".into(),
+        hours: job.print_duration / 3600.0,
+        quantity,
+        filaments,
+        printer: job.printer.clone(),
+        cover: Some(job.cover),
+        channel: channel.into(),
+        shipping: if channel == "ebay" { db.cheapest_shipping() } else { 0.0 },
+        note: format!("Aus dem erfassten Druck „{}“ vom {}.", job.filename, crate::invoice::date_de(job.started.get(..10).unwrap_or(""))),
+        ..Default::default()
+    })
+}
+
 /// Calculates the position again, with today's settings (power, prices, fee rates).
 pub fn compute(db: &Db, c: &ItemCalc) -> ItemCalcResult {
     let qty = c.quantity.max(1);

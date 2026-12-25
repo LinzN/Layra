@@ -478,6 +478,7 @@ pub(crate) fn finish(db: &Db, printer: &str, v: &Value, status: &str) -> Result<
     db.finish_job(job.id, status)?;
     tracing::info!("{printer}: job #{} {status}", job.id);
     crate::workflow::print_ended(db, job.id);
+    crate::article_prints::ended(db, job.id);
     Ok(())
 }
 

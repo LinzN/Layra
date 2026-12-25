@@ -314,13 +314,14 @@ Weil jeder Verkauf aus dem Druckservice über ein eBay-Angebot läuft, enthält 
 
 Unter **Inventar** siehst du alle fertig gedruckten Teile, die gerade auf Lager liegen: Artikel, Lagerort, Stückzahl, Kosten und Preis pro Stück und den Wert. Oben stehen die Summen: Teile auf Lager, Warenwert (zu Kosten) und Verkaufswert.
 
+- **Von selbst nach dem Druck**: Erkennt Layra am Dateinamen oder am verknüpften Modell, dass ein fertiger Druck ein Artikel ist, bucht es die Stück gleich ein (siehe „Drucke von Artikeln“).
 - **Einbuchen aus einem Druck**: Unter **Drucke** hat jeder Druck den Knopf **Ins Inventar**. Wähle den Artikel (oder lege mit „+ Neuer Artikel …“ gleich einen an: Name aus dem Dateinamen, Preis aus dem VK-Vorschlag, Kosten = Druckkosten ÷ Stückzahl) und wie viele Stück der Druck ergeben hat. Danach steht beim Druck „Inventar 3×“.
 - **Objekt aus mehreren Drucken** (z. B. Körper und Sockel getrennt gedruckt): Hake unter **Drucke** links alle Teildrucke an und klicke oben auf **Zusammen ins Inventar**. Du gibst an, wie viele fertige Objekte es sind. Bei einem neuen Artikel sind die Kosten die Summe aller Teildrucke ÷ Anzahl. Jeder Teildruck zeigt danach „Inventar 1×“, das Objekt zählt aber nur einmal.
 - **+** und **−** öffnen ein Fenster, in dem du Stück und eine Notiz eingibst (z. B. „Messe“, „Ausschuss“).
 - **Verlauf** zeigt jede Änderung des Artikels: wann, wie viel, Bestand danach und warum (Druck eingelagert, von Hand, für Auftrag, eBay-Verkauf, Bestand geändert). Die letzten Bewegungen aller Artikel stehen unten auf der Seite.
 - **auch ohne Bestand** zeigt auch Artikel, von denen gerade nichts da ist.
 
-Bei eBay eingestellte Artikel bieten immer genau den Inventarbestand an. Bei 0 Stück steht das Angebot auf „ausverkauft“, sobald du wieder etwas einbuchst, ist es wieder online.
+Bei eBay eingestellte Artikel bieten den Inventarbestand an. Bei 0 Stück steht das Angebot auf „ausverkauft“, sobald du wieder etwas einbuchst, ist es wieder online. Mit **Auch ohne Vorrat anbieten** bleibt ein Artikel auch bei 0 Stück kaufbar (siehe „Artikel bei eBay anbieten“).
 
 ## Artikel
 
@@ -328,13 +329,40 @@ Artikel sind feste Produkte oder Leistungen mit Preis: Shop-Artikel, Versand, De
 
 - **Name**: steht fett auf der Rechnung.
 - **Details**: stehen klein darunter (z. B. „PLA, Farbe nach Wahl“).
-- **Verkaufspreis** und **Kosten** (nur für deine Gewinnübersicht).
+- **Verkaufspreis** und **Kosten** (nur für deine Gewinnübersicht). Darunter steht, was ein Druck braucht, was ein Stück kostet und welchen Preis Layra vorschlägt.
 - **Auf Lager**: wie viele fertig gedruckte Stück du davon hast.
+- **Stück je Druck**: so viele bucht Layra ein, wenn ein Druck dieses Artikels fertig ist.
+- **Mindestbestand**: Sind weniger da, steht der Artikel unter **Zu tun** zum Nachdrucken. Mit 0 ist das aus. Bei Varianten gilt die Zahl für jede einzelne.
 - **Versandart**: wie der Artikel verschickt wird (siehe Versandarten). Fügst du den Artikel einem Auftrag hinzu, kommt der Versand automatisch als Position dazu, bei eBay ist es der Versand des Angebots.
 - **Archiviert**: der Artikel bleibt erhalten, wird aber nicht mehr zur Auswahl angeboten.
 - **Varianten**: wenn es den Artikel in mehreren Ausführungen gibt, zum Beispiel in Rot, Blau und Weiß (siehe nächster Abschnitt).
 
 Mit **+ Auftrag** in der Artikelliste fügst du ihn direkt einem Auftrag hinzu. Ändern oder Löschen eines Artikels ändert keine bestehenden Aufträge oder Rechnungen.
+
+### Artikel aus Dateien anlegen
+
+Zieh Druckdatei, 3D-Modell und Fotos auf die Artikelliste oder auf das Feld oben im Fenster **Neuer Artikel**, gern alles auf einmal. Layra sortiert die Dateien selbst:
+
+- **Druckdatei** (G-Code oder geslictes Projekt): füllt Name, Details, Kosten, **Stück je Druck** und den Preis aus. Der Preis enthält deine Marge und, wenn du über eBay verkaufst, die eBay-Gebühren. Von G-Code merkt sich Layra nur die Werte, nicht die Datei.
+- **3D-Modell** (3MF, STL, OBJ, AMF): kommt an den Artikel und liefert das Vorschaubild. Ein geslictes Projekt ist beides, Druckdatei und Modell.
+- **Fotos** (JPG, PNG, WebP): werden die Bilder des Artikels.
+
+Stimmt etwas nicht, klapp **Druckzeit, Filament und Arbeitszeit ändern** auf. Kosten und Preisvorschlag rechnen sofort mit. Ein neuer Artikel übernimmt Arbeitszeit und Versandart vom letzten.
+
+Bei mehreren Druckdateien erkennt Layra an Druckzeit und Gewicht, ob sie zusammen ein Stück ergeben (Körper und Sockel) oder derselbe Artikel in anderer Farbe sind. Aus `Box_Rot.gcode` und `Box_Blau.gcode` wird der Artikel „Box“ mit den Varianten Rot und Blau. Liegt Layra falsch, stellst du es unter dem Preisvorschlag um.
+
+Bei einem Artikel, der schon da ist, geht dasselbe: Eine neue Druckdatei ändert die Kosten, den Verkaufspreis nur, wenn du beim Vorschlag auf **Übernehmen** klickst. Artikel ohne Druckdatei lernen Druckzeit und Filament aus ihrem ersten Druck.
+
+### Drucke von Artikeln
+
+Ist ein Druck fertig und erkennt Layra den Artikel, bucht es **Stück je Druck** in den Bestand, und eBay bekommt die neue Menge. Erkannt wird er am verknüpften Modell, am Namen der Druckdatei oder daran, dass der Dateiname mit dem Artikelnamen beginnt (`Wandhaken_PLA_1h9m.gcode` ist der Artikel „Wandhaken“). Steht noch etwas anderes im Namen, zum Beispiel ein Kundenname, bucht Layra nichts.
+
+- **Erst die Aufträge**: Wartet ein Auftrag auf den Artikel, bekommt er die Stück zuerst, der mit der nächsten Frist vorn. Nur was übrig ist, geht ins Lager.
+- **Varianten** erkennt Layra am Dateinamen (`Vase_Rot_PLA.gcode`), sonst an der Farbe der Spule. Ist es nicht klar, steht der Druck unter **Zu tun** und du wählst die Variante aus.
+- **Fehldrucke** zählen nicht. War Layra beim Ende des Drucks nicht an, fragt es nach, ob er gelungen ist.
+- **Stück je Druck auf 0** schaltet das Einbuchen für einen Artikel ab, zum Beispiel wenn ein Stück aus mehreren Drucken besteht. Ganz abschalten kannst du es unter Einstellungen → Automatik.
+
+Eine falsche Buchung nimmst du im Inventar mit **−** zurück. Ordnest du den Druck danach einem Auftrag zu, rechnet Layra den Bestand von selbst neu.
 
 ### Varianten
 
@@ -388,15 +416,16 @@ Unter **Artikel → Etiketten** druckst du Etiketten mit deinem Logo, zum Beispi
 
 ### Lagerbestand fertiger Teile
 
-Hast du Teile schon gedruckt, trägst du sie beim Artikel unter **Auf Lager** ein, dazu optional den **Lagerort**. In der Artikelliste buchst du mit **+** ein Stück ein und mit **−** eines aus. Ist der Artikel bei eBay eingestellt, bietet eBay genau diesen Bestand an, und jede Änderung geht sofort zu eBay.
+Hast du Teile schon gedruckt, trägst du sie beim Artikel unter **Auf Lager** ein, dazu optional den **Lagerort**. In der Artikelliste buchst du mit **+** ein Stück ein und mit **−** eines aus. Ist der Artikel bei eBay eingestellt, geht jede Änderung sofort zu eBay.
 
-Fügst du einen Artikel mit Bestand einem Auftrag hinzu, fragt Layra, ob ein Stück aus dem Lager ausgebucht werden soll. Verkäufe auf eBay zieht Layra automatisch ab.
+Den Rest bucht Layra: Verkäufe bei eBay und Etsy gehen mit der Bestellung vom Bestand ab. Bei deinen eigenen Aufträgen gehen die Artikel ab, sobald du im Schritt **Ware aus dem Lager holen** auf **Geholt** klickst, spätestens wenn der Auftrag fertig ist. Nimmst du den Schritt zurück, kommen sie wieder dazu. Stornierst du den Auftrag, fragt Layra, ob die Ware wieder im Lager liegt.
 
 ### Artikel bei eBay anbieten
 
 Ist eBay verbunden (Einstellungen → eBay), hat jeder Artikel unten den Haken **Bei eBay anbieten**. Damit verwaltest du deine eBay-Angebote komplett in Layra:
 
 - **Bestand**: eBay bietet so viele Stück an, wie unter **Auf Lager** stehen.
+- **Auch ohne Vorrat anbieten**: Der Artikel bleibt kaufbar, auch wenn nichts da ist, und zwar immer mit der eingestellten Stückzahl (bei Varianten jede für sich). Kauft jemand mehr, als auf Lager liegt, steht der Auftrag unter **Zu tun** zum Drucken. Der Käufer sieht bei eBay die Bearbeitungszeit deiner Versandart, plane den Druck dort ein (siehe Versandarten).
 - **eBay-Titel** (leer = Name, höchstens 80 Zeichen) und **eBay-Beschreibung** (leer = Details). In der Beschreibung macht eine Leerzeile einen neuen Absatz, eine Zeile mit `## ` am Anfang wird eine Zwischenüberschrift und Zeilen mit `- ` am Anfang werden eine Liste.
 - **Kategorie-Nr.**: leer = die Kategorie aus den Einstellungen.
 - **Zusätzliche Artikelmerkmale**: zum Beispiel `Farbe: Schwarz`, kommen zu den allgemeinen Merkmalen aus den Einstellungen dazu.
@@ -446,11 +475,11 @@ Beim **Speichern** stellt Layra den Artikel ein oder aktualisiert das laufende A
 Layra und eBay bleiben in beide Richtungen auf demselben Stand:
 
 - **Layra → eBay**: Jede Änderung (Preis, Texte, Bilder, Bestand, archivieren) geht beim Speichern sofort zu eBay. Klappt das nicht (eBay nicht erreichbar, Anmeldung abgelaufen), versucht Layra es alle 10 Minuten wieder, bis es klappt.
-- **eBay → Layra**: Alle 10 Minuten (und wenn du die Artikel öffnest) liest Layra jedes Angebot zurück. Verkäufe und Menge kommen immer von eBay. Preis, Titel, Beschreibung und Bilder übernimmt Layra, wenn sie auf eBay geändert wurden, seit Layra sie zuletzt geschickt hat. Neue Bilder von eBay lädt Layra herunter.
+- **eBay → Layra**: Alle 10 Minuten (und wenn du die Artikel öffnest) liest Layra jedes Angebot zurück. Menge, Preis, Titel, Beschreibung und Bilder übernimmt Layra, wenn sie auf eBay geändert wurden, seit Layra sie zuletzt geschickt hat. Neue Bilder von eBay lädt Layra herunter.
 
 Hinweis: Angebote, die Layra über die eBay-Schnittstelle einstellt, lassen sich auf eBay selbst nur eingeschränkt bearbeiten. Ändere sie am besten in Layra.
 
-- **Verkäufe**: Layra fragt alle 10 Minuten bei eBay nach (und wenn du die Artikel öffnest) und zieht verkaufte Stück vom Bestand ab, bei Varianten von der gekauften Variante. In der eBay-Bestellung steht die Variante unter dem Artikelnamen. Bei Bestand 0 steht der Artikel auf **ausverkauft**. Buchst du neue Stück ein, ist er wieder online.
+- **Verkäufe**: Layra fragt alle 10 Minuten bei eBay nach (und wenn du die Artikel öffnest) und zieht verkaufte Stück vom Bestand ab, bei Varianten von der gekauften Variante. In der eBay-Bestellung steht die Variante unter dem Artikelnamen. Bei Bestand 0 steht der Artikel auf **ausverkauft**. Buchst du neue Stück ein, ist er wieder online. Hast du das Angebot bei eBay von Hand beendet, bleibt es beendet, bis du den Artikel wieder speicherst.
 - **Beenden**: Haken **Bei eBay anbieten** weg, Artikel **archivieren** oder **löschen** beendet das Angebot.
 - Klappt etwas nicht, steht die eBay-Meldung beim Artikel (rotes „eBay Fehler“, Text im Bearbeiten-Fenster). Der Artikel selbst ist trotzdem gespeichert.
 
@@ -465,6 +494,8 @@ Ein Auftrag sammelt alles, was ein Kunde bekommt, und wird am Ende zur Rechnung.
 Oben auf der Seite **Aufträge** und in der **Übersicht** steht, was gerade auf dich wartet: der nächste Schritt jedes Auftrags, der Kunde und, wenn es eine Frist gibt, bis wann. Ein Klick öffnet den Auftrag an der richtigen Stelle. Überfälliges, fehlgeschlagene Drucke und Stornowünsche stehen vorn. Was auf den Kunden wartet oder gerade druckt, ist darunter eingeklappt. Die Zahl bei **Aufträge** in der Leiste zählt dasselbe. Sie wird rot, wenn etwas heute fällig oder schiefgegangen ist.
 
 Die Frist kommt bei eBay-Bestellungen von eBay („Versand bis“), sonst rechnet Layra sie aus (Einstellungen → Automatik).
+
+Auch Artikel stehen dort und auf der Seite **Artikel**, wenn sie dich brauchen: **Nachdrucken**, wenn der Mindestbestand unterschritten ist, **Druck einlagern**, wenn Layra die Variante nicht erkannt hat oder nicht weiß, ob ein Druck gelungen ist, und **eBay-Angebot prüfen**, wenn eBay etwas abgelehnt hat.
 
 ### Ablauf
 
@@ -497,11 +528,15 @@ Zieh die fertige Druckdatei in den Schritt **Druckdatei einlesen**. Layra liest 
 - Kennt der Kunde schon einen Preis, weil das Angebot raus oder der Auftrag gekauft ist, ändert Layra nur noch die Kosten.
 - Reicht eine Spule nicht, steht es als Warnung im Ablauf und unter **Zu tun**.
 
+Von G-Code speichert Layra nur die Werte, weil die Dateien schnell über 100 MB groß sind. Geslicte Projekte bleiben ganz erhalten.
+
 Ohne Druckdatei geht es mit **Ohne Druckdatei weiter** und dem geschätzten Preis weiter. Die Werte lassen sich über **Kalkulation öffnen** auch von Hand ändern.
 
 ### Drucke und Aufträge
 
 Lädst du eine 3D-Datei aus einem Auftrag herunter, steht eine kurze Kennung davor, zum Beispiel `A48213_Halter.stl` für den Auftrag A-20261225-48213. Der Slicer übernimmt den Namen in die Druckdatei, und Layra erkennt den Druck daran, sobald er startet: Er wird dem Auftrag zugeordnet, der Auftrag geht auf **in Arbeit**. Ohne Kennung sucht Layra nach dem Dateinamen unter den Dateien der offenen Aufträge und unter den Modellen bestellter Artikel, die gedruckt werden müssen. Ist es nicht eindeutig, ordnet Layra nichts zu.
+
+Bestellte Artikel, die gedruckt werden müssen, kennt Layra schon: Im Schritt **Drucken** stehen Druckzeit, Filament und der Name der Druckdatei. Ergibt ein Druck mehr Stück, als bestellt sind, geht der Rest an den nächsten wartenden Auftrag oder ins Lager.
 
 Im Schritt **Drucken** stehen alle Drucke des Auftrags. Mit **Lösen** nimmst du einen falschen heraus, unter **Druck von Hand zuordnen** wählst du einen anderen. Sind alle Drucke fertig, ersetzt Layra bei Aufträgen mit einer Position die geschätzten Kosten durch die echten, Fehldrucke eingerechnet. Der Preis für den Kunden ändert sich dadurch nie.
 
@@ -871,6 +906,7 @@ Was Layra bei Aufträgen von selbst macht:
 | Feld | Bedeutung |
 | --- | --- |
 | Drucke am Dateinamen erkennen | ordnet startende Drucke dem Auftrag zu und setzt ihn auf „in Arbeit“ (Standard: an) |
+| Fertige Drucke von Artikeln einlagern | bucht nach einem gelungenen Druck die **Stück je Druck** des Artikels ein, eBay bekommt den neuen Bestand (Standard: an) |
 | Angebote beenden, wenn sie abgelaufen sind | beendet das eBay-Angebot und storniert den Auftrag, sobald die Gültigkeit aus Firma & Rechnung vorbei ist (Standard: an) |
 | Kunden an offenes Angebot erinnern nach (Tage) | eine einzige E-Mail je Angebot (Standard: 7, mit 0 schreibt Layra nicht) |
 | Anfrage beantworten innerhalb von (Werktage) | Frist für neue Anfragen unter „Zu tun“ (Standard: 2) |
@@ -1023,6 +1059,18 @@ Siehe Abschnitt „Shop-Anfragen“: prüfen, Druckdatei hineinziehen, Angebot s
 3. Label bei eBay kaufen, das PDF in den Auftrag ziehen, drucken und aufkleben.
 4. Paket abgeben, **Ist abgegeben**. Rechnung und Sendungsnummer erledigt Layra.
 
+### Neuer Artikel bei eBay
+
+1. Druckdatei, 3D-Modell und Fotos auf die Seite **Artikel** ziehen. Name, Kosten und Preis stehen schon da, prüf sie kurz.
+2. **Bei eBay anbieten** anhaken. Hast du noch nichts auf Lager, dazu **Auch ohne Vorrat anbieten**.
+3. **✨ Beschreibung generieren**, durchlesen, **Speichern**. Das Angebot ist online.
+
+### eBay-Verkauf ohne Vorrat
+
+1. Unter **Zu tun** steht „Drucken“ mit Druckdatei, Zeit und Filament. Druck starten, Layra ordnet ihn dem Auftrag zu.
+2. Ist er fertig: kontrollieren, einpacken, **Verpackt**. Was der Druck mehr ergeben hat, liegt danach im Bestand.
+3. Weiter mit Label und Paket wie beim Verkauf ab Lager.
+
 ### Druck auf einem anderen Drucker
 
 Im Auftrag **+ Manueller Druck**, Drucker eintippen, Zeit und Gramm eintragen, Spule wählen. Das Filament wird abgebucht, der Druck steht in der Druckliste und als Position im Auftrag.
@@ -1070,6 +1118,8 @@ Wenn deine eufymake2mqtt-Installation unter einem anderen Topic sendet (z. B. `a
 **Layra erkennt Druckzeit und Gramm in meiner Datei nicht.** Bei einem Projekt (.3mf) fehlen die Werte, wenn es vor dem Slicen gespeichert wurde. Slice es und speichere es noch einmal, oder exportiere den G-Code. Sonst trägst du die Werte unter **Kalkulation öffnen** von Hand ein.
 
 **Ein Druck gehört zum falschen Auftrag.** Öffne den Auftrag, Schritt **Drucken**, und klick bei dem Druck auf **Lösen**. Willst du die Automatik gar nicht, schalte sie unter Einstellungen → Automatik ab.
+
+**Ein fertiger Druck ist nicht im Inventar.** Layra bucht nur, wenn klar ist, welcher Artikel es ist. Prüf, ob der Dateiname mit dem Artikelnamen anfängt, ob beim Artikel **Stück je Druck** größer als 0 ist und ob unter **Zu tun** eine Frage dazu steht. Von Hand geht es unter **Drucke → Ins Inventar**. Ziehst du die Druckdatei einmal in den Artikel, erkennt Layra ihn künftig an ihrem Namen.
 
 **Der Lagerbestand stimmt nicht.** Spule nachwiegen. Fehldrucke, die nie erfasst wurden, kannst du als manuellen Druck eintragen.
 

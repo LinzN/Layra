@@ -2,10 +2,12 @@
 //! bought, printed, shipped), the owner ticks off the rest. A print is linked to the order it is
 //! for by its file name. [`todo`] lists everything that waits for the owner.
 
+use crate::article_prints::Ware;
 use crate::db::{now, Db, DbResult};
 use crate::ebay::Listing;
 use crate::ebay_orders::EbayOrder;
 use crate::etsy_orders::EtsyOrder;
+use crate::inventory::Move;
 use crate::item_calc::ItemCalc;
 use crate::mail::MailLog;
 use crate::orders::{Item, Order};
@@ -48,20 +50,23 @@ pub struct Automation {
     pub remind_after: u32,
     /// End a quote that ran out: eBay listing and order.
     pub end_quotes: bool,
+    /// Put the pieces of a finished print of an article on stock (eBay follows).
+    pub stock_prints: bool,
 }
 
 impl Default for Automation {
     fn default() -> Self {
-        Self { link_prints: true, quote_within: 2, ship_within: 3, remind_after: 7, end_quotes: true }
+        Self { link_prints: true, quote_within: 2, ship_within: 3, remind_after: 7, end_quotes: true, stock_prints: true }
     }
 }
 
 /// How far a step is.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum State {
     Done,
     /// The owner has to do it.
+    #[default]
     Open,
     /// Waits for the customer.
     Waiting,
@@ -113,10 +118,14 @@ pub struct Flow {
     pub prints: Vec<OrderPrint>,
 }
 
-/// One entry of the to-do list.
-#[derive(Clone, Debug, Serialize)]
+/// One entry of the to-do list: an order or an article.
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct Todo {
+    /// 0 for an article.
     pub order_id: i64,
+    pub product_id: Option<i64>,
+    /// Print the entry is about.
+    pub job_id: Option<i64>,
     pub number: String,
     pub name: String,
     pub customer: String,
@@ -273,10 +282,39 @@ impl Db {
             .map_err(err)
     }
 
-    /// Calculations of the positions, by the id of the position.
+    /// Calculations of the positions, by the id of the position. For an article that has to be
+    /// printed it is the one of its print.
     pub fn order_calcs(&self, order_id: i64) -> DbResult<Vec<(i64, ItemCalc)>> {
-        let rows = self.c().query_all("SELECT id, calc FROM order_items WHERE order_id = ?1 AND calc <> '' ORDER BY id", params![order_id]).map_err(err)?;
-        Ok(rows.iter().filter_map(|r| Some((r.get(0).ok()?, serde_json::from_str(&r.get::<_, String>(1).ok()?).ok()?))).collect())
+        let rows = self
+            .c()
+            .query_all(
+                "SELECT i.id, i.calc, COALESCE(p.calc, ''), i.quantity FROM order_items i LEFT JOIN products p ON p.id = i.product_id AND i.to_print = 1
+                 WHERE i.order_id = ?1 AND (i.calc <> '' OR p.calc <> '') ORDER BY i.id",
+                params![order_id],
+            )
+            .map_err(err)?;
+        let read = |r: &crate::sql::Row| {
+            let (own, article): (String, String) = (r.get(1).ok()?, r.get(2).ok()?);
+            let calc = if own.is_empty() {
+                serde_json::from_str::<ItemCalc>(&article).ok()?.for_pieces(r.get::<_, f64>(3).ok()?.ceil() as u32)
+            } else {
+                serde_json::from_str(&own).ok()?
+            };
+            Some((r.get(0).ok()?, calc))
+        };
+        Ok(rows.iter().filter_map(read).collect())
+    }
+
+    /// Pieces of an article that left the stock for an order.
+    fn taken_for(&self, order_id: i64, product_id: i64, variant_id: Option<i64>) -> DbResult<i64> {
+        self.c()
+            .query_row(
+                "SELECT COALESCE(-SUM(delta), 0) FROM stock_moves
+                 WHERE order_id = ?1 AND product_id = ?2 AND COALESCE(variant_id, 0) = ?3 AND reason <> 'druck'",
+                params![order_id, product_id, variant_id.unwrap_or(0)],
+                |r| r.get(0),
+            )
+            .map_err(err)
     }
 }
 
@@ -398,9 +436,9 @@ impl<'a> Facts<'a> {
         matches!(self.o.source.as_str(), "ebay" | "etsy")
     }
 
-    /// The values of the slicer are in the calculation.
+    /// The values of the slicer are in the calculation of a part made for this order.
     fn sliced(&self) -> bool {
-        self.calcs.iter().any(|(_, c)| c.edited || c.source == "druck")
+        self.calcs.iter().any(|(id, c)| (c.edited || c.source == "druck") && self.items.iter().any(|i| i.id == *id && !is_article(i)))
     }
 
     /// Positions that have to be printed.
@@ -413,10 +451,31 @@ impl<'a> Facts<'a> {
         self.items.iter().filter(|i| is_ware(i) && !i.to_print && (is_article(i) || self.market()))
     }
 
-    /// How many prints the order takes: as many as the sliced files say, else one per position.
-    fn prints_needed(&self) -> usize {
-        let prints = |i: &Item| self.calcs.iter().find(|(id, _)| *id == i.id).map_or(1, |(_, c)| c.prints.max(1)) as usize;
-        self.to_print().map(prints).sum::<usize>().max(1)
+    /// How many prints the order takes: as many as the sliced files or the articles say, else one
+    /// per position.
+    fn prints_needed(&self) -> DbResult<usize> {
+        let mut n = 0;
+        for i in self.to_print() {
+            n += match self.calcs.iter().find(|(id, _)| *id == i.id) {
+                Some((_, c)) => c.prints.max(1),
+                None => {
+                    let pieces = i.product_id.map(|p| self.db.product(p)).transpose()?.flatten().map_or(1, |p| p.print_pieces.max(1));
+                    if is_article(i) { (i.quantity / pieces as f64).ceil().max(1.0) as u32 } else { 1 }
+                }
+            };
+        }
+        Ok(n.max(1) as usize)
+    }
+
+    /// Prints that count: after "Nochmal drucken" only newer ones.
+    fn prints(&self) -> impl Iterator<Item = &OrderPrint> {
+        let from = self.tick("nachdruck").unwrap_or("");
+        self.prints.iter().filter(move |p| p.started.as_str() >= from)
+    }
+
+    /// Everything is an article from the shelf: prints of the order are history.
+    fn all_shelved(&self) -> bool {
+        self.tick("nachdruck").is_none() && self.items.iter().filter(|i| is_ware(i)).all(|i| is_article(i) && !i.to_print)
     }
 
     /// Filament that is missing for what is still to print.
@@ -549,14 +608,15 @@ impl<'a> Facts<'a> {
         Ok(Some(self.step("holen", "Ware aus dem Lager holen", list.collect::<Vec<_>>().join("; "))))
     }
 
-    fn print(&self) -> Step {
+    fn print(&self) -> DbResult<Step> {
         let mut s = self.step("drucken", "Drucken", "Starte den Druck. Layra erkennt ihn am Dateinamen.");
-        // after "Nochmal drucken" only newer prints count
-        let from = self.tick("nachdruck").unwrap_or("");
-        let prints: Vec<&OrderPrint> = self.prints.iter().filter(|p| p.started.as_str() >= from).collect();
+        let prints: Vec<&OrderPrint> = self.prints().collect();
         let finished: Vec<&&OrderPrint> = prints.iter().filter(|p| p.status == "finished").collect();
-        let needed = self.prints_needed();
-        if let Some(p) = prints.iter().find(|p| p.status == "running") {
+        let needed = self.prints_needed()?;
+        if self.all_shelved() {
+            s.state = State::Done;
+            s.hint.clear();
+        } else if let Some(p) = prints.iter().find(|p| p.status == "running") {
             s.state = State::Running;
             s.hint = format!("Druckt gerade: {}", file_label(&p.filename));
             s.ticked = false;
@@ -575,8 +635,10 @@ impl<'a> Facts<'a> {
             };
         } else if !finished.is_empty() {
             s.hint = format!("{} von {needed} Drucken fertig.", finished.len());
+        } else if needed > 1 {
+            s.hint = format!("Dafür sind {needed} Drucke nötig. Layra erkennt sie am Dateinamen.");
         }
-        s
+        Ok(s)
     }
 
     fn pack(&self) -> Step {
@@ -632,20 +694,32 @@ impl<'a> Facts<'a> {
         Some(s)
     }
 
+    /// Articles that can go back on stock: taken from it or printed for the order.
+    fn returnable(&self) -> DbResult<Vec<&Item>> {
+        let printed = self.prints().any(|p| p.status == "finished");
+        let mut out = Vec::new();
+        for i in self.items.iter().filter(|i| !i.to_print || printed) {
+            let Some(p) = i.product_id else { continue };
+            if self.market() || i.to_print || self.db.taken_for(self.o.id, p, i.variant_id)? > 0 {
+                out.push(i);
+            }
+        }
+        Ok(out)
+    }
+
     /// Cancelled or paid back: do the pieces go back on stock?
-    fn back_to_stock(&self) -> Option<Step> {
-        let e = self.ebay.as_ref();
-        let cancelled = self.o.status == "storniert" && (e.is_some_and(|e| e.cancelled) || self.etsy.as_ref().is_some_and(|e| e.cancelled));
-        let refunded = e.map_or(0.0, |e| e.refunded);
-        if !(cancelled || refunded > 0.0) || !self.items.iter().any(is_article) {
-            return None;
+    fn back_to_stock(&self) -> DbResult<Option<Step>> {
+        let cancelled = self.o.status == "storniert";
+        let refunded = self.ebay.as_ref().map_or(0.0, |e| e.refunded);
+        if !(cancelled || refunded > 0.0) || (self.tick("bestand").is_none() && self.returnable()?.is_empty()) {
+            return Ok(None);
         }
         let hint = if cancelled {
-            "Die Bestellung ist storniert. Liegt die Ware wieder im Lager, buch sie zurück in den Bestand.".to_string()
+            format!("{} ist storniert. Liegt die Ware wieder im Lager, buch sie zurück in den Bestand.", if self.sold() { "Die Bestellung" } else { "Der Auftrag" })
         } else {
             format!("{} sind erstattet. Kommt die Ware zurück, buch sie nach der Kontrolle wieder ein.", crate::invoice::money(refunded))
         };
-        Some(self.step("bestand", "Bestand nach Rückgabe", hint))
+        Ok(Some(self.step("bestand", "Bestand nach Rückgabe", hint)))
     }
 
     /// The buyer wants to cancel: that has to be answered on eBay.
@@ -658,7 +732,7 @@ impl<'a> Facts<'a> {
 
     fn steps(&self) -> DbResult<Vec<Step>> {
         if self.o.status == "storniert" {
-            return Ok(self.back_to_stock().into_iter().collect());
+            return Ok(self.back_to_stock()?.into_iter().collect());
         }
         let custom = self.custom();
         let mut agreed = false;
@@ -684,7 +758,7 @@ impl<'a> Facts<'a> {
         }
         steps.extend(self.fetch()?);
         if custom || self.items.iter().any(|i| i.to_print) || self.tick("nachdruck").is_some() || self.prints.iter().any(|p| !p.position) {
-            steps.push(self.print());
+            steps.push(self.print()?);
         }
         let parcel = self.sold() || self.items.iter().any(|i| !i.discount && crate::discounts::is_shipping(&i.description)) || self.o.source == "shop";
         steps.push(self.pack());
@@ -706,7 +780,7 @@ impl<'a> Facts<'a> {
             }
         }
         steps.extend(self.bill(custom && !agreed));
-        steps.extend(self.back_to_stock());
+        steps.extend(self.back_to_stock()?);
         Ok(steps)
     }
 
@@ -803,6 +877,59 @@ pub fn tick(db: &Db, order_id: i64, step: &str, done: bool) -> DbResult<()> {
     if next != status {
         db.set_order_status(order_id, next)?;
     }
+    if step == "holen" && !done {
+        put_back(db, order_id)
+    } else {
+        take_from_stock(db, order_id)
+    }
+}
+
+/// The articles of an order from the shelf, how many of each.
+fn from_shelf(f: &Facts) -> Vec<(Ware, i64)> {
+    let mut list: Vec<(Ware, i64)> = Vec::new();
+    for i in f.shelved() {
+        let Some(p) = i.product_id else { continue };
+        match list.iter_mut().find(|x| x.0 == (p, i.variant_id)) {
+            Some(x) => x.1 += i.quantity as i64,
+            None => list.push(((p, i.variant_id), i.quantity as i64)),
+        }
+    }
+    list
+}
+
+/// Articles leave the stock when they were fetched from the shelf. Those bought on eBay or Etsy
+/// did so with the purchase.
+pub fn take_from_stock(db: &Db, order_id: i64) -> DbResult<()> {
+    let o = db.order(order_id)?.ok_or("Auftrag nicht gefunden")?;
+    let f = Facts::load(db, &o)?;
+    let fetched = f.tick("holen").is_some() || f.shipped().is_some() || o.status == "fertig";
+    if f.market() || o.status == "storniert" || !fetched {
+        return Ok(());
+    }
+    for ((product, variant), n) in from_shelf(&f) {
+        let missing = n - db.taken_for(order_id, product, variant)?;
+        if missing > 0 {
+            db.book_pieces((product, variant), -missing, &Move { order_id: Some(order_id), ..Move::new("auftrag") })?;
+            crate::ebay_products::STOCK_CHANGED.notify_one();
+        }
+    }
+    Ok(())
+}
+
+/// The articles were not fetched after all.
+fn put_back(db: &Db, order_id: i64) -> DbResult<()> {
+    let o = db.order(order_id)?.ok_or("Auftrag nicht gefunden")?;
+    let f = Facts::load(db, &o)?;
+    if f.market() {
+        return Ok(());
+    }
+    for ((product, variant), _) in from_shelf(&f) {
+        let taken = db.taken_for(order_id, product, variant)?;
+        if taken > 0 {
+            db.book_pieces((product, variant), taken, &Move { order_id: Some(order_id), ..Move::new("auftrag") })?;
+            crate::ebay_products::STOCK_CHANGED.notify_one();
+        }
+    }
     Ok(())
 }
 
@@ -814,7 +941,7 @@ pub fn reprint(db: &Db, order_id: i64, item: Option<i64>) -> DbResult<i64> {
     let missing = f.tick("holen").is_none();
     let mut stock = 0;
     for i in f.shelved().filter(|i| item.is_none_or(|x| x == i.id)) {
-        db.set_to_print(i.id)?;
+        db.set_to_print(i.id, true)?;
         if let Some(p) = i.product_id.filter(|_| missing) {
             stock += match i.variant_id {
                 Some(v) => db.variant(v)?.map_or(0, |v| v.stock),
@@ -836,19 +963,15 @@ pub fn reprint(db: &Db, order_id: i64, item: Option<i64>) -> DbResult<i64> {
 pub fn back_on_stock(db: &Db, order_id: i64) -> DbResult<Vec<i64>> {
     let o = db.order(order_id)?.ok_or("Auftrag nicht gefunden")?;
     let f = Facts::load(db, &o)?;
-    if f.back_to_stock().is_none_or(|s| s.state == State::Done) {
+    if f.back_to_stock()?.is_none_or(|s| s.state == State::Done) {
         return Err("Die Ware ist schon zurückgebucht".into());
     }
     // first the tick, so a second click can't book it twice
     db.set_tick(order_id, "bestand", true)?;
     let mut articles = Vec::new();
-    for i in &f.items {
+    for i in f.returnable()? {
         let Some(p) = i.product_id else { continue };
-        let m = crate::inventory::Move { order_id: Some(order_id), ..crate::inventory::Move::new("retoure") };
-        match i.variant_id {
-            Some(v) => db.adjust_variant_stock(v, i.quantity as i64, &m)?,
-            None => db.adjust_product_stock(p, i.quantity as i64, &m)?,
-        };
+        db.book_pieces((p, i.variant_id), i.quantity as i64, &Move { order_id: Some(order_id), ..Move::new("retoure") })?;
         if !articles.contains(&p) {
             articles.push(p);
         }
@@ -856,9 +979,63 @@ pub fn back_on_stock(db: &Db, order_id: i64) -> DbResult<Vec<i64>> {
     Ok(articles)
 }
 
+/// The articles an order needs printed (with their number) and its finished prints.
+pub(crate) struct Printed {
+    pub needed: Vec<(Ware, i64)>,
+    pub prints: Vec<OrderPrint>,
+}
+
+pub(crate) fn printed_for(db: &Db, order_id: i64) -> DbResult<Printed> {
+    let o = db.order(order_id)?.ok_or("Auftrag nicht gefunden")?;
+    let f = Facts::load(db, &o)?;
+    let needed = f.items.iter().filter(|i| i.to_print).filter_map(|i| Some(((i.product_id?, i.variant_id), i.quantity as i64))).collect();
+    let prints = f.prints().filter(|p| p.status == "finished" && !p.position).cloned().collect();
+    Ok(Printed { needed, prints })
+}
+
+/// Pieces came on stock: orders that wait for a print of the article get theirs from the shelf,
+/// the most urgent one first. Returns these orders.
+pub(crate) fn serve_waiting(db: &Db, product_id: i64, variant_id: Option<i64>) -> DbResult<Vec<i64>> {
+    let mut served = Vec::new();
+    let mut waiting = Vec::new();
+    for o in db.orders()?.into_iter().filter(|o| matches!(o.status.as_str(), "offen" | "in_arbeit")) {
+        let f = Facts::load(db, &o)?;
+        let open: Vec<(i64, i64)> = f
+            .items
+            .iter()
+            .filter(|i| i.to_print && i.product_id == Some(product_id) && i.variant_id == variant_id)
+            .map(|i| (i.id, i.quantity as i64))
+            .collect();
+        // has its own print, or is not paid yet
+        let own = f.prints().any(|p| matches!(p.status.as_str(), "finished" | "running"));
+        if !open.is_empty() && !own && (!f.sold() || f.paid()) && f.tick("drucken").is_none() {
+            waiting.push((f.due("drucken").unwrap_or(NaiveDate::MAX), o.created.clone(), o.id, open));
+        }
+    }
+    waiting.sort();
+    for (_, _, order, items) in waiting {
+        for (item, n) in items {
+            let stock = match variant_id {
+                Some(v) => db.variant(v)?.map_or(0, |v| v.stock),
+                None => db.product(product_id)?.map_or(0, |p| p.stock),
+            };
+            if stock < n {
+                continue;
+            }
+            db.set_to_print(item, false)?;
+            db.set_tick(order, "nachdruck", false)?;
+            db.book_pieces((product_id, variant_id), -n, &Move { order_id: Some(order), ..Move::new("auftrag") })?;
+            tracing::info!("Auftrag {}: {n} Stück von Artikel {product_id} aus dem Lager", crate::orders::order_number(order));
+            served.push(order);
+        }
+    }
+    Ok(served)
+}
+
 /// Links a print to an order by hand (or takes the link away).
 pub fn link_print(db: &Db, job_id: i64, order_id: Option<i64>) -> DbResult<()> {
     db.set_job_order(job_id, order_id)?;
+    crate::article_prints::rebook(db, job_id)?;
     let Some(o) = order_id.and_then(|o| db.order(o).ok().flatten()) else { return Ok(()) };
     if o.status == "offen" {
         db.set_order_status(o.id, "in_arbeit")?;
@@ -870,8 +1047,14 @@ pub fn link_print(db: &Db, job_id: i64, order_id: Option<i64>) -> DbResult<()> {
 /// Everything that is not finished, what the owner has to do first.
 pub fn todo(db: &Db) -> DbResult<Vec<Todo>> {
     let cutoff = (chrono::Utc::now() - Duration::days(30)).format("%Y-%m-%dT%H:%M:%SZ").to_string();
-    // of the closed orders only recent ones of eBay: parcel not handed over yet, cancelled, paid back
-    let recent = db.c().query_all("SELECT order_id FROM ebay_orders WHERE updated >= ?1", params![cutoff]).map_err(err)?;
+    // of the closed orders only recent ones: parcel not handed over yet, cancelled, paid back
+    let recent = db
+        .c()
+        .query_all(
+            "SELECT order_id FROM ebay_orders WHERE updated >= ?1 UNION SELECT order_id FROM stock_moves WHERE order_id IS NOT NULL AND ts >= ?1",
+            params![cutoff],
+        )
+        .map_err(err)?;
     let recent: Vec<i64> = recent.iter().filter_map(|r| r.get(0).ok()).collect();
     let mut list = Vec::new();
     for o in db.orders()? {
@@ -895,8 +1078,10 @@ pub fn todo(db: &Db) -> DbResult<Vec<Todo>> {
             state: s.state,
             due: f.due.clone(),
             days,
+            ..Default::default()
         });
     }
+    list.extend(article_todo(db)?);
     let rank = |s: State| match s {
         State::Problem | State::Open => 0,
         State::Running => 1,
@@ -904,19 +1089,84 @@ pub fn todo(db: &Db) -> DbResult<Vec<Todo>> {
     };
     // what went wrong is as urgent as what is due today
     let days = |t: &Todo| t.days.unwrap_or(i64::MAX).min(if t.state == State::Problem { 0 } else { i64::MAX });
-    list.sort_by_key(|t| (rank(t.state), days(t), t.order_id));
+    list.sort_by_key(|t| (rank(t.state), days(t), t.order_id == 0, t.order_id));
+    Ok(list)
+}
+
+/// What waits for the owner about articles: prints to sort, stock to fill up, errors of eBay.
+fn article_todo(db: &Db) -> DbResult<Vec<Todo>> {
+    let mut list = Vec::new();
+    for u in crate::article_prints::unsorted(db)? {
+        let file = file_label(&u.job.filename);
+        list.push(Todo {
+            product_id: Some(u.article.id),
+            job_id: Some(u.job.id),
+            name: u.article.name.clone(),
+            key: "einlagern",
+            title: "Druck einlagern",
+            hint: if u.good {
+                format!("Welche Variante ist der Druck „{file}“?")
+            } else {
+                format!("Der Druck „{file}“ ist zu Ende, aber Layra weiß nicht, ob er gelungen ist.")
+            },
+            ..Default::default()
+        });
+    }
+    let printing = crate::article_prints::printing(db)?;
+    let spools = db.spools(false)?;
+    for p in db.products()?.into_iter().filter(|p| !p.archived && p.min_stock > 0) {
+        let variants = db.variants(p.id)?;
+        let low: Vec<String> = if variants.is_empty() {
+            (p.stock < p.min_stock).then(|| format!("{} auf Lager", p.stock)).into_iter().collect()
+        } else {
+            variants.iter().filter(|v| v.stock < p.min_stock).map(|v| format!("{}: {}", v.name(), v.stock)).collect()
+        };
+        if low.is_empty() {
+            continue;
+        }
+        let calc = db.product_calc(p.id)?;
+        let mut hint = format!("{}, mindestens {} {} da sein.", low.join(", "), p.min_stock, if p.min_stock == 1 { "soll" } else { "sollen" });
+        if let Some(c) = calc.as_ref().filter(|c| !c.files.is_empty()) {
+            let label = if c.files.len() > 1 { "Druckdateien" } else { "Druckdatei" };
+            hint += &format!(" {label}: {}", c.files.join(", "));
+        }
+        list.push(Todo {
+            product_id: Some(p.id),
+            name: p.name.clone(),
+            key: "nachdrucken",
+            title: "Nachdrucken",
+            hint,
+            warn: calc.and_then(|c| crate::slicer::shortage(&[c], &spools)),
+            state: if printing.contains(&p.id) { State::Running } else { State::Open },
+            ..Default::default()
+        });
+    }
+    let names: HashMap<i64, String> = db.products()?.into_iter().map(|p| (p.id, p.name)).collect();
+    for e in db.ebay_products()?.into_iter().filter(|e| e.enabled && !e.error.is_empty()) {
+        let Some(name) = names.get(&e.product_id) else { continue };
+        list.push(Todo {
+            product_id: Some(e.product_id),
+            name: name.clone(),
+            source: "ebay".into(),
+            key: "ebay",
+            title: "eBay-Angebot prüfen",
+            hint: e.error,
+            state: State::Problem,
+            ..Default::default()
+        });
+    }
     Ok(list)
 }
 
 // ---------- prints ----------
 
 /// "/sd/Halter V2_PLA_2h3m.gcode" → ["halter", "v2", "pla", "2h3m"]
-fn words(name: &str) -> Vec<String> {
+pub(crate) fn words(name: &str) -> Vec<String> {
     crate::library::stem(name).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect()
 }
 
 /// Whether a print is of this file: the slicer adds material, time and the like to the name.
-fn same_file(print: &[String], file: &str) -> bool {
+pub(crate) fn same_file(print: &[String], file: &str) -> bool {
     let f = words(file);
     let long_enough = f.iter().map(|w| w.chars().count()).sum::<usize>() >= 3;
     !f.is_empty() && (print == f.as_slice() || (long_enough && print.starts_with(&f)))
@@ -975,10 +1225,7 @@ fn order_for_print(db: &Db, job_id: i64, filename: &str) -> DbResult<Option<i64>
         return Ok(None);
     }
     let model = db.job_models()?.get(&job_id).copied();
-    let articles: Vec<i64> = match model {
-        Some(m) => db.model_products()?.get(&m).map(|l| l.iter().map(|p| p.0).collect()).unwrap_or_default(),
-        None => Vec::new(),
-    };
+    let articles = crate::article_prints::articles_of(db, model, filename, false)?;
     struct Hit {
         order: i64,
         tagged: bool,
@@ -992,9 +1239,7 @@ fn order_for_print(db: &Db, job_id: i64, filename: &str) -> DbResult<Option<i64>
     for o in db.orders()?.into_iter().filter(|o| matches!(o.status.as_str(), "anfrage" | "angebot" | "offen" | "in_arbeit")) {
         let tagged = has_tag(&print, o.id);
         let file = || -> DbResult<bool> { Ok(db.files(o.id)?.iter().any(|f| same_file(&print, &f.name))) };
-        let article = db.items(o.id)?.iter().filter(|i| i.to_print).filter_map(|i| i.product_id).any(|p| {
-            articles.contains(&p) || db.product_model(p).ok().flatten().is_some_and(|m| same_file(&print, &m.name))
-        });
+        let article = db.items(o.id)?.iter().filter(|i| i.to_print).filter_map(|i| i.product_id).any(|p| articles.contains(&p));
         if !tagged && !article && !file()? {
             continue;
         }
@@ -1021,7 +1266,7 @@ pub fn print_ended(db: &Db, job_id: i64) {
         let Some(order) = db.job_order(job_id)?.and_then(|o| db.order(o).ok().flatten()) else { return Ok(None) };
         let f = Facts::load(db, &order)?;
         let [item] = print_items(&f.items)[..] else { return Ok(None) };
-        if f.print().state != State::Done {
+        if f.print()?.state != State::Done {
             return Ok(None);
         }
         let calc = db.item_calc(item.id)?;
@@ -1224,13 +1469,51 @@ mod tests {
         assert!(tick(&db, id, "storno", true).is_err(), "that is answered on eBay");
         o["cancelStatus"] = json!({ "cancelState": "CANCELED" });
         crate::ebay_orders::import(&db, &o).unwrap();
+        assert!(keys(&db, id).is_empty() && todo(&db).unwrap().is_empty(), "the broken one stays gone, a new one was not printed");
+        assert_eq!(db.products().unwrap()[0].stock, 2);
+
+        // cancelled with the vase still whole
+        let mut o = purchase("2-3", &format!("LAYRA-P{p}"), 19.99);
+        let id = crate::ebay_orders::import(&db, &o).unwrap().unwrap();
+        assert_eq!(db.products().unwrap()[0].stock, 1);
+        o["cancelStatus"] = json!({ "cancelState": "CANCELED" });
+        crate::ebay_orders::import(&db, &o).unwrap();
         assert_eq!(keys(&db, id), ["bestand"]);
         assert_eq!(back_on_stock(&db, id).unwrap(), vec![p]);
         tick(&db, id, "bestand", true).unwrap();
-        assert_eq!(db.products().unwrap()[0].stock, 4);
+        assert_eq!(db.products().unwrap()[0].stock, 2);
         assert_eq!(db.stock_moves(Some(p), 1).unwrap()[0].reason, "retoure");
         assert!(back_on_stock(&db, id).is_err(), "only once");
         assert!(todo(&db).unwrap().is_empty());
+    }
+
+    #[test]
+    fn articles_of_own_orders_leave_the_stock_when_fetched() {
+        let db = Db::open_memory();
+        let p = db.create_product(&ProductInput { name: "Vase".into(), price: 14.5, stock: Some(3), ..Default::default() }).unwrap();
+        let stock = || db.products().unwrap()[0].stock;
+        let id = db.create_order(&OrderInput { title: "Für Oma".into(), ..Default::default() }).unwrap();
+        db.add_product_item(id, p, 2.0, None).unwrap();
+        assert_eq!(stock(), 3, "only planned");
+        tick(&db, id, "holen", true).unwrap();
+        tick(&db, id, "packen", true).unwrap();
+        assert_eq!(stock(), 1, "once");
+        tick(&db, id, "holen", false).unwrap();
+        assert_eq!(stock(), 3);
+        // set to finished by hand
+        db.set_order_status(id, "fertig").unwrap();
+        take_from_stock(&db, id).unwrap();
+        take_from_stock(&db, id).unwrap();
+        assert_eq!((stock(), db.stock_moves(Some(p), 1).unwrap()[0].order_id), (1, Some(id)));
+        db.set_order_status(id, "storniert").unwrap();
+        assert_eq!((keys(&db, id), todo(&db).unwrap()[0].order_id), (vec!["bestand"], id));
+        back_on_stock(&db, id).unwrap();
+        assert_eq!((stock(), todo(&db).unwrap().len()), (3, 0));
+        // cancelled before anything was fetched
+        let id = db.create_order(&OrderInput { title: "Doch nicht".into(), ..Default::default() }).unwrap();
+        db.add_product_item(id, p, 1.0, None).unwrap();
+        db.set_order_status(id, "storniert").unwrap();
+        assert!(keys(&db, id).is_empty());
     }
 
     #[test]

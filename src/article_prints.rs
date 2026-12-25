@@ -1,0 +1,647 @@
+//! Prints of articles: which article a print file makes, how many pieces it gives and what it
+//! takes. The pieces of a finished print go to the order it was made for, what is left over to
+//! orders that wait for the article and then on stock.
+
+use crate::db::{Db, DbResult, Job};
+use crate::inventory::Move;
+use crate::item_calc::ItemCalc;
+use crate::orders::Product;
+use crate::slicer::Sliced;
+use crate::sql::{params, OptionalExtension};
+use crate::workflow::{same_file, words};
+use chrono::Duration;
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+/// Columns of other tables (table, column, definition).
+pub const MIGRATIONS: &[(&str, &str, &str)] = &[
+    ("products", "print_pieces", "INTEGER NOT NULL DEFAULT 1"),
+    ("products", "min_stock", "INTEGER NOT NULL DEFAULT 0"),
+    ("products", "calc", "TEXT NOT NULL DEFAULT ''"),
+    ("jobs", "stock_skip", "INTEGER NOT NULL DEFAULT 0"),
+];
+
+/// An article and, if it has variants, which one.
+pub(crate) type Ware = (i64, Option<i64>);
+
+/// Note of the bookings Layra makes itself.
+const AUTO: &str = "automatisch";
+const LABOR_MINUTES: f64 = 10.0;
+/// Days a finished print waits on the to-do list for the owner to say what it was.
+const ASK_DAYS: i64 = 3;
+
+impl Db {
+    pub fn product(&self, id: i64) -> DbResult<Option<Product>> {
+        Ok(self.products()?.into_iter().find(|p| p.id == id))
+    }
+
+    /// Calculation of one print of the article; its quantity is the pieces the print gives.
+    pub fn product_calc(&self, id: i64) -> DbResult<Option<ItemCalc>> {
+        let raw: Option<String> =
+            self.c().query_row("SELECT calc FROM products WHERE id = ?1", params![id], |r| r.get(0)).optional().map_err(err)?;
+        Ok(raw.filter(|s| !s.is_empty()).and_then(|s| serde_json::from_str(&s).ok()))
+    }
+
+    pub fn set_product_calc(&self, id: i64, c: &ItemCalc) -> DbResult<()> {
+        let json = serde_json::to_string(c).map_err(err)?;
+        self.c().execute("UPDATE products SET calc = ?2 WHERE id = ?1", params![id, json]).map_err(err)?;
+        Ok(())
+    }
+
+    /// The owner does not want this print on stock.
+    pub fn skip_stock(&self, job_id: i64, skip: bool) -> DbResult<()> {
+        self.c().execute("UPDATE jobs SET stock_skip = ?2 WHERE id = ?1", params![job_id, skip as i64]).map_err(err)?;
+        Ok(())
+    }
+
+    /// Minutes of work per print: as in the newest calculated article, else as in the calculator.
+    fn usual_labor(&self) -> DbResult<f64> {
+        let raw: Option<String> = self
+            .c()
+            .query_row("SELECT calc FROM products WHERE calc <> '' ORDER BY id DESC LIMIT 1", [], |r| r.get(0))
+            .optional()
+            .map_err(err)?;
+        let last = raw.and_then(|s| serde_json::from_str::<ItemCalc>(&s).ok()).map(|c| c.labor_minutes);
+        Ok(last.filter(|m| *m > 0.0).unwrap_or(LABOR_MINUTES))
+    }
+
+    fn stock_skipped(&self, job_id: i64) -> DbResult<bool> {
+        self.c().query_row("SELECT stock_skip FROM jobs WHERE id = ?1", params![job_id], |r| r.get::<_, i64>(0)).map(|n| n != 0).map_err(err)
+    }
+
+    /// Whether pieces of this print are on stock.
+    fn is_stocked(&self, job_id: i64) -> DbResult<bool> {
+        Ok(self.stocked_jobs()?.iter().any(|(j, n)| *j == job_id && *n > 0))
+    }
+
+    /// Pieces that were left over from prints for this order.
+    fn left_over(&self, order_id: i64, product_id: i64) -> DbResult<i64> {
+        self.c()
+            .query_row(
+                "SELECT COALESCE(SUM(delta), 0) FROM stock_moves WHERE order_id = ?1 AND product_id = ?2 AND reason = 'druck'",
+                params![order_id, product_id],
+                |r| r.get(0),
+            )
+            .map_err(err)
+    }
+
+    pub(crate) fn book_pieces(&self, a: Ware, n: i64, m: &Move) -> DbResult<i64> {
+        match a.1 {
+            Some(v) => self.adjust_variant_stock(v, n, m),
+            None => self.adjust_product_stock(a.0, n, m),
+        }
+    }
+}
+
+/// Words a slicer or the owner puts behind the name of a part: material, print time, layer
+/// height, plate, version.
+fn is_addition(w: &str) -> bool {
+    let digits = |t: &str| !t.is_empty() && t.chars().all(|c| c.is_ascii_digit());
+    let time = w.starts_with(|c: char| c.is_ascii_digit()) && w.chars().all(|c| c.is_ascii_digit() || matches!(c, 'd' | 'h' | 'm' | 's' | 'x'));
+    time || w.strip_prefix('v').is_some_and(digits)
+        || matches!(w, "pla" | "petg" | "pctg" | "abs" | "asa" | "tpu" | "pc" | "pa" | "pva" | "cf" | "gf" | "plate" | "platte" | "kopie" | "copy")
+}
+
+/// The articles a print is of: those of the model it is linked to, else those whose sliced file,
+/// 3D model or name fits best. `strict`: the file name says nothing else but the article.
+pub fn articles_of(db: &Db, model: Option<i64>, filename: &str, strict: bool) -> DbResult<Vec<i64>> {
+    if let Some(list) = model.map(|m| db.model_products().map(|mut l| l.remove(&m))).transpose()?.flatten() {
+        return Ok(list.into_iter().map(|p| p.0).collect());
+    }
+    let print = words(filename);
+    let rows = db
+        .c()
+        .query_all("SELECT p.id, p.name, p.calc, COALESCE(m.name, '') FROM products p LEFT JOIN product_models m ON m.product_id = p.id", [])
+        .map_err(err)?;
+    let mut best: (usize, Vec<i64>) = (0, Vec::new());
+    for r in &rows {
+        let id: i64 = r.get(0).map_err(err)?;
+        let calc: String = r.get(2).map_err(err)?;
+        let mut names = serde_json::from_str::<ItemCalc>(&calc).map(|c| c.files).unwrap_or_default();
+        names.push(r.get(3).map_err(err)?);
+        names.push(r.get(1).map_err(err)?);
+        let variants = if strict { variant_words(db, id)? } else { Vec::new() };
+        let fits = |name: &String| {
+            let n = words(name).len();
+            let rest = print.get(n..).unwrap_or(&[]);
+            (same_file(&print, name) && (!strict || rest.iter().all(|w| is_addition(w) || variants.contains(w)))).then_some(n)
+        };
+        let score = names.iter().filter_map(fits).max().unwrap_or(0);
+        if score > best.0 {
+            best = (score, vec![id]);
+        } else if score > 0 && score == best.0 {
+            best.1.push(id);
+        }
+    }
+    Ok(best.1)
+}
+
+fn variant_words(db: &Db, product_id: i64) -> DbResult<Vec<String>> {
+    Ok(db.variants(product_id)?.iter().flat_map(|v| &v.values).flat_map(|v| words(v)).collect())
+}
+
+/// The variant a print is of: by the words in its file name, else with the color of the filament
+/// it used most of.
+fn variant_of(db: &Db, product_id: i64, job: &Job) -> DbResult<Option<i64>> {
+    let variants = db.variants(product_id)?;
+    let find = |have: &[String]| {
+        let hits: Vec<(usize, i64)> = variants
+            .iter()
+            .filter_map(|v| {
+                let need: Vec<String> = v.values.iter().flat_map(|x| words(x)).collect();
+                (!need.is_empty() && need.iter().all(|w| have.contains(w))).then_some((need.len(), v.id))
+            })
+            .collect();
+        let most = hits.iter().map(|h| h.0).max()?;
+        let mut hits = hits.iter().filter(|h| h.0 == most);
+        hits.next().filter(|_| hits.next().is_none()).map(|h| h.1)
+    };
+    let mut have = words(&job.filename);
+    if let Some(v) = find(&have) {
+        return Ok(Some(v));
+    }
+    let main = db.usages(job.id)?.into_iter().max_by(|a, b| a.grams.total_cmp(&b.grams)).and_then(|u| u.spool_id);
+    if let Some(s) = main.map(|s| db.spool(s)).transpose()?.flatten() {
+        have.extend(words(&s.color_name));
+    }
+    Ok(find(&have))
+}
+
+/// The article a print is of, if there is exactly one.
+fn only_article(db: &Db, job: &Job) -> DbResult<Option<Product>> {
+    let model = db.job_models()?.get(&job.id).copied();
+    let ids = articles_of(db, model, &job.filename, true)?;
+    let mut list = db.products()?.into_iter().filter(|p| ids.contains(&p.id) && !p.archived);
+    Ok(list.next().filter(|p| list.next().is_none() && p.print_pieces > 0))
+}
+
+/// What a finished print means for the stock.
+struct Booking {
+    article: Ware,
+    pieces: i64,
+    /// The order it was printed for.
+    order: Option<i64>,
+}
+
+/// Pieces of a finished print that are not for its order.
+fn left_from(db: &Db, job: &Job) -> DbResult<Option<Booking>> {
+    let Some(order) = db.job_order(job.id)? else {
+        let Some(p) = only_article(db, job)? else { return Ok(None) };
+        let variant = if db.has_variants(p.id) { variant_of(db, p.id, job)? } else { None };
+        // not clear which one: that is a question for the owner
+        if variant.is_none() && db.has_variants(p.id) {
+            return Ok(None);
+        }
+        return Ok(Some(Booking { article: (p.id, variant), pieces: p.print_pieces, order: None }));
+    };
+    let crate::workflow::Printed { needed, prints } = crate::workflow::printed_for(db, order)?;
+    let models = db.job_models()?;
+    let of = |job: i64, file: &str| articles_of(db, models.get(&job).copied(), file, false);
+    let mut fits: Vec<Ware> = Vec::new();
+    for a in of(job.id, &job.filename)? {
+        fits.extend(needed.iter().map(|n| n.0).filter(|n| n.0 == a));
+    }
+    fits.dedup();
+    let [article] = fits[..] else { return Ok(None) };
+    let Some(p) = db.product(article.0)?.filter(|p| p.print_pieces > 0) else { return Ok(None) };
+    let mut made = 0;
+    for x in &prints {
+        made += if of(x.job_id, &x.filename)?.contains(&p.id) { p.print_pieces } else { 0 };
+    }
+    let need: i64 = needed.iter().filter(|n| n.0 == article).map(|n| n.1).sum();
+    let pieces = (made - need - db.left_over(order, p.id)?).clamp(0, p.print_pieces);
+    Ok(Some(Booking { article, pieces, order: Some(order) }))
+}
+
+/// Books the pieces of a finished print. Returns the article if its stock changed.
+fn book(db: &Db, job_id: i64) -> DbResult<Option<i64>> {
+    let Some(job) = db.job(job_id)?.filter(|j| j.status == "finished") else { return Ok(None) };
+    if !db.automation().stock_prints || db.stock_skipped(job_id)? || db.is_stocked(job_id)? {
+        return Ok(None);
+    }
+    let Some(b) = left_from(db, &job)? else { return Ok(None) };
+    learn(db, b.article.0, &job)?;
+    if b.pieces == 0 {
+        return Ok(None);
+    }
+    let m = Move { job_id: Some(job_id), order_id: b.order, note: AUTO, ..Move::new("druck") };
+    let stock = db.book_pieces(b.article, b.pieces, &m)?;
+    tracing::info!("Druck #{job_id}: {} Stück von Artikel {} eingelagert, jetzt {stock}", b.pieces, b.article.0);
+    crate::workflow::serve_waiting(db, b.article.0, b.article.1)?;
+    crate::ebay_products::STOCK_CHANGED.notify_one();
+    Ok(Some(b.article.0))
+}
+
+/// Fills in what the first print of an article shows: print time, filament and cost.
+pub fn learn(db: &Db, product_id: i64, job: &Job) -> DbResult<()> {
+    let Some(p) = db.product(product_id)? else { return Ok(()) };
+    if db.product_calc(p.id)?.is_some() || job.print_duration <= 0.0 {
+        return Ok(());
+    }
+    let mut c = crate::item_calc::from_job(db, job, p.print_pieces.max(1) as u32)?;
+    c.per_piece_sale = true;
+    c.files = vec![job.filename.clone()];
+    let r = crate::item_calc::compute(db, &c);
+    if p.cost <= 0.0 && r.cost_per_piece > 0.0 {
+        db.c().execute("UPDATE products SET cost = ?2 WHERE id = ?1", params![p.id, r.cost_per_piece]).map_err(err)?;
+    }
+    c.result = Some(r);
+    db.set_product_calc(p.id, &c)
+}
+
+/// A print ended.
+pub fn ended(db: &Db, job_id: i64) {
+    if let Err(e) = book(db, job_id) {
+        tracing::warn!("Druck #{job_id} nicht eingelagert: {e}");
+    }
+}
+
+/// The owner linked a print to an order or took the link away: takes back what Layra booked for
+/// it and books it anew. Returns the articles whose stock changed.
+pub fn rebook(db: &Db, job_id: i64) -> DbResult<Vec<i64>> {
+    let rows = db
+        .c()
+        .query_all(
+            "SELECT product_id, variant_id, order_id, SUM(delta) FROM stock_moves WHERE job_id = ?1 AND reason = 'druck' AND note = ?2
+             GROUP BY product_id, variant_id, order_id HAVING SUM(delta) > 0",
+            params![job_id, AUTO],
+        )
+        .map_err(err)?;
+    let mut articles = Vec::new();
+    for r in &rows {
+        let (product, variant): Ware = (r.get(0).map_err(err)?, r.get(1).map_err(err)?);
+        let (order_id, n): (Option<i64>, i64) = (r.get(2).map_err(err)?, r.get(3).map_err(err)?);
+        db.book_pieces((product, variant), -n, &Move { job_id: Some(job_id), order_id, note: AUTO, ..Move::new("druck") })?;
+        articles.push(product);
+    }
+    articles.extend(book(db, job_id)?);
+    articles.sort();
+    articles.dedup();
+    if !articles.is_empty() {
+        crate::ebay_products::STOCK_CHANGED.notify_one();
+    }
+    Ok(articles)
+}
+
+/// A finished print the owner has to sort: which variant it is, or whether it worked at all.
+pub struct Unsorted {
+    pub job: Job,
+    pub article: Product,
+    pub good: bool,
+}
+
+pub fn unsorted(db: &Db) -> DbResult<Vec<Unsorted>> {
+    if !db.automation().stock_prints {
+        return Ok(Vec::new());
+    }
+    let since = (chrono::Utc::now() - Duration::days(ASK_DAYS)).format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let rows = db
+        .c()
+        .query_all(
+            "SELECT j.id FROM jobs j WHERE j.status IN ('finished', 'ended', 'interrupted') AND j.ended >= ?1 AND j.stock_skip = 0 AND j.manual = 0
+               AND NOT EXISTS (SELECT 1 FROM stock_moves m WHERE m.job_id = j.id)
+               AND NOT EXISTS (SELECT 1 FROM stock_move_jobs m WHERE m.job_id = j.id)
+               AND NOT EXISTS (SELECT 1 FROM order_jobs o WHERE o.job_id = j.id)
+               AND NOT EXISTS (SELECT 1 FROM order_items i WHERE i.job_id = j.id)
+             ORDER BY j.id",
+            params![since],
+        )
+        .map_err(err)?;
+    let mut out = Vec::new();
+    for r in &rows {
+        let Some(job) = db.job(r.get(0).map_err(err)?)? else { continue };
+        let Some(article) = only_article(db, &job)? else { continue };
+        let good = job.status == "finished";
+        // a good print of a clear article was booked when it ended
+        if !good || (db.has_variants(article.id) && variant_of(db, article.id, &job)?.is_none()) {
+            out.push(Unsorted { job, article, good });
+        }
+    }
+    Ok(out)
+}
+
+/// What the files of the slicer say about an article.
+#[derive(serde::Serialize)]
+pub struct FromFiles {
+    pub name: String,
+    pub details: String,
+    /// Pieces one print gives, 0 if a piece takes several prints.
+    pub print_pieces: i64,
+    /// "teile": the files together are one piece, "varianten": each is the article in another color.
+    pub mode: &'static str,
+    /// Names of these variants ("Rot", "Blau"), if the files say them.
+    pub variants: Vec<String>,
+    pub shortage: Option<String>,
+    pub calc: ItemCalc,
+}
+
+/// What the names have in common, and what is left of each: "Box Rot", "Box Blau" → "Box".
+fn common_name(names: &[String]) -> (String, Vec<String>) {
+    let split: Vec<Vec<&str>> = names.iter().map(|n| n.split_whitespace().collect()).collect();
+    let first = &split[0];
+    let same = (0..first.len()).take_while(|i| split.iter().all(|w| w.get(*i).is_some_and(|x| x.to_lowercase() == first[*i].to_lowercase()))).count();
+    (first[..same].join(" "), split.iter().map(|w| w[same..].join(" ")).collect())
+}
+
+fn distinct(names: &[String]) -> bool {
+    names.iter().enumerate().all(|(i, n)| !n.is_empty() && !names[..i].contains(n))
+}
+
+/// Reads an article from its sliced files. Several files are parts of one piece, unless they take
+/// the same time and filament: then they are the article in several colors. `mode` says it, if
+/// the owner knows better.
+pub fn from_files(db: &Db, files: &[(String, Sliced)], mode: &str) -> DbResult<Option<FromFiles>> {
+    let Some((_, first)) = files.first() else { return Ok(None) };
+    let near = |a: f64, b: f64| (a - b).abs() <= 0.1 * a.max(b);
+    let alike = || files.iter().all(|(_, s)| near(s.seconds, first.seconds) && near(s.grams(), first.grams()));
+    let variants = files.len() > 1 && mode != "teile" && (mode == "varianten" || alike());
+    let used = if variants { &files[..1] } else { files };
+    let plates: usize = used.iter().map(|(_, s)| s.plates.max(1)).sum();
+    let mut pieces = used.iter().map(|(_, s)| s.pieces.unwrap_or(1)).min().unwrap_or(1).clamp(1, 10_000);
+    // several plates full of the same part: the calculation is for one of them
+    let equal = used.len() == 1 && plates > 1 && first.pieces.is_some_and(|n| n % plates == 0);
+    if equal {
+        pieces /= plates;
+    }
+    let spools = db.spools(false)?;
+    let channel = if db.ebay_settings().fee_all_orders { "ebay" } else { "direkt" };
+    let mut calc = ItemCalc {
+        quantity: pieces as u32,
+        labor_minutes: db.usual_labor()?,
+        channel: channel.into(),
+        shipping: if channel == "ebay" { db.cheapest_shipping() } else { 0.0 },
+        note: format!("Druckzeit und Filament aus {}.", files.iter().map(|f| f.0.as_str()).collect::<Vec<_>>().join(", ")),
+        ..Default::default()
+    };
+    crate::slicer::apply(&mut calc, used, Some(pieces), &spools);
+    if equal {
+        calc.hours /= plates as f64;
+        calc.filaments.iter_mut().for_each(|f| f.grams /= plates as f64);
+        calc.prints = 1;
+    }
+    calc.files = files.iter().map(|f| f.0.clone()).collect();
+    calc.result = Some(crate::item_calc::compute(db, &calc));
+    let mut described = files.to_vec();
+    let mut names = Vec::new();
+    let parts: Vec<String> = files.iter().map(|(n, _)| crate::workflow::part_name(n)).collect();
+    let (common, rest) = common_name(&parts);
+    if variants {
+        described.iter_mut().flat_map(|(_, s)| &mut s.filaments).for_each(|f| f.color.clear());
+        let colors = files.iter().map(|(_, s)| crate::slicer::color_name(s, &spools)).collect();
+        names = [rest, colors].into_iter().find(|l: &Vec<String>| distinct(l)).unwrap_or_default();
+    }
+    Ok(Some(FromFiles {
+        name: if common.is_empty() { parts[0].clone() } else { common },
+        details: crate::slicer::describe(&described, &spools),
+        print_pieces: if plates == 1 || equal { pieces as i64 } else { 0 },
+        mode: if variants { "varianten" } else { "teile" },
+        variants: names,
+        shortage: crate::slicer::shortage(std::slice::from_ref(&calc), &spools),
+        calc,
+    }))
+}
+
+/// Articles that are being printed right now.
+pub fn printing(db: &Db) -> DbResult<Vec<i64>> {
+    let models = db.job_models()?;
+    let rows = db.c().query_all("SELECT id, filename FROM jobs WHERE status = 'running'", []).map_err(err)?;
+    let mut out = Vec::new();
+    for r in &rows {
+        let (id, file): (i64, String) = (r.get(0).map_err(err)?, r.get(1).map_err(err)?);
+        out.extend(articles_of(db, models.get(&id).copied(), &file, true)?);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::orders::ProductInput;
+    use crate::slicer::Filament;
+    use crate::variants::{VariantInput, VariantsInput};
+    use crate::workflow::{link_print, todo, State};
+    use serde_json::{json, Value};
+
+    fn article(db: &Db, name: &str, pieces: i64) -> i64 {
+        db.create_product(&ProductInput { name: name.into(), price: 9.0, print_pieces: Some(pieces), ..Default::default() }).unwrap()
+    }
+
+    fn with_colors(db: &Db, id: i64, colors: &[&str]) -> Vec<i64> {
+        let variants = colors.iter().map(|c| VariantInput { values: vec![c.to_string()], ..Default::default() }).collect();
+        db.set_variants(id, &VariantsInput { attrs: "Farbe".into(), variants }).unwrap().iter().map(|v| v.id).collect()
+    }
+
+    fn start(db: &Db, file: &str) -> i64 {
+        let job = db.create_job("u1", file, None).unwrap();
+        db.update_job_progress(job, 0.0, 3600.0, None).unwrap();
+        crate::workflow::print_started(db, job, file);
+        job
+    }
+
+    fn print(db: &Db, file: &str) -> i64 {
+        let job = start(db, file);
+        db.finish_job(job, "finished").unwrap();
+        crate::workflow::print_ended(db, job);
+        ended(db, job);
+        job
+    }
+
+    fn stock(db: &Db, id: i64) -> i64 {
+        db.product(id).unwrap().unwrap().stock
+    }
+
+    fn purchase(id: &str, sku: &str, quantity: i64) -> Value {
+        json!({
+            "orderId": id, "orderPaymentStatus": "PAID", "orderFulfillmentStatus": "NOT_STARTED", "buyer": { "username": "kaeufer" },
+            "pricingSummary": { "total": { "value": "9.00" }, "deliveryCost": { "value": "0.00" } },
+            "lineItems": [{ "lineItemId": id, "sku": sku, "title": "Halter", "quantity": quantity, "lineItemCost": { "value": "9.00" },
+                "lineItemFulfillmentInstructions": { "shipByDate": format!("2027-01-0{id}T22:59:59.000Z") } }]
+        })
+    }
+
+    #[test]
+    fn finds_the_article_of_a_print() {
+        let db = Db::open_memory();
+        let halter = article(&db, "Halter", 1);
+        let gross = article(&db, "Halter Groß", 1);
+        let of = |file: &str, strict: bool| articles_of(&db, None, file, strict).unwrap();
+        assert_eq!(of("Halter_PLA_1h9m.gcode", true), vec![halter]);
+        assert_eq!(of("/sd/halter_v2_0.2mm_PETG_45m.gcode.3mf", true), vec![halter]);
+        assert_eq!(of("Halter_Groß_PLA_2h.gcode", true), vec![gross], "the longer name fits better");
+        assert_eq!((of("Halter_Müller_PLA_2h.gcode", true), of("Halter_Müller_PLA_2h.gcode", false)), (vec![], vec![halter]));
+        assert!(of("Vase.gcode", false).is_empty());
+        // the name of the sliced file
+        let calc = ItemCalc { files: vec!["kabelclip_6er_PLA_3h1m.gcode".into()], quantity: 6, ..Default::default() };
+        let clip = db.create_product(&ProductInput { name: "Clips für den Schreibtisch".into(), calc: Some(calc), ..Default::default() }).unwrap();
+        assert_eq!(of("kabelclip_6er_PLA_3h1m.gcode", true), vec![clip]);
+        // two articles with the same name are not clear
+        article(&db, "halter", 1);
+        assert_eq!(of("Halter_PLA_1h9m.gcode", true).len(), 2);
+    }
+
+    #[test]
+    fn article_from_sliced_files() {
+        let db = Db::open_memory();
+        for (name, hex) in [("Weiß", "#FFFFFF"), ("Schwarz", "#111111")] {
+            db.create_spools(&crate::db::SpoolInput { material: "PLA".into(), color_name: name.into(), color_hex: hex.into(), price: 20.0, count: 1, ..Default::default() }).unwrap();
+        }
+        let file = |name: &str, seconds: f64, grams: f64, color: &str, plates: usize, pieces: Option<usize>| {
+            let f = Filament { slot: 1, material: "PLA".into(), color: color.into(), grams };
+            (name.to_string(), Sliced { seconds, filaments: vec![f], plates, pieces, ..Default::default() })
+        };
+        let read = |files: &[(String, Sliced)], mode: &str| from_files(&db, files, mode).unwrap().unwrap();
+        let grams = |a: &FromFiles| a.calc.filaments.iter().map(|f| f.grams).sum::<f64>().round();
+
+        let a = read(&[file("Kabel_Halter_PLA_1h.gcode", 3600.0, 20.0, "#000000", 1, Some(4))], "");
+        assert_eq!((a.name.as_str(), a.details.as_str(), a.print_pieces), ("Kabel Halter", "PLA, Schwarz", 4));
+        assert_eq!((a.calc.hours, a.calc.quantity, a.calc.labor_minutes, a.calc.per_piece_sale), (1.0, 4, LABOR_MINUTES, true));
+        let r = a.calc.result.as_ref().unwrap();
+        assert!(r.price_per_piece > r.cost_per_piece && r.cost_per_piece > 0.1, "{r:?}");
+        // two plates full of the same part: the calculation is for one plate
+        let a = read(&[file("Clip.3mf", 7200.0, 60.0, "#FFFFFF", 2, Some(12))], "");
+        assert_eq!((a.print_pieces, a.calc.quantity, a.calc.hours, grams(&a), a.calc.prints), (6, 6, 1.0, 30.0, 1));
+        // two plates with different parts are one piece
+        let a = read(&[file("Lampe.3mf", 7200.0, 60.0, "#FFFFFF", 2, None)], "");
+        assert_eq!((a.print_pieces, a.calc.quantity, a.calc.hours, a.calc.prints), (0, 1, 2.0, 2));
+
+        // the same print in two colors, or two parts
+        let two = [file("Halter_Weiß_PLA_1h.gcode", 3600.0, 20.0, "#FFFFFF", 1, Some(2)), file("Halter_Schwarz_PLA_1h2m.gcode", 3700.0, 20.5, "#000000", 1, Some(2))];
+        let a = read(&two, "");
+        assert_eq!((a.name.as_str(), a.variants.join("/")), ("Halter", "Weiß/Schwarz".into()));
+        assert_eq!((a.mode, a.print_pieces, grams(&a), a.details.as_str(), a.calc.files.len()), ("varianten", 2, 20.0, "PLA", 2));
+        let a = read(&two, "teile");
+        assert_eq!((a.mode, a.print_pieces, a.calc.quantity, grams(&a), a.details.as_str()), ("teile", 0, 2, 41.0, "PLA, Weiß und Schwarz"));
+        assert_eq!((a.name.as_str(), a.variants.len()), ("Halter", 0));
+        // the color of the filament, if the names say nothing
+        let a = read(&[file("Halter.gcode", 3600.0, 20.0, "#FFFFFF", 1, None), file("Halter_PLA.gcode", 3600.0, 20.0, "#000000", 1, None)], "");
+        assert_eq!((a.name.as_str(), a.variants.join("/")), ("Halter", "Weiß/Schwarz".into()));
+        let a = read(&[two[0].clone(), file("Deckel.gcode", 900.0, 5.0, "#FFFFFF", 1, Some(1))], "");
+        assert_eq!((a.mode, a.print_pieces, a.calc.quantity, a.calc.hours, a.name.as_str()), ("teile", 0, 1, 1.25, "Halter Weiß"));
+
+        // work per print as in the newest calculated article
+        db.create_product(&ProductInput { name: "Vase".into(), calc: Some(ItemCalc { labor_minutes: 4.0, ..Default::default() }), ..Default::default() }).unwrap();
+        assert_eq!(read(&two, "").calc.labor_minutes, 4.0);
+        assert!(from_files(&db, &[], "").unwrap().is_none());
+    }
+
+    #[test]
+    fn finished_prints_go_on_stock() {
+        let db = Db::open_memory();
+        let id = article(&db, "Halter", 4);
+        let job = print(&db, "Halter_PLA_1h.gcode");
+        assert_eq!(stock(&db, id), 4);
+        let m = db.stock_moves(Some(id), 1).unwrap().remove(0);
+        assert_eq!((m.reason.as_str(), m.note.as_str(), m.job_id), ("druck", AUTO, Some(job)));
+        ended(&db, job);
+        assert_eq!(stock(&db, id), 4, "only once");
+        // the first print shows how long it takes
+        let calc = db.product_calc(id).unwrap().unwrap();
+        assert_eq!((calc.hours, calc.quantity, calc.files.as_slice()), (1.0, 4, ["Halter_PLA_1h.gcode".to_string()].as_slice()));
+
+        // failed, for somebody else, not wanted or switched off
+        let failed = start(&db, "Halter_PLA_1h.gcode");
+        db.finish_job(failed, "failed").unwrap();
+        ended(&db, failed);
+        print(&db, "Halter_Müller.gcode");
+        db.update_product(id, &ProductInput { name: "Halter".into(), print_pieces: Some(0), ..Default::default() }).unwrap();
+        print(&db, "Halter_PLA_1h.gcode");
+        db.update_product(id, &ProductInput { name: "Halter".into(), print_pieces: Some(4), ..Default::default() }).unwrap();
+        db.save_automation(&crate::workflow::Automation { stock_prints: false, ..Default::default() }).unwrap();
+        print(&db, "Halter_PLA_1h.gcode");
+        assert_eq!(stock(&db, id), 4);
+    }
+
+    #[test]
+    fn variant_by_file_name_or_filament() {
+        let db = Db::open_memory();
+        let id = article(&db, "Halter", 1);
+        let v = with_colors(&db, id, &["Rot", "Rot matt", "Schwarz"]);
+        let stock = |i: usize| db.variant(v[i]).unwrap().unwrap().stock;
+        print(&db, "Halter_Rot_PLA_1h.gcode");
+        print(&db, "Halter_Rot_matt_PLA_1h.gcode");
+        assert_eq!((stock(0), stock(1), stock(2)), (1, 1, 0));
+        // the spool says black
+        let spool = db.create_spools(&crate::db::SpoolInput { material: "PLA".into(), color_name: "Schwarz".into(), color_hex: "#000000".into(), count: 1, ..Default::default() }).unwrap()[0];
+        let job = start(&db, "Halter_PLA_1h.gcode");
+        db.add_usage(job, 0, Some(spool), 2000.0).unwrap();
+        db.finish_job(job, "finished").unwrap();
+        ended(&db, job);
+        assert_eq!(stock(2), 1);
+
+        // nothing says it: the owner is asked
+        assert!(todo(&db).unwrap().is_empty());
+        let job = print(&db, "Halter_PLA_1h.gcode");
+        let t = todo(&db).unwrap().remove(0);
+        assert_eq!((t.key, t.product_id, t.job_id, t.order_id), ("einlagern", Some(id), Some(job), 0));
+        db.skip_stock(job, true).unwrap();
+        assert!(todo(&db).unwrap().is_empty());
+        // Layra was off when the print ended
+        let job = start(&db, "Halter_Rot_PLA_1h.gcode");
+        db.finish_job(job, "interrupted").unwrap();
+        ended(&db, job);
+        assert!(todo(&db).unwrap()[0].hint.contains("nicht, ob er gelungen ist"));
+        assert_eq!(stock(0), 1);
+    }
+
+    #[test]
+    fn articles_that_run_out() {
+        let db = Db::open_memory();
+        let id = article(&db, "Halter", 2);
+        assert!(todo(&db).unwrap().is_empty());
+        let calc = ItemCalc { files: vec!["Halter_PLA_1h.gcode".into()], ..Default::default() };
+        db.update_product(id, &ProductInput { name: "Halter".into(), min_stock: Some(3), calc: Some(calc), ..Default::default() }).unwrap();
+        let entry = || todo(&db).unwrap().into_iter().find(|t| t.key == "nachdrucken");
+        let t = entry().unwrap();
+        assert_eq!((t.product_id, t.state, t.hint.as_str()), (Some(id), State::Open, "0 auf Lager, mindestens 3 sollen da sein. Druckdatei: Halter_PLA_1h.gcode"));
+        // it is being printed
+        let job = start(&db, "Halter_PLA_1h.gcode");
+        assert_eq!(entry().unwrap().state, State::Running);
+        db.finish_job(job, "finished").unwrap();
+        ended(&db, job);
+        assert_eq!((stock(&db, id), entry().unwrap().state), (2, State::Open));
+        print(&db, "Halter_PLA_1h.gcode");
+        assert!(entry().is_none());
+        // with variants each one counts
+        let v = with_colors(&db, id, &["Rot", "Blau"]);
+        db.book_pieces((id, Some(v[0])), 3, &Move::new("manuell")).unwrap();
+        assert!(entry().unwrap().hint.starts_with("Blau: 0, "), "{}", entry().unwrap().hint);
+
+        // eBay refused the listing
+        db.set_ebay_product(id, &crate::ebay_products::EbayProductInput { enabled: true, ..Default::default() }).unwrap();
+        db.c().execute("UPDATE ebay_products SET error = 'Kategorie fehlt'", []).unwrap();
+        let t = todo(&db).unwrap().into_iter().find(|t| t.key == "ebay").unwrap();
+        assert_eq!((t.state, t.hint.as_str(), t.name.as_str()), (State::Problem, "Kategorie fehlt", "Halter"));
+    }
+
+    #[test]
+    fn prints_for_orders_and_what_is_left() {
+        let db = Db::open_memory();
+        let id = article(&db, "Halter", 2);
+        db.set_ebay_product(id, &crate::ebay_products::EbayProductInput { enabled: true, on_demand: Some(3), ..Default::default() }).unwrap();
+        let buy = |n: &str, q: i64| crate::ebay_orders::import(&db, &purchase(n, &format!("LAYRA-P{id}"), q)).unwrap().unwrap();
+        let (first, second, third) = (buy("1", 1), buy("2", 1), buy("3", 3));
+        let step = |o: i64| {
+            let f = crate::workflow::flow(&db, &db.order(o).unwrap().unwrap()).unwrap();
+            (f.current, f.steps.iter().find(|s| s.key == "drucken").map(|s| s.state))
+        };
+        assert_eq!((step(first), stock(&db, id)), (("drucken", Some(State::Open)), 0));
+        // two pieces: one for the first order, the other one for the second
+        let job = print(&db, "Halter_PLA_1h.gcode");
+        assert_eq!(db.job_order(job).unwrap(), Some(first));
+        assert_eq!((step(first), step(second)), (("packen", Some(State::Done)), ("holen", None)));
+        assert_eq!((step(third), stock(&db, id)), (("drucken", Some(State::Open)), 0));
+        // the third needs three: two prints, one piece is left
+        print(&db, "Halter_PLA_1h.gcode");
+        assert_eq!((step(third), stock(&db, id)), (("drucken", Some(State::Open)), 0));
+        let job = print(&db, "Halter_PLA_1h.gcode");
+        assert_eq!((step(third), stock(&db, id)), (("packen", Some(State::Done)), 1));
+
+        // the last print was for nobody: its pieces go on stock, and back again
+        link_print(&db, job, None).unwrap();
+        assert_eq!((step(third), stock(&db, id)), (("drucken", Some(State::Open)), 2));
+        link_print(&db, job, Some(third)).unwrap();
+        assert_eq!((step(third), stock(&db, id)), (("packen", Some(State::Done)), 1));
+    }
+}

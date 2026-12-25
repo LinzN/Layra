@@ -573,7 +573,13 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
                 &ItemInput { job_id: None, description, quantity: Some(qty), unit_price: (line / qty * 100.0).round() / 100.0, cost: product.map(|p| p.cost).unwrap_or(0.0) },
             )?;
             if let Some(p) = product {
-                db.set_item_product(item, p.id, crate::variants::parse_sku(s(l, "/sku")).and_then(|(_, v)| v), false)?;
+                let variant = crate::variants::parse_sku(s(l, "/sku")).and_then(|(_, v)| v);
+                let to_print = !cancelled
+                    && crate::ebay_products::sold(db, p.id, variant, qty as i64, oid).unwrap_or_else(|e| {
+                        tracing::warn!("eBay: Bestand von {} nicht angepasst: {e}", p.name);
+                        false
+                    });
+                db.set_item_product(item, p.id, variant, to_print)?;
             }
         }
         // eBay coupons and promotions: lineItemCost is the price before the discount
@@ -635,8 +641,17 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
     Ok(Some(order_id))
 }
 
-/// Fetches new and changed eBay orders. Returns how many Layra orders changed.
+/// Fetches new and changed eBay orders and tracking numbers. Returns how many Layra orders changed.
 pub async fn sync(db: &Db) -> DbResult<usize> {
+    let changed = fetch(db).await?;
+    Ok(changed + fetch_tracking(db, &Api::new(db).await?).await)
+}
+
+/// Takes new and changed orders from eBay. Returns how many Layra orders changed.
+pub async fn fetch(db: &Db) -> DbResult<usize> {
+    // two at once would both take the same new order
+    static FETCH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = FETCH.lock().await;
     let api = Api::new(db).await?;
     let since = db
         .setting("ebay_orders_since")
@@ -659,7 +674,6 @@ pub async fn sync(db: &Db) -> DbResult<usize> {
             break;
         }
     }
-    changed += fetch_tracking(db, &api).await;
     db.set_setting("ebay_orders_since", &started)?;
     db.set_setting("ebay_orders_checked", &now())?;
     Ok(changed)
@@ -727,7 +741,7 @@ pub async fn ship(db: &Db, order_id: i64, s_in: &ShipInput) -> DbResult<EbayOrde
     db.ebay_order_for(order_id).ok_or_else(|| "eBay-Bestellung nicht gefunden".into())
 }
 
-/// Every 10 minutes: new eBay orders and sales of articles.
+/// Every 10 minutes, and as soon as a print changed the stock: new eBay orders and sales of articles.
 pub async fn run(db: std::sync::Arc<Db>) {
     tokio::time::sleep(Duration::from_secs(20)).await;
     loop {
@@ -753,7 +767,10 @@ pub async fn run(db: std::sync::Arc<Db>) {
             }
             crate::status::ebay_sync_result(error);
         }
-        tokio::time::sleep(Duration::from_secs(600)).await;
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(600)) => {}
+            _ = crate::ebay_products::STOCK_CHANGED.notified() => {}
+        }
     }
 }
 

@@ -106,6 +106,8 @@ pub fn router(state: AppState) -> Router {
         .route("/orders/{id}", get(get_order).put(update_order).delete(delete_order))
         .route("/orders/{id}/steps", post(tick_step))
         .route("/orders/{id}/slice", post(slice_order))
+        .route("/slice/read", post(read_slices).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
+        .route("/slice/calc", post(calc_print))
         .route("/orders/{id}/items", post(add_item))
         .route("/orders/{id}/products", post(add_product_item))
         .route("/orders/{id}/invoice", post(create_invoice))
@@ -151,6 +153,7 @@ pub fn router(state: AppState) -> Router {
         .route("/models/{id}/order", post(model_to_order))
         .route("/jobs/{id}/model", put(put_job_model))
         .route("/jobs/{id}/order", put(put_job_order))
+        .route("/jobs/{id}/stock", put(put_job_stock))
         .route("/files/{id}/library", post(file_to_library))
         .route("/products/ebay/refresh", post(refresh_product_ebay))
         .route("/shop/ping", get(shop_ping))
@@ -1278,7 +1281,55 @@ async fn put_job_order(State(st): State<AppState>, Path(id): Path<i64>, Json(j):
     Ok(Json(json!({ "ok": true })))
 }
 
+#[derive(Deserialize)]
+struct JobStock {
+    skip: bool,
+}
+
+/// The owner does not want a print on stock: it leaves the to-do list.
+async fn put_job_stock(State(st): State<AppState>, Path(id): Path<i64>, Json(j): Json<JobStock>) -> ApiResult<Value> {
+    st.db.skip_stock(id, j.skip)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
 // ---------- sliced files ----------
+
+/// Values of a file from the slicer, read in the background: it can be large.
+async fn read_slice(name: String, data: Vec<u8>) -> Result<(Vec<u8>, Option<crate::slicer::Sliced>), ApiError> {
+    tokio::task::spawn_blocking(move || {
+        let s = crate::slicer::read(&name, &data);
+        (data, s)
+    })
+    .await
+    .map_err(|e| bad(e.to_string()))
+}
+
+#[derive(Deserialize)]
+struct SliceMode {
+    #[serde(default)]
+    mode: String,
+}
+
+/// What sliced files say about an article: pieces, print time, filament, cost and price. Nothing
+/// is stored.
+async fn read_slices(State(st): State<AppState>, Query(q): Query<SliceMode>, mut mp: Multipart) -> ApiResult<Value> {
+    let mut files = Vec::new();
+    while let Some(field) = mp.next_field().await.map_err(|e| bad(format!("Upload: {e}")))? {
+        let name = field.file_name().unwrap_or("datei").to_string();
+        let bytes = field.bytes().await.map_err(|e| bad(format!("Upload: {e}")))?;
+        if let (_, Some(s)) = read_slice(name.clone(), bytes.to_vec()).await? {
+            files.push((name, s));
+        }
+    }
+    Ok(Json(json!(crate::article_prints::from_files(&st.db, &files, &q.mode)?)))
+}
+
+/// Calculates one print of an article again, e.g. with other pieces or postage. Nothing is stored.
+async fn calc_print(State(st): State<AppState>, Json(mut c): Json<crate::item_calc::ItemCalc>) -> ApiResult<crate::item_calc::ItemCalc> {
+    c.quantity = c.quantity.clamp(1, 10_000);
+    c.result = Some(crate::item_calc::compute(&st.db, &c));
+    Ok(Json(c))
+}
 
 #[derive(Deserialize)]
 struct SliceInput {
@@ -1402,6 +1453,7 @@ async fn take_slice(
 
 async fn update_order(State(st): State<AppState>, Path(id): Path<i64>, Json(o): Json<OrderInput>) -> ApiResult<Value> {
     st.db.update_order(id, &o)?;
+    crate::workflow::take_from_stock(&st.db, id)?;
     // a cancelled order must not stay buyable on eBay
     let mut ebay_ended = false;
     if st.db.order(id)?.is_some_and(|x| x.status == "storniert") && st.db.ebay_listing(id).is_some_and(|l| l.status == "aktiv") {
@@ -1477,36 +1529,12 @@ async fn get_item_calc(State(st): State<AppState>, Path(id): Path<i64>) -> ApiRe
 /// Calculation of a position that has none stored: a tracked print from its real data, a shop
 /// request from its 3D file and the material, colors and quality in the description.
 async fn rebuild_calc(db: &Db, order_id: i64, item: &crate::orders::Item) -> Option<crate::item_calc::ItemCalc> {
-    use crate::item_calc::{Filament, ItemCalc};
-    let ebay = db.ebay_settings();
-    let channel = if ebay.fee_all_orders { "ebay" } else { "direkt" }.to_string();
-    let shipping = if channel == "ebay" { db.cheapest_shipping() } else { 0.0 };
     let today = chrono::Local::now().format("%d.%m.%Y").to_string();
     if let Some(job) = item.job_id.and_then(|j| db.job(j).ok().flatten()) {
-        let usages = db.usages(job.id).ok()?;
-        let filaments = usages
-            .iter()
-            .filter(|u| u.grams > 0.0)
-            .map(|u| Filament {
-                label: u.spool_id.and_then(|s| db.spool(s).ok().flatten()).map(|s| s.label()).unwrap_or_else(|| format!("Kopf {}", u.toolhead + 1)),
-                grams: u.grams,
-                price_per_kg: u.cost / u.grams * 1000.0,
-                ..Default::default()
-            })
-            .collect();
-        return Some(ItemCalc {
-            source: "druck".into(),
-            hours: job.print_duration / 3600.0,
-            quantity: item.quantity.round().max(1.0) as u32,
-            filaments,
-            printer: job.printer.clone(),
-            cover: Some(job.cover),
-            channel,
-            shipping,
-            per_piece_sale: false,
-            note: format!("Nachgerechnet am {today} aus dem erfassten Druck „{}“ mit deinen heutigen Einstellungen.", job.filename),
-            ..Default::default()
-        });
+        let mut c = crate::item_calc::from_job(db, &job, item.quantity.round().max(1.0) as u32).ok()?;
+        c.per_piece_sale = false;
+        c.note = format!("Nachgerechnet am {today} aus dem erfassten Druck „{}“ mit deinen heutigen Einstellungen.", job.filename);
+        return Some(c);
     }
     // shop request: "3D-Druck: name\nPLA, Schwarz (1), Weiß (2), Qualität Standard\nca. 135 × 208 × 4 mm"
     let order = db.order(order_id).ok().flatten()?;
@@ -1694,6 +1722,7 @@ async fn list_products(State(st): State<AppState>) -> ApiResult<Value> {
         v["model"] = json!(st.db.product_model(p.id)?);
         v["variant_attrs"] = json!(st.db.variant_attrs(p.id));
         v["variants"] = json!(st.db.variants(p.id)?);
+        v["calc"] = json!(st.db.product_calc(p.id)?);
         products.push(v);
     }
     let s = settings;
@@ -1726,6 +1755,8 @@ async fn sync_product_ebay(State(st): State<AppState>, Path(id): Path<i64>) -> A
 }
 
 async fn refresh_product_ebay(State(st): State<AppState>) -> ApiResult<Value> {
+    // the purchases first: they explain what is missing on eBay
+    crate::ebay_orders::fetch(&st.db).await?;
     Ok(Json(json!({ "changed": crate::ebay_products::refresh_all(&st.db).await? })))
 }
 
@@ -2218,7 +2249,11 @@ async fn adjust_stock(State(st): State<AppState>, Path(id): Path<i64>, Json(c): 
     };
     let job_id = c.job_id.or(c.job_ids.first().copied());
     let m = crate::inventory::Move { reason, note: &c.note, job_id, order_id: c.order_id, more_jobs: &c.job_ids };
-    let stock = match c.variant_id {
+    // a print of the article shows what it takes
+    if let Some(job) = job_id.filter(|_| reason == "druck" && c.job_ids.len() < 2).map(|j| st.db.job(j)).transpose()?.flatten() {
+        crate::article_prints::learn(&st.db, id, &job)?;
+    }
+    let mut stock = match c.variant_id {
         Some(vid) => {
             if st.db.variant(vid)?.map(|v| v.product_id) != Some(id) {
                 return Err("Variante nicht gefunden".to_string().into());
@@ -2228,8 +2263,17 @@ async fn adjust_stock(State(st): State<AppState>, Path(id): Path<i64>, Json(c): 
         None if st.db.has_variants(id) => return Err("Wähle die Variante, deren Bestand sich ändert".to_string().into()),
         None => st.db.adjust_product_stock(id, c.delta, &m)?,
     };
+    let mut orders = Vec::new();
+    if reason == "druck" && c.delta > 0 {
+        orders = crate::workflow::serve_waiting(&st.db, id, c.variant_id)?;
+        stock = match c.variant_id {
+            Some(v) => st.db.variant(v)?.map_or(0, |v| v.stock),
+            None => st.db.product(id)?.map_or(0, |p| p.stock),
+        };
+    }
     let error = sync_if_listed(&st.db, id).await;
-    Ok(Json(json!({ "stock": stock, "ebay": st.db.ebay_product(id)?, "ebay_error": error })))
+    let orders: Vec<String> = orders.into_iter().map(crate::orders::order_number).collect();
+    Ok(Json(json!({ "stock": stock, "orders": orders, "ebay": st.db.ebay_product(id)?, "ebay_error": error })))
 }
 
 /// Saves the variants of an article. eBay follows when the article itself is saved.
@@ -2452,7 +2496,9 @@ async fn delete_item(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResu
 }
 
 async fn create_invoice(State(st): State<AppState>, Path(id): Path<i64>, Json(i): Json<InvoiceInput>) -> ApiResult<Value> {
-    Ok(Json(json!({ "id": st.db.create_invoice(id, &i)? })))
+    let invoice = st.db.create_invoice(id, &i)?;
+    crate::workflow::take_from_stock(&st.db, id)?;
+    Ok(Json(json!({ "id": invoice })))
 }
 
 async fn list_invoices(State(st): State<AppState>) -> ApiResult<Value> {
@@ -3158,6 +3204,15 @@ async fn upload_file(State(st): State<AppState>, Path(id): Path<i64>, mut mp: Mu
         let name = field.file_name().unwrap_or("datei").to_string();
         let ct = field.content_type().unwrap_or("application/octet-stream").to_string();
         let bytes = field.bytes().await.map_err(|e| bad(format!("Upload: {e}")))?;
+        if crate::slicer::is_gcode(&name) {
+            // only the values are kept
+            if let (_, Some(s)) = read_slice(name.clone(), bytes.to_vec()).await? {
+                let file = st.db.add_file(id, &name, &ct, &[])?;
+                st.db.set_file_sliced(file, &s)?;
+                ids.push(file);
+                continue;
+            }
+        }
         ids.push(st.db.add_file(id, &name, &ct, &bytes)?);
     }
     // files that come from the slicer tell how long the print takes and what it needs
@@ -3168,6 +3223,9 @@ async fn upload_file(State(st): State<AppState>, Path(id): Path<i64>, mut mp: Mu
 
 async fn download_file(State(st): State<AppState>, Path(id): Path<i64>) -> Result<Response, ApiError> {
     let (f, data) = st.db.file(id)?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Datei nicht gefunden".into()))?;
+    if data.is_empty() && f.sliced.is_some() {
+        return Err(ApiError(StatusCode::NOT_FOUND, "Von dieser Druckdatei hat Layra nur Druckzeit und Filament gespeichert".into()));
+    }
     let name = crate::workflow::tagged_name(f.order_id, &f.name);
     let ascii: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || ".-_".contains(c) { c } else { '_' }).collect();
     Ok((

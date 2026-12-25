@@ -1,7 +1,8 @@
 //! Catalog articles (Artikel) on eBay: an article marked "bei eBay anbieten" becomes a
 //! fixed-price listing with its stock, pictures, description and item specifics. Every change in
-//! Layra (price, text, stock, pictures, archiving) is pushed to eBay; a sale on eBay lowers the
-//! stock, which Layra reads back.
+//! Layra (price, text, stock, pictures, archiving) is pushed to eBay. A purchase lowers the stock
+//! when its order comes in. An article can be offered without stock, too: it is printed when
+//! somebody buys it.
 
 use crate::db::{now, Db, DbResult};
 use crate::ebay::{aspects_from, html, Api, LOCATION_KEY};
@@ -54,6 +55,19 @@ CREATE TABLE IF NOT EXISTS product_models (
 );
 "#;
 
+/// Columns added later (table, column, definition).
+pub const MIGRATIONS: &[(&str, &str, &str)] = &[("ebay_products", "on_demand", "INTEGER NOT NULL DEFAULT 0")];
+
+/// Most pieces that can be offered without stock.
+const MAX_ON_DEMAND: i64 = 50;
+
+/// Set when the stock changed without a push to eBay, e.g. by a finished print.
+pub static STOCK_CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// One update at a time: two at once (double click, save + stock change) would both create an
+/// offer, and the slower one would overwrite the state the other stored.
+static UPDATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// What the user sets for an article on eBay.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
@@ -61,6 +75,9 @@ pub struct EbayProductInput {
     pub enabled: bool,
     /// Sets the article's stock too; None keeps it.
     pub quantity: Option<i64>,
+    /// Always offer at least this many pieces, also without stock (0 = only the stock);
+    /// None keeps it.
+    pub on_demand: Option<i64>,
     /// Empty: the article's name.
     pub title: String,
     /// Empty: the article's details.
@@ -93,6 +110,15 @@ pub struct EbayProduct {
     pub synced: String,
     /// Set while the article is on eBay as a listing with variants (inventory item group).
     pub group_key: String,
+    /// At least this many pieces are offered, also without stock (0 = only the stock).
+    pub on_demand: i64,
+}
+
+impl EbayProduct {
+    /// Pieces eBay offers of an article or variant with this stock.
+    fn offered(&self, stock: i64) -> i64 {
+        stock.max(self.on_demand)
+    }
 }
 
 /// The 3D model (STL, 3MF …) of an article: its rendered preview is the picture as long as the
@@ -117,7 +143,7 @@ pub struct ProductImage {
     pub size: i64,
 }
 
-const COLS: &str = "product_id, enabled, quantity, title, description, category_id, aspects, sku, offer_id, listing_id, url, status, error, price, sold, synced, group_key";
+const COLS: &str = "product_id, enabled, quantity, title, description, category_id, aspects, sku, offer_id, listing_id, url, status, error, price, sold, synced, group_key, on_demand";
 
 fn row(r: &Row) -> crate::sql::Result<EbayProduct> {
     Ok(EbayProduct {
@@ -138,6 +164,7 @@ fn row(r: &Row) -> crate::sql::Result<EbayProduct> {
         sold: r.get(14)?,
         synced: r.get(15)?,
         group_key: r.get(16)?,
+        on_demand: r.get(17)?,
     })
 }
 
@@ -164,6 +191,9 @@ impl Db {
         if e.title.chars().count() > 80 {
             return Err("Der eBay-Titel darf höchstens 80 Zeichen haben".into());
         }
+        if e.on_demand.is_some_and(|n| !(0..=MAX_ON_DEMAND).contains(&n)) {
+            return Err(format!("Ohne Vorrat lassen sich höchstens {MAX_ON_DEMAND} Stück anbieten"));
+        }
         self.c()
             .execute(
                 "INSERT INTO ebay_products (product_id, enabled, quantity, title, description, category_id, aspects)
@@ -173,22 +203,25 @@ impl Db {
                 params![product_id, e.enabled as i64, e.quantity, e.title.trim(), e.description.trim(), e.category_id.trim(), e.aspects.trim()],
             )
             .map_err(err)?;
+        if let Some(n) = e.on_demand {
+            self.c().execute("UPDATE ebay_products SET on_demand = ?2 WHERE product_id = ?1", params![product_id, n]).map_err(err)?;
+        }
         if let Some(n) = e.quantity {
             self.set_product_stock(product_id, n, &crate::inventory::Move::new("korrektur"))?;
         }
         Ok(())
     }
 
+    /// Saves the state of the listing. The stock is not part of it: it may have changed while
+    /// eBay was asked.
     fn save_ebay_state(&self, e: &EbayProduct) -> DbResult<()> {
         self.c()
             .execute(
-                "UPDATE ebay_products SET quantity = ?2, sku = ?3, offer_id = ?4, listing_id = ?5, url = ?6, status = ?7, error = ?8,
-                   price = ?9, sold = ?10, synced = ?11, group_key = ?12 WHERE product_id = ?1",
-                params![e.product_id, e.quantity, e.sku, e.offer_id, e.listing_id, e.url, e.status, e.error, e.price, e.sold, e.synced, e.group_key],
+                "UPDATE ebay_products SET sku = ?2, offer_id = ?3, listing_id = ?4, url = ?5, status = ?6, error = ?7,
+                   price = ?8, sold = ?9, synced = ?10, group_key = ?11 WHERE product_id = ?1",
+                params![e.product_id, e.sku, e.offer_id, e.listing_id, e.url, e.status, e.error, e.price, e.sold, e.synced, e.group_key],
             )
             .map_err(err)?;
-        // the eBay quantity is the article's stock
-        self.set_product_stock(e.product_id, e.quantity.max(0), &crate::inventory::Move::new("ebay"))?;
         Ok(())
     }
 
@@ -465,13 +498,53 @@ pub fn paragraphs_html(text: &str) -> String {
     d
 }
 
+/// Pointer to the quantity in what was last sent to eBay.
+fn sent_key(variant: Option<&crate::variants::Variant>) -> String {
+    variant.map_or("/quantity".into(), |v| format!("/variants/{}/quantity", v.sku()))
+}
+
+/// Somebody bought `n` pieces on eBay: they leave the stock. Returns whether they have to be
+/// printed first, because the article is offered without stock and there are not enough.
+pub fn sold(db: &Db, product_id: i64, variant_id: Option<i64>, n: i64, order_id: i64) -> DbResult<bool> {
+    let variant = match variant_id {
+        Some(v) => Some(db.variant(v)?.ok_or("Variante nicht gefunden")?),
+        None => None,
+    };
+    // eBay has lowered its quantity itself
+    let mut pushed = db.pushed(product_id);
+    if let Some(q) = pushed.pointer_mut(&sent_key(variant.as_ref())) {
+        *q = json!((q.as_i64().unwrap_or(0) - n).max(0));
+        db.set_pushed(product_id, &pushed)?;
+    }
+    let stock = match &variant {
+        Some(v) => v.stock,
+        None => product(db, product_id)?.stock,
+    };
+    if stock < n && db.ebay_product(product_id)?.is_some_and(|e| e.on_demand > 0) {
+        return Ok(true);
+    }
+    let m = crate::inventory::Move { order_id: Some(order_id), ..crate::inventory::Move::new("ebay") };
+    match variant_id {
+        Some(v) => db.adjust_variant_stock(v, -n, &m)?,
+        None => db.adjust_product_stock(product_id, -n, &m)?,
+    };
+    Ok(false)
+}
+
 /// Brings eBay in line with the article: list, update or end the listing.
 /// Errors are stored with the article and returned.
 pub async fn sync(db: &Db, product_id: i64) -> DbResult<EbayProduct> {
-    // one sync at a time: two at once (double click, save + stock change) would both create
-    // an offer, and the slower one would overwrite the state the other stored
-    static SYNC: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let _guard = SYNC.lock().await;
+    // pieces sold since the last look must not be offered again
+    if db.ebay_product(product_id)?.is_some_and(|e| e.status == "aktiv") {
+        if let Err(e) = crate::ebay_orders::fetch(db).await {
+            tracing::warn!("eBay-Bestellungen: {e}");
+        }
+    }
+    let _guard = UPDATE.lock().await;
+    push(db, product_id).await
+}
+
+async fn push(db: &Db, product_id: i64) -> DbResult<EbayProduct> {
     let Some(mut e) = db.ebay_product(product_id)? else { return Err("Der Artikel ist nicht für eBay eingerichtet".into()) };
     let r = sync_inner(db, product_id, &mut e).await;
     e.synced = now();
@@ -491,7 +564,7 @@ pub async fn sync(db: &Db, product_id: i64) -> DbResult<EbayProduct> {
 async fn sync_inner(db: &Db, product_id: i64, e: &mut EbayProduct) -> DbResult<()> {
     let p = product(db, product_id)?;
     let variants = db.variants(product_id)?;
-    let want = e.enabled && !p.archived && e.quantity > 0;
+    let want = e.enabled && !p.archived && (e.quantity > 0 || e.on_demand > 0);
     if !want {
         // nothing on eBay, or end what is there
         if e.status == "aktiv" && (!e.offer_id.is_empty() || !e.group_key.is_empty()) {
@@ -571,11 +644,12 @@ async fn sync_inner(db: &Db, product_id: i64, e: &mut EbayProduct) -> DbResult<(
         let listing = Listing { title, description, aspects, images, image_urls, fulfillment };
         return sync_group(db, &api, &p, e, &variants, listing).await;
     }
+    let quantity = e.offered(e.quantity);
     api.send(
         reqwest::Method::PUT,
         &format!("/sell/inventory/v1/inventory_item/{}", e.sku),
         &json!({
-            "availability": { "shipToLocationAvailability": { "quantity": e.quantity } },
+            "availability": { "shipToLocationAvailability": { "quantity": quantity } },
             "condition": "NEW",
             "product": { "title": title, "description": description, "aspects": aspects, "imageUrls": images },
         }),
@@ -586,7 +660,7 @@ async fn sync_inner(db: &Db, product_id: i64, e: &mut EbayProduct) -> DbResult<(
         "sku": e.sku,
         "marketplaceId": s.marketplace,
         "format": "FIXED_PRICE",
-        "availableQuantity": e.quantity,
+        "availableQuantity": quantity,
         "categoryId": category,
         "listingDescription": description,
         "listingDuration": "GTC",
@@ -630,7 +704,7 @@ async fn sync_inner(db: &Db, product_id: i64, e: &mut EbayProduct) -> DbResult<(
     e.price = p.price;
     db.set_pushed(
         product_id,
-        &json!({ "title": title, "description": description, "images": images, "price": p.price, "quantity": e.quantity }),
+        &json!({ "title": title, "description": description, "images": images, "price": p.price, "quantity": quantity }),
     )?;
     Ok(())
 }
@@ -770,6 +844,7 @@ async fn sync_group(db: &Db, api: &Api, p: &Product, e: &mut EbayProduct, varian
     let mut new_offer = false;
     for v in variants {
         let sku = v.sku();
+        let quantity = e.offered(v.stock);
         let mut aspects = base.clone();
         for (a, val) in attrs.iter().zip(&v.values) {
             aspects[a.as_str()] = json!([val]);
@@ -782,7 +857,7 @@ async fn sync_group(db: &Db, api: &Api, p: &Product, e: &mut EbayProduct, varian
             reqwest::Method::PUT,
             &format!("/sell/inventory/v1/inventory_item/{sku}"),
             &json!({
-                "availability": { "shipToLocationAvailability": { "quantity": v.stock } },
+                "availability": { "shipToLocationAvailability": { "quantity": quantity } },
                 "condition": "NEW",
                 "product": { "title": l.title, "description": l.description, "aspects": aspects, "imageUrls": images },
             }),
@@ -793,7 +868,7 @@ async fn sync_group(db: &Db, api: &Api, p: &Product, e: &mut EbayProduct, varian
             "sku": sku,
             "marketplaceId": s.marketplace,
             "format": "FIXED_PRICE",
-            "availableQuantity": v.stock,
+            "availableQuantity": quantity,
             "categoryId": category,
             "listingDescription": l.description,
             "listingDuration": "GTC",
@@ -821,7 +896,7 @@ async fn sync_group(db: &Db, api: &Api, p: &Product, e: &mut EbayProduct, varian
             api.send(reqwest::Method::PUT, &format!("/sell/inventory/v1/offer/{offer_id}"), &offer).await?;
         }
         db.save_variant_ebay(v.id, &offer_id, v.sold)?;
-        pushed_variants.insert(sku.clone(), json!({ "offer": offer_id, "price": price, "quantity": v.stock }));
+        pushed_variants.insert(sku.clone(), json!({ "offer": offer_id, "price": price, "quantity": quantity }));
         skus.push(sku);
     }
     let mut varies = json!({ "specifications": specifications(&attrs, variants) });
@@ -876,30 +951,84 @@ async fn sync_group(db: &Db, api: &Api, p: &Product, e: &mut EbayProduct, varian
     Ok(())
 }
 
+/// How the quantity on eBay compares with the stock.
+#[derive(Debug, PartialEq)]
+enum Quantity {
+    Same,
+    /// Changed in Layra, or sold and to be offered again.
+    Push,
+    /// Changed on eBay: the stock becomes this.
+    Take(i64),
+}
+
+/// `sent` is what eBay should have as far as Layra knows: the last push without what was bought
+/// since then.
+fn compare(e: &EbayProduct, stock: i64, available: i64, sent: Option<i64>) -> Quantity {
+    if available == e.offered(stock) {
+        Quantity::Same
+    } else if e.on_demand > 0 || sent == Some(available) {
+        Quantity::Push
+    } else {
+        Quantity::Take((stock + available - sent.unwrap_or(stock)).max(0))
+    }
+}
+
+/// What reading a listing back from eBay gave.
+#[derive(Default)]
+struct Pulled {
+    /// Something changed in Layra.
+    changed: bool,
+    /// eBay has to get the article again.
+    push: bool,
+}
+
+/// State of a listing that has `available` pieces left on eBay and `offered` in Layra.
+fn listing_state(e: &mut EbayProduct, r: &mut Pulled, offered: i64, available: i64, ended: bool) {
+    if offered == 0 {
+        e.status = "ausverkauft".into();
+        r.push = false;
+    } else if ended && available > 0 {
+        // ended by hand on eBay
+        e.status = "beendet".into();
+        r.push = false;
+    } else if ended {
+        // sold out there, but there are more pieces
+        e.status = "ausverkauft".into();
+        r.push = true;
+    }
+}
+
 /// Reads a listing with variants back from eBay: sales, stock and price per variant, title and
-/// text of the listing. Returns whether anything changed in Layra.
-async fn pull_group(db: &Db, api: &Api, e: &mut EbayProduct) -> DbResult<bool> {
+/// text of the listing.
+async fn pull_group(db: &Db, api: &Api, e: &mut EbayProduct) -> DbResult<Pulled> {
     let mut pushed = db.pushed(e.product_id);
-    let mut changed = false;
+    let mut r = Pulled::default();
     let mut ended = false;
-    let before = (e.quantity, e.sold, e.status.clone());
+    let mut left = 0;
+    let before = (pushed.clone(), e.sold, e.status.clone());
     for v in db.variants(e.product_id)?.into_iter().filter(|v| !v.offer_id.is_empty()) {
         let o = api.get(&format!("/sell/inventory/v1/offer/{}", v.offer_id)).await?;
         let sold = o.pointer("/listing/soldQuantity").and_then(Value::as_i64).unwrap_or(v.sold);
-        let mut qty = v.stock;
-        if sold > v.sold {
-            qty = (qty - (sold - v.sold)).max(0);
-        }
-        if let Some(a) = o.get("availableQuantity").and_then(Value::as_i64) {
-            qty = a.max(0);
-        }
-        if qty != v.stock {
-            db.set_variant_stock(v.id, qty, &crate::inventory::Move::new("ebay"))?;
-            changed = true;
+        if let Some(a) = o.get("availableQuantity").and_then(Value::as_i64).map(|a| a.max(0)) {
+            left += a;
+            let key = sent_key(Some(&v));
+            let stock = db.variant(v.id)?.map_or(0, |v| v.stock);
+            match compare(e, stock, a, pushed.pointer(&key).and_then(Value::as_i64)) {
+                Quantity::Same => {}
+                Quantity::Push => r.push = true,
+                Quantity::Take(n) => {
+                    db.set_variant_stock(v.id, n, &crate::inventory::Move::new("ebay"))?;
+                    r.changed = true;
+                    r.push |= n != a;
+                }
+            }
+            if let Some(q) = pushed.pointer_mut(&key) {
+                *q = json!(a);
+            }
         }
         if sold != v.sold {
             db.save_variant_ebay(v.id, &v.offer_id, sold)?;
-            changed = true;
+            r.changed = true;
         }
         ended |= o.pointer("/listing/listingStatus").and_then(Value::as_str) == Some("ENDED");
         let price = o.pointer("/pricingSummary/price/value").and_then(|x| x.as_str().and_then(|t| t.parse::<f64>().ok()).or(x.as_f64()));
@@ -911,7 +1040,7 @@ async fn pull_group(db: &Db, api: &Api, e: &mut EbayProduct) -> DbResult<bool> {
                 if let Some(x) = pushed.pointer_mut(&key) {
                     *x = json!(price);
                 }
-                changed = true;
+                r.changed = true;
             }
         }
     }
@@ -924,14 +1053,14 @@ async fn pull_group(db: &Db, api: &Api, e: &mut EbayProduct) -> DbResult<bool> {
             if pushed.get("title").and_then(Value::as_str).is_some_and(|was| was != t) {
                 title = t.to_string();
                 pushed["title"] = json!(t);
-                changed = true;
+                r.changed = true;
             }
         }
         if let Some(h) = g.get("description").and_then(Value::as_str) {
             if pushed.get("description").and_then(Value::as_str).is_some_and(|was| was != h) {
                 description = strip_footer(db, &html_to_text(h));
                 pushed["description"] = json!(h);
-                changed = true;
+                r.changed = true;
             }
         }
         if title != e.title || description != e.description {
@@ -942,22 +1071,23 @@ async fn pull_group(db: &Db, api: &Api, e: &mut EbayProduct) -> DbResult<bool> {
         }
     }
     let vs = db.variants(e.product_id)?;
-    e.quantity = vs.iter().map(|v| v.stock).sum();
     e.sold = vs.iter().map(|v| v.sold).sum();
-    if e.quantity == 0 {
-        e.status = "ausverkauft".into();
-    } else if ended {
-        e.status = "beendet".into();
+    let offered = vs.iter().map(|v| e.offered(v.stock)).sum();
+    listing_state(e, &mut r, offered, left, ended);
+    pulled(db, e, &pushed, before)?;
+    Ok(r)
+}
+
+/// Stores what was read back, if it is something new.
+fn pulled(db: &Db, e: &mut EbayProduct, pushed: &Value, before: (Value, i64, String)) -> DbResult<()> {
+    if *pushed != before.0 {
+        db.set_pushed(e.product_id, pushed)?;
     }
-    if changed {
-        db.set_pushed(e.product_id, &pushed)?;
-    }
-    if changed || before != (e.quantity, e.sold, e.status.clone()) {
+    if (e.sold, &e.status) != (before.1, &before.2) || *pushed != before.0 {
         e.synced = now();
         db.save_ebay_state(e)?;
-        return Ok(true);
     }
-    Ok(false)
+    Ok(())
 }
 
 /// eBay HTML description → plain text as Layra keeps it (blank line = new paragraph).
@@ -981,62 +1111,82 @@ fn html_to_text(h: &str) -> String {
     lines.join("\n").split("\n\n").map(str::trim).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n")
 }
 
-/// Keeps Layra and eBay in step: pushes articles whose last update failed again, then
-/// reads every listing back. Sales and quantity always come from eBay; price, title, text and
-/// pictures are taken over when they were changed on eBay since Layra last sent them.
+/// Keeps Layra and eBay in step: pushes articles whose last update failed again or that have new
+/// stock, then reads every listing back. Price, title, text, pictures and quantity are taken over
+/// when they were changed on eBay since Layra last sent them.
 pub async fn refresh_all(db: &Db) -> DbResult<usize> {
     let mut changed = 0;
-    for e in db.ebay_products()?.into_iter().filter(|e| e.enabled && !e.error.is_empty()) {
-        // a change in Layra that did not reach eBay (eBay down, token expired …)
-        if sync(db, e.product_id).await.is_ok() {
-            tracing::info!("eBay: Artikel {} nachträglich abgeglichen", e.product_id);
-            changed += 1;
+    let products = db.products()?;
+    let has_pieces = |e: &EbayProduct| products.iter().any(|p| p.id == e.product_id && !p.archived && e.offered(p.stock) > 0);
+    for e in db.ebay_products()?.into_iter().filter(|e| e.enabled) {
+        // a change in Layra that did not reach eBay (eBay down, token expired …), or sold out so far
+        if !e.error.is_empty() || (matches!(e.status.as_str(), "" | "ausverkauft") && has_pieces(&e)) {
+            let _guard = UPDATE.lock().await;
+            if push(db, e.product_id).await.is_ok() {
+                tracing::info!("eBay: Artikel {} nachträglich abgeglichen", e.product_id);
+                changed += 1;
+            }
         }
     }
-    let active: Vec<EbayProduct> = db
-        .ebay_products()?
-        .into_iter()
-        .filter(|e| e.status == "aktiv" && (!e.offer_id.is_empty() || !e.group_key.is_empty()))
-        .collect();
+    let on_ebay = |e: &EbayProduct| e.status == "aktiv" && (!e.offer_id.is_empty() || !e.group_key.is_empty());
+    let active: Vec<i64> = db.ebay_products()?.iter().filter(|e| on_ebay(e)).map(|e| e.product_id).collect();
     if active.is_empty() {
         return Ok(changed);
     }
     let api = Api::new(db).await?;
-    for mut e in active {
+    for id in active {
+        let _guard = UPDATE.lock().await;
+        let Some(mut e) = db.ebay_product(id)?.filter(on_ebay) else { continue };
         let r = if e.group_key.is_empty() { pull_changes(db, &api, &mut e).await } else { pull_group(db, &api, &mut e).await };
         match r {
-            Ok(true) => changed += 1,
-            Ok(false) => {}
-            Err(msg) => tracing::warn!("eBay-Abgleich Artikel {}: {msg}", e.product_id),
+            Ok(r) => {
+                changed += usize::from(r.changed);
+                if r.push {
+                    if let Err(msg) = push(db, id).await {
+                        tracing::warn!("eBay: Artikel {id}: {msg}");
+                    }
+                }
+            }
+            Err(msg) => tracing::warn!("eBay-Abgleich Artikel {id}: {msg}"),
         }
     }
     Ok(changed)
 }
 
-/// Reads one listing back from eBay. Returns whether anything changed in Layra.
-async fn pull_changes(db: &Db, api: &Api, e: &mut EbayProduct) -> DbResult<bool> {
+/// Reads one listing back from eBay.
+async fn pull_changes(db: &Db, api: &Api, e: &mut EbayProduct) -> DbResult<Pulled> {
     let v = api.get(&format!("/sell/inventory/v1/offer/{}", e.offer_id)).await?;
     let mut pushed = db.pushed(e.product_id);
-    let mut changed = false;
+    let mut r = Pulled::default();
+    let before = (pushed.clone(), e.sold, e.status.clone());
 
     // sales and quantity
     let sold = v.pointer("/listing/soldQuantity").and_then(Value::as_i64).unwrap_or(e.sold);
-    let available = v.get("availableQuantity").and_then(Value::as_i64);
     let ended = v.pointer("/listing/listingStatus").and_then(Value::as_str) == Some("ENDED");
-    let before = (e.quantity, e.sold, e.status.clone());
     if sold > e.sold {
-        // every sale lowers the stock in Layra too
-        e.quantity = (e.quantity - (sold - e.sold)).max(0);
         e.sold = sold;
+        r.changed = true;
     }
-    if let Some(a) = available {
-        e.quantity = a.max(0);
+    let mut stock = product(db, e.product_id)?.stock;
+    let mut left = e.offered(stock);
+    if let Some(a) = v.get("availableQuantity").and_then(Value::as_i64).map(|a| a.max(0)) {
+        left = a;
+        match compare(e, stock, a, pushed.get("quantity").and_then(Value::as_i64)) {
+            Quantity::Same => {}
+            Quantity::Push => r.push = true,
+            Quantity::Take(n) => {
+                db.set_product_stock(e.product_id, n, &crate::inventory::Move::new("ebay"))?;
+                stock = n;
+                r.changed = true;
+                r.push = n != a;
+            }
+        }
+        if let Some(q) = pushed.get_mut("quantity") {
+            *q = json!(a);
+        }
     }
-    if e.quantity == 0 {
-        e.status = "ausverkauft".into();
-    } else if ended {
-        e.status = "beendet".into();
-    }
+    let offered = e.offered(stock);
+    listing_state(e, &mut r, offered, left, ended);
 
     // price changed on eBay
     let price = v.pointer("/pricingSummary/price/value").and_then(|x| x.as_str().and_then(|t| t.parse::<f64>().ok()).or(x.as_f64()));
@@ -1046,7 +1196,7 @@ async fn pull_changes(db: &Db, api: &Api, e: &mut EbayProduct) -> DbResult<bool>
             tracing::info!("eBay: Preis von Artikel {} auf eBay geändert: {was:.2} → {price:.2}", e.product_id);
             e.price = price;
             pushed["price"] = json!(price);
-            changed = true;
+            r.changed = true;
         }
     }
 
@@ -1060,7 +1210,7 @@ async fn pull_changes(db: &Db, api: &Api, e: &mut EbayProduct) -> DbResult<bool>
                 tracing::info!("eBay: Titel von Artikel {} auf eBay geändert", e.product_id);
                 title = t.to_string();
                 pushed["title"] = json!(t);
-                changed = true;
+                r.changed = true;
             }
         }
         let html = v.get("listingDescription").and_then(Value::as_str).or(item.pointer("/product/description").and_then(Value::as_str));
@@ -1069,7 +1219,7 @@ async fn pull_changes(db: &Db, api: &Api, e: &mut EbayProduct) -> DbResult<bool>
                 tracing::info!("eBay: Beschreibung von Artikel {} auf eBay geändert", e.product_id);
                 description = strip_footer(db, &html_to_text(h));
                 pushed["description"] = json!(h);
-                changed = true;
+                r.changed = true;
             }
         }
         if title != e.title || description != e.description {
@@ -1087,19 +1237,12 @@ async fn pull_changes(db: &Db, api: &Api, e: &mut EbayProduct) -> DbResult<bool>
             take_over_images(db, api, e.product_id, &urls).await?;
             tracing::info!("eBay: Bilder von Artikel {} auf eBay geändert", e.product_id);
             pushed["images"] = json!(urls);
-            changed = true;
+            r.changed = true;
         }
     }
 
-    if changed {
-        db.set_pushed(e.product_id, &pushed)?;
-    }
-    if changed || before != (e.quantity, e.sold, e.status.clone()) {
-        e.synced = now();
-        db.save_ebay_state(e)?;
-        return Ok(true);
-    }
-    Ok(false)
+    pulled(db, e, &pushed, before)?;
+    Ok(r)
 }
 
 /// Drops the paragraphs Layra adds to every description (§ 19 note, company name).
@@ -1209,16 +1352,53 @@ mod tests {
         assert_eq!(db.adjust_product_stock(id, 2, &crate::inventory::Move::new("druck")).unwrap(), 5);
         assert_eq!(db.ebay_product(id).unwrap().unwrap().quantity, 5);
         assert_eq!(db.adjust_product_stock(id, -9, &crate::inventory::Move::new("manuell")).unwrap(), 0);
-        // a sale on eBay lowers the stock
-        let mut e = db.ebay_product(id).unwrap().unwrap();
+        // a sale on eBay lowers the stock and what eBay should still have
         db.set_product_stock(id, 4, &crate::inventory::Move::new("manuell")).unwrap();
-        e.quantity = 3;
+        db.set_pushed(id, &json!({ "quantity": 4 })).unwrap();
+        assert!(!sold(&db, id, None, 1, 77).unwrap(), "from the shelf");
+        assert_eq!((product(&db, id).unwrap().stock, db.pushed(id)["quantity"].as_i64()), (3, Some(3)));
+        let m = db.stock_moves(Some(id), 1).unwrap().remove(0);
+        assert_eq!((m.reason.as_str(), m.order_id), ("ebay", Some(77)));
+        // saving what eBay said about the listing leaves the stock alone
+        let e = db.ebay_product(id).unwrap().unwrap();
+        db.adjust_product_stock(id, 2, &crate::inventory::Move::new("druck")).unwrap();
         db.save_ebay_state(&e).unwrap();
-        assert_eq!(product(&db, id).unwrap().stock, 3);
+        assert_eq!((product(&db, id).unwrap().stock, db.ebay_product(id).unwrap().unwrap().quantity), (5, 5));
+        db.adjust_product_stock(id, -2, &crate::inventory::Move::new("manuell")).unwrap();
         // keeping the stock when the article is saved without one
         db.update_product(id, &ProductInput { name: "Vase".into(), price: 9.5, ..Default::default() }).unwrap();
         assert_eq!(product(&db, id).unwrap().stock, 3);
         assert!(db.set_product_stock(id, -1, &crate::inventory::Move::new("manuell")).is_err());
+    }
+
+    #[test]
+    fn quantity_on_ebay_against_the_stock() {
+        let db = Db::open_memory();
+        let id = db.create_product(&ProductInput { name: "Vase".into(), price: 9.0, stock: Some(4), ..Default::default() }).unwrap();
+        db.set_ebay_product(id, &EbayProductInput { enabled: true, ..Default::default() }).unwrap();
+        let mut e = db.ebay_product(id).unwrap().unwrap();
+        assert_eq!(compare(&e, 4, 4, Some(4)), Quantity::Same);
+        // a print was booked in, eBay does not know it yet
+        assert_eq!(compare(&e, 6, 4, Some(4)), Quantity::Push);
+        // changed on eBay: 4 → 7, and two pieces printed meanwhile
+        assert_eq!(compare(&e, 4, 7, Some(4)), Quantity::Take(7));
+        assert_eq!(compare(&e, 6, 7, Some(4)), Quantity::Take(9));
+        assert_eq!(compare(&e, 4, 2, None), Quantity::Take(2), "never sent a number: eBay is right");
+        // offered without stock: eBay is filled up again, the stock stays
+        e.on_demand = 3;
+        assert_eq!(compare(&e, 0, 2, Some(2)), Quantity::Push);
+        assert_eq!((compare(&e, 0, 3, Some(2)), compare(&e, 5, 3, Some(3))), (Quantity::Same, Quantity::Push));
+
+        let set = |n| db.set_ebay_product(id, &EbayProductInput { enabled: true, on_demand: n, ..Default::default() });
+        assert!(set(Some(51)).is_err() && set(Some(-1)).is_err());
+        set(Some(2)).unwrap();
+        set(None).unwrap();
+        assert_eq!(db.ebay_product(id).unwrap().unwrap().on_demand, 2, "kept");
+        // more than there is: print them, and the shelf stays as it is
+        assert!(sold(&db, id, None, 5, 1).unwrap());
+        assert_eq!(product(&db, id).unwrap().stock, 4);
+        assert!(!sold(&db, id, None, 4, 2).unwrap());
+        assert_eq!(product(&db, id).unwrap().stock, 0);
     }
 
     #[test]
@@ -1240,6 +1420,124 @@ mod tests {
         assert_eq!(html_to_text("<div><b>Neu</b></div><ul><li>a</li><li>b</li></ul>"), "Neu\n- a\n- b");
         let db = Db::open_memory();
         assert_eq!(strip_footer(&db, "Text\n\nGemäß § 19 UStG wird keine Umsatzsteuer berechnet."), "Text");
+    }
+
+    /// Against a mock eBay that keeps the quantity: purchases, prints, an empty shelf and a change
+    /// made on eBay.
+    #[tokio::test]
+    async fn listing_follows_sales_and_prints() {
+        use axum::http::{Method, Uri};
+        use std::sync::{Arc, Mutex};
+        #[derive(Default)]
+        struct Shop {
+            quantity: i64,
+            sold: i64,
+            live: bool,
+            published: usize,
+            orders: Vec<Value>,
+        }
+        let shop: Arc<Mutex<Shop>> = Arc::default();
+        let on_ebay = shop.clone();
+        let app = axum::Router::new().fallback(move |m: Method, u: Uri, body: String| {
+            let mut s = on_ebay.lock().unwrap();
+            let body: Value = serde_json::from_str(&body).unwrap_or_default();
+            let v = match (m, u.path()) {
+                (_, "/identity/v1/oauth2/token") => json!({ "access_token": "tok", "expires_in": 7200 }),
+                (_, "/sell/fulfillment/v1/order") => json!({ "orders": s.orders, "total": s.orders.len() }),
+                (_, p) if p.ends_with("create_image_from_file") => json!({ "imageUrl": "https://i.ebayimg.com/1" }),
+                (Method::GET, "/sell/inventory/v1/offer/O1") => json!({
+                    "availableQuantity": s.quantity, "listing": { "soldQuantity": s.sold, "listingStatus": if s.live { "ACTIVE" } else { "ENDED" } }
+                }),
+                (Method::POST | Method::PUT, p) if p.starts_with("/sell/inventory/v1/offer") && body["availableQuantity"].is_i64() => {
+                    s.quantity = body["availableQuantity"].as_i64().unwrap();
+                    json!({ "offerId": "O1" })
+                }
+                (_, p) if p.ends_with("/publish") => {
+                    (s.live, s.published) = (true, s.published + 1);
+                    json!({ "listingId": format!("11{}", s.published) })
+                }
+                _ => json!({}),
+            };
+            async move { axum::Json(v) }
+        });
+        let _guard = crate::ebay::TEST_LOCK.lock().await;
+        let lis = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        std::env::set_var("LAYRA_EBAY_API", format!("http://{}", lis.local_addr().unwrap()));
+        tokio::spawn(async move { axum::serve(lis, app).await.unwrap() });
+        crate::ebay::clear_token_for_tests();
+        let db = Db::open_memory();
+        db.write_ebay(&crate::ebay::EbaySettings {
+            client_id: "app".into(), client_secret: "sec".into(), ru_name: "ru".into(), refresh_token: "rt".into(),
+            category_id: "29511".into(), payment_policy: "P".into(), return_policy: "R".into(), fulfillment_policy: "F".into(),
+            postal_code: "10115".into(), country: "DE".into(), marketplace: "EBAY_DE".into(), ..Default::default()
+        })
+        .unwrap();
+        let id = db.create_product(&ProductInput { name: "Vase".into(), price: 9.0, ..Default::default() }).unwrap();
+        db.add_product_image(id, "a.jpg", "", b"GIF89a").unwrap();
+        let buy = |n: i64| {
+            let mut s = shop.lock().unwrap();
+            (s.quantity, s.sold) = (s.quantity - n, s.sold + n);
+            s.live = s.quantity > 0;
+            let order = json!({
+                "orderId": format!("O-{}", s.sold), "orderPaymentStatus": "PAID", "orderFulfillmentStatus": "NOT_STARTED", "buyer": { "username": "kaeufer" },
+                "pricingSummary": { "total": { "value": "9.00" } },
+                "lineItems": [{ "lineItemId": "L", "sku": format!("LAYRA-P{id}"), "title": "Vase", "quantity": n, "lineItemCost": { "value": "9.00" } }]
+            });
+            s.orders.push(order);
+        };
+        let look = || async {
+            crate::ebay_orders::fetch(&db).await.unwrap();
+            refresh_all(&db).await.unwrap();
+        };
+        // (stock in Layra, quantity on eBay)
+        let both = || (product(&db, id).unwrap().stock, shop.lock().unwrap().quantity);
+        let status = || db.ebay_product(id).unwrap().unwrap().status;
+        let on_demand = |n| db.set_ebay_product(id, &EbayProductInput { enabled: true, on_demand: Some(n), ..Default::default() }).unwrap();
+        let print = |n| db.adjust_product_stock(id, n, &crate::inventory::Move::new("druck")).unwrap();
+
+        // nothing there: offered all the same, and again after a purchase
+        on_demand(2);
+        assert_eq!((sync(&db, id).await.unwrap().status.as_str(), both()), ("aktiv", (0, 2)));
+        buy(1);
+        look().await;
+        assert_eq!(both(), (0, 2));
+        let order = db.orders().unwrap().remove(0);
+        assert!(db.items(order.id).unwrap()[0].to_print);
+
+        // printed for the shelf: the next look brings it to eBay
+        print(5);
+        look().await;
+        assert_eq!(both(), (5, 5));
+        on_demand(0);
+        // bought while the article is saved: the piece is not offered again
+        buy(1);
+        sync(&db, id).await.unwrap();
+        assert_eq!(both(), (4, 4));
+        let second = db.orders().unwrap().into_iter().find(|o| o.id != order.id).unwrap();
+        assert!(!db.items(second.id).unwrap()[0].to_print, "from the shelf");
+
+        // changed on eBay
+        shop.lock().unwrap().quantity = 6;
+        look().await;
+        assert_eq!(both(), (6, 6));
+
+        // sold out, printed again: back on eBay by itself
+        buy(6);
+        look().await;
+        assert_eq!((both(), status().as_str()), ((0, 0), "ausverkauft"));
+        look().await;
+        assert_eq!(shop.lock().unwrap().published, 1);
+        print(1);
+        look().await;
+        assert_eq!((both(), status().as_str(), shop.lock().unwrap().published), ((1, 1), "aktiv", 2));
+
+        // ended by hand on eBay: that stays
+        shop.lock().unwrap().live = false;
+        print(1);
+        look().await;
+        look().await;
+        assert_eq!((status().as_str(), shop.lock().unwrap().published), ("beendet", 2));
+        std::env::remove_var("LAYRA_EBAY_API");
     }
 
     /// Against a mock eBay: an article gets variants → its single listing ends and one

@@ -48,6 +48,12 @@ pub fn may_be_sliced(name: &str) -> bool {
     [".gcode", ".gco", ".3mf"].iter().any(|e| n.ends_with(e))
 }
 
+/// Plain G-code. Layra keeps only its values: such a file easily has 100 MB.
+pub fn is_gcode(name: &str) -> bool {
+    let n = name.to_lowercase();
+    n.ends_with(".gcode") || n.ends_with(".gco")
+}
+
 /// Reads the values of a sliced file. None if there are none, e.g. a project that was not sliced.
 pub fn read(name: &str, data: &[u8]) -> Option<Sliced> {
     let s = if data.starts_with(b"PK") {
@@ -243,6 +249,32 @@ fn project(data: &[u8]) -> Option<Sliced> {
 }
 
 // ---------- use in Layra ----------
+
+/// Name of the spool color the file uses most of, empty if no spool fits.
+pub fn color_name(s: &Sliced, spools: &[Spool]) -> String {
+    let main = s.filaments.iter().filter(|f| !f.color.is_empty()).max_by(|a, b| a.grams.total_cmp(&b.grams));
+    main.and_then(|f| spools_for(spools, &f.material, &f.color).first().map(|s| s.color_name.trim().to_string())).unwrap_or_default()
+}
+
+/// "PLA, Schwarz und Weiß": material and color names of the spools a file asks for.
+pub fn describe(files: &[(String, Sliced)], spools: &[Spool]) -> String {
+    let (mut materials, mut colors): (Vec<&str>, Vec<&str>) = (Vec::new(), Vec::new());
+    for f in files.iter().flat_map(|(_, s)| &s.filaments).filter(|f| !f.material.is_empty()) {
+        if !materials.contains(&f.material.as_str()) {
+            materials.push(&f.material);
+        }
+        let spool = spools_for(spools, &f.material, &f.color).first().map(|s| s.color_name.trim()).unwrap_or("");
+        if !f.color.is_empty() && !spool.is_empty() && !colors.contains(&spool) {
+            colors.push(spool);
+        }
+    }
+    let and = |l: &[&str]| match l {
+        [] => String::new(),
+        [one] => one.to_string(),
+        [first @ .., last] => format!("{} und {last}", first.join(", ")),
+    };
+    [and(&materials), and(&colors)].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(", ")
+}
 
 /// Spools with this filament, the closest color first. Without a color all of the material.
 fn spools_for<'a>(spools: &'a [Spool], material: &str, color: &str) -> Vec<&'a Spool> {

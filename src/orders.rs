@@ -370,6 +370,10 @@ pub struct Product {
     pub location: String,
     /// Shipping method (Versandart): its eBay policy and the shipping position in orders.
     pub shipping_id: Option<i64>,
+    /// Pieces one print gives; finished prints go on stock by themselves (0 = they do not).
+    pub print_pieces: i64,
+    /// Below this stock the article is on the to-do list to be printed again (0 = never).
+    pub min_stock: i64,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -386,6 +390,11 @@ pub struct ProductInput {
     pub location: Option<String>,
     /// Shipping method; None keeps it, 0 removes it.
     pub shipping_id: Option<i64>,
+    /// None keeps them.
+    pub print_pieces: Option<i64>,
+    pub min_stock: Option<i64>,
+    /// What one print takes, e.g. from a sliced file; None keeps it.
+    pub calc: Option<crate::item_calc::ItemCalc>,
 }
 
 /// A customer from earlier orders.
@@ -864,7 +873,10 @@ impl Db {
     pub fn products(&self) -> DbResult<Vec<Product>> {
         let c = self.c();
         let mut st = c
-            .prepare("SELECT id, name, description, price, cost, archived, stock, location, shipping_id FROM products ORDER BY archived, name COLLATE NOCASE")
+            .prepare(
+                "SELECT id, name, description, price, cost, archived, stock, location, shipping_id, print_pieces, min_stock
+                 FROM products ORDER BY archived, name COLLATE NOCASE",
+            )
             .map_err(err)?;
         let rows = st
             .query_map([], |r| {
@@ -878,6 +890,8 @@ impl Db {
                     stock: r.get(6)?,
                     location: r.get(7)?,
                     shipping_id: r.get(8)?,
+                    print_pieces: r.get(9)?,
+                    min_stock: r.get(10)?,
                 })
             })
             .map_err(err)?;
@@ -893,6 +907,24 @@ impl Db {
         }
         if p.stock.is_some_and(|n| n < 0) {
             return Err("Der Bestand kann nicht negativ sein".into());
+        }
+        if [p.print_pieces, p.min_stock].into_iter().flatten().any(|n| !(0..=10_000).contains(&n)) {
+            return Err("Ungültige Stückzahl".into());
+        }
+        Ok(())
+    }
+
+    /// What the article input says about its prints.
+    fn set_product_print(&self, id: i64, p: &ProductInput) -> DbResult<()> {
+        if let Some(n) = p.print_pieces {
+            self.c().execute("UPDATE products SET print_pieces = ?2 WHERE id = ?1", params![id, n]).map_err(err)?;
+        }
+        if let Some(n) = p.min_stock {
+            self.c().execute("UPDATE products SET min_stock = ?2 WHERE id = ?1", params![id, n]).map_err(err)?;
+        }
+        if let Some(c) = &p.calc {
+            let c = crate::item_calc::ItemCalc { result: Some(crate::item_calc::compute(self, c)), ..c.clone() };
+            self.set_product_calc(id, &c)?;
         }
         Ok(())
     }
@@ -913,6 +945,7 @@ impl Db {
         if let Some(sid) = p.shipping_id.filter(|s| *s > 0) {
             self.set_product_shipping(id, Some(sid))?;
         }
+        self.set_product_print(id, p)?;
         Ok(id)
     }
 
@@ -938,7 +971,7 @@ impl Db {
         if let Some(sid) = p.shipping_id {
             self.set_product_shipping(id, Some(sid).filter(|s| *s > 0))?;
         }
-        Ok(())
+        self.set_product_print(id, p)
     }
 
     pub fn delete_product(&self, id: i64) -> DbResult<()> {
@@ -988,9 +1021,9 @@ impl Db {
         Ok(())
     }
 
-    /// The position is not on the shelf and has to be printed.
-    pub fn set_to_print(&self, item_id: i64) -> DbResult<()> {
-        self.c().execute("UPDATE order_items SET to_print = 1 WHERE id = ?1", params![item_id]).map_err(err)?;
+    /// The position is not on the shelf and has to be printed, or it is there after all.
+    pub fn set_to_print(&self, item_id: i64, on: bool) -> DbResult<()> {
+        self.c().execute("UPDATE order_items SET to_print = ?2 WHERE id = ?1", params![item_id, on as i64]).map_err(err)?;
         Ok(())
     }
 
@@ -1235,7 +1268,7 @@ mod tests {
         db.delete_job(job).unwrap();
         assert!(db.spool(spool).unwrap().unwrap().used_g.abs() < 1e-6);
 
-        let p = db.create_product(&ProductInput { name: "Schlüsselanhänger".into(), description: "PLA, Wunschfarbe".into(), price: 3.5, cost: 0.4, archived: false, stock: None, location: None, shipping_id: None }).unwrap();
+        let p = db.create_product(&ProductInput { name: "Schlüsselanhänger".into(), description: "PLA, Wunschfarbe".into(), price: 3.5, cost: 0.4, archived: false, stock: None, location: None, shipping_id: None, ..Default::default() }).unwrap();
         assert!(db.create_product(&ProductInput::default()).is_err());
         let o = db.create_order(&OrderInput { title: "Shop".into(), customer_name: "Erika".into(), customer_address: "Weg 2".into(), ..OrderInput::default() }).unwrap();
         db.add_product_item(o, p, 4.0, None).unwrap();

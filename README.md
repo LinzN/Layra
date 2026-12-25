@@ -38,9 +38,17 @@ Snapmaker U1 ──► snapmaker2mqtt ──► MQTT broker ──► Layra ─�
   How to reach Layra from outside (HTTPS address or VPN, Apache and nginx examples) is in the
   [manual](docs/handbuch.md).
 - **Inventory of finished prints** – each article has a stock and a storage place; book pieces in straight from a print
-  (*Ins Inventar*, also several prints as one object), take them out for an order, see every change with its reason. eBay always offers exactly this stock.
+  (*Ins Inventar*, also several prints as one object), see every change with its reason. eBay offers this stock.
+- **Prints of articles book themselves in** – Layra knows the article of a finished print by the linked model or the file
+  name and books its pieces: first for orders that wait for it, the rest on stock. Variants are found by the file name or
+  the color of the spool; if it is not clear, the owner is asked. An article below its minimum stock is on the to-do list.
+- **Articles from files** – drop the sliced file, the 3D model and photos on the article list: name, print time, filament,
+  cost, price (with margin and eBay fees), pieces per print and pictures are filled in. Large G-code files are read in the
+  browser, only their values are sent.
+- **eBay without stock** – an article can stay buyable with a fixed number of pieces; what is sold beyond the stock comes
+  on the to-do list to be printed.
 - **eBay articles and orders** – catalog articles marked "bei eBay anbieten" are listed and kept in sync (price, texts,
-  pictures, stock; archive/delete ends the listing); sales lower the stock. Two-way: every 10 minutes Layra retries failed
+  pictures, stock; archive/delete ends the listing); every purchase lowers the stock. Two-way: every 10 minutes Layra retries failed
   pushes and reads each listing back (price, title, text, pictures changed on eBay are taken over). Paid eBay orders become Layra orders
   (buyer address, positions, shipping), a bought custom listing is linked to its order, and shipping with carrier and
   tracking number is reported back (Fulfillment API). Polled every 10 minutes. Each eBay order gets an invoice with the
@@ -386,13 +394,16 @@ All data is available as JSON under `/api` (same login as the web UI):
 | `POST /api/orders/{id}/products`   | `{"product_id": 3, "quantity": 2}`                   |
 | `POST /api/orders/{id}/copy`       | copy an order                                        |
 | `GET /api/orders/{id}/quote`       | quote as PDF                                         |
-| `GET /api/todo`                    | what waits for the owner, most urgent first: `{todo:[{order_id, number, name, customer, source, key, title, hint, warn, state, due, days}]}` |
+| `GET /api/todo`                    | what waits for the owner, most urgent first: `{todo:[{order_id, number, name, customer, source, key, title, hint, warn, state, due, days, product_id, job_id}]}`; entries of articles have `order_id` 0 |
 | `POST /api/orders/{id}/steps`      | tick a step of the flow off: `{"step":"packen","done":true}`; `bestand` with `book:true` puts the pieces back on stock, `nachdruck` (optional `item_id`) prints again |
 | `PUT /api/jobs/{id}/order`         | `{"order_id": 7}` links a print to an order without a position, `null` takes the link away |
+| `PUT /api/jobs/{id}/stock`         | `{"skip": true}`: the print of an article does not go on stock |
+| `POST /api/slice/read`             | what sliced files (multipart) say about an article: `{name, details, print_pieces, mode, variants, shortage, calc}` or `null`; `?mode=teile\|varianten` for several files |
+| `POST /api/slice/calc`             | calculates a print again (cost, price, fees); nothing is stored |
 | `POST /api/orders/{id}/slice`      | read print time and filament from sliced files of the order: `{files:[id], item_id?, pieces?}` |
 | `POST /api/orders/{id}/send-quote` | quote with one click `{ebay, shipping_id?}`: eBay listing, PDF and mail |
 | `GET/POST /api/orders/{id}/message` | suggested mail `?kind=angebot\|rueckfrage\|absage` / send a question or refusal `{kind, mail, to, subject, body}` |
-| `GET/PUT /api/automation`          | `{link_prints, quote_within, ship_within, remind_after, end_quotes}` |
+| `GET/PUT /api/automation`          | `{link_prints, stock_prints, quote_within, ship_within, remind_after, end_quotes}` |
 | `PUT /api/orders/{id}/discount`    | `{"code":"DENNIS10"}` uses a discount code (empty removes it) |
 | `GET/POST /api/discount-codes`, `PUT/DELETE /api/discount-codes/{id}` | discount codes `{code, kind:"prozent"\|"betrag", value, min_total, valid_from, valid_until, max_uses, active, note, ebay}`; list adds `uses`, `given`, `revenue`, `ebay_promotion_id`, `ebay_status`, `ebay_error`. `ebay:true` keeps an eBay coded coupon (Marketing API, private, all listings) in line |
 | `POST /api/discount-codes/ebay-sync` | sync all eBay coupons now (else every 10 minutes) |
@@ -452,6 +463,7 @@ src/
 ├── calc.rs      # cost model
 ├── orders.rs    # orders, positions, invoices, company data
 ├── workflow.rs  # steps of an order, to-do list, prints find their order
+├── article_prints.rs # prints of articles: which article, pieces on stock, calculation of a print
 ├── quotes.rs    # quotes, questions, refusals, reminder and end of a quote
 ├── slicer.rs    # print time and filament from G-code and sliced 3MF files
 ├── invoice.rs   # invoice layout

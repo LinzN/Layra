@@ -662,6 +662,8 @@ impl Db {
         .chain(crate::shipping::MIGRATIONS.iter().copied())
         .chain(crate::library::MIGRATIONS.iter().copied())
         .chain(crate::variants::MIGRATIONS.iter().copied())
+        .chain(crate::ebay_products::MIGRATIONS.iter().copied())
+        .chain(crate::article_prints::MIGRATIONS.iter().copied())
         .chain(crate::auth::MIGRATIONS.iter().copied())
         .chain(crate::two_factor::MIGRATIONS.iter().copied())
         {
