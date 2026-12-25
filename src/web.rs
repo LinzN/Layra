@@ -1309,7 +1309,7 @@ async fn list_products(State(st): State<AppState>) -> ApiResult<Value> {
         v["ebay"] = json!(listing);
         v["etsy"] = json!(etsy.iter().find(|e| e.product_id == p.id));
         // estimated eBay fees per piece (on price + shipping), for the profit column
-        if listing.is_some_and(|e| e.enabled || e.status == "aktiv") {
+        if settings.fee_all_orders || listing.is_some_and(|e| e.enabled || e.status == "aktiv") {
             let shipping = p.shipping_id.and_then(|id| st.db.shipping_method(id).ok().flatten()).map(|m| m.price).unwrap_or(0.0);
             v["ebay_fee"] = json!(settings.estimate_fee(p.price + shipping));
         }
@@ -2277,14 +2277,7 @@ async fn shop_options(State(st): State<AppState>) -> ApiResult<Value> {
 /// eBay fees for shop requests: every sale of the print service runs through an eBay listing
 /// (Niklas, 2026-12-25). Shipping is the cheapest shipping method, which the buyer pays on eBay.
 fn shop_fees(db: &Db) -> crate::shop::SaleFees {
-    let shipping = db
-        .shipping_methods()
-        .unwrap_or_default()
-        .iter()
-        .filter(|m| !m.archived && m.price > 0.0)
-        .map(|m| m.price)
-        .fold(None, |a: Option<f64>, p| Some(a.map_or(p, |a| a.min(p))))
-        .unwrap_or(0.0);
+    let shipping = db.cheapest_shipping();
     crate::shop::SaleFees { fees: db.ebay_settings().channel_fees(), shipping }
 }
 

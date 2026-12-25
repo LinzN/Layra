@@ -96,6 +96,9 @@ pub struct EbaySettings {
     /// … and above it.
     pub fee_fixed_high: f64,
     pub fee_fixed_limit: f64,
+    /// Every sale runs through eBay: estimate the fee for every order, also before it is listed
+    /// (Niklas, 2026-12-25). Off: only eBay orders and running custom listings.
+    pub fee_all_orders: bool,
 }
 
 /// eBay.de fees for business sellers since 1 July 2026 (incl. German VAT, which eBay
@@ -132,6 +135,7 @@ impl Default for EbaySettings {
             fee_fixed: FEE_BUSINESS.1,
             fee_fixed_high: FEE_BUSINESS.2,
             fee_fixed_limit: FEE_BUSINESS.3,
+            fee_all_orders: true,
         }
     }
 }

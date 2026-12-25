@@ -129,8 +129,35 @@ impl Db {
                 None => OrderFees { amount: settings.estimate_fee(e.total), estimated: true, source: "bestellung", platform: "ebay" },
             });
         }
-        let l = self.ebay_listing(order_id).filter(|l| l.status == "aktiv")?;
-        Some(OrderFees { amount: settings.estimate_fee(l.price), estimated: true, source: "angebot", platform: "ebay" })
+        if let Some(l) = self.ebay_listing(order_id).filter(|l| l.status == "aktiv") {
+            return Some(OrderFees { amount: settings.estimate_fee(l.price), estimated: true, source: "angebot", platform: "ebay" });
+        }
+        // everything is sold on eBay: estimate on the order total; without a shipping position
+        // the buyer pays the shipping on eBay, too (the cheapest method, as the shop estimate)
+        if !settings.fee_all_orders {
+            return None;
+        }
+        let order = self.order(order_id).ok().flatten()?;
+        if order.status == "storniert" {
+            return None;
+        }
+        let items = self.items(order_id).ok()?;
+        let mut total: f64 = items.iter().map(|i| i.total()).sum();
+        if !items.iter().any(|i| crate::discounts::is_shipping(&i.description)) {
+            total += self.cheapest_shipping();
+        }
+        Some(OrderFees { amount: settings.estimate_fee(total), estimated: true, source: "auftrag", platform: "ebay" })
+    }
+
+    /// Price of the cheapest shipping method the buyer pays (0 without methods).
+    pub fn cheapest_shipping(&self) -> f64 {
+        self.shipping_methods()
+            .unwrap_or_default()
+            .iter()
+            .filter(|m| !m.archived && m.price > 0.0)
+            .map(|m| m.price)
+            .fold(None, |a: Option<f64>, p| Some(a.map_or(p, |a: f64| a.min(p))))
+            .unwrap_or(0.0)
     }
 
     /// (Layra order, fulfillment, cancelled, payment, invoice)
@@ -634,8 +661,15 @@ mod tests {
         // private seller: no fees
         let privat = crate::ebay::EbaySettings { fee_seller: "privat".into(), fee_percent: 0.0, fee_fixed: 0.0, fee_fixed_high: 0.0, ..settings };
         assert_eq!(privat.estimate_fee(17.29), 0.0);
-        // orders without eBay have no fees
+        // every sale runs through eBay: other orders are estimated on their total
         let plain = db.create_order(&OrderInput { title: "Shop".into(), ..Default::default() }).unwrap();
+        db.add_item(plain, &ItemInput { description: "Druck".into(), quantity: Some(1.0), unit_price: 15.87, ..Default::default() }).unwrap();
+        db.add_item(plain, &ItemInput { description: "Versand\nDHL Päckchen M".into(), quantity: Some(1.0), unit_price: 5.49, ..Default::default() }).unwrap();
+        let f = db.order_fees(plain, &db.ebay_settings()).unwrap();
+        assert_eq!((f.amount, f.estimated, f.source), (3.44, true, "auftrag"));
+        let off = crate::ebay::EbaySettings { fee_all_orders: false, ..db.ebay_settings() };
+        assert!(db.order_fees(plain, &off).is_none(), "only eBay orders when switched off");
+        db.set_order_status(plain, "storniert").unwrap();
         assert!(db.order_fees(plain, &db.ebay_settings()).is_none());
     }
 
