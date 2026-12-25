@@ -1249,7 +1249,87 @@ async fn get_item_calc(State(st): State<AppState>, Path(id): Path<i64>) -> ApiRe
     let (order_id, _) = st.db.item_order(id)?;
     let item = st.db.items(order_id)?.into_iter().find(|i| i.id == id).ok_or_else(|| bad("Position nicht gefunden"))?;
     let (hard, soft) = price_lock(&st.db, order_id);
-    Ok(Json(json!({ "calc": st.db.item_calc(id)?, "item": item, "locked": hard, "warn": soft })))
+    let mut calc = st.db.item_calc(id)?;
+    let mut rebuilt = false;
+    if calc.is_none() {
+        // positions from before 2.52.0: calculate again from what the order still knows
+        calc = rebuild_calc(&st.db, order_id, &item).await;
+        if let Some(c) = calc.as_mut() {
+            c.result = Some(crate::item_calc::compute(&st.db, c));
+            rebuilt = true;
+        }
+    }
+    Ok(Json(json!({ "calc": calc, "rebuilt": rebuilt, "item": item, "locked": hard, "warn": soft })))
+}
+
+/// Calculation of a position that has none stored: a tracked print from its real data, a shop
+/// request from its 3D file and the material, colors and quality in the description.
+async fn rebuild_calc(db: &Db, order_id: i64, item: &crate::orders::Item) -> Option<crate::item_calc::ItemCalc> {
+    use crate::item_calc::{Filament, ItemCalc};
+    let ebay = db.ebay_settings();
+    let channel = if ebay.fee_all_orders { "ebay" } else { "direkt" }.to_string();
+    let shipping = if channel == "ebay" { db.cheapest_shipping() } else { 0.0 };
+    let today = chrono::Local::now().format("%d.%m.%Y").to_string();
+    if let Some(job) = item.job_id.and_then(|j| db.job(j).ok().flatten()) {
+        let usages = db.usages(job.id).ok()?;
+        let filaments = usages
+            .iter()
+            .filter(|u| u.grams > 0.0)
+            .map(|u| Filament {
+                label: u.spool_id.and_then(|s| db.spool(s).ok().flatten()).map(|s| s.label()).unwrap_or_else(|| format!("Kopf {}", u.toolhead + 1)),
+                grams: u.grams,
+                price_per_kg: u.cost / u.grams * 1000.0,
+            })
+            .collect();
+        return Some(ItemCalc {
+            source: "druck".into(),
+            hours: job.print_duration / 3600.0,
+            quantity: item.quantity.round().max(1.0) as u32,
+            filaments,
+            printer: job.printer.clone(),
+            cover: Some(job.cover),
+            channel,
+            shipping,
+            per_piece_sale: false,
+            note: format!("Nachgerechnet am {today} aus dem erfassten Druck „{}“ mit deinen heutigen Einstellungen.", job.filename),
+            ..Default::default()
+        });
+    }
+    // shop request: "3D-Druck: name\nPLA, Schwarz (1), Weiß (2), Qualität Standard\nca. 135 × 208 × 4 mm"
+    let order = db.order(order_id).ok().flatten()?;
+    if order.source != "shop" {
+        return None;
+    }
+    let line = item.description.lines().nth(1)?;
+    let parts: Vec<&str> = line.split(", ").map(str::trim).collect();
+    let quality_name = parts.last()?.strip_prefix("Qualität ")?.trim();
+    let material = parts.first()?.to_string();
+    let colors: Vec<String> = parts[1..parts.len() - 1]
+        .iter()
+        .map(|c| c.rsplit_once(" (").filter(|(_, n)| n.ends_with(')')).map(|(c, _)| c).unwrap_or(c).to_string())
+        .collect();
+    let shop = db.shop_settings();
+    let quality = shop.qualities.iter().find(|q| q.name.eq_ignore_ascii_case(quality_name) || q.key.eq_ignore_ascii_case(quality_name))?;
+    let (file, data) = db
+        .files(order_id)
+        .ok()?
+        .into_iter()
+        .filter(|f| crate::preview::is_model(&f.name))
+        .find_map(|f| db.file(f.id).ok().flatten())?;
+    let m = crate::preview::measure_async(file.name.clone(), data).await.ok()?;
+    let req = crate::shop::EstimateRequest {
+        volume_mm3: m.volume_mm3,
+        area_mm2: m.area_mm2,
+        size_mm: m.size_mm,
+        material,
+        color: colors.first().cloned().unwrap_or_default(),
+        colors: if colors.len() > 1 { colors } else { Vec::new() },
+        quality: quality.key.clone(),
+        quantity: item.quantity.round().max(1.0) as u32,
+    };
+    let mut c = run_estimate(db, &req).ok()?.calc?;
+    c.note = format!("Nachgerechnet am {today} aus „{}“ mit deinen heutigen Einstellungen. {}", file.name, c.note);
+    Some(c)
 }
 
 #[derive(Deserialize)]
@@ -1274,6 +1354,9 @@ async fn put_item_calc(State(st): State<AppState>, Path(id): Path<i64>, Json(r):
     let result = crate::item_calc::compute(&st.db, &calc);
     if r.apply.is_empty() {
         return Ok(Json(json!({ "result": result })));
+    }
+    if result.total_cost <= 0.0 || result.price <= 0.0 {
+        return Err(bad("Trag zuerst Druckzeit oder Filament ein, sonst wären Preis und Kosten 0 €"));
     }
     if r.apply == "price" && price_lock(&st.db, order_id).0.is_some() {
         return Err(bad("Das eBay-Angebot läuft noch: übernimm nur die Kosten oder beende es zuerst"));

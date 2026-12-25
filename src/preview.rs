@@ -91,6 +91,67 @@ pub async fn render_async(name: String, data: Vec<u8>) -> Result<Vec<u8>, String
     .map_err(|_| "Die Datei ließ sich nicht zeichnen".to_string())?
 }
 
+/// Size of a model, as the shop measures it for its estimate (in mm).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Measure {
+    pub volume_mm3: f64,
+    pub area_mm2: f64,
+    pub size_mm: [f64; 3],
+}
+
+/// Measures a model off the main threads, one at a time (like `render_async`).
+pub async fn measure_async(name: String, data: Vec<u8>) -> Result<Measure, String> {
+    static ONE: LazyLock<Arc<tokio::sync::Semaphore>> =
+        LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(1)));
+    let permit = ONE.clone().acquire_owned().await.map_err(|e| e.to_string())?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        measure(&name, &data)
+    })
+    .await
+    .map_err(|_| "Die Datei ließ sich nicht lesen".to_string())?
+}
+
+/// Volume (closed mesh), surface and bounding box of a model.
+pub fn measure(name: &str, data: &[u8]) -> Result<Measure, String> {
+    let tris = triangles(name, data)?.0;
+    if tris.is_empty() {
+        return Err("Im Modell sind keine Dreiecke".into());
+    }
+    let (mut vol, mut area) = (0.0f64, 0.0f64);
+    let mut lo = [f64::MAX; 3];
+    let mut hi = [f64::MIN; 3];
+    for t in &tris {
+        let [a, b, c] = t.p.map(|v| v.map(f64::from));
+        vol += (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6.0;
+        let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let w = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let x = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+        area += (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt() / 2.0;
+        for p in [a, b, c] {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+    }
+    Ok(Measure { volume_mm3: vol.abs(), area_mm2: area, size_mm: [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]] })
+}
+
+fn triangles(name: &str, data: &[u8]) -> Result<(Vec<Tri>, Option<Vec<u8>>), String> {
+    let n = name.to_lowercase();
+    let zip = data.starts_with(b"PK\x03\x04");
+    Ok(if n.ends_with(".3mf") || (zip && !n.ends_with(".amf")) {
+        threemf(data)?
+    } else if n.ends_with(".amf") {
+        (amf(data)?, None)
+    } else if n.ends_with(".obj") {
+        (obj(data)?, None)
+    } else {
+        (stl(data)?, None)
+    })
+}
+
 /// Draws the model as PNG. Sliced files without geometry (.gcode.3mf) give their own thumbnail.
 pub fn render(name: &str, data: &[u8]) -> Result<Vec<u8>, String> {
     let n = name.to_lowercase();
@@ -1371,6 +1432,27 @@ mod tests {
             [120.0, 100.0, 0.0],
             "component and build transforms"
         );
+    }
+
+    #[test]
+    fn measures_a_cube() {
+        let s = 20.0f32;
+        let v = [[0.0, 0.0, 0.0], [s, 0.0, 0.0], [s, s, 0.0], [0.0, s, 0.0], [0.0, 0.0, s], [s, 0.0, s], [s, s, s], [0.0, s, s]];
+        let f = [[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]];
+        let mut b = vec![0u8; 80];
+        b.extend_from_slice(&(f.len() as u32).to_le_bytes());
+        for t in f {
+            b.extend_from_slice(&[0u8; 12]);
+            for i in t {
+                for x in v[i] {
+                    b.extend_from_slice(&f32::to_le_bytes(x));
+                }
+            }
+            b.extend_from_slice(&[0, 0]);
+        }
+        let m = measure("cube.stl", &b).unwrap();
+        assert!((m.volume_mm3 - 8000.0).abs() < 0.01 && (m.area_mm2 - 2400.0).abs() < 0.01, "{m:?}");
+        assert_eq!(m.size_mm, [20.0, 20.0, 20.0]);
     }
 
     #[test]

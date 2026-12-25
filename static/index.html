@@ -1435,11 +1435,11 @@ async function itemCalcDialog(itemId) {
   const stored = r.calc;
   const c = stored ? JSON.parse(JSON.stringify(stored)) : { source: "kalkulator", hours: 0, quantity: Math.max(1, Math.round(it.quantity)), filaments: [{ label: "", grams: 0, price_per_kg: 20 }], labor_minutes: 0, extras: 0, printer: "", material: "", cover: null, heater_w: null, color_fee: 0, min_price: 0, channel: "ebay", shipping: 0, per_piece_sale: true, note: "" };
   if (!c.filaments.length) c.filaments.push({ label: "", grams: 0, price_per_kg: 20 });
-  const old = stored && stored.result;
-  const src = { shop: "Preisschätzung der Shop-Anfrage", kalkulator: "Kalkulator" }[c.source] || c.source;
+  const old = stored && !r.rebuilt && stored.result;
+  const src = { shop: "Preisschätzung der Shop-Anfrage", kalkulator: "Kalkulator", druck: "erfasster Druck" }[c.source] || c.source;
   const hm = (h) => { const m = Math.round((+h || 0) * 60); return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min`; };
   const body = `
-    <p class="small muted" style="margin:0 0 10px">${stored ? `Aus: ${esc(src)}${c.edited ? " · von dir angepasst" : ""}${c.note ? `<br>${esc(c.note)}` : ""}` : "Für diese Position ist keine Kalkulation gespeichert (ältere Aufträge, freie Positionen oder erfasste Drucke). Trag die Werte aus dem Slicer ein, dann rechnet Layra sie aus."}
+    <p class="small muted" style="margin:0 0 10px">${stored ? `${r.rebuilt ? `<strong>Nachgerechnet</strong>: Für diese Position war noch keine Kalkulation gespeichert. Die Zahlen können vom damaligen Preis abweichen.<br>` : ""}Aus: ${esc(src)}${c.edited ? " · von dir angepasst" : ""}${c.note ? `<br>${esc(c.note)}` : ""}` : "Für diese freie Position gibt es nichts, woraus Layra rechnen kann. Trag die Werte aus dem Slicer ein, dann rechnet Layra sie aus."}
       <br>Nur für dich: steht nie auf Angebot, Rechnung, in Mails oder bei eBay.</p>
     ${r.locked ? `<p class="small" style="color:var(--bad);margin:0 0 10px">${esc(r.locked)}</p>` : r.warn ? `<p class="small" style="color:var(--warn, #b45309);margin:0 0 10px">${esc(r.warn)}</p>` : ""}
     <div class="form">
@@ -1502,6 +1502,9 @@ async function itemCalcDialog(itemId) {
         ${cmp("Summe", eur(it.unit_price * it.quantity), eur(n.price))}
       </tbody></table>
       ${old ? `<div class="small muted" style="margin-top:8px">Gespeichert berechnet am ${dt(old.at)}: ${eur(old.price)}. Neu gerechnet wird mit deinen heutigen Einstellungen (Strompreis, Marge, Gebühren).</div>` : ""}</div></div>`;
+    // nothing to calculate yet: never set 0 €
+    const empty = !(n.total_cost > 0 && n.price > 0);
+    $("#dlgFoot").querySelectorAll("button[data-apply]").forEach((b) => { b.disabled = empty; b.title = empty ? "Trag zuerst Druckzeit oder Filament ein" : ""; });
   };
   const calc = () => { clearTimeout(timer); timer = setTimeout(async () => { const res = await api(`/items/${itemId}/calc`, { method: "PUT", body: { calc: read() } }); latest = res.result; show(latest); }, 250); };
   const apply = async (mode) => {
@@ -1512,6 +1515,7 @@ async function itemCalcDialog(itemId) {
   buttons.push({ label: "Nur Kosten übernehmen", action: () => apply("cost") });
   if (!r.locked) buttons.push({ label: r.warn ? "Preis trotzdem übernehmen" : "Preis und Kosten übernehmen", cls: "primary", action: () => apply("price") });
   const p = dialog(`Kalkulation: ${it.description.split("\n")[0]}`, body, buttons);
+  [...$("#dlgFoot").querySelectorAll("button")].slice(1).forEach((b) => { b.dataset.apply = "1"; b.disabled = true; });
   $("#dlgForm").addEventListener("input", (e) => { if (e.target.name) calc(); });
   $("#dlgForm").addEventListener("change", (e) => { if (e.target.name === "ch") calc(); });
   $("#icaddf").onclick = () => { c.filaments.push({ label: "", grams: 0, price_per_kg: c.filaments[0] ? c.filaments[0].price_per_kg : 20 }); filRows(); };
@@ -1535,7 +1539,7 @@ views.order = async (id) => {
         <label class="f">Anschrift<textarea name="customer_address" rows="3" placeholder="Straße Nr.&#10;PLZ Ort">${esc(ord.customer_address)}</textarea></label>
         <label class="f">E-Mail<input type="email" name="customer_email" value="${esc(ord.customer_email)}"></label>
         <label class="f">Status<select name="status">${Object.entries(orderStatus).map(([k, [t]]) => `<option value="${k}" ${k === ord.status ? "selected" : ""}>${t}</option>`).join("")}</select></label>
-        <label class="f">Interne Notiz<textarea name="note" rows="2">${esc(ord.note)}</textarea></label>
+        <label class="f">Interne Notiz<textarea name="note" rows="6" data-grow style="min-height:9em;resize:vertical">${esc(ord.note)}</textarea></label>
       </div><div class="row" style="margin-top:14px"><span class="spacer"></span><button class="primary" type="submit">Speichern</button></div></form>
       <div class="grid">
         <div class="card"><div class="row" style="margin-bottom:10px"><h3 style="margin:0">Positionen</h3><span class="spacer"></span>
@@ -1722,6 +1726,8 @@ views.order = async (id) => {
   };
   view.querySelectorAll("[data-edit]").forEach((b) => (b.onclick = () => itemDialog(id, o.positions.find((p) => p.item.id === +b.dataset.edit).item)));
   view.querySelectorAll("[data-calc]").forEach((b) => (b.onclick = () => itemCalcDialog(+b.dataset.calc)));
+  // the internal note grows with its text (shop requests write several lines)
+  view.querySelectorAll("textarea[data-grow]").forEach((t) => { const fit = () => { t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight + 4, 600) + "px"; }; t.addEventListener("input", fit); fit(); });
   view.querySelectorAll("[data-rm]").forEach((b) => (b.onclick = async () => { await api(`/items/${b.dataset.rm}`, { method: "DELETE" }); route(); }));
   $("#odel").onclick = async () => {
     if (!(await confirmDlg("Auftrag löschen?", `Auftrag ${o.number} und seine Positionen werden gelöscht. Die Drucke und bereits erstellte Rechnungen bleiben erhalten.`))) return;

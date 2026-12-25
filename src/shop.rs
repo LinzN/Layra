@@ -211,6 +211,8 @@ pub struct Estimate {
     /// Always false: the price is an estimate.
     pub binding: bool,
     /// eBay fees in the price (every sale runs through an eBay listing), for the whole request.
+    /// Internal: not sent to the shop.
+    #[serde(skip)]
     pub fee: f64,
     /// How the price came about, stored with the order position (internal, never sent to the shop).
     #[serde(skip)]
