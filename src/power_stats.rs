@@ -225,7 +225,7 @@ pub fn material_from_name(filename: &str, known: &[String]) -> Option<String> {
     let words: Vec<String> = filename
         .rsplit_once('.')
         .map_or(filename, |(stem, _)| stem)
-        .split(|c: char| c == '_' || c == ' ' || c == '.')
+        .split(['_', ' ', '.'])
         .map(|w| w.to_uppercase())
         .collect();
     let mut found: Option<&String> = None;
