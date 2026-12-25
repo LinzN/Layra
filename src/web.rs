@@ -3197,10 +3197,20 @@ async fn mail_quote(State(st): State<AppState>, Path(id): Path<i64>, Json(t): Js
         to_customer: true,
     };
     crate::mail::send_logged(&st.db, Some(id), "angebot", m).await?;
-    if o.status == "anfrage" {
+    if quote_moves_status(&st.db, &o) {
         st.db.set_order_status(id, "angebot")?;
     }
     Ok(Json(json!({ "ok": true })))
+}
+
+/// After the quote mail the order shows "Angebot verschickt", also from "offen", unless it was
+/// already bought (eBay/Etsy), has an invoice or is further on (in Arbeit, fertig …).
+fn quote_moves_status(db: &Db, o: &crate::orders::Order) -> bool {
+    matches!(o.status.as_str(), "anfrage" | "offen")
+        && db.ebay_order_for(o.id).is_none()
+        && db.etsy_order_for(o.id).is_none()
+        && db.ebay_listing(o.id).is_none_or(|l| l.status != "verkauft")
+        && !db.invoices().unwrap_or_default().iter().any(|i| i.order_id == Some(o.id) && i.status != "storniert")
 }
 
 async fn mail_invoice(State(st): State<AppState>, Path(id): Path<i64>, Json(t): Json<MailText>) -> ApiResult<Value> {
@@ -3213,4 +3223,23 @@ async fn mail_invoice(State(st): State<AppState>, Path(id): Path<i64>, Json(t): 
     crate::mail::send_logged(&st.db, inv.order_id, "rechnung", m).await?;
     st.db.invoice_mail_sent(id)?;
     Ok(Json(json!({ "ok": true })))
+}
+
+#[cfg(test)]
+mod quote_status_tests {
+    use super::*;
+    use crate::orders::{InvoiceInput, ItemInput, OrderInput};
+
+    #[test]
+    fn quote_mail_moves_open_orders_only() {
+        let db = Db::open_memory();
+        let o = db.create_order(&OrderInput { title: "Test".into(), customer_name: "Max Muster".into(), status: Some("offen".into()), ..Default::default() }).unwrap();
+        db.add_item(o, &ItemInput { description: "Druck".into(), quantity: Some(1.0), unit_price: 10.0, ..Default::default() }).unwrap();
+        assert!(quote_moves_status(&db, &db.order(o).unwrap().unwrap()), "offen → angebot");
+        db.set_order_status(o, "in_arbeit").unwrap();
+        assert!(!quote_moves_status(&db, &db.order(o).unwrap().unwrap()), "in Arbeit stays");
+        db.set_order_status(o, "offen").unwrap();
+        db.create_invoice(o, &InvoiceInput::default()).unwrap();
+        assert!(!quote_moves_status(&db, &db.order(o).unwrap().unwrap()), "with an invoice it stays");
+    }
 }

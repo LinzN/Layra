@@ -540,6 +540,8 @@ Voraussetzungen bei eBay: Gutscheine gibt es nur mit einem **eBay-Shop-Abo**. Au
 | abgerechnet | Rechnung erstellt (setzt Layra automatisch) |
 | storniert | abgesagt |
 
+Schickst du das Angebot per Mail, setzt Layra den Status von selbst auf **Angebot gesendet**, wenn der Auftrag auf Anfrage oder offen stand. Ist er schon gekauft, hat er eine Rechnung oder ist er weiter (in Arbeit, fertig), bleibt der Status. Kauft der Kunde das eBay-Angebot, geht der Auftrag wieder auf **offen**.
+
 ### Angebot
 
 **Angebot (PDF)** erzeugt ein Angebot im gleichen Layout wie die Rechnung, mit Angebotsdatum und „Gültig bis“ (Standard 30 Tage, einstellbar unter Firma & Rechnung). Das Angebot wird nicht gespeichert und bekommt keine eigene Nummer, es trägt die Auftragsnummer. Ändern sich die Positionen, erzeugst du es einfach neu.
