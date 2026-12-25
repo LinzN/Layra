@@ -2491,10 +2491,13 @@ views.help = async () => {
 };
 
 // ---------- calculator ----------
-let calcState = { name: "", hours: 2, minutes: 0, filaments: [{ spool_id: "", grams: 50, price_per_kg: 20 }], labor_minutes: 10, extras: 0, quantity: 1, heater_w: "", printer: "", material: "", cover: null };
+let calcState = { name: "", hours: 2, minutes: 0, filaments: [{ spool_id: "", grams: 50, price_per_kg: 20 }], labor_minutes: 10, extras: 0, quantity: 1, heater_w: "", printer: "", material: "", cover: null, channel: "ebay", shipping_id: "", shipping: 0 };
 views.calc = async () => {
   await loadSpools();
-  const [{ printers: cprinters }, cmats, pstats] = await Promise.all([api("/settings"), api("/materials"), api("/power-stats")]);
+  const [{ printers: cprinters }, cmats, pstats, cship] = await Promise.all([api("/settings"), api("/materials"), api("/power-stats"), api("/shipping-methods")]);
+  const smethods = cship.methods.filter((m) => !m.archived);
+  // first visit: the cheapest shipping method, as the shop estimate does
+  if (!calcState.shipTouched && smethods.length) { const m = smethods.filter((x) => x.price > 0).sort((a, b) => a.price - b.price)[0]; if (m) { calcState.shipping_id = String(m.id); calcState.shipping = m.price; } calcState.shipTouched = true; }
   // material: chosen by hand, else from the first filament with a spool
   const autoMat = () => { const sp = c.filaments.map((f) => spoolCache.find((x) => String(x.id) === String(f.spool_id))).find(Boolean); return sp ? sp.material : ""; };
   const view = $("#view");
@@ -2514,6 +2517,9 @@ views.calc = async () => {
           <label class="f">Material<select data-s="material"><option value="">${autoMat() ? "aus Spule (" + esc(autoMat()) + ")" : "–"}</option>${cmats.map((m) => `<option ${m.name === c.material ? "selected" : ""}>${esc(m.name)}</option>`).join("")}</select></label>
           <label class="f">Aktives Cover<select data-cv><option value="">${(() => { const pr = cprinters.find((p) => p.name === c.printer); return pr ? "wie Drucker (" + (pr.cover ? "mit" : "ohne") + ")" : "egal"; })()}</option><option value="1" ${c.cover === true ? "selected" : ""}>mit Cover</option><option value="0" ${c.cover === false ? "selected" : ""}>ohne Cover</option></select></label>
           <label class="f">Bauraumheizung Ø (W)<input type="number" min="0" step="10" data-h value="${c.heater_w}" placeholder="automatisch" title="leer = aus früheren Drucken gelernt, 0 = ohne Heizung"></label>
+          <label class="f" title="eBay und Etsy berechnen ihre Gebühren auf Preis + Versand. Layra schlägt sie auf, damit deine Marge bleibt.">Verkauf über<select data-ch>${[["ebay", "eBay"], ["etsy", "Etsy"], ["direkt", "direkt (ohne Gebühren)"]].map(([k, t]) => `<option value="${k}" ${c.channel === k ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+          ${c.channel !== "direkt" ? `<label class="f" title="Was der Käufer für den Versand zahlt. Die Gebühren fallen auch darauf an.">Versand${smethods.length ? `<select data-shm><option value="">eigener Betrag</option>${smethods.map((m) => `<option value="${m.id}" ${String(m.id) === String(c.shipping_id) ? "selected" : ""}>${esc(m.name)} (${eur(m.price)})</option>`).join("")}</select>` : ""}</label>
+          <label class="f">Versandpreis (€)<input type="number" min="0" step="0.01" data-shp value="${c.shipping}" ${c.shipping_id ? "disabled" : ""}></label>` : ""}
         </div></div>
         <div class="card"><h3>Filament</h3>
           <table><thead><tr><th>Spule / Material</th><th class="num">Menge (g)</th><th class="num">€/kg</th><th></th></tr></thead>
@@ -2536,7 +2542,7 @@ views.calc = async () => {
       <div class="small muted" style="margin-top:10px">Layra lernt aus fertigen Drucken ab 15 Minuten, deren Strom ein Messgerät gemessen hat (Drucker bzw. eigenes Messgerät der Bauraumheizung). Ab ${pstats.min_prints} Drucken nimmt der Kalkulator und die Preisschätzung im Shop den Durchschnitt statt der eingetragenen Leistung: erst für Drucker und Material, dann für das Material auf allen Druckern, dann für den Drucker. Die Heizung wird nur pro Material gelernt. Drucke mit und ohne aktives Cover zählen getrennt. Eine Spule muss nicht zugeordnet sein: Das Material kommt dann vom Drucker oder aus dem Dateinamen (z. B. „Box_PLA_1h.gcode“), sonst zählt der Druck nur in der Zeile „alle“.</div>
     </div>`;
   const recalc = async () => {
-    const body = { ...c, heater_w: c.heater_w === "" ? null : +c.heater_w, printer: c.printer || null, material: c.material || autoMat() || null,
+    const body = { ...c, shipping: c.channel === "direkt" ? 0 : +c.shipping || 0, heater_w: c.heater_w === "" ? null : +c.heater_w, printer: c.printer || null, material: c.material || autoMat() || null,
       filaments: c.filaments.map((f) => ({ grams: +f.grams || 0, price_per_kg: +f.price_per_kg || 0 })) };
     const r = await api("/calculate", { method: "POST", body });
     const row = (k, v, hint = "") => `<div class="result-row" title="${hint}"><span>${k}</span><span>${v}</span></div>`;
@@ -2550,8 +2556,10 @@ views.calc = async () => {
       ${row("Extras", eur(r.extras))}
       <div class="result-row"><strong>Selbstkosten</strong><strong>${eur(r.total_cost)}</strong></div>
       ${row("Marge", eur(r.margin))}
-      <div class="price"><div class="small muted">Verkaufspreis</div><div class="v">${eur(r.price)}</div>
-        ${c.quantity > 1 ? `<div class="small">${eur(r.price_per_piece)} / Stück · Selbstkosten ${eur(r.cost_per_piece)} / Stück</div>` : ""}</div>
+      ${r.channel !== "direkt" ? row((r.channel === "etsy" ? "Etsy" : "eBay") + "-Gebühren" + (c.quantity > 1 ? ` (${c.quantity} × ${eur(r.fee_per_piece)})` : ""), eur(r.fee), "Auf Preis + Versand (" + eur(r.shipping) + ") je verkauftem Stück, mit den Werten aus Einstellungen. Schon im Verkaufspreis, nur intern.") : ""}
+      <div class="price"><div class="small muted">Verkaufspreis${r.channel !== "direkt" ? (r.channel === "etsy" ? " auf Etsy" : " auf eBay") : ""}</div><div class="v">${eur(r.price)}</div>
+        ${c.quantity > 1 ? `<div class="small">${eur(r.price_per_piece)} / Stück · Selbstkosten ${eur(r.cost_per_piece)} / Stück</div>` : ""}
+        ${r.channel !== "direkt" ? `<div class="small muted">zzgl. Versand ${eur(r.shipping)} · direkt ${eur(r.price_direct_per_piece * c.quantity)}</div>` : ""}</div>
       <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap"><button class="primary" id="c2order">Zu Auftrag hinzufügen</button><button id="c2prod">Als Artikel speichern</button></div>
       <div class="small muted" style="margin-top:10px">Strompreis, Verschleiß, Stundensatz und Marge kommen aus den Einstellungen, die Leistung aus gemessenen Drucken oder den Einstellungen. Kleinunternehmer gem. § 19 UStG – ohne USt.</div>`;
     const desc = () => (c.name.trim() || "3D-Druck") + "\n" + c.filaments.map((f) => { const sp = spoolCache.find((x) => String(x.id) === String(f.spool_id)); return sp ? sp.label : ""; }).filter(Boolean).join(", ");
@@ -2563,6 +2571,9 @@ views.calc = async () => {
   view.querySelectorAll("[data-t]").forEach((el) => (el.oninput = () => { c[el.dataset.t] = el.value; }));
   view.querySelectorAll("[data-s]").forEach((el) => (el.onchange = () => { c[el.dataset.s] = el.value; if (el.dataset.s === "printer") views.calc(); else recalc(); }));
   $("[data-h]", view).oninput = (e) => { c.heater_w = e.target.value; recalc(); };
+  $("[data-ch]", view).onchange = (e) => { c.channel = e.target.value; views.calc(); };
+  if ($("[data-shm]", view)) $("[data-shm]", view).onchange = (e) => { c.shipping_id = e.target.value; const m = smethods.find((x) => String(x.id) === e.target.value); if (m) c.shipping = m.price; views.calc(); };
+  if ($("[data-shp]", view)) $("[data-shp]", view).oninput = (e) => { c.shipping = +e.target.value || 0; recalc(); };
   $("[data-cv]", view).onchange = (e) => { c.cover = e.target.value === "" ? null : e.target.value === "1"; recalc(); };
   view.querySelectorAll("[data-fi]").forEach((el) => (el.oninput = el.onchange = () => {
     const f = c.filaments[+el.dataset.fi];

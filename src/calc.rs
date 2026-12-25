@@ -130,6 +130,42 @@ pub fn job_cost(
     }
 }
 
+/// Fees of a sales channel (eBay, Etsy) per order: total × `rate` + `fixed`, or `fixed_high`
+/// above `limit`. The total is what the buyer pays, shipping included.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ChannelFees {
+    pub rate: f64,
+    pub fixed: f64,
+    pub fixed_high: f64,
+    pub limit: f64,
+}
+
+impl ChannelFees {
+    pub fn fee(&self, total: f64) -> f64 {
+        if !total.is_finite() || total <= 0.0 {
+            return 0.0;
+        }
+        total * self.rate + if total > self.limit { self.fixed_high } else { self.fixed }
+    }
+
+    /// Lowest price (full cents) that leaves `net` after the fees on price + `shipping`.
+    pub fn gross_up(&self, net: f64, shipping: f64) -> f64 {
+        if net <= 0.0 || self.rate >= 1.0 {
+            return net.max(0.0);
+        }
+        let solve = |fixed: f64| (net + shipping * self.rate + fixed) / (1.0 - self.rate);
+        let low = solve(self.fixed);
+        let high = solve(self.fixed_high);
+        let p = if low + shipping <= self.limit { low } else if high + shipping > self.limit { high } else { low.max(high) };
+        let mut p = (p * 100.0 - 1e-6).ceil() / 100.0;
+        // rounding and the step at the limit: make sure the rest really covers `net`
+        while p + shipping - self.fee(p + shipping) < net - 1e-9 {
+            p += 0.01;
+        }
+        p
+    }
+}
+
 /// One filament line in a calculator request.
 #[derive(Clone, Debug, Deserialize)]
 pub struct CalcFilament {
@@ -160,6 +196,13 @@ pub struct CalcRequest {
     /// Heater power learned from earlier prints, used when `heater_w` is none.
     #[serde(skip)]
     pub learned_heater_w: Option<f64>,
+    /// Sales channel: "direkt" (default), "ebay" or "etsy".
+    pub channel: Option<String>,
+    /// Shipping the buyer pays per sale; the channel's fees are charged on it, too.
+    pub shipping: f64,
+    /// Fees of `channel`, filled in from its settings.
+    #[serde(skip)]
+    pub fees: Option<ChannelFees>,
 }
 
 impl Default for CalcRequest {
@@ -177,6 +220,9 @@ impl Default for CalcRequest {
             material: None,
             cover: None,
             learned_heater_w: None,
+            channel: None,
+            shipping: 0.0,
+            fees: None,
         }
     }
 }
@@ -203,6 +249,14 @@ pub struct CalcResult {
     /// Where the printer power comes from (empty = settings, else learned basis).
     pub printer_basis: String,
     pub heater_basis: String,
+    /// Sales channel the price is for ("direkt", "ebay", "etsy").
+    pub channel: String,
+    /// Price per piece before the channel's fees (= selling directly).
+    pub price_direct_per_piece: f64,
+    /// Channel fees for selling one piece (on price + shipping), already in the price.
+    pub fee_per_piece: f64,
+    pub fee: f64,
+    pub shipping: f64,
 }
 
 /// Quote calculator: like a tracked job plus labor, extras and failure surcharge.
@@ -223,8 +277,19 @@ pub fn calculate(req: &CalcRequest, s: &Settings) -> CalcResult {
     let extras = req.extras.max(0.0);
     let total_cost = production + failure + labor + extras;
     let margin = total_cost * s.margin_pct / 100.0;
-    let price = total_cost + margin;
+    let direct = total_cost + margin;
     let qty = req.quantity.max(1) as f64;
+    // the channel's fees go on top, so the margin stays: each piece is one sale incl. shipping
+    let shipping = req.shipping.max(0.0);
+    let channel = req.channel.as_deref().filter(|c| matches!(*c, "ebay" | "etsy")).unwrap_or("direkt");
+    let (price_per_piece, fee_per_piece) = match req.fees.filter(|_| channel != "direkt") {
+        Some(f) if direct > 0.0 => {
+            let p = f.gross_up(direct / qty, shipping);
+            (p, f.fee(p + shipping))
+        }
+        _ => (direct / qty, 0.0),
+    };
+    let price = price_per_piece * qty;
     CalcResult {
         filament_grams,
         filament,
@@ -238,11 +303,16 @@ pub fn calculate(req: &CalcRequest, s: &Settings) -> CalcResult {
         margin,
         price,
         cost_per_piece: total_cost / qty,
-        price_per_piece: price / qty,
+        price_per_piece,
         printer_w,
         heater_w,
         printer_basis: String::new(),
         heater_basis: String::new(),
+        channel: channel.to_string(),
+        price_direct_per_piece: direct / qty,
+        fee_per_piece,
+        fee: fee_per_piece * qty,
+        shipping,
     }
 }
 
@@ -340,6 +410,32 @@ mod tests {
         approx(c.energy_kwh, 0.8);
         approx(c.avg_power_w, 150.0);
         approx(c.electricity, 0.24);
+    }
+
+    #[test]
+    fn channel_fees_go_on_top() {
+        let s = Settings { margin_pct: 30.0, ..Settings::default() };
+        // eBay business seller: 14 % + 0.35 € up to 10 €, 0.45 € above
+        let ebay = ChannelFees { rate: 0.14, fixed: 0.35, fixed_high: 0.45, limit: 10.0 };
+        let req = CalcRequest { extras: 10.0, channel: Some("ebay".into()), shipping: 4.0, fees: Some(ebay), ..CalcRequest::default() };
+        let r = calculate(&req, &s);
+        approx(r.price_direct_per_piece, 13.0);
+        // what is left after the fees on price + shipping covers the direct price
+        assert!(r.price_per_piece + 4.0 - ebay.fee(r.price_per_piece + 4.0) >= 13.0 + 4.0 - 1e-9);
+        assert!(r.price_per_piece - 0.01 + 4.0 - ebay.fee(r.price_per_piece - 0.01 + 4.0) < 17.0, "lowest such price");
+        approx(r.fee_per_piece, ebay.fee(r.price_per_piece + 4.0));
+        approx(r.margin, 3.0);
+        // two pieces: each piece is one sale
+        let r2 = calculate(&CalcRequest { quantity: 2, extras: 20.0, ..req.clone() }, &s);
+        approx(r2.price_per_piece, r.price_per_piece);
+        approx(r2.fee, 2.0 * r.fee_per_piece);
+        // small order below the limit uses the small fixed fee
+        let p = ebay.gross_up(5.0, 0.0);
+        approx(p, 6.23);
+        // selling directly: no fees, even with fees given
+        let d = calculate(&CalcRequest { channel: Some("direkt".into()), ..req }, &s);
+        approx(d.price_per_piece, 13.0);
+        approx(d.fee, 0.0);
     }
 
     #[test]

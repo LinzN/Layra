@@ -1104,7 +1104,12 @@ async fn delete_printer(State(st): State<AppState>, Path(name): Path<String>) ->
     Ok(Json(json!({ "ok": true })))
 }
 
-async fn calculate(State(st): State<AppState>, Json(req): Json<CalcRequest>) -> ApiResult<calc::CalcResult> {
+async fn calculate(State(st): State<AppState>, Json(mut req): Json<CalcRequest>) -> ApiResult<calc::CalcResult> {
+    req.fees = match req.channel.as_deref() {
+        Some("ebay") => Some(st.db.ebay_settings().channel_fees()),
+        Some("etsy") => Some(st.db.etsy_settings().channel_fees()),
+        _ => None,
+    };
     Ok(Json(crate::power_stats::calculate(&st.db, &req, &st.db.settings())))
 }
 
@@ -2269,9 +2274,23 @@ async fn shop_options(State(st): State<AppState>) -> ApiResult<Value> {
     })))
 }
 
+/// eBay fees for shop requests: every sale of the print service runs through an eBay listing
+/// (Niklas, 2026-12-25). Shipping is the cheapest shipping method, which the buyer pays on eBay.
+fn shop_fees(db: &Db) -> crate::shop::SaleFees {
+    let shipping = db
+        .shipping_methods()
+        .unwrap_or_default()
+        .iter()
+        .filter(|m| !m.archived && m.price > 0.0)
+        .map(|m| m.price)
+        .fold(None, |a: Option<f64>, p| Some(a.map_or(p, |a| a.min(p))))
+        .unwrap_or(0.0);
+    crate::shop::SaleFees { fees: db.ebay_settings().channel_fees(), shipping }
+}
+
 fn run_estimate(db: &Db, r: &crate::shop::EstimateRequest) -> Result<crate::shop::Estimate, String> {
     let learned = crate::power_stats::stats(db).lookup(None, Some(&r.material), None);
-    crate::shop::estimate(r, &db.spools(false)?, &db.materials()?, &db.shop_settings(), &db.settings(), &learned)
+    crate::shop::estimate(r, &db.spools(false)?, &db.materials()?, &db.shop_settings(), &db.settings(), &learned, Some(shop_fees(db)))
 }
 
 async fn shop_estimate(State(st): State<AppState>, Json(r): Json<crate::shop::EstimateRequest>) -> ApiResult<Value> {

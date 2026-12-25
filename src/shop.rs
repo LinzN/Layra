@@ -207,6 +207,16 @@ pub struct Estimate {
     pub available: bool,
     /// Always false: the price is an estimate.
     pub binding: bool,
+    /// eBay fees in the price (every sale runs through an eBay listing), for the whole request.
+    pub fee: f64,
+}
+
+/// eBay fees for the shop estimate: the request is sold as one eBay listing, its shipping
+/// (the buyer pays it on eBay, eBay charges its fees on it) is `shipping`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SaleFees {
+    pub fees: calc::ChannelFees,
+    pub shipping: f64,
 }
 
 fn floor_half(v: f64) -> f64 {
@@ -223,6 +233,7 @@ pub fn estimate(
     shop: &ShopSettings,
     settings: &calc::Settings,
     learned: &crate::power_stats::Guess,
+    fees: Option<SaleFees>,
 ) -> Result<Estimate, String> {
     if !(r.volume_mm3.is_finite() && r.volume_mm3 > 0.0) {
         return Err("Das Modell hat kein Volumen".into());
@@ -288,7 +299,12 @@ pub fn estimate(
     used.sort();
     used.dedup_by(|a, b| !a.is_empty() && a == b);
     let color_fee = shop.color_fee.max(0.0) * used.len().min(MAX_FILAMENTS).saturating_sub(1) as f64;
-    let price = calc.price.max(shop.min_price) + color_fee;
+    let net = calc.price.max(shop.min_price) + color_fee;
+    // the eBay fees go on top, so the margin stays (the listing later takes this price as it is)
+    let price = match fees {
+        Some(f) => f.fees.gross_up(net, f.shipping),
+        None => net,
+    };
     let spread = shop.spread_pct.clamp(0.0, 90.0) / 100.0;
     let low = floor_half(price * (1.0 - spread)).max(shop.min_price.min(price));
     let high = ceil_half(price * (1.0 + spread)).max(low);
@@ -310,6 +326,7 @@ pub fn estimate(
         fits,
         available: every_color && in_stock > 0.0 && in_stock >= grams * qty as f64,
         binding: false,
+        fee: round2(fees.map(|f| f.fees.fee(price + f.shipping)).unwrap_or(0.0)),
     })
 }
 
@@ -343,7 +360,7 @@ mod tests {
             quality: "standard".into(),
             quantity: 2,
         };
-        let e = estimate(&req, &spools, &mats, &shop, &db.settings(), &Default::default()).unwrap();
+        let e = estimate(&req, &spools, &mats, &shop, &db.settings(), &Default::default(), None).unwrap();
         // shell 2880 mm³ + 15 % of 5120 → 3648 mm³ → 4.52 g
         assert!((e.grams - 4.52).abs() < 0.01, "{e:?}");
         assert!(e.fits && e.available && !e.binding);
@@ -356,7 +373,7 @@ mod tests {
         let spools = db.spools(false).unwrap();
         let multi = |colors: &[&str]| {
             let r = EstimateRequest { color: "Rot (1), …".into(), colors: colors.iter().map(|c| c.to_string()).collect(), quantity: 100, ..req.clone() };
-            estimate(&r, &spools, &mats, &shop, &db.settings(), &Default::default()).unwrap()
+            estimate(&r, &spools, &mats, &shop, &db.settings(), &Default::default(), None).unwrap()
         };
         let (red, both, white) = (multi(&["Rot"]), multi(&["rot", "Weiß"]), multi(&["Weiß"]));
         assert!(red.price < both.price && both.price < white.price, "{red:?} {both:?} {white:?}");
@@ -366,10 +383,17 @@ mod tests {
         assert!(both.available && multi(&["Rot", ""]).available && !multi(&["Rot", "Grün"]).available);
 
         let big = EstimateRequest { size_mm: [300.0, 10.0, 10.0], ..req.clone() };
-        assert!(!estimate(&big, &spools, &mats, &shop, &db.settings(), &Default::default()).unwrap().fits);
-        assert!(estimate(&EstimateRequest { material: "Holz".into(), ..req.clone() }, &spools, &mats, &shop, &db.settings(), &Default::default()).is_err());
-        assert!(estimate(&EstimateRequest { quantity: MAX_QUANTITY + 1, ..req.clone() }, &spools, &mats, &shop, &db.settings(), &Default::default()).is_err());
-        assert!(estimate(&EstimateRequest { quality: "ultra".into(), ..req }, &spools, &mats, &shop, &db.settings(), &Default::default()).is_err());
+        assert!(!estimate(&big, &spools, &mats, &shop, &db.settings(), &Default::default(), None).unwrap().fits);
+        assert!(estimate(&EstimateRequest { material: "Holz".into(), ..req.clone() }, &spools, &mats, &shop, &db.settings(), &Default::default(), None).is_err());
+        assert!(estimate(&EstimateRequest { quantity: MAX_QUANTITY + 1, ..req.clone() }, &spools, &mats, &shop, &db.settings(), &Default::default(), None).is_err());
+        assert!(estimate(&EstimateRequest { quality: "ultra".into(), ..req.clone() }, &spools, &mats, &shop, &db.settings(), &Default::default(), None).is_err());
+        // eBay fees go on top of the price, the margin stays
+        let plain = estimate(&req, &spools, &mats, &shop, &db.settings(), &Default::default(), None).unwrap();
+        let f = SaleFees { fees: db.ebay_settings().channel_fees(), shipping: 4.5 };
+        let e = estimate(&req, &spools, &mats, &shop, &db.settings(), &Default::default(), Some(f)).unwrap();
+        assert!(e.price > plain.price && e.fee > 0.0);
+        assert!(e.price + 4.5 - e.fee >= plain.price + 4.5 - 0.005, "{} {} {}", e.price, e.fee, plain.price);
+        assert_eq!(e.cost_per_piece, plain.cost_per_piece, "fees are not production cost");
     }
 
     #[test]

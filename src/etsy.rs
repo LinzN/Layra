@@ -152,6 +152,17 @@ impl EtsySettings {
         let payment = total * self.fee_payment_percent / 100.0 + self.fee_payment_fixed;
         crate::orders::round2(etsy * (1.0 + self.fee_vat / 100.0) + payment)
     }
+    /// The fee settings for the calculator: one piece per sale, as in `estimate_fee`.
+    pub fn channel_fees(&self) -> crate::calc::ChannelFees {
+        let vat = 1.0 + self.fee_vat / 100.0;
+        let fixed = self.fee_listing * vat + self.fee_payment_fixed;
+        crate::calc::ChannelFees {
+            rate: (self.fee_transaction + self.fee_regulatory) / 100.0 * vat + self.fee_payment_percent / 100.0,
+            fixed,
+            fixed_high: fixed,
+            limit: f64::INFINITY,
+        }
+    }
     /// For the browser: without secrets.
     pub fn public(&self) -> Value {
         let mut v = serde_json::to_value(self).unwrap_or_default();

@@ -175,6 +175,10 @@ impl EbaySettings {
         let fixed = if total > self.fee_fixed_limit { self.fee_fixed_high } else { self.fee_fixed };
         crate::orders::round2(total * self.fee_percent / 100.0 + fixed)
     }
+    /// The fee settings for the calculator.
+    pub fn channel_fees(&self) -> crate::calc::ChannelFees {
+        crate::calc::ChannelFees { rate: self.fee_percent / 100.0, fixed: self.fee_fixed, fixed_high: self.fee_fixed_high, limit: self.fee_fixed_limit }
+    }
     /// For the browser: without secrets.
     pub fn public(&self) -> Value {
         let mut v = serde_json::to_value(self).unwrap_or_default();

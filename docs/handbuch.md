@@ -282,8 +282,11 @@ Mit dem Kalkulator rechnest du einen Preis für einen Druck aus, **bevor** du dr
 
 1. **Bezeichnung**, Druckdauer aus dem Slicer, **Stück pro Druck**, Arbeitszeit (Nacharbeit, Verpacken), Extras (Magnete, Schrauben …), auf welchem **Drucker**, mit welchem **Material** und ob mit **aktivem Cover** gedruckt wird (Standard: wie beim Drucker eingestellt) (ohne Auswahl gilt das Material der ersten gewählten Spule). Das Feld **Bauraumheizung Ø (W)** bleibt leer, dann rechnet Layra mit dem gelernten Wert. 0 heißt ohne Heizung, eine Zahl gilt fest.
 2. **Filament**: Spule wählen (dann gilt ihr Preis) oder frei mit Preis pro kg, dazu die Grammzahl aus dem Slicer.
+3. **Verkauf über**: *eBay* (Standard), *Etsy* oder *direkt*. Bei eBay und Etsy schlägt Layra die Gebühren auf den Preis auf, damit deine Marge nach Abzug der Gebühren gleich bleibt. Die Plattformen berechnen ihre Gebühren auch auf den Versand, deshalb wählst du darunter die **Versandart** (Standard: die günstigste) oder trägst den **Versandpreis** ein, den der Käufer zahlt. Jedes Stück zählt als ein Verkauf. Die Gebührensätze kommen aus Einstellungen → eBay bzw. Etsy.
 
-Rechts siehst du Filament, Strom, Verschleiß, einen Fehldruck-Puffer, Arbeitszeit, Extras, die Selbstkosten, die Marge und den **Verkaufspreis** (bei mehreren Stück auch pro Stück).
+Rechts siehst du Filament, Strom, Verschleiß, einen Fehldruck-Puffer, Arbeitszeit, Extras, die Selbstkosten, die Marge, die **eBay- bzw. Etsy-Gebühren** und den **Verkaufspreis** (bei mehreren Stück auch pro Stück). Darunter steht der Preis ohne Gebühren (direkt).
+
+Die Gebühren kommen nur einmal auf den Preis: Übernimmst du das Ergebnis in einen Auftrag oder als Artikel, ist der Preis schon mit Gebühren, die Kosten sind ohne. Das eBay-Angebot zum Auftrag nimmt den Preis der Positionen, wie er ist.
 
 - **Zu Auftrag hinzufügen** legt das Ergebnis als Position in einen Auftrag (Menge = Stückzahl, Preis = Preis pro Stück, Kosten werden für die Gewinnübersicht mitgenommen).
 - **Als Artikel speichern** legt daraus einen Artikel an, den du immer wieder verkaufen kannst.
@@ -302,6 +305,8 @@ Ab **3 Drucken** nimmt Layra den Durchschnitt (Wattstunden ÷ Druckstunden der l
 Drucke mit und ohne aktives Cover lernt Layra getrennt, weil das Cover mehr Strom braucht. Gibt es mit Cover noch keine 3 gemessenen Drucke, nimmt Layra die eingetragene Leistung plus die Cover-Leistung. Die Heizung lernt Layra nur pro Material (Schritt 1 und 2), weil sie bei PLA meist aus ist und bei PETG oder ABS läuft. Eine Spule muss dem Druck nicht zugeordnet sein: Das Material nimmt Layra dann aus der Meldung des Druckers (RFID oder Touchscreen) oder aus dem Dateinamen, etwa „Platte_PLA_4h18m.gcode“. Ohne erkennbares Material zählt der Druck nur für den Drucker, in der Tabelle in der Zeile „alle“. Unter dem Strom im Ergebnis steht, welche Leistung verwendet wurde und woher sie kommt, z. B. „Drucker Ø 140 W (gelernt: Snapmaker U1, PETG, 3 Drucke)“. Die Tabelle **Gelernter Stromverbrauch** unten im Kalkulator zeigt alle gelernten Werte.
 
 Die Preisschätzung im Shop (Druckservice) nutzt dieselben Werte für das gewählte Material, über alle Drucker.
+
+Weil jeder Verkauf aus dem Druckservice über ein eBay-Angebot läuft, enthält die Preisschätzung im Shop die eBay-Gebühren schon (mit den Sätzen aus Einstellungen → eBay, auf Preis + günstigste Versandart). Die Position im Auftrag und das eBay-Angebot „Reserviert für …“ übernehmen diesen Preis ohne weiteren Aufschlag.
 
 ## Inventar
 
