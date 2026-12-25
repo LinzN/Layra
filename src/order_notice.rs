@@ -89,12 +89,13 @@ impl Db {
 
 /// Subject and text about an order from eBay or Etsy.
 fn order_text(db: &Db, o: &Order, platform: &str, reference: &str) -> DbResult<(String, String)> {
-    let (shop, total, paid) = if platform == "etsy" {
+    let (shop, total, paid, asked) = if platform == "etsy" {
         let e = db.etsy_order_for(o.id);
-        ("Etsy", e.as_ref().map(|e| e.total), e.is_none_or(|e| e.paid))
+        ("Etsy", e.as_ref().map(|e| e.total), e.is_none_or(|e| e.paid), None)
     } else {
         let e = db.ebay_order_for(o.id);
-        ("eBay", e.as_ref().map(|e| e.total), e.is_none_or(|e| e.payment == "PAID"))
+        let asked = e.as_ref().and_then(|e| e.asked_by_other(&o.customer_name)).map(str::to_string);
+        ("eBay", e.as_ref().map(|e| e.total), e.is_none_or(|e| e.payment == "PAID"), asked)
     };
     let number = order_number(o.id);
     let items = db.items(o.id)?;
@@ -116,6 +117,9 @@ fn order_text(db: &Db, o: &Order, platform: &str, reference: &str) -> DbResult<(
         o.customer_name,
         o.customer_address,
     );
+    if let Some(name) = asked {
+        body += &format!("\nAngefragt hatte {name}. Kennst du den Käufer nicht, brich den Kauf bei eBay ab, bevor du druckst.\n");
+    }
     if !o.message.trim().is_empty() {
         body += &format!("\nNachricht:\n{}\n", o.message.trim());
     }
@@ -212,6 +216,16 @@ mod tests {
         let (subject, body) = order_text(&db, &db.order(id).unwrap().unwrap(), "etsy", "77").unwrap();
         assert_eq!(subject, format!("Neue Etsy-Bestellung {}: Vase rot (25,00 €)", order_number(id)));
         assert!(body.contains("- 2 x Vase, Farbe: Rot: 25,00 €") && body.contains("Etsy-Bestellung: 77") && body.contains("Weg 1"), "{body}");
+        // a custom order that somebody else bought
+        db.c()
+            .execute("INSERT INTO ebay_orders (ebay_order_id, order_id, payment, created, updated, asked_name) VALUES ('5-5', ?1, 'PAID', '', '', 'Erika')", params![id])
+            .unwrap();
+        let text = |name: &str| {
+            db.c().execute("UPDATE orders SET customer_name = ?2 WHERE id = ?1", params![id, name]).unwrap();
+            order_text(&db, &db.order(id).unwrap().unwrap(), "ebay", "5-5").unwrap().1
+        };
+        assert!(text("Max Muster").contains("Kunde:\nMax Muster\nWeg 1\n\nAngefragt hatte Erika. Kennst du den Käufer nicht"));
+        assert!(!text("Erika Beispiel").contains("Angefragt"));
     }
 
     #[tokio::test]

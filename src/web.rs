@@ -1203,10 +1203,11 @@ async fn get_order(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult
     v["ebay_ready"] = json!(ebay.ready());
     v["ebay_auto"] = json!(ebay.auto);
     v["ship_labels"] = json!(st.db.ship_labels(id)?);
-    v["ebay_order"] = json!(st.db.ebay_order_for(id));
-    if let Some(e) = v["ebay_order"].as_object_mut() {
-        let url = crate::ebay_orders::order_url(e["ebay_order_id"].as_str().unwrap_or(""), ebay.sandbox);
-        e.insert("url".into(), json!(url));
+    let purchase = st.db.ebay_order_for(id);
+    v["ebay_order"] = json!(purchase);
+    if let Some(e) = purchase {
+        v["ebay_order"]["url"] = json!(crate::ebay_orders::order_url(&e.ebay_order_id, ebay.sandbox));
+        v["ebay_order"]["asked_by"] = json!(e.asked_by_other(&o.customer_name));
     }
     v["etsy_order"] = json!(st.db.etsy_order_for(id));
     v["carriers"] = json!(crate::ebay_orders::CARRIERS.iter().map(|(k, n)| json!({ "code": k, "name": n })).collect::<Vec<_>>());
@@ -3454,7 +3455,16 @@ struct RefreshQuery {
 async fn get_order_ebay(State(st): State<AppState>, Path(id): Path<i64>, Query(q): Query<RefreshQuery>) -> ApiResult<Value> {
     let l = if q.refresh == "1" || q.refresh == "true" {
         match crate::ebay::refresh(&st.db, id).await {
-            Ok(l) => l,
+            Ok(l) => {
+                // just bought: name, address and payment come with the purchase
+                let sold = l.as_ref().is_some_and(|l| l.status == "verkauft");
+                if sold && st.db.ebay_order_for(id).is_none_or(|e| e.cancelled) {
+                    if let Err(e) = crate::ebay_orders::fetch(&st.db).await {
+                        tracing::warn!("eBay-Bestellungen: {e}");
+                    }
+                }
+                l
+            }
             Err(e) => {
                 tracing::warn!("eBay-Status für {}: {e}", crate::orders::order_number(id));
                 st.db.ebay_listing(id)

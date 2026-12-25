@@ -2060,10 +2060,12 @@ function flowPanel(c, s) {
   }
   if (s.ticked) b += act("undo", "Doch nicht erledigt", "ghost");
   const warn = o.flow.warn && !done && ["pruefen", "slicen", "angebot", "drucken"].includes(s.key) ? `<p class="warn">Filament: ${esc(o.flow.warn)}.</p>` : "";
+  // everybody can buy the listing of a custom order
+  const other = sale && sale.asked_by && s.key === o.flow.current ? `<p class="warn">Angefragt hatte ${esc(sale.asked_by)}, gekauft hat ${esc(ord.customer_name)}. Kennst du den Käufer nicht, brich den Kauf bei eBay ab.</p>` : "";
   // the price stands in the fields already
   const hint = s.key === "angebot" && s.state === "open" && /^\d/.test(s.hint) ? "" : s.hint;
   const text = [done && s.at ? `Erledigt am ${dt(s.at)}.` : "", hint].filter(Boolean).join(" ") || (done ? "Erledigt." : "");
-  return `${text ? `<p class="${s.state === "problem" ? "bad" : ""}">${esc(text)}</p>` : ""}${warn}${main}${b ? `<div class="row">${b}</div>` : ""}`;
+  return `${text ? `<p class="${s.state === "problem" ? "bad" : ""}">${esc(text)}</p>` : ""}${other}${warn}${main}${b ? `<div class="row">${b}</div>` : ""}`;
 }
 
 function flowCard(c) {

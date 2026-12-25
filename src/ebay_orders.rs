@@ -40,6 +40,7 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("ebay_orders", "ship_by", "TEXT NOT NULL DEFAULT ''"),
     ("ebay_orders", "refunded", "REAL NOT NULL DEFAULT 0"),
     ("ebay_orders", "cancel_asked", "INTEGER NOT NULL DEFAULT 0"),
+    ("ebay_orders", "asked_name", "TEXT"),
 ];
 
 /// Carriers eBay knows (shippingCarrierCode), for the ship dialog.
@@ -81,6 +82,16 @@ pub struct EbayOrder {
     pub cancel_asked: bool,
     /// Last change that came from eBay.
     pub updated: String,
+    /// Name in the order before eBay's name and address took its place, None if it kept its own.
+    pub asked_name: Option<String>,
+}
+
+impl EbayOrder {
+    /// Who asked for the custom order, if the buyer seems to be somebody else: everybody can
+    /// buy the listing. `buyer` is the name in the order now.
+    pub fn asked_by_other(&self, buyer: &str) -> Option<&str> {
+        self.asked_name.as_deref().filter(|n| !self.cancelled && !n.is_empty() && !may_be_same(n, buyer))
+    }
 }
 
 /// eBay fees of an order, for the profit overview (never printed on an invoice).
@@ -106,7 +117,7 @@ impl Db {
         self.c()
             .query_row(
                 "SELECT ebay_order_id, order_id, buyer, total, payment, fulfillment, cancelled, carrier, tracking, shipped, created,
-                        payment_method, invoice_id, fee, ship_by, refunded, cancel_asked, updated
+                        payment_method, invoice_id, fee, ship_by, refunded, cancel_asked, updated, asked_name
                  FROM ebay_orders WHERE order_id = ?1 ORDER BY created DESC LIMIT 1",
                 params![order_id],
                 |r| {
@@ -129,6 +140,7 @@ impl Db {
                         refunded: r.get(15)?,
                         cancel_asked: r.get::<_, i64>(16)? != 0,
                         updated: r.get(17)?,
+                        asked_name: r.get(18)?,
                     })
                 },
             )
@@ -215,12 +227,12 @@ impl Db {
         Ok(true)
     }
 
-    /// (Layra order, fulfillment, cancelled, payment, invoice)
+    /// (Layra order, fulfillment, cancelled, payment, invoice, name before the purchase)
     #[allow(clippy::type_complexity)]
-    fn ebay_order_known(&self, id: &str) -> DbResult<Option<(i64, String, bool, String, Option<i64>)>> {
+    fn ebay_order_known(&self, id: &str) -> DbResult<Option<(i64, String, bool, String, Option<i64>, Option<String>)>> {
         self.c()
-            .query_row("SELECT order_id, fulfillment, cancelled, payment, invoice_id FROM ebay_orders WHERE ebay_order_id = ?1", params![id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0, r.get(3)?, r.get(4)?))
+            .query_row("SELECT order_id, fulfillment, cancelled, payment, invoice_id, asked_name FROM ebay_orders WHERE ebay_order_id = ?1", params![id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0, r.get(3)?, r.get(4)?, r.get(5)?))
             })
             .optional()
             .map_err(err)
@@ -294,28 +306,41 @@ fn invoice_note(id: &str, method: &str, paid: bool) -> String {
     }
 }
 
-/// Writes the invoice for an eBay order, paid or open as eBay says.
-fn write_invoice(db: &Db, order_id: i64, ebay_id: &str, method: &str, paid: bool, date: Option<&str>) -> Option<i64> {
-    let input = crate::orders::InvoiceInput { date: None, service_date: None, note: invoice_note(ebay_id, method, paid) };
-    let before = db.order(order_id).ok().flatten().map(|o| o.status);
-    match db.create_invoice(order_id, &input) {
-        Ok(inv) => {
-            // still to be printed and shipped: the order stays in the work list until shipped
-            if let Some(st) = before.filter(|s| s != "abgerechnet") {
-                let _ = db.set_order_status(order_id, &st);
-            }
-            if paid {
-                if let Err(e) = db.set_invoice_status(inv, "bezahlt", date) {
-                    tracing::warn!("eBay: Rechnung {inv} nicht auf bezahlt gesetzt: {e}");
+/// Writes the invoice for an eBay order, paid or open as eBay says. `asked`: name of the
+/// customer of a custom order before eBay's took its place.
+fn write_invoice(db: &Db, order_id: i64, o: &Value, asked: Option<&str>) -> DbResult<Option<i64>> {
+    let (ebay_id, paid) = (s(o, "/orderId"), s(o, "/orderPaymentStatus") == "PAID");
+    let before = db.order(order_id)?.map(|o| o.status);
+    // already written by hand: no second one for the same purchase
+    let inv = match db.invoices()?.into_iter().find(|i| i.order_id == Some(order_id) && i.status != "storniert") {
+        Some(i) if (i.total - amount(o, "/pricingSummary/total")).abs() < 0.01 => i.id,
+        Some(_) => return Ok(None),
+        None => match db.create_invoice(order_id, &crate::orders::InvoiceInput { date: None, service_date: None, note: invoice_note(ebay_id, &payment_method(o), paid) }) {
+            Ok(inv) => {
+                // everybody can buy a custom listing: the invoice names the buyer, so it goes to
+                // the address eBay gives for the buyer if that is not the customer
+                let (name, _, email) = ship_to(o);
+                if asked.is_some_and(|a| !a.is_empty() && !may_be_same(a, &name)) {
+                    db.c().execute("UPDATE invoices SET customer_email = ?2 WHERE id = ?1", params![inv, email]).map_err(err)?;
                 }
+                inv
             }
-            Some(inv)
-        }
-        Err(e) => {
-            tracing::warn!("eBay: keine Rechnung für Bestellung {ebay_id}: {e}");
-            None
+            Err(e) => {
+                tracing::warn!("eBay: keine Rechnung für Bestellung {ebay_id}: {e}");
+                return Ok(None);
+            }
+        },
+    };
+    // still to be printed and shipped: the order stays in the work list until shipped
+    if let Some(st) = before.filter(|s| s != "abgerechnet") {
+        let _ = db.set_order_status(order_id, &st);
+    }
+    if paid {
+        if let Err(e) = db.set_invoice_status(inv, "bezahlt", paid_date(o).as_deref()) {
+            tracing::warn!("eBay: Rechnung {inv} nicht auf bezahlt gesetzt: {e}");
         }
     }
+    Ok(Some(inv))
 }
 
 /// Orders with these statuses move on when the parcel is handed over.
@@ -342,11 +367,15 @@ fn refunded(o: &Value) -> f64 {
     round2(list.into_iter().flatten().filter(|r| s(r, "/refundStatus") != "FAILED").map(|r| amount(r, "/amount")).sum())
 }
 
+/// Whether the positions of an order add up to what was paid on eBay.
+fn sum_fits(db: &Db, order_id: i64, o: &Value) -> DbResult<bool> {
+    Ok((db.items(order_id)?.iter().map(|i| i.total()).sum::<f64>() - amount(o, "/pricingSummary/total")).abs() < 0.01)
+}
+
 /// Brings the positions of a bought custom listing in line with what was paid on eBay: the
 /// shipping costs of the listing and coupons. Returns whether the sum fits now.
 fn settle_custom_order(db: &Db, order_id: i64, o: &Value, items: &[Value]) -> DbResult<bool> {
-    let total = amount(o, "/pricingSummary/total");
-    let fits = || -> DbResult<bool> { Ok((db.items(order_id)?.iter().map(|i| i.total()).sum::<f64>() - total).abs() < 0.01) };
+    let fits = || sum_fits(db, order_id, o);
     if fits()? {
         return Ok(true);
     }
@@ -397,6 +426,30 @@ fn ship_to(o: &Value) -> (String, String, String) {
     (name, lines.join("\n"), email)
 }
 
+/// Whether two names may stand for the same person, as "Max" or "M. Muster" and "Max Muster".
+fn may_be_same(a: &str, b: &str) -> bool {
+    let words = |s: &str| -> Vec<String> { s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() > 1).map(str::to_string).collect() };
+    let (a, b) = (words(a), words(b));
+    a.iter().any(|x| b.iter().any(|y| x.starts_with(y.as_str()) || y.starts_with(x.as_str())))
+}
+
+/// The purchase of a custom listing fell through: the order gets back the name from before, so
+/// that the next quote does not carry the name and address of this buyer. What was changed by
+/// hand since then stays.
+fn forget_buyer(db: &Db, ord: &crate::orders::Order, asked: &str, o: &Value) -> DbResult<()> {
+    let (name, address, email) = ship_to(o);
+    let from_ebay = |ours: &str, theirs: &str| theirs.is_empty() || ours == theirs;
+    if from_ebay(&ord.customer_name, &name) && from_ebay(&ord.customer_address, &address) {
+        db.c()
+            .execute(
+                "UPDATE orders SET customer_name = ?2, customer_address = '', customer_email = CASE WHEN customer_email = ?3 THEN '' ELSE customer_email END WHERE id = ?1",
+                params![ord.id, asked, email],
+            )
+            .map_err(err)?;
+    }
+    Ok(())
+}
+
 /// "LAYRA-A12-1700000000" → 12 (custom listing of order 12)
 fn custom_order_id(sku: &str) -> Option<i64> {
     sku.strip_prefix("LAYRA-A")?.split('-').next()?.parse().ok()
@@ -438,7 +491,7 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
         }
     };
 
-    if let Some((order_id, old_ful, old_cancel, old_pay, invoice)) = db.ebay_order_known(&id)? {
+    if let Some((order_id, old_ful, old_cancel, old_pay, invoice, asked)) = db.ebay_order_known(&id)? {
         if let Some(f) = fee {
             db.c()
                 .execute("UPDATE ebay_orders SET fee = ?2 WHERE ebay_order_id = ?1 AND (fee IS NULL OR fee != ?2)", params![id, f])
@@ -464,6 +517,9 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
         if let Some(ord) = db.order(order_id)? {
             if cancelled && !old_cancel && ord.status != "abgerechnet" {
                 db.set_order_status(order_id, "storniert")?;
+                if let Some(asked) = &asked {
+                    forget_buyer(db, &ord, asked, o)?;
+                }
             } else if fulfillment == "FULFILLED" && NOT_SHIPPED.contains(&ord.status.as_str()) {
                 db.set_order_status(order_id, shipped_status(db, order_id))?;
             }
@@ -484,7 +540,9 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
                 mail_invoice(inv.id);
             }
         } else if auto_invoice && !cancelled && invoice.is_none() && (paid || payment == "PENDING") && old_pay != payment {
-            if let Some(inv) = write_invoice(db, order_id, &id, &method, paid, paid_date(o).as_deref()) {
+            // a custom order bought at another price still has no invoice, unless it was put right
+            let custom = items.iter().any(|l| custom_order_id(s(l, "/sku")).is_some());
+            if let Some(inv) = if custom && !sum_fits(db, order_id, o)? { None } else { write_invoice(db, order_id, o, asked.as_deref())? } {
                 let _ = db.c().execute("UPDATE ebay_orders SET invoice_id = ?2 WHERE ebay_order_id = ?1", params![id, inv]);
                 mail_invoice(inv);
             }
@@ -498,7 +556,9 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
     let (name, address, email) = ship_to(o);
     let note = s(o, "/buyerCheckoutNotes").trim();
     // the invoice must show what the buyer paid
-    let mut sum_fits = true;
+    let mut fits = true;
+    // name in the order before the one from eBay
+    let mut asked_name = None;
 
     // purchase of a custom listing: link it to the Layra order
     let linked = items.iter().find_map(|l| custom_order_id(s(l, "/sku"))).filter(|oid| db.order(*oid).ok().flatten().is_some());
@@ -508,24 +568,36 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
             if ord.status == "anfrage" || ord.status == "angebot" {
                 db.set_order_status(oid, "offen")?;
             }
-            sum_fits = settle_custom_order(db, oid, o, &items)?;
+            fits = settle_custom_order(db, oid, o, &items)?;
         }
         let mut lines = vec![ord.note.trim_end().to_string()];
         if !note.is_empty() {
             lines.push(format!("Nachricht des Käufers bei eBay: {note}"));
         }
-        if !sum_fits {
+        if !fits {
             lines.push(format!("Bei eBay bezahlt: {}. Das passt nicht zu den Positionen, deshalb gibt es noch keine Rechnung.", crate::invoice::money(total)));
         }
+        let no_address = !cancelled && ord.customer_address.trim().is_empty() && !address.is_empty();
+        let no_email = !cancelled && ord.customer_email.trim().is_empty() && !email.is_empty();
+        // name and address go together on the invoice, an address entered by hand stays with its name
+        let own_name = ord.customer_name.trim();
+        let new_name = !cancelled && !name.is_empty() && (no_address || own_name.is_empty());
+        if new_name && !name.to_lowercase().contains(&own_name.to_lowercase()) {
+            let line = format!("Name vor dem Kauf bei eBay: {own_name}");
+            if !ord.note.lines().any(|l| l == line) {
+                lines.push(line);
+            }
+        }
+        if no_address {
+            asked_name = Some(own_name.to_string());
+        }
         let ord_note = lines.into_iter().filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
-        let no_address = ord.customer_address.trim().is_empty() && !address.is_empty();
-        let no_email = ord.customer_email.trim().is_empty() && !email.is_empty();
-        if no_address || no_email || ord_note != ord.note {
+        if no_address || no_email || new_name || ord_note != ord.note {
             db.update_order(
                 oid,
                 &OrderInput {
                     title: ord.title.clone(),
-                    customer_name: ord.customer_name.clone(),
+                    customer_name: if new_name { name.clone() } else { ord.customer_name.clone() },
                     customer_address: if no_address { address.clone() } else { ord.customer_address.clone() },
                     customer_email: if no_email { email.clone() } else { ord.customer_email.clone() },
                     status: db.order(oid)?.map(|x| x.status),
@@ -612,7 +684,7 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
         db.set_order_status(oid, if cancelled { "storniert" } else { "offen" })?;
         oid
     };
-    let invoice = if auto_invoice && !cancelled && sum_fits { write_invoice(db, order_id, &id, &method, paid, paid_date(o).as_deref()) } else { None };
+    let invoice = if auto_invoice && !cancelled && fits { write_invoice(db, order_id, o, asked_name.as_deref())? } else { None };
     // the first sync also brings orders of the last weeks: those already shipped get no mail
     let old = fulfillment == "FULFILLED" && db.setting("ebay_orders_since").is_none();
     if let Some(inv) = invoice.filter(|_| !old) {
@@ -623,11 +695,11 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
     db.c()
         .execute(
             "INSERT INTO ebay_orders (ebay_order_id, order_id, buyer, total, payment, fulfillment, cancelled, line_items, created, updated,
-                                      payment_method, invoice_id, fee, ship_by, refunded, cancel_asked)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                                      payment_method, invoice_id, fee, ship_by, refunded, cancel_asked, asked_name)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             params![
                 id, order_id, buyer, total, payment, fulfillment, cancelled as i64, Value::Array(line_items).to_string(), bought, now(), method, invoice, fee, ship_by,
-                refunded, cancel_asked as i64
+                refunded, cancel_asked as i64, asked_name
             ],
         )
         .map_err(err)?;
@@ -882,7 +954,7 @@ mod tests {
     fn custom_order_matches_what_was_paid() {
         let db = Db::open_memory();
         let request = |price: f64| {
-            let id = db.create_request(&OrderInput { title: "Anfrage: Halter".into(), customer_name: "Erika".into(), note: "Rückruf".into(), ..Default::default() }, "shop", "r", "", "de").unwrap();
+            let id = db.create_request(&OrderInput { title: "Anfrage: Halter".into(), customer_name: "Max".into(), note: "Rückruf".into(), ..Default::default() }, "shop", "r", "", "de").unwrap();
             db.add_item(id, &ItemInput { description: "3D-Druck: Halter".into(), quantity: Some(1.0), unit_price: price, ..Default::default() }).unwrap();
             id
         };
@@ -915,12 +987,121 @@ mod tests {
         assert!(o.note.starts_with("Rückruf\nBei eBay bezahlt: 17,29 €. Das passt nicht"), "{}", o.note);
         assert_eq!(o.status, "offen");
 
+        // the same with a bank transfer: still none when the money arrives
+        let id = request(20.0);
+        let mut o = order("8-5", &format!("LAYRA-A{id}-1"), "PENDING");
+        import(&db, &o).unwrap();
+        o["orderPaymentStatus"] = json!("PAID");
+        import(&db, &o).unwrap();
+        assert_eq!(invoice(id), None);
+
         // cancelled before Layra saw it: nothing changes on the order
         let id = request(13.8);
         let mut o = order("8-4", &format!("LAYRA-A{id}-1"), "PAID");
         o["cancelStatus"] = json!({ "cancelState": "CANCELED" });
         import(&db, &o).unwrap();
-        assert_eq!((db.order(id).unwrap().unwrap().status.as_str(), sum(id), invoice(id)), ("anfrage", 13.8, None));
+        let got = db.order(id).unwrap().unwrap();
+        assert_eq!((got.status.as_str(), sum(id), invoice(id)), ("anfrage", 13.8, None));
+        assert_eq!((got.customer_name.as_str(), got.customer_address.as_str(), got.customer_email.as_str()), ("Max", "", ""));
+    }
+
+    #[test]
+    fn a_bought_custom_order_takes_name_and_address_from_ebay() {
+        let db = Db::open_memory();
+        let request = |name: &str, address: &str| {
+            let input = OrderInput {
+                title: "Anfrage: Halter".into(), customer_name: name.into(), customer_address: address.into(), customer_email: "kunde@example.org".into(), ..Default::default()
+            };
+            let id = db.create_request(&input, "shop", "r", "", "de").unwrap();
+            db.add_item(id, &ItemInput { description: "3D-Druck: Halter".into(), quantity: Some(1.0), unit_price: 13.8, ..Default::default() }).unwrap();
+            id
+        };
+        let buy = |id: i64, nr: &str| {
+            let o = order(nr, &format!("LAYRA-A{id}-1"), "PAID");
+            import(&db, &o).unwrap();
+            o
+        };
+        // name, address and mail address of the order and of its last invoice
+        let customer = |id: i64| {
+            let o = db.order(id).unwrap().unwrap();
+            [o.customer_name, o.customer_address, o.customer_email].join(" | ")
+        };
+        let invoices = |id: i64| db.invoices().unwrap().into_iter().filter(|i| i.order_id == Some(id)).collect::<Vec<_>>();
+        let billed = |id: i64| {
+            let i = invoices(id).into_iter().max_by_key(|i| i.id).unwrap();
+            [i.customer_name, i.customer_address, i.customer_email].join(" | ")
+        };
+        let asked_by = |id: i64| db.ebay_order_for(id).unwrap().asked_by_other(&db.order(id).unwrap().unwrap().customer_name).map(str::to_string);
+
+        // the request only had the first name
+        let id = request("max", "");
+        buy(id, "9-1");
+        assert_eq!(customer(id), "Max Muster | Weg 1\n10115 Berlin | kunde@example.org");
+        assert_eq!(billed(id), customer(id));
+        assert_eq!((db.order(id).unwrap().unwrap().note.as_str(), asked_by(id)), ("", None));
+
+        // an address entered by hand stays, with its name
+        let id = request("Firma Holz", "Werkstr. 5\n66440 Blieskastel");
+        buy(id, "9-2");
+        assert_eq!(customer(id), "Firma Holz | Werkstr. 5\n66440 Blieskastel | kunde@example.org");
+        assert_eq!((billed(id), asked_by(id)), (customer(id), None));
+
+        // somebody else bought: the invoice goes to the buyer, not to the customer who asked
+        let id = request("Erika", "");
+        let mut o = buy(id, "9-3");
+        assert_eq!(customer(id), "Max Muster | Weg 1\n10115 Berlin | kunde@example.org");
+        assert_eq!(billed(id), "Max Muster | Weg 1\n10115 Berlin | max@members.ebay.de");
+        assert_eq!((db.order(id).unwrap().unwrap().note.as_str(), asked_by(id).as_deref()), ("Name vor dem Kauf bei eBay: Erika", Some("Erika")));
+        // that purchase is cancelled: the next quote is for the customer again
+        o["cancelStatus"] = json!({ "cancelState": "CANCELED" });
+        import(&db, &o).unwrap();
+        assert_eq!((customer(id).as_str(), asked_by(id)), ("Erika |  | kunde@example.org", None));
+        assert_eq!(invoices(id).iter().map(|i| i.status.as_str()).collect::<Vec<_>>(), ["storniert"]);
+        // and the next purchase brings its own address
+        let mut o = order("9-4", &format!("LAYRA-A{id}-2"), "PAID");
+        o["fulfillmentStartInstructions"][0]["shippingStep"]["shipTo"]["fullName"] = json!("Erika Beispiel");
+        o["fulfillmentStartInstructions"][0]["shippingStep"]["shipTo"]["contactAddress"]["addressLine1"] = json!("Allee 7");
+        import(&db, &o).unwrap();
+        assert_eq!(customer(id), "Erika Beispiel | Allee 7\n10115 Berlin | kunde@example.org");
+        assert_eq!(billed(id), customer(id));
+
+        // changed by hand after the purchase: stays when the purchase is cancelled
+        let id = request("Erika", "");
+        let mut o = buy(id, "9-5");
+        db.update_order(id, &OrderInput { customer_name: "Erika".into(), customer_address: "Neu 1".into(), ..Default::default() }).unwrap();
+        o["cancelStatus"] = json!({ "cancelState": "CANCELED" });
+        import(&db, &o).unwrap();
+        assert_eq!(customer(id), "Erika | Neu 1 | ");
+    }
+
+    #[test]
+    fn no_second_invoice_for_a_purchase() {
+        let db = Db::open_memory();
+        let request = |price: f64| {
+            let id = db.create_order(&OrderInput { title: "Halter".into(), customer_name: "Max".into(), ..Default::default() }).unwrap();
+            db.add_item(id, &ItemInput { description: "Halter".into(), quantity: Some(1.0), unit_price: price, ..Default::default() }).unwrap();
+            (id, db.create_invoice(id, &Default::default()).unwrap())
+        };
+        // written by hand before Layra heard of the purchase
+        let (id, inv) = request(17.29);
+        import(&db, &order("9-1", &format!("LAYRA-A{id}-1"), "PAID")).unwrap();
+        assert_eq!((db.invoices().unwrap().len(), db.invoice(inv).unwrap().unwrap().status.as_str()), (1, "bezahlt"));
+        assert_eq!(db.ebay_order_for(id).unwrap().invoice_id, Some(inv));
+        // over another sum: that one is up to the owner
+        let (id, inv) = request(13.8);
+        import(&db, &order("9-2", &format!("LAYRA-A{id}-1"), "PAID")).unwrap();
+        assert_eq!((db.invoices().unwrap().len(), db.invoice(inv).unwrap().unwrap().status.as_str()), (2, "offen"));
+        assert_eq!(db.ebay_order_for(id).unwrap().invoice_id, None);
+    }
+
+    #[test]
+    fn names_that_may_be_the_same_person() {
+        for (a, b) in [("Max", "Max Muster"), ("M. Muster", "Max Muster"), ("max muster", "Muster, Max"), ("Niki", "Nikita Beispiel"), ("Bo", "Bo Li")] {
+            assert!(may_be_same(a, b) && may_be_same(b, a), "{a} / {b}");
+        }
+        for (a, b) in [("Erika", "Max Muster"), ("Erika M.", "Max Muster"), ("", "Max Muster"), ("Bo", "Max Muster")] {
+            assert!(!may_be_same(a, b) && !may_be_same(b, a), "{a} / {b}");
+        }
     }
 
     #[test]

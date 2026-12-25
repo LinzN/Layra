@@ -681,11 +681,13 @@ Ist eBay eingerichtet (Einstellungen → eBay), hat jeder Auftrag eine Karte **e
 - **Beschreibung**: die Positionen, der Hinweis, dass das Angebot für diesen Kunden reserviert ist, und bei Kleinunternehmern der Satz zu § 19 UStG.
 - **Link kopieren** und **Beenden**. Ändert sich der Preis im Auftrag, erscheint **Neu einstellen**: Das alte Angebot wird beendet, ein neues eingestellt.
 - Wird der Auftrag **storniert** (oder die Anfrage abgelehnt), beendet Layra das eBay-Angebot automatisch.
-- Öffnest du den Auftrag, fragt Layra bei eBay nach, ob gekauft wurde. Dann steht die Karte auf **verkauft**, und eine Anfrage oder ein Angebot springt auf **offen**. Bezahlung und Versandetikett laufen über eBay.
+- Öffnest du den Auftrag, fragt Layra bei eBay nach, ob gekauft wurde. Dann holt Layra die Bestellung sofort, und eine Anfrage oder ein Angebot springt auf **offen**. Sonst schaut Layra alle 10 Minuten nach. Bezahlung und Versandetikett laufen über eBay.
+- **Name und Adresse**: Nach dem Kauf stehen Name und Adresse des Käufers von eBay im Auftrag und damit auch auf der Rechnung. Lautet der Name in der Anfrage ganz anders, steht er in der internen Notiz. Hast du vorher selbst eine Adresse eingetragen, lässt Layra Name und Adresse, wie sie sind.
+- Wird der Kauf bei eBay abgebrochen, bekommt der Auftrag den alten Namen zurück und die Adresse verschwindet wieder. So geht ein neues Angebot nicht mit fremden Daten raus.
 
 Hinter **Text ansehen** im Schritt „Angebot senden“ gibt es den Haken **Bei eBay einstellen und den Link einsetzen**. Er fügt die Zeile „Kaufen und bezahlen kannst du es direkt bei eBay …“ in den Text ein. Beim Senden stellt Layra das Angebot ein und setzt den Link an der Stelle `{eBay-Link}` ein. Ohne den Haken (oder solange eBay nicht verbunden ist) steht im Text, dass der eBay-Link in einer eigenen E-Mail folgt. Schick ihn dann nach, sobald das Angebot eingestellt ist.
 
-Wichtig: eBay kennt keine privaten Angebote nur für einen Käufer. Das Angebot ist öffentlich auffindbar, der Titel macht klar, für wen es gedacht ist. Kauft trotzdem jemand anderes, kannst du den Kauf in eBay abbrechen.
+Wichtig: eBay kennt keine privaten Angebote nur für einen Käufer. Das Angebot ist öffentlich auffindbar, der Titel macht klar, für wen es gedacht ist. Passt der Name des Käufers nicht zu dem aus der Anfrage, sagt Layra dir das im Ablauf und in der E-Mail über die Bestellung. Oft ist es nur das eBay-Konto eines Angehörigen. Kennst du den Käufer nicht, brich den Kauf bei eBay ab. Die Rechnung geht in diesem Fall an die E-Mail-Adresse, die eBay für den Käufer nennt, und nicht an den Kunden aus der Anfrage.
 
 ### Etsy-Bestellungen
 
