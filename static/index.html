@@ -1670,9 +1670,11 @@ views.order = async (id) => {
           : `<div class="empty">Noch keine Positionen. Füge einen erfassten Druck oder eine freie Position (z. B. Versand) hinzu.</div>`}
         </div>
         ${ord.source === "shop" || ord.message ? `<div class="card"><div class="row" style="margin-bottom:8px"><h3 style="margin:0">${ord.source === "etsy" ? "Nachricht des Käufers" : `Anfrage${ord.source === "shop" ? " aus dem Shop" : ""}`}</h3><span class="spacer"></span>
-            ${ord.status === "anfrage" || ord.status === "angebot" ? `<button id="reqok" title="Auftrag annehmen (Status offen)">Annehmen</button><button class="ghost danger" id="reqno" title="Anfrage ablehnen (Status storniert)">Ablehnen</button>` : ""}</div>
+            ${ord.status === "anfrage" ? `<button id="reqok" title="Auftrag annehmen (Status offen)">Annehmen</button><button class="ghost danger" id="reqno" title="Anfrage ablehnen (Status storniert)">Ablehnen</button>`
+              : ord.status === "angebot" ? `<button class="ghost danger" id="reqno" data-withdraw title="Angebot zurückziehen (Status storniert, ein laufendes eBay-Angebot wird beendet)">Angebot zurückziehen</button>` : ""}</div>
           <div class="small muted" style="margin-bottom:8px">${ord.discount_code ? `Rabattcode <strong>${esc(ord.discount_code)}</strong> · ` : ""}${ord.reference ? `Referenz ${esc(ord.reference)} · ` : ""}Sprache ${ord.language === "en" ? "Englisch" : "Deutsch"} · eingegangen ${dt(ord.created)}</div>
           ${ord.message ? `<div class="msg">${esc(ord.message)}</div>` : `<div class="muted small">Keine Nachricht.</div>`}
+          ${ord.status === "angebot" ? `<div class="small muted" style="margin-top:10px">Das Angebot ist verschickt. Layra wartet auf den Kauf bei eBay und setzt den Auftrag dann von selbst auf „offen“. Sagt der Kunde anders zu, stellst du den Status links um.</div>` : ""}
           ${ord.status === "anfrage" ? `<div class="small muted" style="margin-top:10px">Der Preis der Position ist der automatische Richtpreis. Prüfe und slice das Modell, passe den Preis an (oder füge den echten Druck hinzu) und schicke dann das Angebot.</div>` : ""}
         </div>` : ""}
         ${o.ebay_order ? ebayOrderCard(o.ebay_order, o.carriers) : ""}
@@ -1815,7 +1817,8 @@ views.order = async (id) => {
   if (o.ebay && o.ebay.status === "aktiv") api(`/orders/${id}/ebay?refresh=1`).then((l) => { if (l && l.status !== "aktiv" && location.hash === `#order-${id}`) { toast(l.status === "verkauft" ? "Das eBay-Angebot wurde gekauft" : "Das eBay-Angebot ist beendet"); route(); } }).catch(() => {});
   if ($("#reqok")) $("#reqok").onclick = async () => { await api(`/orders/${id}`, { method: "PUT", body: { ...ord, status: "offen" } }); toast("Anfrage angenommen"); route(); };
   if ($("#reqno")) $("#reqno").onclick = async () => {
-    if (!(await confirmDlg("Anfrage ablehnen?", "Der Auftrag wird auf „storniert“ gesetzt. Dem Kunden wird keine Mail geschickt.", "Ablehnen"))) return;
+    const withdraw = "withdraw" in $("#reqno").dataset;
+    if (!(await confirmDlg(withdraw ? "Angebot zurückziehen?" : "Anfrage ablehnen?", `Der Auftrag wird auf „storniert“ gesetzt${withdraw ? ", ein laufendes eBay-Angebot wird beendet" : ""}. Dem Kunden wird keine Mail geschickt.`, withdraw ? "Zurückziehen" : "Ablehnen"))) return;
     const r = await api(`/orders/${id}`, { method: "PUT", body: { ...ord, status: "storniert" } }); if (r.ebay_ended) toast("eBay-Angebot beendet"); route();
   };
   $("#fileup").onchange = async (e) => {

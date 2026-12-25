@@ -540,7 +540,7 @@ Voraussetzungen bei eBay: Gutscheine gibt es nur mit einem **eBay-Shop-Abo**. Au
 | abgerechnet | Rechnung erstellt (setzt Layra automatisch) |
 | storniert | abgesagt |
 
-Schickst du das Angebot per Mail, setzt Layra den Status von selbst auf **Angebot gesendet**, wenn der Auftrag auf Anfrage oder offen stand. Ist er schon gekauft, hat er eine Rechnung oder ist er weiter (in Arbeit, fertig), bleibt der Status. Kauft der Kunde das eBay-Angebot, geht der Auftrag wieder auf **offen**.
+Schickst du das Angebot per Mail, setzt Layra den Status von selbst auf **Angebot gesendet**, wenn der Auftrag auf Anfrage oder offen stand. Ist er schon gekauft, hat er eine Rechnung oder ist er weiter (in Arbeit, fertig), bleibt der Status. Kauft der Kunde das eBay-Angebot, geht der Auftrag wieder auf **offen**. Bei einer Shop-Anfrage im Status Angebot gesendet zeigt die Karte statt „Annehmen/Ablehnen“ nur noch **Angebot zurückziehen** (storniert den Auftrag und beendet ein laufendes eBay-Angebot).
 
 ### Angebot
 
