@@ -37,7 +37,7 @@ pub const AREAS: &[Area] = &[
         hint: "auch hochgeladene Dateien, Versandlabels, eBay- und Etsy-Bestellungen und das Mail-Protokoll",
         on: true,
         main: "orders",
-        tables: &["order_items", "order_files", "ship_labels", "ebay_listings", "ebay_orders", "etsy_orders", "mail_log", "order_notices", "invoice_mails", "invoices", "orders"],
+        tables: &["order_steps", "order_jobs", "order_items", "order_files", "ship_labels", "ebay_listings", "ebay_orders", "etsy_orders", "mail_log", "order_notices", "invoice_mails", "invoices", "orders"],
     },
     Area {
         key: "jobs",
@@ -188,6 +188,7 @@ impl Db {
         }
         if has("jobs") {
             run("UPDATE order_items SET job_id = NULL WHERE job_id NOT IN (SELECT id FROM jobs)")?;
+            run("DELETE FROM order_jobs WHERE job_id NOT IN (SELECT id FROM jobs)")?;
             run("UPDATE stock_moves SET job_id = NULL WHERE job_id NOT IN (SELECT id FROM jobs)")?;
             run("DELETE FROM stock_move_jobs WHERE job_id NOT IN (SELECT id FROM jobs)")?;
         }

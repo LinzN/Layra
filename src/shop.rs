@@ -343,6 +343,11 @@ pub fn estimate(
                 label: format!("{} {}", material.name, wanted.join(", ")).trim().to_string(),
                 grams: grams * qty as f64,
                 price_per_kg,
+                material: material.name.clone(),
+                color: match wanted[..] {
+                    [_] => spools.iter().filter(same).find(color_match).map(|s| s.color_hex.clone()).unwrap_or_default(),
+                    _ => String::new(),
+                },
             }],
             labor_minutes: shop.labor_minutes,
             extras: 0.0,

@@ -8,16 +8,16 @@ Die Oberfläche hat diese Bereiche (oben in der Leiste):
 
 | Bereich | Wofür |
 | --- | --- |
-| Übersicht | Drucker live, geladene Spulen, Kennzahlen des Monats |
+| Übersicht | was gerade zu tun ist, Drucker live, geladene Spulen, Kennzahlen des Monats |
 | Lager | Spulen anlegen, Restmengen sehen, nachwiegen |
 | Inventar | fertig gedruckte Teile auf Lager, Wert, Verlauf |
 | Drucke | alle erfassten und von Hand eingetragenen Drucke mit Kosten |
 | Modelle | deine STL- und 3MF-Dateien (Modell-Bibliothek), verknüpft mit Drucken, Artikeln und Aufträgen |
-| Aufträge | Kundenaufträge und Shop-Anfragen mit Positionen, Dateien, Angebot und Rechnung |
+| Aufträge | Kundenaufträge, Shop-Anfragen und Bestellungen mit Ablauf, Positionen, Dateien, Angebot und Rechnung |
 | Rechnungen | alle Rechnungen, Zahlungseingang, Storno, CSV-Export |
 | Artikel | feste Produkte und Leistungen mit Preis (Shop, Versand …) |
 | Kalkulator | Preis für einen geplanten Druck ausrechnen |
-| Einstellungen | Kosten, Firma & Rechnung, E-Mail, Shop-Anbindung, Drucker, Strommessgeräte, Materialien |
+| Einstellungen | Kosten, Firma & Rechnung, E-Mail, Automatik, Shop-Anbindung, Drucker, Strommessgeräte, Materialien |
 | Hilfe | dieses Handbuch |
 
 **Auf Handy und Tablet** sind die Bereiche hinter dem Knopf mit dem Namen der aktuellen Seite und ☰ oben rechts. Tabellen werden auf dem Handy zu Karten: eine Karte pro Zeile, die Spaltennamen stehen links.
@@ -150,9 +150,11 @@ Gut zu wissen:
 
 ## Übersicht
 
-Oben siehst du Kennzahlen: Spulen im Lager, verfügbares Filament, Lagerwert, fast leere Spulen sowie Drucke und Kosten des laufenden Monats.
+Ganz oben steht **Zu tun**: alles, was bei deinen Aufträgen gerade auf dich wartet, das Dringendste zuerst (siehe Aufträge → Zu tun). Ist nichts offen, fehlt die Karte.
 
-Darunter hat jeder Drucker eine Karte mit Status (druckt, pausiert, bereit, aus), Fortschritt, Temperaturen und den Druckköpfen. Bei jedem Druckkopf steht die geladene Spule.
+Darunter siehst du Kennzahlen: Spulen im Lager, verfügbares Filament, Lagerwert, fast leere Spulen sowie Drucke und Kosten des laufenden Monats.
+
+Danach hat jeder Drucker eine Karte mit Status (druckt, pausiert, bereit, aus), Fortschritt, Temperaturen und den Druckköpfen. Bei jedem Druckkopf steht die geladene Spule.
 
 - **Snapmaker U1** meldet, welches Filament geladen ist (über RFID oder was du am Touchscreen eingestellt hast). Layra sucht dann im Lager die passende Spule und ordnet sie automatisch zu:
   - Das **Material** muss stimmen (PLA, PETG …).
@@ -243,7 +245,7 @@ Fährst du mit der Maus über die Kosten, siehst du die Aufteilung: **F** Filame
 - **ändern**: Verbrauch auf eine andere Spule umbuchen (die alte bekommt ihn zurück).
 - **Modell**: Druck mit einem Modell aus der Bibliothek verknüpfen (siehe Modelle). Drucke, deren Datei so heißt wie ein Modell, verknüpft Layra von selbst. Das verknüpfte Modell steht mit kleinem Bild unter dem Dateinamen; ein Klick darauf ändert oder entfernt die Verknüpfung.
 - **Notiz**: z. B. Kundenname oder Zweck.
-- **+ Auftrag**: Druck in einen bestehenden oder neuen Auftrag übernehmen. Ein Druck kann nur in einem Auftrag stehen. Ist er schon zugeordnet, steht hier die Auftragsnummer als Link.
+- **+ Auftrag**: Druck in einen bestehenden oder neuen Auftrag übernehmen. **Nur zuordnen** passt, wenn der Auftrag schon eine Position dafür hat: Preis und Positionen bleiben, der Druck zählt für den Ablauf und die echten Kosten. **Als neue Position** trägt ihn mit dem Preisvorschlag ein. Ein Druck kann nur zu einem Auftrag gehören. Ist er schon zugeordnet, steht hier die Auftragsnummer als Link. Meistens musst du hier nichts tun, weil Layra den Auftrag am Dateinamen erkennt (siehe Aufträge → Drucke und Aufträge).
 - **Löschen**: entfernt den Druck. Das Filament wird den Spulen wieder gutgeschrieben.
 
 ### Manueller Druck
@@ -458,6 +460,51 @@ Angebote, die du früher direkt auf eBay eingestellt hast, sieht Layra nicht. Le
 
 Ein Auftrag sammelt alles, was ein Kunde bekommt, und wird am Ende zur Rechnung.
 
+### Zu tun
+
+Oben auf der Seite **Aufträge** und in der **Übersicht** steht, was gerade auf dich wartet: der nächste Schritt jedes Auftrags, der Kunde und, wenn es eine Frist gibt, bis wann. Ein Klick öffnet den Auftrag an der richtigen Stelle. Überfälliges, fehlgeschlagene Drucke und Stornowünsche stehen vorn. Was auf den Kunden wartet oder gerade druckt, ist darunter eingeklappt. Die Zahl bei **Aufträge** in der Leiste zählt dasselbe. Sie wird rot, wenn etwas heute fällig oder schiefgegangen ist.
+
+Die Frist kommt bei eBay-Bestellungen von eBay („Versand bis“), sonst rechnet Layra sie aus (Einstellungen → Automatik).
+
+### Ablauf
+
+Jeder Auftrag hat oben die Karte **Ablauf** mit allen Schritten von der Anfrage bis zum Paket. Der Schritt, der dran ist, ist aufgeklappt und hat gleich die passenden Knöpfe. Ein Klick auf einen anderen Schritt zeigt ihn an. Vieles hakt Layra selbst ab: das Angebot ist verschickt, der Kunde hat gekauft und bezahlt, der Druck ist fertig, das Paket ist gemeldet. Den Rest bestätigst du mit einem Klick, **Doch nicht erledigt** nimmt ihn zurück. Der Status des Auftrags geht dabei von selbst mit.
+
+| Schritt | Was du tust | Was Layra tut |
+| --- | --- | --- |
+| Anfrage prüfen | Modell, Farbe und Nachricht ansehen, dann **Passt, weiter**, **Rückfrage stellen** oder **Absagen** | zeigt Vorschau, Größe und geschätzten Preis |
+| Antwort des Kunden | **Antwort ist da** (nur nach einer Rückfrage) | wartet |
+| Druckdatei einlesen | Modell slicen und die Druckdatei auf das Feld ziehen | trägt Druckzeit und Gramm je Filament ein, rechnet Kosten und Preis neu, prüft das Filament im Lager |
+| Angebot senden | Preis prüfen, **Angebot senden** | stellt das Angebot bei eBay ein und schickt dem Kunden PDF und Link |
+| Kunde kauft bei eBay | nichts | merkt den Kauf, erinnert den Kunden einmal, beendet das Angebot, wenn es abgelaufen ist |
+| Bezahlung | nichts. Zahlt der Käufer nach vier Tagen nicht, kannst du den Kauf bei eBay abbrechen | sagt dir, wie lange die Zahlung schon offen ist |
+| Ware aus dem Lager holen | Teil holen, **Geholt**. Fehlt es: **Nicht da, stattdessen drucken** | zeigt den Lagerort |
+| Drucken | Druck starten | erkennt den Druck, setzt den Auftrag auf „in Arbeit“, meldet einen Fehldruck und übernimmt am Ende die echten Kosten |
+| Kontrollieren und verpacken | **Verpackt** oder **Nicht in Ordnung, nochmal drucken** | |
+| Versandlabel | Label bei eBay kaufen, PDF hineinziehen, drucken | bringt es auf deinen Etikettenbogen |
+| Paket abgeben | **Versand melden** oder, wenn das Label von eBay ist, nur **Ist abgegeben** | holt die Sendungsnummer von eBay |
+| Rechnung schreiben | nur bei Aufträgen ohne eBay und Etsy | schreibt die Rechnung bei eBay- und Etsy-Bestellungen selbst |
+
+Es stehen nur die Schritte da, die der Auftrag braucht: Ein Artikel aus dem Lager wird nicht gedruckt, ein Auftrag ohne Versand wird übergeben. Zwei Schritte kommen nur im Sonderfall: **Stornowunsch beantworten**, wenn der Käufer bei eBay um einen Abbruch bittet, und **Bestand nach Rückgabe**, wenn eine Bestellung storniert oder erstattet ist. Dort buchst du die Ware mit einem Klick zurück in den Bestand oder hakst ab, dass sie nicht zurückkommt.
+
+### Druckdatei einlesen
+
+Zieh die fertige Druckdatei in den Schritt **Druckdatei einlesen**. Layra liest G-Code (.gcode, .gco) aus Snapmaker Orca, Orca Slicer, Bambu Studio, PrusaSlicer und Cura und geslicte Projekte (.3mf, nach dem Slicen gespeichert). Übernommen werden Druckzeit, Gramm, Material und Farbe je Filament. Dazu sucht Layra die passenden Spulen im Lager, rechnet mit deren Preis die Kosten aus und schlägt den Verkaufspreis mit eBay-Gebühr vor.
+
+- Verteilt sich der Auftrag auf mehrere Platten, zieh alle Dateien auf einmal hinein.
+- Liegen weniger Teile auf der Platte, als bestellt sind, rechnet Layra mit mehreren Drucken. Stimmt die erkannte Anzahl nicht, ändere sie im Feld **Stück in der Datei**.
+- Hat der Auftrag mehrere Positionen, ordnet Layra die Datei nach dem Namen zu. Ist das nicht eindeutig, fragt es nach.
+- Kennt der Kunde schon einen Preis, weil das Angebot raus oder der Auftrag gekauft ist, ändert Layra nur noch die Kosten.
+- Reicht eine Spule nicht, steht es als Warnung im Ablauf und unter **Zu tun**.
+
+Ohne Druckdatei geht es mit **Ohne Druckdatei weiter** und dem geschätzten Preis weiter. Die Werte lassen sich über **Kalkulation öffnen** auch von Hand ändern.
+
+### Drucke und Aufträge
+
+Lädst du eine 3D-Datei aus einem Auftrag herunter, steht eine kurze Kennung davor, zum Beispiel `A48213_Halter.stl` für den Auftrag A-20261225-48213. Der Slicer übernimmt den Namen in die Druckdatei, und Layra erkennt den Druck daran, sobald er startet: Er wird dem Auftrag zugeordnet, der Auftrag geht auf **in Arbeit**. Ohne Kennung sucht Layra nach dem Dateinamen unter den Dateien der offenen Aufträge und unter den Modellen bestellter Artikel, die gedruckt werden müssen. Ist es nicht eindeutig, ordnet Layra nichts zu.
+
+Im Schritt **Drucken** stehen alle Drucke des Auftrags. Mit **Lösen** nimmst du einen falschen heraus, unter **Druck von Hand zuordnen** wählst du einen anderen. Sind alle Drucke fertig, ersetzt Layra bei Aufträgen mit einer Position die geschätzten Kosten durch die echten, Fehldrucke eingerechnet. Der Preis für den Kunden ändert sich dadurch nie.
+
 ### Auftrag anlegen
 
 **+ Neuer Auftrag** öffnet einen leeren Auftrag. Alternativ entsteht einer, wenn du bei einem Druck, Artikel oder im Kalkulator „Neuer Auftrag“ wählst.
@@ -540,21 +587,29 @@ Voraussetzungen bei eBay: Gutscheine gibt es nur mit einem **eBay-Shop-Abo**. Au
 | abgerechnet | Rechnung erstellt (setzt Layra automatisch) |
 | storniert | abgesagt |
 
-Schickst du das Angebot per Mail, setzt Layra den Status von selbst auf **Angebot gesendet**, wenn der Auftrag auf Anfrage oder offen stand. Ist er schon gekauft, hat er eine Rechnung oder ist er weiter (in Arbeit, fertig), bleibt der Status. Kauft der Kunde das eBay-Angebot, geht der Auftrag wieder auf **offen**. Bei einer Shop-Anfrage im Status Angebot gesendet zeigt die Karte statt „Annehmen/Ablehnen“ nur noch **Angebot zurückziehen** (storniert den Auftrag und beendet ein laufendes eBay-Angebot).
+Den Status setzt Layra selbst, wenn du den Ablauf benutzt. Von Hand ändern kannst du ihn trotzdem jederzeit. Schickst du das Angebot, geht der Auftrag auf **Angebot gesendet**, wenn er auf Anfrage oder offen stand. Ist er schon gekauft, hat er eine Rechnung oder ist er weiter (in Arbeit, fertig), bleibt der Status. Kauft der Kunde das eBay-Angebot, geht der Auftrag wieder auf **offen**, mit dem ersten Druck auf **in Arbeit** und mit **Verpackt** auf **fertig**.
 
 ### Angebot
 
 **Angebot (PDF)** erzeugt ein Angebot im gleichen Layout wie die Rechnung, mit Angebotsdatum und „Gültig bis“ (Standard 30 Tage, einstellbar unter Firma & Rechnung). Das Angebot wird nicht gespeichert und bekommt keine eigene Nummer, es trägt die Auftragsnummer. Ändern sich die Positionen, erzeugst du es einfach neu.
 
-Mit **Angebot per Mail** (erscheint, sobald ein E-Mail-Konto eingerichtet ist) schickst du das Angebot als PDF direkt an die E-Mail-Adresse des Auftrags. Betreff und Text sind vorausgefüllt (bei englischsprachigen Shop-Kunden auf Englisch) und lassen sich vorher ändern. Eine Anfrage wechselt dabei auf „Angebot gesendet“.
+Verschickt wird es im Ablauf im Schritt **Angebot senden**. Dort stehen Preis, Versandart und Gesamtbetrag. **Angebot senden** stellt den Auftrag bei eBay ein und schickt dem Kunden eine E-Mail mit dem Angebot als PDF und dem Link zum Kaufen. Layra schickt nie ein Angebot, ohne dass du geklickt hast. Mit **Text ansehen** liest und änderst du die E-Mail vorher (bei englischsprachigen Shop-Kunden ist sie auf Englisch). Ist eBay nicht verbunden, geht nur die E-Mail raus. Fehlt die E-Mail-Adresse, wird nur bei eBay eingestellt, und den Link gibst du selbst weiter.
+
+Kauft der Kunde nicht, erinnert ihn Layra nach 7 Tagen einmal per E-Mail an das Angebot, mit Link und Gültigkeit. Läuft das Angebot ab, beendet Layra es bei eBay und setzt den Auftrag auf **storniert**, mit einem Vermerk in der internen Notiz. Beides stellst du unter Einstellungen → Automatik ein oder ab. Für Angebote, die vor dem Update auf 2.55 verschickt wurden, passiert nichts davon.
+
+Sagt der Kunde anders zu, zum Beispiel am Telefon, klickst du **Ohne Angebot weiter** oder nach dem Angebot **Kunde zahlt anders**. **Absagen** und **Angebot zurückziehen** beenden ein laufendes eBay-Angebot, stornieren den Auftrag und schicken dem Kunden auf Wunsch eine E-Mail.
+
+### Rückfrage und Absage
+
+**Rückfrage stellen** und **Absagen** öffnen eine fertige E-Mail an den Kunden. Mit den Knöpfen darüber (zum Beispiel **Farbe**, **Zu groß**, **Schutzrechte**) fügst du passende Sätze ein, den Rest schreibst du frei dazu. Nach einer Rückfrage wartet der Auftrag auf die Antwort, sie kommt in dein normales Postfach. Eine Absage setzt den Auftrag auf **storniert**. Mit **Ohne E-Mail absagen** erfährt der Kunde nichts.
 
 ### Dateien
 
-Jeder Auftrag hat einen Bereich **Dateien**. Dort liegen die 3D-Dateien aus Shop-Anfragen (STL, 3MF, OBJ oder AMF), und du kannst mit **Datei hinzufügen** eigene Dateien ablegen (z. B. das Slicer-Projekt oder Fotos). Mit **+ Aus Bibliothek …** kopierst du ein Modell aus der Modell-Bibliothek in den Auftrag, **In Bibliothek** übernimmt eine 3D-Datei des Auftrags in die Bibliothek. Ein Klick auf den Namen lädt die Datei herunter. Vor 3D-Dateien steht ein kleines Vorschaubild in den Farben der Datei; ein Klick darauf zeigt es groß. Dateien, die zu groß oder zu aufwendig sind, bekommen kein Vorschaubild. Die Dateien liegen in der Layra-Datenbank und sind damit in der Datensicherung enthalten.
+Jeder Auftrag hat einen Bereich **Dateien**. Dort liegen die 3D-Dateien aus Shop-Anfragen (STL, 3MF, OBJ oder AMF), und du kannst mit **Datei hinzufügen** eigene Dateien ablegen (z. B. das Slicer-Projekt oder Fotos). Bei Druckdateien steht die gelesene Druckzeit mit den Gramm dabei. Mit **+ Aus Bibliothek …** kopierst du ein Modell aus der Modell-Bibliothek in den Auftrag, **In Bibliothek** übernimmt eine 3D-Datei des Auftrags in die Bibliothek. Ein Klick auf den Namen lädt die Datei herunter. Vor 3D-Dateien steht ein kleines Vorschaubild in den Farben der Datei; ein Klick darauf zeigt es groß. Dateien, die zu groß oder zu aufwendig sind, bekommen kein Vorschaubild. Die Dateien liegen in der Layra-Datenbank und sind damit in der Datensicherung enthalten.
 
 ### E-Mails
 
-Unter **E-Mails** siehst du jede Mail, die Layra zu diesem Auftrag verschickt hat (Eingangsbestätigung, Benachrichtigung, Angebot, Rechnung), mit Empfänger und ob der Versand geklappt hat. Fährst du über „fehlgeschlagen“, steht dort der Grund.
+Unter **E-Mails** siehst du jede Mail, die Layra zu diesem Auftrag verschickt hat (Eingangsbestätigung, Benachrichtigung, Rückfrage, Angebot, Erinnerung, Absage, Rechnung), mit Empfänger und ob der Versand geklappt hat. Fährst du über „fehlgeschlagen“, steht dort der Grund.
 
 ### eBay-Angebot
 
@@ -567,7 +622,7 @@ Ist eBay eingerichtet (Einstellungen → eBay), hat jeder Auftrag eine Karte **e
 - Wird der Auftrag **storniert** (oder die Anfrage abgelehnt), beendet Layra das eBay-Angebot automatisch.
 - Öffnest du den Auftrag, fragt Layra bei eBay nach, ob gekauft wurde. Dann steht die Karte auf **verkauft**, und eine Anfrage oder ein Angebot springt auf **offen**. Bezahlung und Versandetikett laufen über eBay.
 
-Beim **Angebot per Mail** gibt es den Haken **Bei eBay einstellen und den Link einsetzen**. Er fügt die Zeile „Kaufen und bezahlen kannst du es direkt bei eBay …“ in den Text ein. Beim Senden stellt Layra das Angebot ein und setzt den Link an der Stelle `{eBay-Link}` ein. Ohne den Haken (oder solange eBay nicht verbunden ist) steht im Text, dass der eBay-Link in einer eigenen E-Mail folgt. Schick ihn dann nach, sobald das Angebot eingestellt ist.
+Hinter **Text ansehen** im Schritt „Angebot senden“ gibt es den Haken **Bei eBay einstellen und den Link einsetzen**. Er fügt die Zeile „Kaufen und bezahlen kannst du es direkt bei eBay …“ in den Text ein. Beim Senden stellt Layra das Angebot ein und setzt den Link an der Stelle `{eBay-Link}` ein. Ohne den Haken (oder solange eBay nicht verbunden ist) steht im Text, dass der eBay-Link in einer eigenen E-Mail folgt. Schick ihn dann nach, sobald das Angebot eingestellt ist.
 
 Wichtig: eBay kennt keine privaten Angebote nur für einen Käufer. Das Angebot ist öffentlich auffindbar, der Titel macht klar, für wen es gedacht ist. Kauft trotzdem jemand anderes, kannst du den Kauf in eBay abbrechen.
 
@@ -576,9 +631,9 @@ Wichtig: eBay kennt keine privaten Angebote nur für einen Käufer. Das Angebot 
 Ist Etsy verbunden, holt Layra alle 10 Minuten die bezahlten Etsy-Bestellungen (sofort: Einstellungen → Etsy → **Bestellungen jetzt abrufen**). Jede wird ein Auftrag mit dem Etikett **Etsy** (Filter **Etsy** in der Auftragsliste), Status **offen**, Anschrift und E-Mail des Käufers und den Positionen: Artikel aus Layra mit Name, Variante, Details und Kosten, ein Etsy-Rabatt (Gutschein oder Aktion) als eigene Position, dazu der Versand, benannt nach der Versandart des Artikels. Hat der Käufer Etsy eine Nachricht mitgegeben, steht sie in der Karte **Nachricht des Käufers**.
 
 - **Bestand**: Die verkauften Stück gehen vom Bestand ab (bei Varianten von der gekauften Variante), im Inventar-Verlauf als „Etsy-Verkauf“. Etsy hat seine eigene Menge schon gesenkt, das eBay-Angebot des Artikels bekommt den neuen Bestand sofort.
-- **Versand**: In der Karte **Etsy-Bestellung** Versanddienst wählen, Sendungsnummer eintragen, **Versand an Etsy melden**. Ohne Sendungsnummer meldet Layra die Bestellung nur als versendet. Der Auftrag geht auf **abgerechnet** (ohne Rechnung auf **fertig**). Hast du den Versand direkt bei Etsy gemeldet, übernimmt Layra das beim nächsten Abgleich.
+- **Versand**: Im Ablauf im Schritt **Paket abgeben** Versanddienst wählen, Sendungsnummer eintragen, **Versand melden**. Ohne Sendungsnummer meldet Layra die Bestellung nur als versendet. Der Auftrag geht auf **abgerechnet** (ohne Rechnung auf **fertig**). Hast du den Versand direkt bei Etsy gemeldet, übernimmt Layra das beim nächsten Abgleich.
 - **Rechnung**: Layra schreibt zu jeder Etsy-Bestellung eine Rechnung mit der Zahlungsart („Zahlungsart: Kreditkarte (über Etsy)“), gleich als **bezahlt**, denn Etsy gibt Bestellungen erst nach der Zahlung weiter. Abschalten kannst du das unter Einstellungen → Etsy. Sobald die Bestellung bezahlt ist, schickt Layra die Rechnung automatisch per Mail an den Käufer (siehe Rechnung per Mail).
-- **Storno**: Wird die Bestellung bei Etsy storniert oder voll erstattet, setzt Layra Auftrag und Rechnung auf **storniert**. Den Bestand bucht Layra dabei nicht zurück: Lege die Teile selbst wieder ein, wenn sie noch da sind.
+- **Storno**: Wird die Bestellung bei Etsy storniert oder voll erstattet, setzt Layra Auftrag und Rechnung auf **storniert**. Ob die Teile wieder im Lager liegen, fragt der Ablauf danach: **Zurück in den Bestand** bucht sie ein.
 - **Etsy-Gebühren**: Etsy meldet keine Gebühren pro Bestellung. Layra schätzt sie mit den Werten aus Einstellungen → Etsy (Transaktionsgebühr, Zahlungsabwicklung, Einstellgebühr je Stück, Umsatzsteuer auf die Etsy-Gebühren) und zieht sie vom Gewinn ab (immer mit „~“, in der Auftragsliste „davon Etsy“). Sie stehen nie auf der Rechnung. Die genauen Beträge findest du in deiner monatlichen Etsy-Rechnung.
 
 ### eBay-Bestellungen
@@ -586,9 +641,10 @@ Ist Etsy verbunden, holt Layra alle 10 Minuten die bezahlten Etsy-Bestellungen (
 Layra holt alle 10 Minuten neue eBay-Bestellungen (sofort: Einstellungen → eBay → **Bestellungen jetzt abrufen**). Jede bezahlte Bestellung wird ein Auftrag mit dem Etikett **eBay**, Status **offen**, Anschrift des Käufers und den Positionen (Artikel aus Layra mit Name, Details und Kosten, dazu der Versand, benannt nach der Versandart des Artikels und mit deren Porto als Kosten). In der Auftragsliste findest du sie unter dem Filter **eBay**.
 
 - Kauft ein Kunde sein **Custom-Angebot** („Reserviert für …“), legt Layra keinen neuen Auftrag an, sondern setzt den bestehenden auf **offen** und übernimmt die Lieferanschrift.
-- In der Karte **eBay-Bestellung** meldest du den Versand: Versanddienst wählen, Sendungsnummer eintragen, **Versand an eBay melden**. Der Käufer sieht die Sendungsverfolgung bei eBay, der Auftrag geht auf **fertig**.
+- Hat der Käufer bei der Bestellung eine Nachricht geschrieben, steht sie in der Karte **Nachricht des Käufers**. Die Karte **eBay-Bestellung** zeigt, bis wann eBay den Versand erwartet, und eine Erstattung, falls es eine gab.
+- Kaufst du das Label nicht bei eBay, meldest du den Versand im Ablauf im Schritt **Paket abgeben**: Versanddienst wählen, Sendungsnummer eintragen, **Versand melden**. Der Käufer sieht die Sendungsverfolgung bei eBay.
 - **Bei eBay öffnen** führt direkt zur Bestellung bei eBay. Dort kaufst du das Versandlabel. Layra holt die Sendungsnummer danach beim nächsten Abgleich und zeigt sie mit dem Link **Sendung verfolgen**, eintragen musst du sie nicht.
-- Wird die Bestellung auf eBay storniert, setzt Layra den Auftrag auf **storniert** (außer er ist schon abgerechnet).
+- Bittet der Käufer um einen Abbruch, steht unter **Zu tun** „Stornowunsch beantworten“. Das entscheidest du bei eBay. Wird die Bestellung dort storniert, setzt Layra den Auftrag auf **storniert** (außer er ist schon abgerechnet) und fragt, ob die Ware zurück in den Bestand geht. Dasselbe passiert nach einer Erstattung, zum Beispiel bei einer Rücksendung.
 - **Rechnung**: Layra schreibt zu jeder eBay-Bestellung automatisch eine Rechnung mit der Zahlungsart aus eBay (z. B. „Zahlungsart: PayPal (über eBay)“). Ist die Zahlung schon da (PayPal, Kreditkarte …), steht die Rechnung gleich auf **bezahlt**, mit dem Zahlungsdatum von eBay. Bei Überweisung bleibt sie **offen** („Die Zahlung ist noch offen“), bis eBay den Zahlungseingang meldet, dann setzt Layra sie auf bezahlt. Wird die Bestellung storniert, wird auch die Rechnung storniert. Die Karte zeigt einen Link zur Rechnung. Abschalten kannst du das unter Einstellungen → eBay. Sobald die Bestellung bezahlt ist, schickt Layra die Rechnung automatisch per Mail an den Käufer (siehe Rechnung per Mail).
 - **eBay-Gutscheine**: Hat der Käufer einen Gutschein oder Rabatt von eBay genutzt, übernimmt Layra ihn als Position „eBay-Rabatt: Name“, damit Auftrag und Rechnung zum bezahlten Betrag passen. War es ein Gutschein, den Layra aus einem Rabattcode angelegt hat, steht der Code am Auftrag und die Bestellung zählt beim Code mit (siehe Rabattcodes bei eBay).
 - **eBay-Gebühren**: Layra zieht Verkaufsprovision und Fixgebühr der Bestellung vom Gewinn ab, in der Auftragsliste unter Kosten („davon eBay“). Bis eBay die Gebühren der Bestellung meldet, sind sie mit den Werten aus Einstellungen → eBay geschätzt (mit „~“), danach nimmt Layra die echten. Bei stornierten Bestellungen rechnet Layra keine Gebühren (eBay schreibt sie gut). Die Gebühren erscheinen nie auf der Rechnung.
@@ -596,7 +652,7 @@ Layra holt alle 10 Minuten neue eBay-Bestellungen (sofort: Einstellungen → eBa
 
 ### Versandlabel drucken
 
-eBay gibt gekaufte Labels nicht an andere Programme weiter. Lade das Label deshalb bei eBay als PDF herunter und zieh es im Auftrag auf die Karte **Versandlabel** (oder **Label hinzufügen**). PNG geht auch. Es bleibt beim Auftrag gespeichert, **Drucken** öffnet es jederzeit wieder.
+eBay gibt gekaufte Labels nicht an andere Programme weiter. Lade das Label deshalb bei eBay als PDF herunter und zieh es im Auftrag in den Schritt **Versandlabel**. PNG geht auch. Es bleibt beim Auftrag gespeichert, **Drucken** öffnet es jederzeit wieder.
 
 - **Ausschnitt**: Bei eBay liegt das Label auf einer Hälfte einer A4-Seite. Layra sucht die Strichcodes und nimmt nur diesen Teil, das blaue Feld. Stimmt es nicht, zieh mit der Maus ein neues Feld auf. **Automatisch** stellt den Vorschlag wieder her.
 - **Stelle auf dem Bogen**: Klick auf das Etikett, das noch frei ist. So kannst du auch angebrochene Bögen aufbrauchen.
@@ -670,16 +726,17 @@ Kunden können im Shop unter „Eigenes Modell drucken“ eine 3D-Datei hochlade
 4. **Anfrage**: Schickt der Kunde die Anfrage ab, legt Layra einen Auftrag mit Status **Anfrage** an, mit Kunde, Nachricht, einer Position zum Richtpreis, dem Rabattcode als eigene Position und der 3D-Datei.
 5. **Mails**: Ist ein E-Mail-Konto eingerichtet, bekommt der Kunde sofort eine Eingangsbestätigung mit Auftragsnummer und unverbindlichem Preis (mit Rabatt, falls ein Code genutzt wurde) und seiner Nachricht aus dem Formular (auf Deutsch oder Englisch, je nach Shop-Sprache), und du eine Benachrichtigung mit der 3D-Datei im Anhang. „Antworten“ auf die Benachrichtigung geht direkt an den Kunden. Mit Namen spricht die Bestätigung den Kunden nur an, wenn das Feld wie ein Name aussieht. In der Nachricht macht Layra Links und E-Mail-Adressen unanklickbar und kürzt sie auf 1000 Zeichen. So kann niemand über das Formular Links an fremde Adressen verschicken lassen.
 
-Neue Anfragen erkennst du an der roten Zahl bei **Aufträge** und unter dem Filter **Anfragen**.
+Neue Anfragen stehen unter **Zu tun** und in der Liste unter dem Filter **Anfragen**.
 
 ### Eine Anfrage bearbeiten
 
-1. Auftrag öffnen, Nachricht lesen, Datei unter **Dateien** herunterladen und slicen.
-2. Den Preis der Position an das Slicer-Ergebnis anpassen (**Bearbeiten**), oder nach dem Druck den echten Druck hinzufügen und die Richtpreis-Position entfernen. Versand oder Rabatt nach Bedarf ergänzen.
-3. **Angebot per Mail** schicken (Status „Angebot gesendet“) oder, wenn der Kunde schon zugesagt hat, gleich **Annehmen** (Status „offen“).
-4. Drucken, **Rechnung erstellen**, **Per Mail** schicken.
+Der Ablauf im Auftrag führt dich durch:
 
-**Ablehnen** setzt die Anfrage auf „storniert“, ohne dem Kunden zu schreiben.
+1. **Anfrage prüfen**: Vorschau, Größe, Farbe und Nachricht ansehen. Passt alles, **Passt, weiter**. Ist etwas unklar, **Rückfrage stellen**, geht es nicht, **Absagen**.
+2. **Druckdatei einlesen**: das Modell herunterladen, slicen und die Druckdatei auf das Feld ziehen. Layra übernimmt Druckzeit und Gramm und rechnet den Preis neu.
+3. **Angebot senden**: Preis und Versand prüfen, dann **Angebot senden**. Layra stellt es bei eBay ein und schickt dem Kunden PDF und Link.
+4. Der Kunde kauft bei eBay. Layra merkt das spätestens nach 10 Minuten, und unter **Zu tun** steht „Drucken“.
+5. Drucken, kontrollieren, verpacken, Label kaufen und abgeben. Die Rechnung schreibt und verschickt Layra.
 
 Der Kunde kann den Stand seiner Anfrage im Shop mit Auftragsnummer und E-Mail-Adresse abfragen (z. B. „Anfrage eingegangen, wird geprüft“, „Angebot verschickt“, „Wird gedruckt“).
 
@@ -806,6 +863,20 @@ Die Daten bekommst du von deinem Mail-Anbieter (SMTP-Server, Port, Benutzername,
 | Kopie (BCC) an mich | jede Mail an Kunden auch an dich |
 
 Mit **Testmail senden** prüfst du die Einstellungen. Solange kein Konto eingerichtet ist, verschickt Layra nichts und die Knöpfe „per Mail“ fehlen.
+
+### Automatik
+
+Was Layra bei Aufträgen von selbst macht:
+
+| Feld | Bedeutung |
+| --- | --- |
+| Drucke am Dateinamen erkennen | ordnet startende Drucke dem Auftrag zu und setzt ihn auf „in Arbeit“ (Standard: an) |
+| Angebote beenden, wenn sie abgelaufen sind | beendet das eBay-Angebot und storniert den Auftrag, sobald die Gültigkeit aus Firma & Rechnung vorbei ist (Standard: an) |
+| Kunden an offenes Angebot erinnern nach (Tage) | eine einzige E-Mail je Angebot (Standard: 7, mit 0 schreibt Layra nicht) |
+| Anfrage beantworten innerhalb von (Werktage) | Frist für neue Anfragen unter „Zu tun“ (Standard: 2) |
+| Versand nach dem Kauf innerhalb von (Werktage) | Frist für den Versand, wenn eBay keine nennt (Standard: 3) |
+
+E-Mails an Kunden verschickt Layra dabei nur zwischen 9 und 19 Uhr. Als Werktage zählen Montag bis Samstag, Feiertage kennt Layra nicht. Angebote gehen nie von selbst raus, außer du hast unter Einstellungen → eBay das automatische Einstellen gewählt.
 
 ### Shop-Anbindung
 
@@ -935,17 +1006,22 @@ Was du an den Anbieter schickst: Name, Details, eBay-Texte, Merkmale, deine Wün
 
 ### Kundenauftrag mit Angebot
 
-1. Im **Kalkulator** Druckzeit und Filament aus dem Slicer eintragen, **Zu Auftrag hinzufügen → Neuer Auftrag**.
-2. Im Auftrag Kunde eintragen, **Angebot (PDF)** schicken.
-3. Nimmt der Kunde an: Status **in Arbeit**, drucken.
-4. Optional die Kalkulationsposition durch den echten Druck ersetzen (**+ Druck hinzufügen**, alte Position entfernen) und den Preis anpassen.
-5. **Rechnung erstellen**.
+1. **Aufträge → + Neuer Auftrag**, Titel und Kunde eintragen.
+2. Die Druckdatei aus dem Slicer in den Ablauf ziehen. Layra legt die Position mit Preis und Kosten an. Oder du rechnest im **Kalkulator** und nimmst **Zu Auftrag hinzufügen**.
+3. Preis prüfen, **Angebot senden**. Hat der Kunde schon zugesagt, **Ohne Angebot weiter**.
+4. Drucken. Layra ordnet den Druck zu und trägt die echten Kosten ein.
+5. Verpacken und übergeben. Bei einem Kauf über eBay schreibt Layra die Rechnung, sonst klickst du **Rechnung schreiben**.
 
 ### Anfrage aus dem Shop
 
-Siehe Abschnitt „Shop-Anfragen“: Anfrage öffnen, slicen, Preis anpassen, Angebot per Mail, annehmen, drucken, Rechnung per Mail.
+Siehe Abschnitt „Shop-Anfragen“: prüfen, Druckdatei hineinziehen, Angebot senden, nach dem Kauf drucken und verschicken.
 
-Mit eBay: Anfrage öffnen, Preis anpassen, **Angebot per Mail** mit dem Haken **Bei eBay einstellen**. Der Kunde kauft über den Link auf eBay, Layra setzt den Auftrag dann auf **offen**. Drucken, über eBay versenden.
+### eBay-Verkauf ab Lager
+
+1. Unter **Zu tun** steht „Ware aus dem Lager holen“ mit dem Lagerort. Teil holen, **Geholt**.
+2. Kontrollieren, einpacken, **Verpackt**.
+3. Label bei eBay kaufen, das PDF in den Auftrag ziehen, drucken und aufkleben.
+4. Paket abgeben, **Ist abgegeben**. Rechnung und Sendungsnummer erledigt Layra.
 
 ### Druck auf einem anderen Drucker
 
@@ -990,6 +1066,10 @@ Wenn deine eufymake2mqtt-Installation unter einem anderen Topic sendet (z. B. `a
 **Ein Drucker erscheint nicht.** Prüfe, ob er Daten an denselben MQTT-Broker sendet, den Layra in der config.yml nutzt, und ob `baseTopic` bzw. `eufymake.topic` stimmen. Im Log steht, worauf Layra hört.
 
 **Ein Druck hat 0 g Filament.** Es war keine Spule zugeordnet oder der Drucker meldet keinen Verbrauch. Ordne die Spule in der Druckliste nachträglich zu, oder trage den Druck manuell ein und lösche den leeren.
+
+**Layra erkennt Druckzeit und Gramm in meiner Datei nicht.** Bei einem Projekt (.3mf) fehlen die Werte, wenn es vor dem Slicen gespeichert wurde. Slice es und speichere es noch einmal, oder exportiere den G-Code. Sonst trägst du die Werte unter **Kalkulation öffnen** von Hand ein.
+
+**Ein Druck gehört zum falschen Auftrag.** Öffne den Auftrag, Schritt **Drucken**, und klick bei dem Druck auf **Lösen**. Willst du die Automatik gar nicht, schalte sie unter Einstellungen → Automatik ab.
 
 **Der Lagerbestand stimmt nicht.** Spule nachwiegen. Fehldrucke, die nie erfasst wurden, kannst du als manuellen Druck eintragen.
 

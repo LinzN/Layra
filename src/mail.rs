@@ -360,6 +360,147 @@ pub fn request_notification(o: &Order, r: &RequestInfo) -> (String, String) {
     (subject, body)
 }
 
+// ---------- mails the owner sends himself ----------
+
+/// Where the link to the eBay listing goes in the text of a quote.
+pub const EBAY_PLACEHOLDER: &str = "{eBay-Link}";
+
+/// Subject and text of a mail, to be looked at and changed before it goes out.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Draft {
+    pub subject: String,
+    pub body: String,
+}
+
+fn hello(o: &Order) -> String {
+    let name = plain_name(&o.customer_name).map(|n| format!(" {n}")).unwrap_or_default();
+    if o.language == "en" { format!("Hello{name},") } else { format!("Hallo{name},") }
+}
+
+fn bye(c: &Company, o: &Order) -> String {
+    format!("{}\n{}", if o.language == "en" { "Best regards" } else { "Viele Grüße" }, signature(c))
+}
+
+fn company_name(c: &Company, english: bool) -> &str {
+    match c.name.trim() {
+        "" if english => "us",
+        "" => "uns",
+        n => n,
+    }
+}
+
+/// The line of a quote about buying on eBay: with the link, or that it follows.
+pub fn ebay_line(english: bool, listed: bool) -> String {
+    match (english, listed) {
+        (true, true) => format!("You can buy and pay for it directly on eBay, where it is reserved for you: {EBAY_PLACEHOLDER}"),
+        (true, false) => "You can buy and pay for it on eBay. We will send you the link to your listing in a separate email.".into(),
+        (false, true) => format!("Kaufen und bezahlen kannst du es direkt bei eBay, dort ist es für dich reserviert: {EBAY_PLACEHOLDER}"),
+        (false, false) => "Kaufen und bezahlen kannst du es bei eBay. Den Link zu deinem Angebot schicken wir dir in einer eigenen E-Mail.".into(),
+    }
+}
+
+/// The quote as a mail; the PDF with the positions is attached.
+pub fn quote_draft(c: &Company, o: &Order, total: f64, shipping: f64, valid_until: &str, listed: bool) -> Draft {
+    let en = o.language == "en";
+    let number = crate::orders::order_number(o.id);
+    let firm = company_name(c, en);
+    let valid = chrono::NaiveDate::parse_from_str(valid_until, "%Y-%m-%d");
+    let (subject, first, until) = if en {
+        let with = if shipping > 0.0 { format!(", including €{shipping:.2} for shipping") } else { String::new() };
+        (
+            format!("Your quote {number} from {firm}"),
+            format!("thank you for your request. Please find our quote of €{total:.2}{with} attached."),
+            valid.map(|d| format!("The quote is valid until {}.", d.format("%d %B %Y"))),
+        )
+    } else {
+        let with = if shipping > 0.0 { format!(", darin sind {} Versand enthalten", money(shipping)) } else { String::new() };
+        (
+            format!("Dein Angebot {number} von {firm}"),
+            format!("vielen Dank für deine Anfrage. Im Anhang findest du unser Angebot über {}{with}.", money(total)),
+            valid.map(|d| format!("Das Angebot gilt bis zum {}.", d.format("%d.%m.%Y"))),
+        )
+    };
+    let parts = [hello(o), first, ebay_line(en, listed), until.unwrap_or_default(), bye(c, o)];
+    Draft { subject, body: parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n") }
+}
+
+/// Reminder that a quote is still open. It goes out once, `url` is the eBay listing.
+pub fn reminder_draft(c: &Company, o: &Order, total: f64, valid_until: &str, url: Option<&str>) -> Draft {
+    let en = o.language == "en";
+    let number = crate::orders::order_number(o.id);
+    let date = chrono::NaiveDate::parse_from_str(valid_until, "%Y-%m-%d").ok();
+    let (subject, first, link, last) = if en {
+        let until = date.map(|d| format!(" It is valid until {}.", d.format("%d %B %Y"))).unwrap_or_default();
+        (
+            format!("Your quote {number} from {} is still open", company_name(c, true)),
+            format!("we sent you our quote {number} of €{total:.2} a few days ago.{until}"),
+            url.map(|u| format!("On eBay it is still reserved for you: {u}")),
+            "If you have a question or would like something changed, simply reply to this email. If you do not need it any more, there is nothing you have to do.",
+        )
+    } else {
+        let until = date.map(|d| format!(" Es gilt noch bis zum {}.", d.format("%d.%m.%Y"))).unwrap_or_default();
+        (
+            format!("Dein Angebot {number} von {} ist noch offen", company_name(c, false)),
+            format!("vor ein paar Tagen haben wir dir unser Angebot {number} über {} geschickt.{until}", money(total)),
+            url.map(|u| format!("Bei eBay ist es weiterhin für dich reserviert: {u}")),
+            "Wenn du noch eine Frage hast oder etwas geändert werden soll, antworte einfach auf diese E-Mail. Brauchst du es nicht mehr, musst du nichts tun.",
+        )
+    };
+    let parts = [Some(hello(o)), Some(first), link, Some(last.to_string()), Some(bye(c, o))];
+    Draft { subject, body: parts.into_iter().flatten().collect::<Vec<_>>().join("\n\n") }
+}
+
+/// What the order is about, for the text of a mail: "Halter" for "Anfrage: Halter.stl".
+fn about(o: &Order) -> String {
+    let t = o.title.trim().trim_start_matches("Anfrage:").trim();
+    let t = crate::library::name_from_file(t);
+    if t.is_empty() { String::new() } else { t.replace(['/', ':'], " ").replace('.', " ") }
+}
+
+/// Mail with a question to the customer; `text` is the question.
+pub fn question_draft(c: &Company, o: &Order, text: &str) -> Draft {
+    let (en, number, what) = (o.language == "en", crate::orders::order_number(o.id), about(o));
+    let request = matches!(o.status.as_str(), "anfrage" | "angebot");
+    let (subject, first, last) = if en {
+        let what = if what.is_empty() { String::new() } else { format!(" “{what}”") };
+        if request {
+            (format!("A question about your request {number}"), format!("thank you for your request{what}. Before we can send you a quote, we have a question:"), "Simply reply to this email.")
+        } else {
+            (format!("A question about your order {number}"), format!("we have a question about your order{what}:"), "Simply reply to this email.")
+        }
+    } else {
+        let what = if what.is_empty() { String::new() } else { format!(" „{what}“") };
+        if request {
+            (
+                format!("Rückfrage zu deiner Anfrage {number}"),
+                format!("danke für deine Anfrage{what}. Bevor wir dir ein Angebot schicken können, haben wir noch eine Frage:"),
+                "Antworte einfach auf diese E-Mail.",
+            )
+        } else {
+            (format!("Rückfrage zu deinem Auftrag {number}"), format!("wir haben noch eine Frage zu deinem Auftrag{what}:"), "Antworte einfach auf diese E-Mail.")
+        }
+    };
+    Draft { subject, body: [hello(o), first, text.trim().to_string(), last.into(), bye(c, o)].join("\n\n") }
+}
+
+/// Mail that says no to a request; `text` is the reason.
+pub fn decline_draft(c: &Company, o: &Order, text: &str) -> Draft {
+    let (en, number, what) = (o.language == "en", crate::orders::order_number(o.id), about(o));
+    let (subject, first, last) = if en {
+        let what = if what.is_empty() { String::new() } else { format!(" “{what}”") };
+        (format!("Your request {number}"), format!("thank you for your request{what}. Unfortunately we cannot make it."), "If you have another idea or a changed model, feel free to send us a new request.")
+    } else {
+        let what = if what.is_empty() { String::new() } else { format!(" „{what}“") };
+        (
+            format!("Deine Anfrage {number}"),
+            format!("danke für deine Anfrage{what}. Leider können wir sie nicht umsetzen."),
+            "Wenn du eine andere Idee oder ein geändertes Modell hast, schick uns gern eine neue Anfrage.",
+        )
+    };
+    let parts = [hello(o), first, text.trim().to_string(), last.into(), bye(c, o)];
+    Draft { subject, body: parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n") }
+}
+
 #[cfg(test)]
 mod name_tests {
     #[test]
@@ -428,5 +569,38 @@ mod ebay_link_tests {
         assert_eq!(b, "Hallo Max,\n\nText.\n\nKaufen und bezahlen kannst du es direkt bei eBay, dort ist es für dich reserviert: https://e/1\n\nViele Grüße\nNiklas\n");
         let b = super::with_ebay_link("Hi", "https://e/1", "en", Some(9.5));
         assert!(b.starts_with("Hi\n\nIf you want to order right away at the estimated price of €9.50"));
+    }
+}
+
+#[cfg(test)]
+mod draft_tests {
+    use super::*;
+
+    #[test]
+    fn drafts_for_question_decline_and_quote() {
+        let db = Db::open_memory();
+        let c = Company { name: "Mirra's PrintLab".into(), owner: "Niklas".into(), ..Company::default() };
+        let input = crate::orders::OrderInput { title: "Anfrage: Halter_V2.stl".into(), customer_name: "Max Muster".into(), ..Default::default() };
+        let id = db.create_request(&input, "shop", "", "", "de").unwrap();
+        let mut o = db.order(id).unwrap().unwrap();
+        let nr = crate::orders::order_number(id);
+        let q = question_draft(&c, &o, "Welche Farbe soll der Ring haben?\n");
+        assert_eq!(q.subject, format!("Rückfrage zu deiner Anfrage {nr}"));
+        assert_eq!(
+            q.body,
+            "Hallo Max Muster,\n\ndanke für deine Anfrage „Halter V2“. Bevor wir dir ein Angebot schicken können, haben wir noch eine Frage:\n\nWelche Farbe soll der Ring haben?\n\nAntworte einfach auf diese E-Mail.\n\nViele Grüße\nNiklas\nMirra's PrintLab"
+        );
+        let a = quote_draft(&c, &o, 21.36, 5.49, "2027-01-24", true);
+        assert_eq!(a.subject, format!("Dein Angebot {nr} von Mirra's PrintLab"));
+        assert!(a.body.contains("über 21,36 €, darin sind 5,49 € Versand enthalten.\n\nKaufen und bezahlen kannst du es direkt bei eBay"), "{}", a.body);
+        assert!(a.body.contains(EBAY_PLACEHOLDER) && a.body.contains("gilt bis zum 24.01.2027."), "{}", a.body);
+        assert!(!quote_draft(&c, &o, 15.0, 0.0, "2027-01-24", false).body.contains(EBAY_PLACEHOLDER));
+        // no reason given: no empty paragraph; a name that is none is left out
+        o.customer_name = "www.boese.example".into();
+        let d = decline_draft(&c, &o, "");
+        assert!(d.body.starts_with("Hallo,\n\ndanke für") && !d.body.contains("\n\n\n"), "{}", d.body);
+        o.language = "en".into();
+        assert!(decline_draft(&c, &o, "It is too large.").body.contains("cannot make it.\n\nIt is too large.\n\nIf you"));
+        assert!(quote_draft(&c, &o, 21.36, 5.49, "2027-01-24", true).body.contains("€21.36, including €5.49 for shipping"));
     }
 }

@@ -143,6 +143,10 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("orders", "language", "TEXT NOT NULL DEFAULT 'de'"),
     ("orders", "discount_code", "TEXT NOT NULL DEFAULT ''"),
     ("order_items", "discount", "INTEGER NOT NULL DEFAULT 0"),
+    ("order_items", "product_id", "INTEGER"),
+    ("order_items", "variant_id", "INTEGER"),
+    ("order_items", "to_print", "INTEGER NOT NULL DEFAULT 0"),
+    ("order_files", "sliced", "TEXT NOT NULL DEFAULT ''"),
 ];
 pub const INVOICE_STATUS: &[&str] = &["offen", "bezahlt", "storniert"];
 
@@ -242,6 +246,22 @@ pub struct OrderFile {
     pub content_type: String,
     pub size: i64,
     pub created: String,
+    /// Print time and filament, if it is a sliced file of the owner.
+    pub sliced: Option<crate::slicer::Sliced>,
+}
+
+const FILE_COLS: &str = "id, order_id, name, content_type, size, created, sliced";
+
+fn row_file(r: &crate::sql::Row) -> crate::sql::Result<OrderFile> {
+    Ok(OrderFile {
+        id: r.get(0)?,
+        order_id: r.get(1)?,
+        name: r.get(2)?,
+        content_type: r.get(3)?,
+        size: r.get(4)?,
+        created: r.get(5)?,
+        sliced: serde_json::from_str(&r.get::<_, String>(6)?).ok(),
+    })
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -269,6 +289,14 @@ pub struct Item {
     /// Position written by the discount code of the order (kept up to date by Layra).
     #[serde(default)]
     pub discount: bool,
+    /// Catalog article (and its variant) this position was made from.
+    #[serde(default)]
+    pub product_id: Option<i64>,
+    #[serde(default)]
+    pub variant_id: Option<i64>,
+    /// The article was not on stock and has to be printed for this order.
+    #[serde(default)]
+    pub to_print: bool,
 }
 
 impl Item {
@@ -412,9 +440,12 @@ fn row_item(r: &crate::sql::Row) -> crate::sql::Result<Item> {
         cost: r.get(6)?,
         position: r.get(7)?,
         discount: r.get::<_, i64>(8)? != 0,
+        product_id: r.get(9)?,
+        variant_id: r.get(10)?,
+        to_print: r.get::<_, i64>(11)? != 0,
     })
 }
-const ITEM_COLS: &str = "id, order_id, job_id, description, quantity, unit_price, cost, position, discount";
+const ITEM_COLS: &str = "id, order_id, job_id, description, quantity, unit_price, cost, position, discount, product_id, variant_id, to_print";
 
 fn row_invoice(r: &crate::sql::Row) -> crate::sql::Result<Invoice> {
     let items: String = r.get(9)?;
@@ -617,30 +648,22 @@ impl Db {
 
     pub fn files(&self, order_id: i64) -> DbResult<Vec<OrderFile>> {
         let c = self.c();
-        let mut st = c
-            .prepare("SELECT id, order_id, name, content_type, size, created FROM order_files WHERE order_id = ?1 ORDER BY id")
-            .map_err(err)?;
-        let rows = st
-            .query_map(params![order_id], |r| {
-                Ok(OrderFile { id: r.get(0)?, order_id: r.get(1)?, name: r.get(2)?, content_type: r.get(3)?, size: r.get(4)?, created: r.get(5)? })
-            })
-            .map_err(err)?;
+        let mut st = c.prepare(&format!("SELECT {FILE_COLS} FROM order_files WHERE order_id = ?1 ORDER BY id")).map_err(err)?;
+        let rows = st.query_map(params![order_id], row_file).map_err(err)?;
         rows.collect::<Result<_, _>>().map_err(err)
+    }
+
+    /// Keeps what the slicer wrote into the file.
+    pub fn set_file_sliced(&self, id: i64, s: &crate::slicer::Sliced) -> DbResult<()> {
+        let text = serde_json::to_string(s).map_err(err)?;
+        self.c().execute("UPDATE order_files SET sliced = ?2 WHERE id = ?1", params![id, text]).map_err(err)?;
+        Ok(())
     }
 
     /// File with its content.
     pub fn file(&self, id: i64) -> DbResult<Option<(OrderFile, Vec<u8>)>> {
         self.c()
-            .query_row(
-                "SELECT id, order_id, name, content_type, size, created, data FROM order_files WHERE id = ?1",
-                params![id],
-                |r| {
-                    Ok((
-                        OrderFile { id: r.get(0)?, order_id: r.get(1)?, name: r.get(2)?, content_type: r.get(3)?, size: r.get(4)?, created: r.get(5)? },
-                        r.get(6)?,
-                    ))
-                },
-            )
+            .query_row(&format!("SELECT {FILE_COLS}, data FROM order_files WHERE id = ?1"), params![id], |r| Ok((row_file(r)?, r.get(7)?)))
             .optional()
             .map_err(err)
     }
@@ -683,10 +706,12 @@ impl Db {
         rows.collect::<Result<_, _>>().map_err(err)
     }
 
-    /// Order id of every print that is in an order.
+    /// Order id of every print that is a position of an order or linked to one.
     pub fn job_orders(&self) -> DbResult<Vec<(i64, i64)>> {
         let c = self.c();
-        let mut st = c.prepare("SELECT job_id, order_id FROM order_items WHERE job_id IS NOT NULL").map_err(err)?;
+        let mut st = c
+            .prepare("SELECT job_id, order_id FROM order_items WHERE job_id IS NOT NULL UNION SELECT job_id, order_id FROM order_jobs")
+            .map_err(err)?;
         let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
         rows.collect::<Result<_, _>>().map_err(err)
     }
@@ -724,7 +749,10 @@ impl Db {
             params![order_id, i.job_id, i.description.trim(), qty, round2(i.unit_price), i.cost.max(0.0), pos],
         )
         .map_err(err)?;
-        Ok(c.last_insert_rowid())
+        let id = c.last_insert_rowid();
+        // now a position, no longer only linked
+        c.execute("DELETE FROM order_jobs WHERE job_id = ?1", params![i.job_id]).map_err(err)?;
+        Ok(id)
     }
 
     pub fn update_item(&self, id: i64, i: &ItemInput) -> DbResult<()> {
@@ -795,10 +823,13 @@ impl Db {
         })?;
         // without the discount code: it may be limited, use it again in the copy if wanted
         for i in self.items(id)?.into_iter().filter(|i| !i.discount) {
-            self.add_item(
+            let item = self.add_item(
                 new,
                 &ItemInput { job_id: None, description: i.description, quantity: Some(i.quantity), unit_price: i.unit_price, cost: i.cost },
             )?;
+            if let Some(p) = i.product_id {
+                self.set_item_product(item, p, i.variant_id, i.to_print)?;
+            }
         }
         self.set_order_shipping(new, self.order_shipping(id))?;
         Ok(new)
@@ -940,8 +971,27 @@ impl Db {
         }
         let price = variant.map(|v| v.price_or(p.price)).unwrap_or(p.price);
         let id = self.add_item(order_id, &ItemInput { job_id: None, description, quantity: Some(quantity), unit_price: price, cost: p.cost })?;
+        let stock = variant.map(|v| v.stock).unwrap_or(p.stock);
+        self.set_item_product(id, product_id, variant_id, (stock as f64) < quantity)?;
         self.add_product_shipping(order_id, product_id)?;
         Ok(id)
+    }
+
+    /// Remembers which catalog article a position is and whether it has to be printed first.
+    pub fn set_item_product(&self, item_id: i64, product_id: i64, variant_id: Option<i64>, to_print: bool) -> DbResult<()> {
+        self.c()
+            .execute(
+                "UPDATE order_items SET product_id = ?2, variant_id = ?3, to_print = ?4 WHERE id = ?1",
+                params![item_id, product_id, variant_id, to_print as i64],
+            )
+            .map_err(err)?;
+        Ok(())
+    }
+
+    /// The position is not on the shelf and has to be printed.
+    pub fn set_to_print(&self, item_id: i64) -> DbResult<()> {
+        self.c().execute("UPDATE order_items SET to_print = 1 WHERE id = ?1", params![item_id]).map_err(err)?;
+        Ok(())
     }
 
     /// A quote (Angebot) for an order as a document like an invoice; not stored.

@@ -383,6 +383,7 @@ fn track(db: &Db, printer: &str, v: &Value, now: f64) -> Result<(), String> {
                 // a job started before its file name was known keeps going under that name
                 Some(j) if j.filename.is_empty() && !filename.is_empty() && !new_print_started(&j, used, duration_opt) => {
                     db.set_job_filename(j.id, filename)?;
+                    crate::workflow::print_started(db, j.id, filename);
                     j
                 }
                 Some(j) if j.filename == filename && !new_print_started(&j, used, duration_opt) => j,
@@ -453,6 +454,7 @@ fn new_print_started(job: &crate::db::Job, used: Option<f64>, duration: Option<f
 fn start_job(db: &Db, printer: &str, filename: &str, toolhead: Option<i64>) -> Result<crate::db::Job, String> {
     let id = db.create_job(printer, filename, toolhead)?;
     tracing::info!("{printer}: print started: {filename} (job #{id})");
+    crate::workflow::print_started(db, id, filename);
     db.running_job(printer)?.ok_or_else(|| "job vanished".into())
 }
 
@@ -475,6 +477,7 @@ pub(crate) fn finish(db: &Db, printer: &str, v: &Value, status: &str) -> Result<
     }
     db.finish_job(job.id, status)?;
     tracing::info!("{printer}: job #{} {status}", job.id);
+    crate::workflow::print_ended(db, job.id);
     Ok(())
 }
 

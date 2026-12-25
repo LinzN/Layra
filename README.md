@@ -74,6 +74,16 @@ Snapmaker U1 ──► snapmaker2mqtt ──► MQTT broker ──► Layra ─�
 - **Orders, quotes & invoices** – orders for a customer with tracked prints, manually entered prints, catalog articles,
   free positions, shipping and discounts; costs and profit per order; quote and invoice as PDF with your logo; paid /
   overdue / cancelled invoices and a CSV export per year (see below).
+- **Order flow and to-do list** – every order shows its steps from the request to the parcel. Layra ticks off what it
+  sees itself (quote sent, bought, paid, printed, shipped), the rest takes one click, and the status follows. Everything
+  that waits for you is listed with its deadline (eBay's ship-by date or working days from *Einstellungen → Automatik*).
+- **Sliced files** – drop the G-code (Snapmaker Orca, Orca, Bambu Studio, PrusaSlicer, Cura) or a sliced 3MF project on
+  an order: print time and grams per filament go into its calculation, costs and price follow, missing filament is
+  reported.
+- **Prints find their order** – by a short mark in the file name that Layra adds to downloaded models, or by the name of
+  the order's files and of ordered articles. The real costs of the prints replace the estimate at the end.
+- **Quotes with one click** – eBay listing, PDF and mail in one go after you checked the price; one reminder and the end
+  of quotes that ran out (both can be switched off), questions and refusals as prepared mails.
 - **Labels** – sheets of labels with logo, name, website and QR code as PDF, e.g. as a seal for parcels; the dimensions
   of any label sheet can be entered, with start position, print offset and a test print (*Artikel → Etiketten*).
 - **Shop requests** – the shop (printlab-shop) gets materials/colors in stock and a non-binding price for uploaded STL
@@ -376,6 +386,13 @@ All data is available as JSON under `/api` (same login as the web UI):
 | `POST /api/orders/{id}/products`   | `{"product_id": 3, "quantity": 2}`                   |
 | `POST /api/orders/{id}/copy`       | copy an order                                        |
 | `GET /api/orders/{id}/quote`       | quote as PDF                                         |
+| `GET /api/todo`                    | what waits for the owner, most urgent first: `{todo:[{order_id, number, name, customer, source, key, title, hint, warn, state, due, days}]}` |
+| `POST /api/orders/{id}/steps`      | tick a step of the flow off: `{"step":"packen","done":true}`; `bestand` with `book:true` puts the pieces back on stock, `nachdruck` (optional `item_id`) prints again |
+| `PUT /api/jobs/{id}/order`         | `{"order_id": 7}` links a print to an order without a position, `null` takes the link away |
+| `POST /api/orders/{id}/slice`      | read print time and filament from sliced files of the order: `{files:[id], item_id?, pieces?}` |
+| `POST /api/orders/{id}/send-quote` | quote with one click `{ebay, shipping_id?}`: eBay listing, PDF and mail |
+| `GET/POST /api/orders/{id}/message` | suggested mail `?kind=angebot\|rueckfrage\|absage` / send a question or refusal `{kind, mail, to, subject, body}` |
+| `GET/PUT /api/automation`          | `{link_prints, quote_within, ship_within, remind_after, end_quotes}` |
 | `PUT /api/orders/{id}/discount`    | `{"code":"DENNIS10"}` uses a discount code (empty removes it) |
 | `GET/POST /api/discount-codes`, `PUT/DELETE /api/discount-codes/{id}` | discount codes `{code, kind:"prozent"\|"betrag", value, min_total, valid_from, valid_until, max_uses, active, note, ebay}`; list adds `uses`, `given`, `revenue`, `ebay_promotion_id`, `ebay_status`, `ebay_error`. `ebay:true` keeps an eBay coded coupon (Marketing API, private, all listings) in line |
 | `POST /api/discount-codes/ebay-sync` | sync all eBay coupons now (else every 10 minutes) |
@@ -434,6 +451,9 @@ src/
 ├── db.rs        # schema and queries
 ├── calc.rs      # cost model
 ├── orders.rs    # orders, positions, invoices, company data
+├── workflow.rs  # steps of an order, to-do list, prints find their order
+├── quotes.rs    # quotes, questions, refusals, reminder and end of a quote
+├── slicer.rs    # print time and filament from G-code and sliced 3MF files
 ├── invoice.rs   # invoice layout
 ├── labels.rs    # label sheets with logo and QR code
 ├── pdf/         # minimal PDF writer (core fonts, PNG images)

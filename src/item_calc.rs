@@ -23,6 +23,9 @@ pub struct Filament {
     /// For all pieces together.
     pub grams: f64,
     pub price_per_kg: f64,
+    /// From the slicer ("PLA", "#1A1A1A"), to compare it with the spools. Empty if not known.
+    pub material: String,
+    pub color: String,
 }
 
 /// The inputs of a position's calculation, as the shop or the calculator used them.
@@ -55,8 +58,14 @@ pub struct ItemCalc {
     pub per_piece_sale: bool,
     /// What the values are based on, e.g. "Qualität Standard, 14 g/h geschätzt".
     pub note: String,
-    /// The values were replaced by hand (e.g. from the slicer).
+    /// The values were replaced by hand or from a sliced file.
     pub edited: bool,
+    /// Sliced files the values come from.
+    pub files: Vec<String>,
+    /// How many prints it takes (plates, repeated for more pieces), 0 = not known.
+    pub prints: u32,
+    /// Real cost of the prints for this position, once they are done.
+    pub printed: Option<f64>,
     /// Result when it was last calculated.
     pub result: Option<ItemCalcResult>,
 }
@@ -81,6 +90,9 @@ impl Default for ItemCalc {
             per_piece_sale: true,
             note: String::new(),
             edited: false,
+            files: Vec::new(),
+            prints: 0,
+            printed: None,
             result: None,
         }
     }
@@ -220,7 +232,7 @@ mod tests {
         let c = ItemCalc {
             hours: 3.0,
             quantity: 2,
-            filaments: vec![Filament { label: "PLA Schwarz".into(), grams: 80.0, price_per_kg: 20.0 }],
+            filaments: vec![Filament { label: "PLA Schwarz".into(), grams: 80.0, price_per_kg: 20.0, ..Default::default() }],
             labor_minutes: 15.0,
             channel: "direkt".into(),
             ..Default::default()

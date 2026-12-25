@@ -100,8 +100,12 @@ pub fn router(state: AppState) -> Router {
         .route("/printer-order", put(order_printers))
         .route("/calculate", post(calculate))
         .route("/power-stats", get(power_stats))
+        .route("/todo", get(get_todo))
+        .route("/automation", get(get_automation).put(put_automation))
         .route("/orders", get(list_orders).post(create_order))
         .route("/orders/{id}", get(get_order).put(update_order).delete(delete_order))
+        .route("/orders/{id}/steps", post(tick_step))
+        .route("/orders/{id}/slice", post(slice_order))
         .route("/orders/{id}/items", post(add_item))
         .route("/orders/{id}/products", post(add_product_item))
         .route("/orders/{id}/invoice", post(create_invoice))
@@ -146,6 +150,7 @@ pub fn router(state: AppState) -> Router {
         .route("/models/{id}/preview", get(get_model_preview))
         .route("/models/{id}/order", post(model_to_order))
         .route("/jobs/{id}/model", put(put_job_model))
+        .route("/jobs/{id}/order", put(put_job_order))
         .route("/files/{id}/library", post(file_to_library))
         .route("/products/ebay/refresh", post(refresh_product_ebay))
         .route("/shop/ping", get(shop_ping))
@@ -188,6 +193,8 @@ pub fn router(state: AppState) -> Router {
         .route("/files/{id}", get(download_file).delete(delete_file))
         .route("/files/{id}/preview", get(file_preview))
         .route("/orders/{id}/mail-quote", post(mail_quote))
+        .route("/orders/{id}/send-quote", post(send_quote))
+        .route("/orders/{id}/message", get(get_order_message).post(post_order_message))
         .route("/invoices/{id}/mail", post(mail_invoice))
         .route("/handbook", get(|| async { ([(header::CONTENT_TYPE, "text/markdown; charset=utf-8")], HANDBOOK) }))
         .route("/invoices", get(list_invoices))
@@ -919,7 +926,7 @@ async fn overview(State(st): State<AppState>) -> ApiResult<Value> {
 // ---------- jobs ----------
 
 /// Costs of a job: measured energy if the printer's meter delivered data, else the estimate.
-fn cost_of(db: &Db, j: &Job, filament: f64, settings: &Settings) -> calc::JobCost {
+pub(crate) fn cost_of(db: &Db, j: &Job, filament: f64, settings: &Settings) -> calc::JobCost {
     let printer = db.printer(&j.printer).ok().flatten();
     let cover_w = if j.cover { printer.as_ref().and_then(|p| p.cover_w).unwrap_or(0.0) } else { 0.0 };
     let power = printer.as_ref().and_then(|p| p.power_w).unwrap_or(settings.default_power_w) + cover_w;
@@ -1195,7 +1202,202 @@ async fn get_order(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult
     v["etsy_order"] = json!(st.db.etsy_order_for(id));
     v["carriers"] = json!(crate::ebay_orders::CARRIERS.iter().map(|(k, n)| json!({ "code": k, "name": n })).collect::<Vec<_>>());
     v["ebay_price"] = json!(crate::ebay::texts(&ebay, &st.db, &o).ok().map(|t| t.2));
+    v["flow"] = json!(crate::workflow::flow(&st.db, &o)?);
+    v["shipping_id"] = json!(st.db.order_shipping(id));
+    // models of ordered articles that have to be printed
+    let mut models = Vec::new();
+    for i in st.db.items(id)?.iter().filter(|i| i.to_print) {
+        if let Some((p, m)) = i.product_id.and_then(|p| Some((p, st.db.product_model(p).ok().flatten()?))) {
+            models.push(json!({ "product_id": p, "name": m.name }));
+        }
+    }
+    v["models"] = json!(models);
+    // what the slicer or the estimate says about each position, for the owner only
+    v["calcs"] = json!(st.db.order_calcs(id)?.iter().map(|(item, c)| json!({
+        "item_id": item, "source": c.source, "edited": c.edited, "hours": c.hours, "quantity": c.quantity,
+        "filaments": c.filaments, "files": c.files, "prints": c.prints, "printed": c.printed,
+        "cost": c.result.as_ref().map(|r| r.total_cost), "price": c.result.as_ref().map(|r| r.price),
+    })).collect::<Vec<_>>());
     Ok(Json(v))
+}
+
+/// What waits for the owner, over all orders.
+async fn get_todo(State(st): State<AppState>) -> ApiResult<Value> {
+    Ok(Json(json!({ "todo": crate::workflow::todo(&st.db)? })))
+}
+
+async fn get_automation(State(st): State<AppState>) -> ApiResult<crate::workflow::Automation> {
+    Ok(Json(st.db.automation()))
+}
+
+async fn put_automation(State(st): State<AppState>, Json(a): Json<crate::workflow::Automation>) -> ApiResult<Value> {
+    st.db.save_automation(&a)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct StepTick {
+    step: String,
+    #[serde(default = "yes")]
+    done: bool,
+    /// Step "bestand": put the pieces back on stock.
+    #[serde(default)]
+    book: bool,
+    /// Step "nachdruck": only this position (left out = everything).
+    #[serde(default)]
+    item_id: Option<i64>,
+}
+
+/// Ticks a step of an order off or takes the tick away.
+async fn tick_step(State(st): State<AppState>, Path(id): Path<i64>, Json(t): Json<StepTick>) -> ApiResult<Value> {
+    if t.book && t.step == "bestand" {
+        for product in crate::workflow::back_on_stock(&st.db, id)? {
+            if let Some(e) = sync_if_listed(&st.db, product).await {
+                tracing::warn!("eBay: Artikel {product} nach der Rückgabe: {e}");
+            }
+        }
+    }
+    let mut stock = 0;
+    if t.step == "nachdruck" && t.done {
+        stock = crate::workflow::reprint(&st.db, id, t.item_id)?;
+    } else {
+        crate::workflow::tick(&st.db, id, &t.step, t.done)?;
+    }
+    let o = st.db.order(id)?.ok_or_else(|| "Auftrag nicht gefunden".to_string())?;
+    Ok(Json(json!({ "status": o.status, "stock": stock, "flow": crate::workflow::flow(&st.db, &o)? })))
+}
+
+#[derive(Deserialize)]
+struct JobOrder {
+    order_id: Option<i64>,
+}
+
+/// Links a print to an order without making it a position.
+async fn put_job_order(State(st): State<AppState>, Path(id): Path<i64>, Json(j): Json<JobOrder>) -> ApiResult<Value> {
+    crate::workflow::link_print(&st.db, id, j.order_id)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+// ---------- sliced files ----------
+
+#[derive(Deserialize)]
+struct SliceInput {
+    files: Vec<i64>,
+    /// Position the files are for, if it is not clear.
+    #[serde(default)]
+    item_id: Option<i64>,
+    /// Pieces that come out of the files together (left out = as the files say).
+    #[serde(default)]
+    pieces: Option<usize>,
+}
+
+/// Takes print time and filament of sliced files of the order into the position they are for.
+async fn slice_order(State(st): State<AppState>, Path(id): Path<i64>, Json(s): Json<SliceInput>) -> ApiResult<Value> {
+    let files = sliced_files(&st.db, id, &s.files).await?;
+    if files.is_empty() {
+        return Err(bad("In der Datei stehen keine Werte vom Slicer. Nimm den G-Code oder das Projekt, nachdem du es geslict hast."));
+    }
+    Ok(Json(take_slice(&st.db, id, &files, s.item_id, s.pieces.filter(|p| *p > 0)).await?))
+}
+
+/// Values of the files that were sliced, read once and kept with the file.
+async fn sliced_files(db: &Arc<Db>, order_id: i64, ids: &[i64]) -> Result<Vec<(String, crate::slicer::Sliced)>, ApiError> {
+    let mut out = Vec::new();
+    for id in ids.iter().take(20) {
+        let Some((f, data)) = db.file(*id)?.filter(|(f, _)| f.order_id == order_id) else { return Err(bad("Datei nicht gefunden")) };
+        if let Some(s) = f.sliced {
+            out.push((f.name, s));
+            continue;
+        }
+        let name = f.name.clone();
+        let read = tokio::task::spawn_blocking(move || crate::slicer::read(&name, &data)).await.map_err(|e| bad(e.to_string()))?;
+        if let Some(s) = read {
+            db.set_file_sliced(*id, &s)?;
+            out.push((f.name, s));
+        }
+    }
+    Ok(out)
+}
+
+/// The price changes only while no quote is out. Several positions the files could be for come
+/// back as `choose`; an order without a position gets one.
+async fn take_slice(
+    db: &Arc<Db>,
+    order_id: i64,
+    files: &[(String, crate::slicer::Sliced)],
+    item_id: Option<i64>,
+    pieces: Option<usize>,
+) -> Result<Value, ApiError> {
+    use crate::item_calc::ItemCalc;
+    use crate::workflow::{item_for_file, part_name, price_open, print_items};
+    let o = db.order(order_id)?.ok_or_else(|| bad("Auftrag nicht gefunden"))?;
+    let price_open = price_open(db, &o)?;
+    let items = db.items(order_id)?;
+    let names: Vec<&str> = files.iter().map(|f| f.0.as_str()).collect();
+    let first = names.first().copied().unwrap_or("");
+    let spools = db.spools(false)?;
+    let ebay = db.ebay_settings();
+    let blank = || {
+        let channel = if ebay.fee_all_orders { "ebay" } else { "direkt" };
+        ItemCalc { channel: channel.into(), shipping: if channel == "ebay" { db.cheapest_shipping() } else { 0.0 }, per_piece_sale: false, ..Default::default() }
+    };
+    let item = match item_id.or_else(|| item_for_file(&items, first)) {
+        Some(id) => Some(items.iter().find(|i| i.id == id && !i.discount).cloned().ok_or_else(|| bad("Position nicht gefunden"))?),
+        None => None,
+    };
+    let list = print_items(&items);
+    if item.is_none() && !list.is_empty() {
+        let list: Vec<Value> = list.iter().map(|i| json!({ "id": i.id, "name": i.description.lines().next().unwrap_or("") })).collect();
+        return Ok(json!({ "files": names, "choose": list }));
+    }
+    if item.is_none() && !price_open {
+        return Ok(json!({ "files": names, "choose": [] }));
+    }
+    let mut calc = match &item {
+        Some(i) => match db.item_calc(i.id)? {
+            Some(c) => c,
+            None => rebuild_calc(db, order_id, i).await.unwrap_or_else(blank),
+        },
+        None => blank(),
+    };
+    let on_plate = pieces.or_else(|| files.iter().map(|(_, s)| s.pieces).sum());
+    calc.quantity = item.as_ref().map(|i| i.quantity.round().max(1.0) as u32).unwrap_or(on_plate.unwrap_or(1) as u32).clamp(1, 10_000);
+    crate::slicer::apply(&mut calc, files, pieces, &spools);
+    calc.note = format!("Druckzeit und Filament aus {}, eingelesen am {}.", names.join(", "), chrono::Local::now().format("%d.%m.%Y"));
+    let result = crate::item_calc::compute(db, &calc);
+    let old = item.as_ref().map(|i| i.unit_price);
+    let (id, price) = match &item {
+        Some(i) => {
+            let price = if price_open && result.price > 0.0 { result.price_per_piece } else { i.unit_price };
+            let input = ItemInput {
+                job_id: i.job_id,
+                description: i.description.clone(),
+                quantity: Some(i.quantity),
+                unit_price: price,
+                cost: crate::orders::round2(result.cost_per_piece),
+            };
+            db.update_item(i.id, &input)?;
+            (i.id, price)
+        }
+        None => {
+            let filaments: Vec<&str> = calc.filaments.iter().map(|f| f.label.as_str()).collect();
+            let name = part_name(first);
+            let input = ItemInput {
+                job_id: None,
+                description: format!("3D-Druck: {name}\n{}", filaments.join(", ")),
+                quantity: Some(calc.quantity as f64),
+                unit_price: result.price_per_piece,
+                cost: crate::orders::round2(result.cost_per_piece),
+            };
+            (db.add_item(order_id, &input)?, result.price_per_piece)
+        }
+    };
+    let calc = db.save_item_calc(id, calc)?;
+    Ok(json!({
+        "files": names, "item_id": id, "created": item.is_none(), "calc": calc, "price_old": old, "price": price,
+        "price_kept": !price_open, "suggested": result.price_per_piece,
+        "shortage": crate::slicer::shortage(std::slice::from_ref(&calc), &spools),
+    }))
 }
 
 async fn update_order(State(st): State<AppState>, Path(id): Path<i64>, Json(o): Json<OrderInput>) -> ApiResult<Value> {
@@ -1217,7 +1419,7 @@ async fn delete_order(State(st): State<AppState>, Path(id): Path<i64>) -> ApiRes
 }
 
 /// Readable name of a print file: "gehaeuse_v3.gcode" → "gehaeuse v3".
-fn print_name(filename: &str) -> String {
+pub(crate) fn print_name(filename: &str) -> String {
     let base = filename.rsplit(['/', '\\']).next().unwrap_or(filename);
     let lower = base.to_lowercase();
     let stem = [".gcode.3mf", ".gcode", ".3mf", ".bgcode", ".stl", ".obj", ".step", ".stp"]
@@ -1289,6 +1491,7 @@ async fn rebuild_calc(db: &Db, order_id: i64, item: &crate::orders::Item) -> Opt
                 label: u.spool_id.and_then(|s| db.spool(s).ok().flatten()).map(|s| s.label()).unwrap_or_else(|| format!("Kopf {}", u.toolhead + 1)),
                 grams: u.grams,
                 price_per_kg: u.cost / u.grams * 1000.0,
+                ..Default::default()
             })
             .collect();
         return Some(ItemCalc {
@@ -1397,7 +1600,7 @@ fn add_item_to(db: &Db, order_id: i64, mut i: ItemInput) -> Result<i64, String> 
         let filament: f64 = db.usages(job.id)?.iter().map(|u| u.cost).sum();
         let cost = cost_of(db, &job, filament, &db.settings());
         if i.description.trim().is_empty() {
-            i.description = format!("3D-Druck: {}", print_name(&job.filename));
+            i.description = format!("3D-Druck: {}", crate::workflow::part_name(&job.filename));
         }
         if i.unit_price <= 0.0 {
             i.unit_price = crate::orders::round2(cost.suggested_price);
@@ -1587,8 +1790,15 @@ async fn put_product_model(State(st): State<AppState>, Path(id): Path<i64>, Json
     Ok(Json(json!({ "model": st.db.product_model(id)?, "ebay_error": error })))
 }
 
-async fn get_product_model(State(st): State<AppState>, Path(id): Path<i64>) -> Result<Response, ApiError> {
+#[derive(Deserialize)]
+struct ForOrder {
+    /// The file is printed for this order: its mark goes in front of the name.
+    order: Option<i64>,
+}
+
+async fn get_product_model(State(st): State<AppState>, Path(id): Path<i64>, Query(q): Query<ForOrder>) -> Result<Response, ApiError> {
     let (name, ct, data) = st.db.product_model_file(id)?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Kein 3D-Modell".into()))?;
+    let name = q.order.map_or(name.clone(), |o| crate::workflow::tagged_name(o, &name));
     let ascii: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || ".-_".contains(c) { c } else { '_' }).collect();
     Ok(([(header::CONTENT_TYPE, ct), (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{ascii}\""))], data).into_response())
 }
@@ -2746,6 +2956,10 @@ async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResul
     if let Some(c) = estimate.calc.clone() {
         let _ = st.db.save_item_calc(item_id, c);
     }
+    // the quote needs the shipping, the owner can choose another method
+    if let Some(m) = st.db.cheapest_method() {
+        st.db.set_order_shipping_item(id, m.id)?;
+    }
     if let Some((name, ct, bytes)) = &file {
         st.db.add_file(id, name, ct, bytes)?;
     }
@@ -2946,12 +3160,16 @@ async fn upload_file(State(st): State<AppState>, Path(id): Path<i64>, mut mp: Mu
         let bytes = field.bytes().await.map_err(|e| bad(format!("Upload: {e}")))?;
         ids.push(st.db.add_file(id, &name, &ct, &bytes)?);
     }
-    Ok(Json(json!({ "ids": ids })))
+    // files that come from the slicer tell how long the print takes and what it needs
+    let sliced = sliced_files(&st.db, id, &ids).await?;
+    let sliced = if sliced.is_empty() { Value::Null } else { take_slice(&st.db, id, &sliced, None, None).await? };
+    Ok(Json(json!({ "ids": ids, "sliced": sliced })))
 }
 
 async fn download_file(State(st): State<AppState>, Path(id): Path<i64>) -> Result<Response, ApiError> {
     let (f, data) = st.db.file(id)?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Datei nicht gefunden".into()))?;
-    let ascii: String = f.name.chars().map(|c| if c.is_ascii_alphanumeric() || ".-_".contains(c) { c } else { '_' }).collect();
+    let name = crate::workflow::tagged_name(f.order_id, &f.name);
+    let ascii: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || ".-_".contains(c) { c } else { '_' }).collect();
     Ok((
         [
             (header::CONTENT_TYPE, f.content_type.clone()),
@@ -2969,18 +3187,7 @@ async fn delete_file(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResu
 
 // ---------- mails with PDF ----------
 
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct MailText {
-    to: String,
-    subject: String,
-    body: String,
-    /// Quote only: list the order on eBay and put the link where the body says {eBay-Link}.
-    #[serde(default)]
-    ebay: bool,
-}
-
-const EBAY_PLACEHOLDER: &str = "{eBay-Link}";
+use crate::quotes::MailText;
 
 // ---------- AI texts ----------
 
@@ -3170,47 +3377,58 @@ async fn end_order_ebay(State(st): State<AppState>, Path(id): Path<i64>) -> ApiR
 }
 
 async fn mail_quote(State(st): State<AppState>, Path(id): Path<i64>, Json(t): Json<MailText>) -> ApiResult<Value> {
-    let o = st.db.order(id)?.ok_or_else(|| "Auftrag nicht gefunden".to_string())?;
-    let q = st.db.quote(id)?;
-    let pdf = crate::invoice::render_doc(&q, &st.db.company(), st.db.logo().as_deref(), crate::invoice::Kind::Quote)?;
-    let to = if t.to.trim().is_empty() { o.customer_email.clone() } else { t.to.trim().to_string() };
-    if to.is_empty() {
-        return Err("Der Auftrag hat keine E-Mail-Adresse".to_string().into());
-    }
-    let body = if t.ebay {
-        let l = crate::ebay::create_listing(&st.db, id).await?;
-        if t.body.contains(EBAY_PLACEHOLDER) {
-            t.body.replace(EBAY_PLACEHOLDER, &l.url)
-        } else {
-            crate::mail::with_ebay_link(&t.body, &l.url, &o.language, None)
-        }
-    } else {
-        // drop the line with the placeholder
-        t.body.lines().filter(|l| !l.contains(EBAY_PLACEHOLDER)).collect::<Vec<_>>().join("\n")
-    };
-    let m = crate::mail::Mail {
-        to,
-        subject: t.subject,
-        body,
-        reply_to: None,
-        attachments: vec![crate::mail::Attachment { name: format!("Angebot-{}.pdf", crate::orders::order_number(id)), content_type: "application/pdf".into(), data: pdf }],
-        to_customer: true,
-    };
-    crate::mail::send_logged(&st.db, Some(id), "angebot", m).await?;
-    if quote_moves_status(&st.db, &o) {
-        st.db.set_order_status(id, "angebot")?;
-    }
-    Ok(Json(json!({ "ok": true })))
+    Ok(Json(json!(crate::quotes::send(&st.db, id, t).await?)))
 }
 
-/// After the quote mail the order shows "Angebot verschickt", also from "offen", unless it was
-/// already bought (eBay/Etsy), has an invoice or is further on (in Arbeit, fertig …).
-fn quote_moves_status(db: &Db, o: &crate::orders::Order) -> bool {
-    matches!(o.status.as_str(), "anfrage" | "offen")
-        && db.ebay_order_for(o.id).is_none()
-        && db.etsy_order_for(o.id).is_none()
-        && db.ebay_listing(o.id).is_none_or(|l| l.status != "verkauft")
-        && !db.invoices().unwrap_or_default().iter().any(|i| i.order_id == Some(o.id) && i.status != "storniert")
+#[derive(Deserialize)]
+struct SendQuote {
+    ebay: bool,
+    /// Shipping method, 0 = picked up, left out = as it is.
+    #[serde(default)]
+    shipping_id: Option<i64>,
+}
+
+/// The quote with one click, with the text Layra writes.
+async fn send_quote(State(st): State<AppState>, Path(id): Path<i64>, Json(q): Json<SendQuote>) -> ApiResult<Value> {
+    Ok(Json(json!(crate::quotes::send_now(&st.db, id, q.ebay, q.shipping_id).await?)))
+}
+
+#[derive(Deserialize)]
+struct MessageKind {
+    kind: String,
+    /// Quote only: the shipping method that was chosen for it.
+    shipping_id: Option<i64>,
+}
+
+/// Suggested mail to the customer. A quote comes with the two lines about eBay, the text of the
+/// first one is in the body.
+async fn get_order_message(State(st): State<AppState>, Path(id): Path<i64>, Query(q): Query<MessageKind>) -> ApiResult<Value> {
+    let o = st.db.order(id)?.ok_or_else(|| "Auftrag nicht gefunden".to_string())?;
+    let d = crate::quotes::draft(&st.db, &o, &q.kind, true, q.shipping_id)?;
+    let en = o.language == "en";
+    Ok(Json(json!({
+        "to": o.customer_email, "subject": d.subject, "body": d.body,
+        "listed_line": crate::mail::ebay_line(en, true), "later_line": crate::mail::ebay_line(en, false),
+    })))
+}
+
+#[derive(Deserialize)]
+struct OrderMessage {
+    kind: String,
+    #[serde(flatten)]
+    text: MailText,
+    /// false: refuse without telling the customer.
+    #[serde(default = "yes")]
+    mail: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+async fn post_order_message(State(st): State<AppState>, Path(id): Path<i64>, Json(m): Json<OrderMessage>) -> ApiResult<Value> {
+    crate::quotes::message(&st.db, id, &m.kind, m.text, m.mail).await?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn mail_invoice(State(st): State<AppState>, Path(id): Path<i64>, Json(t): Json<MailText>) -> ApiResult<Value> {
@@ -3226,20 +3444,69 @@ async fn mail_invoice(State(st): State<AppState>, Path(id): Path<i64>, Json(t): 
 }
 
 #[cfg(test)]
-mod quote_status_tests {
+mod slice_tests {
     use super::*;
-    use crate::orders::{InvoiceInput, ItemInput, OrderInput};
+    use crate::slicer::tests::ORCA;
 
-    #[test]
-    fn quote_mail_moves_open_orders_only() {
-        let db = Db::open_memory();
-        let o = db.create_order(&OrderInput { title: "Test".into(), customer_name: "Max Muster".into(), status: Some("offen".into()), ..Default::default() }).unwrap();
-        db.add_item(o, &ItemInput { description: "Druck".into(), quantity: Some(1.0), unit_price: 10.0, ..Default::default() }).unwrap();
-        assert!(quote_moves_status(&db, &db.order(o).unwrap().unwrap()), "offen → angebot");
-        db.set_order_status(o, "in_arbeit").unwrap();
-        assert!(!quote_moves_status(&db, &db.order(o).unwrap().unwrap()), "in Arbeit stays");
-        db.set_order_status(o, "offen").unwrap();
-        db.create_invoice(o, &InvoiceInput::default()).unwrap();
-        assert!(!quote_moves_status(&db, &db.order(o).unwrap().unwrap()), "with an invoice it stays");
+    fn request(db: &Db) -> i64 {
+        let o = OrderInput { title: "Anfrage: Halter".into(), customer_name: "Max".into(), customer_email: "max@example.org".into(), ..Default::default() };
+        db.create_request(&o, "shop", "r1", "", "de").unwrap()
+    }
+
+    async fn upload(db: &Arc<Db>, order: i64, names: &[&str]) -> Value {
+        let ids: Vec<i64> = names.iter().map(|n| db.add_file(order, n, "text/plain", ORCA.as_bytes()).unwrap()).collect();
+        let files = sliced_files(db, order, &ids).await.unwrap_or_else(|e| panic!("{}", e.1));
+        assert_eq!(files.len(), names.len());
+        assert!(db.files(order).unwrap().iter().filter(|f| ids.contains(&f.id)).all(|f| f.sliced.is_some()), "kept with the file");
+        take_slice(db, order, &files, None, None).await.unwrap_or_else(|e| panic!("{}", e.1))
+    }
+
+    #[tokio::test]
+    async fn sliced_file_gives_time_material_and_price() {
+        let db = Arc::new(Db::open_memory());
+        let id = request(&db);
+        let item = db.add_item(id, &ItemInput { description: "3D-Druck: Halter".into(), quantity: Some(1.0), unit_price: 15.0, cost: 4.0, ..Default::default() }).unwrap();
+        let estimate = crate::item_calc::ItemCalc { source: "shop".into(), hours: 9.0, color_fee: 0.5, min_price: 5.0, per_piece_sale: false, ..Default::default() };
+        db.save_item_calc(item, estimate).unwrap();
+        let v = upload(&db, id, &["Halter_PLA_1h9m.gcode"]).await;
+        assert_eq!((v["item_id"].as_i64(), v["created"].as_bool(), v["price_old"].as_f64()), (Some(item), Some(false), Some(15.0)));
+        let c = db.item_calc(item).unwrap().unwrap();
+        assert!((c.hours - 4166.0 / 3600.0).abs() < 1e-9 && c.edited);
+        assert_eq!((c.source.as_str(), c.color_fee, c.min_price), ("shop", 0.5, 5.0), "what the shop agreed on stays");
+        assert!(c.note.contains("Halter_PLA_1h9m.gcode"));
+        let i = &db.items(id).unwrap()[0];
+        assert_eq!((i.unit_price, i.cost), (c.result.as_ref().unwrap().price_per_piece, crate::orders::round2(c.result.unwrap().cost_per_piece)));
+        assert_eq!(v["price"].as_f64(), Some(i.unit_price));
+        assert!(v["shortage"].as_str().unwrap().contains("nicht im Lager"));
+
+        // the customer has the quote: only the cost changes
+        db.log_mail(Some(id), "angebot", "max@example.org", "Angebot", None);
+        db.update_item(item, &ItemInput { description: "3D-Druck: Halter".into(), quantity: Some(1.0), unit_price: 20.0, cost: 1.0, ..Default::default() }).unwrap();
+        // two plates in one go are added up
+        let v = upload(&db, id, &["Halter_a.gcode", "Halter_b.gcode"]).await;
+        assert_eq!((v["price_kept"].as_bool(), v["price"].as_f64()), (Some(true), Some(20.0)));
+        assert!((db.item_calc(item).unwrap().unwrap().hours - 2.0 * 4166.0 / 3600.0).abs() < 1e-9);
+        assert_ne!(db.items(id).unwrap()[0].cost, 1.0);
+    }
+
+    #[tokio::test]
+    async fn sliced_file_makes_or_asks_for_the_position() {
+        let db = Arc::new(Db::open_memory());
+        let id = db.create_order(&OrderInput { title: "Halter".into(), customer_name: "Max".into(), ..Default::default() }).unwrap();
+        let v = upload(&db, id, &["Halter_V2_PLA_1h9m.gcode"]).await;
+        assert_eq!(v["created"], json!(true));
+        let i = db.items(id).unwrap().remove(0);
+        assert!(i.description.starts_with("3D-Druck: Halter V2\nPLA"), "{}", i.description);
+        assert_eq!((i.quantity, i.unit_price > 0.0), (2.0, true), "two pieces are on the plate");
+        // a second part: the name decides, else the owner
+        let lid = db.add_item(id, &ItemInput { description: "3D-Druck: Deckel".into(), unit_price: 1.0, ..Default::default() }).unwrap();
+        assert_eq!(upload(&db, id, &["Deckel.gcode"]).await["item_id"], json!(lid));
+        let v = upload(&db, id, &["Platte 1.gcode"]).await;
+        assert_eq!(v["choose"].as_array().unwrap().len(), 2);
+        // a project that was not sliced says nothing
+        let raw = db.add_file(id, "Halter.stl", "model/stl", b"solid x").unwrap();
+        assert!(sliced_files(&db, id, &[raw]).await.is_ok_and(|f| f.is_empty()));
+        let other = request(&db);
+        assert!(sliced_files(&db, other, &[raw]).await.is_err(), "file of another order");
     }
 }

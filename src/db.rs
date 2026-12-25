@@ -622,6 +622,7 @@ impl Db {
         conn.execute_batch(crate::etsy_orders::SCHEMA).map_err(err)?;
         conn.execute_batch(crate::dryers::SCHEMA).map_err(err)?;
         conn.execute_batch(crate::ship_labels::SCHEMA).map_err(err)?;
+        conn.execute_batch(crate::workflow::SCHEMA).map_err(err)?;
         // Migrations for databases created by older versions.
         for (table, column, def) in [
             ("printers", "heater_w", "REAL"),
@@ -652,13 +653,11 @@ impl Db {
             ("products", "location", "TEXT NOT NULL DEFAULT ''"),
             ("product_images", "position", "INTEGER NOT NULL DEFAULT 0"),
             ("ebay_products", "pushed", "TEXT NOT NULL DEFAULT ''"),
-            ("ebay_orders", "payment_method", "TEXT NOT NULL DEFAULT ''"),
-            ("ebay_orders", "invoice_id", "INTEGER"),
-            ("ebay_orders", "fee", "REAL"),
         ]
         .into_iter()
         .chain(crate::orders::MIGRATIONS.iter().copied())
         .chain(crate::item_calc::MIGRATIONS.iter().copied())
+        .chain(crate::ebay_orders::MIGRATIONS.iter().copied())
         .chain(crate::discounts::MIGRATIONS.iter().copied())
         .chain(crate::shipping::MIGRATIONS.iter().copied())
         .chain(crate::library::MIGRATIONS.iter().copied())
@@ -1596,6 +1595,7 @@ impl Db {
         )
         .map_err(err)?;
         tx.execute("DELETE FROM job_usage WHERE job_id = ?1", params![id]).map_err(err)?;
+        tx.execute("DELETE FROM order_jobs WHERE job_id = ?1", params![id]).map_err(err)?;
         tx.execute("DELETE FROM jobs WHERE id = ?1", params![id]).map_err(err)?;
         tx.commit().map_err(err)
     }

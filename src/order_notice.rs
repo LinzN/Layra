@@ -179,6 +179,7 @@ pub async fn send_request(db: &Db, o: &Order, info: &RequestInfo<'_>, file: Opti
     let first = match file {
         Some((_, _, data)) if data.len() > ATTACHMENT_MAX => mail(Vec::new(), without_file),
         Some((name, content_type, data)) => {
+            let name = crate::workflow::tagged_name(o.id, &name);
             let m = mail(vec![Attachment { name, content_type, data }], body);
             if crate::mail::send_logged(db, Some(o.id), KIND, m).await.is_ok() {
                 return;

@@ -340,12 +340,13 @@ pub fn import(db: &Db, r: &Value, touched: &mut Vec<i64>) -> DbResult<Option<i64
         db.set_order_status(oid, shipped_status(db, oid))?;
     }
     let total = money(r, "grandtotal");
-    let t = now();
+    // when it was bought, not when Layra heard of it
+    let bought = r.get("created_timestamp").and_then(Value::as_i64).and_then(|t| chrono::DateTime::from_timestamp(t, 0)).map_or_else(now, |t| t.format("%Y-%m-%dT%H:%M:%SZ").to_string());
     db.c()
         .execute(
             "INSERT INTO etsy_orders (receipt_id, order_id, buyer, total, pieces, status, paid, shipped, cancelled, payment_method, invoice_id, created, updated)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10, ?11, ?11)",
-            params![id, oid, name, total, pieces, status, paid as i64, shipped as i64, method, invoice, t],
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10, ?11, ?12)",
+            params![id, oid, name, total, pieces, status, paid as i64, shipped as i64, method, invoice, bought, now()],
         )
         .map_err(err)?;
     if !shipped {
