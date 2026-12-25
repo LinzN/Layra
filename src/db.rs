@@ -1625,9 +1625,11 @@ mod tests {
         assert!(!file.exists() && dir.join("layra.db.imported").exists());
         assert_eq!(db.spool(spool).unwrap().unwrap(), before_spool);
         assert_eq!(db.invoice(inv).unwrap().unwrap(), before_inv);
-        // ids go on after the imported ones
+        // ids go on after the imported ones (orders get random ones)
         let oid2 = db.create_order(&crate::orders::OrderInput { customer_name: "Max".into(), ..Default::default() }).unwrap();
-        assert_eq!(oid2, oid + 1);
+        assert_ne!(oid2, oid);
+        let pid2 = db.create_product(&crate::orders::ProductInput { name: "Hase".into(), ..Default::default() }).unwrap();
+        assert_eq!(pid2, pid + 1);
         let img = db.product_images(pid).unwrap()[0].id;
         assert_eq!(db.product_image(img).unwrap().unwrap().1, b"\x89PNG\r\n\x1a\n\0\xff");
         // second start: nothing imported again

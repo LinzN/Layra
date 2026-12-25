@@ -247,6 +247,8 @@ dialog .df { padding: 14px 22px; border-top: 1px solid var(--line); background: 
 // ---------- helpers ----------
 const $ = (s, el = document) => el.querySelector(s);
 const nf = (d) => new Intl.NumberFormat("de-DE", { minimumFractionDigits: d, maximumFractionDigits: d });
+// Order number as customers see it (like orders::order_number): orders from before 2.38.0 are "A-12"
+const onr = (id) => (id < 10000 ? `A-${id}` : `${id}`);
 const eur = (v) => nf(2).format(v || 0) + " €";
 const grams = (v) => (Math.abs(v) >= 1000 ? nf(2).format(v / 1000) + " kg" : nf(0).format(v || 0) + " g");
 const num = (v, d = 1) => nf(d).format(v || 0);
@@ -803,7 +805,7 @@ views.jobs = async () => {
         <td class="num" title="Filament ${eur(j.cost.filament)} · Strom ${eur(j.cost.electricity)} (${num(j.cost.energy_kwh, 2)} kWh ${j.cost.measured ? "gemessen, Ø Drucker " + num(j.cost.avg_power_w, 0) + " W" : "geschätzt"}${j.cost.heater_kwh > 0 ? ", davon Bauraumheizung " + num(j.cost.heater_kwh, 2) + " kWh" : ""}) · Verschleiß ${eur(j.cost.wear)}">${eur(j.cost.total)}
           <div class="small muted">F ${eur(j.cost.filament)} · S ${eur(j.cost.electricity)}${j.cost.measured ? " ⚡" : ""} · V ${eur(j.cost.wear)}</div>${j.cost.heater_kwh >= 0.005 ? `<div class="small muted">inkl. Heizung ${num(j.cost.heater_kwh, 2)} kWh</div>` : ""}</td>
         <td class="num">${eur(j.cost.suggested_price)}</td>
-        <td>${j.order_id ? `<a class="badge b-run" href="#order-${j.order_id}" style="text-decoration:none">A-${j.order_id}</a>` : `<button class="ghost" data-toorder="${j.id}">+ Auftrag</button>`}</td>
+        <td>${j.order_id ? `<a class="badge b-run" href="#order-${j.order_id}" style="text-decoration:none">${onr(j.order_id)}</a>` : `<button class="ghost" data-toorder="${j.id}">+ Auftrag</button>`}</td>
         <td class="num">${j.stocked ? `<a class="badge b-ok" href="#inventory" style="text-decoration:none" title="Ins Inventar gebucht">Inventar ${j.stocked}×</a>` : ""}<button class="ghost" data-stockjob="${j.id}" title="Fertige Teile aus diesem Druck ins Inventar buchen">Ins Inventar</button>${j.model_id ? "" : `<button class="ghost" data-jmodel="${j.id}" title="Mit einem Modell aus der Bibliothek verknüpfen">Modell</button>`}<button class="ghost" data-note="${j.id}">Notiz</button><button class="ghost danger" data-del="${j.id}">Löschen</button></td>
       </tr>`).join("")}</tbody></table>`
       : `<div class="empty">Noch keine Drucke erfasst.</div>`}
@@ -1016,7 +1018,7 @@ async function addJobToOrder(job) {
   const open = orders.filter((o) => !["abgerechnet", "storniert"].includes(o.order.status));
   const body = `<p class="muted">${esc(jobName(job))}<br>Kosten ${eur(job.cost.total)} · Preisvorschlag ${eur(job.cost.suggested_price)}</p>
     <div class="form">
-      <label class="f wide">Auftrag<select name="order"><option value="new">+ Neuer Auftrag</option>${open.map((o) => `<option value="${o.order.id}">A-${o.order.id} · ${esc(o.order.title || o.order.customer_name || "ohne Titel")}</option>`).join("")}</select></label>
+      <label class="f wide">Auftrag<select name="order"><option value="new">+ Neuer Auftrag</option>${open.map((o) => `<option value="${o.order.id}">${onr(o.order.id)} · ${esc(o.order.title || o.order.customer_name || "ohne Titel")}</option>`).join("")}</select></label>
       <label class="f wide" id="newtitle">Titel des neuen Auftrags<input name="title" placeholder="z. B. Kundenname oder Projekt"></label>
     </div>`;
   const p = dialog("Druck zu Auftrag hinzufügen", body, [{ label: "Abbrechen" }, { label: "Hinzufügen", cls: "primary", action: async () => {
@@ -1024,7 +1026,7 @@ async function addJobToOrder(job) {
     let id = f.elements.order.value;
     if (id === "new") id = (await api("/orders", { method: "POST", body: { title: f.elements.title.value } })).id;
     await api(`/orders/${id}/items`, { method: "POST", body: { job_id: job.id } });
-    toast(`Zu Auftrag A-${id} hinzugefügt`); route();
+    toast(`Zu Auftrag ${onr(id)} hinzugefügt`); route();
   }}]);
   const f = $("#dlgForm");
   f.elements.order.onchange = () => ($("#newtitle").style.display = f.elements.order.value === "new" ? "" : "none");
@@ -1051,7 +1053,7 @@ async function manualJobDialog(orderId, modelId = null) {
     <div class="form" style="margin-top:14px">
       ${orderId ? `<label class="f">Menge im Auftrag<input type="number" name="qty" min="0.01" step="any" value="1"></label>
         <label class="f">Einzelpreis (€)<input type="number" name="price" step="0.01" placeholder="leer = Preisvorschlag"></label>`
-      : `<label class="f wide">Auftrag (optional)<select name="order"><option value="">— keinem Auftrag zuordnen —</option><option value="new">+ Neuer Auftrag</option>${open.map((o) => `<option value="${o.order.id}">A-${o.order.id} · ${esc(o.order.title || o.order.customer_name || "ohne Titel")}</option>`).join("")}</select></label>`}
+      : `<label class="f wide">Auftrag (optional)<select name="order"><option value="">— keinem Auftrag zuordnen —</option><option value="new">+ Neuer Auftrag</option>${open.map((o) => `<option value="${o.order.id}">${onr(o.order.id)} · ${esc(o.order.title || o.order.customer_name || "ohne Titel")}</option>`).join("")}</select></label>`}
       <label class="f wide">Notiz<input name="note" placeholder="optional"></label>
     </div>
     <div class="small muted" style="margin-top:8px">Strom und Verschleiß werden wie bei erfassten Drucken mit der Leistung des Druckers (sonst Ø ${settings.default_power_w} W) berechnet.</div>`;
@@ -1067,7 +1069,7 @@ async function manualJobDialog(orderId, modelId = null) {
     else if (!orderId && f.order.value) target = +f.order.value;
     if (target) { req.order_id = +target; if (orderId) { req.quantity = +f.qty.value || 1; if (f.price.value !== "") req.unit_price = +f.price.value; } }
     await api("/jobs/manual", { method: "POST", body: req });
-    toast(target ? `Druck gespeichert und zu A-${target} hinzugefügt` : "Druck gespeichert"); route();
+    toast(target ? `Druck gespeichert und zu Auftrag ${onr(target)} hinzugefügt` : "Druck gespeichert"); route();
   }}]);
   const draw = () => {
     $("#mfil").innerHTML = `<table><thead><tr><th>Spule</th><th class="num">Menge (g)</th><th class="num">€/kg</th><th></th></tr></thead><tbody>${fil.map((x, i) => `<tr>
@@ -1098,14 +1100,14 @@ async function pickOrder(title, info, fn, newTitle = "") {
   const { orders } = await api("/orders");
   const open = orders.filter((o) => !["abgerechnet", "storniert"].includes(o.order.status));
   const p = dialog(title, `${info}<div class="form">
-      <label class="f wide">Auftrag<select name="order"><option value="new">+ Neuer Auftrag</option>${open.map((o) => `<option value="${o.order.id}">A-${o.order.id} · ${esc(o.order.title || o.order.customer_name || "ohne Titel")}</option>`).join("")}</select></label>
+      <label class="f wide">Auftrag<select name="order"><option value="new">+ Neuer Auftrag</option>${open.map((o) => `<option value="${o.order.id}">${onr(o.order.id)} · ${esc(o.order.title || o.order.customer_name || "ohne Titel")}</option>`).join("")}</select></label>
       <label class="f wide" id="newtitle">Titel des neuen Auftrags<input name="title" value="${esc(newTitle)}" placeholder="z. B. Kundenname oder Projekt"></label>
     </div>`, [{ label: "Abbrechen" }, { label: "Hinzufügen", cls: "primary", action: async () => {
     const f = $("#dlgForm");
     let id = f.elements.order.value;
     if (id === "new") id = (await api("/orders", { method: "POST", body: { title: f.elements.title.value } })).id;
     await fn(+id);
-    toast(`Zu Auftrag A-${id} hinzugefügt`); location.hash = `#order-${id}`;
+    toast(`Zu Auftrag ${onr(id)} hinzugefügt`); location.hash = `#order-${id}`;
   }}]);
   const f = $("#dlgForm");
   f.elements.order.onchange = () => ($("#newtitle").style.display = f.elements.order.value === "new" ? "" : "none");
@@ -1286,7 +1288,7 @@ async function mailDialog(kind, ctx) {
   const firm = c.name || (en ? "us" : "uns");
   let subject, body;
   if (kind === "quote") {
-    subject = en ? `Your quote A-${ctx.id} from ${firm}` : `Dein Angebot A-${ctx.id} von ${firm}`;
+    subject = en ? `Your quote ${onr(ctx.id)} from ${firm}` : `Dein Angebot ${onr(ctx.id)} von ${firm}`;
     body = en
       ? `Hello ${ctx.name},\n\nthank you for your request. Please find our quote of ${eur(ctx.total)} attached.\n\nIf you would like to accept it, simply reply to this email.\n\nBest regards\n${sig}`
       : `Hallo ${ctx.name},\n\nvielen Dank für deine Anfrage. Im Anhang findest du unser Angebot über ${eur(ctx.total)}.\n\nWenn du es annehmen möchtest, antworte einfach auf diese Mail.\n\nViele Grüße\n${sig}`;
@@ -1475,7 +1477,7 @@ views.order = async (id) => {
     if (c && !f.customer_address.value.trim()) f.customer_address.value = c.address;
     if (c && !f.customer_email.value.trim()) f.customer_email.value = c.email;
   };
-  $("#ocopy").onclick = async () => { const r = await api(`/orders/${id}/copy`, { method: "POST" }); toast(`Kopie A-${r.id} angelegt`); location.hash = `#order-${r.id}`; };
+  $("#ocopy").onclick = async () => { const r = await api(`/orders/${id}/copy`, { method: "POST" }); toast(`Kopie ${onr(r.id)} angelegt`); location.hash = `#order-${r.id}`; };
   if ($("#oquotemail")) $("#oquotemail").onclick = async () => {
     if ($("#of").querySelector("[name=customer_email]").value !== ord.customer_email) { toast("Bitte zuerst den Auftrag speichern", true); return; }
     if (!o.positions.length) { toast("Der Auftrag hat keine Positionen", true); return; }
@@ -1582,7 +1584,7 @@ views.invoices = async () => {
     <div class="card tablewrap">
     ${shown.length ? `<table><thead><tr><th>Nr.</th><th>Datum</th><th>Kunde</th><th>Auftrag</th><th class="num">Betrag</th><th>Fällig</th><th>Status</th><th></th></tr></thead><tbody>
       ${shown.map((i) => `<tr><td><strong>${esc(i.number)}</strong></td><td>${dateDe(i.date)}</td><td>${esc(i.customer_name)}</td>
-        <td>${i.order_id ? `<a href="#order-${i.order_id}">A-${i.order_id}</a>` : "–"}</td><td class="num">${eur(i.total)}</td>
+        <td>${i.order_id ? `<a href="#order-${i.order_id}">${onr(i.order_id)}</a>` : "–"}</td><td class="num">${eur(i.total)}</td>
         <td class="small" style="color:${i.status === "offen" && i.due_date < today() ? "var(--bad)" : "inherit"}">${dateDe(i.due_date)}</td>
         <td>${overdue(i) ? `<span class="badge b-bad">überfällig</span>` : badge(invoiceStatus, i.status)}${i.paid_date ? `<div class="small muted">am ${dateDe(i.paid_date)}</div>` : ""}</td>
         <td class="num"><a class="btn" href="/api/invoices/${i.id}/pdf" target="_blank">PDF</a>${mailReady && i.status !== "storniert" ? `<button class="ghost" data-imail="${i.id}">Per Mail</button>` : ""}
@@ -1869,7 +1871,7 @@ function movesTable(moves, withName = true) {
   return `<table><thead><tr><th>Wann</th>${withName ? "<th>Artikel</th>" : ""}<th class="num">Änderung</th><th class="num">Bestand</th><th>Grund</th><th>Notiz</th></tr></thead><tbody>
     ${moves.map((m) => `<tr><td class="small">${dt(m.ts)}</td>${withName ? `<td>${esc(m.product_name || "(gelöscht)")}${m.variant ? ` <span class="muted">(${esc(m.variant)})</span>` : ""}</td>` : ""}
       <td class="num" style="color:${m.delta > 0 ? "var(--ok)" : "var(--bad)"}"><strong>${signed(m.delta)}</strong></td><td class="num">${m.stock_after}</td>
-      <td class="small">${!withName && m.variant ? `<strong>${esc(m.variant)}</strong> · ` : ""}${esc(moveReason[m.reason] || m.reason)}${m.order_id ? ` <a href="#order-${m.order_id}">A-${m.order_id}</a>` : ""}${(m.job_ids || []).length ? ` <a href="#jobs">${m.job_ids.length > 1 ? "Drucke" : "Druck"} ${m.job_ids.map((x) => "#" + x).join(", ")}</a>` : ""}</td>
+      <td class="small">${!withName && m.variant ? `<strong>${esc(m.variant)}</strong> · ` : ""}${esc(moveReason[m.reason] || m.reason)}${m.order_id ? ` <a href="#order-${m.order_id}">${onr(m.order_id)}</a>` : ""}${(m.job_ids || []).length ? ` <a href="#jobs">${m.job_ids.length > 1 ? "Drucke" : "Druck"} ${m.job_ids.map((x) => "#" + x).join(", ")}</a>` : ""}</td>
       <td class="small muted">${esc(m.note)}</td></tr>`).join("")}</tbody></table>`;
 }
 

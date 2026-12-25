@@ -734,7 +734,7 @@ pub(crate) fn picture_type(d: &[u8]) -> Option<&'static str> {
 fn public_name(o: &Order) -> String {
     let words: Vec<&str> = crate::mail::plain_name(&o.customer_name).unwrap_or("").split_whitespace().collect();
     match words[..] {
-        [] => format!("A-{}", o.id),
+        [] => format!("Auftrag {}", crate::orders::order_number(o.id)),
         [name] => name.to_string(),
         [first, .., last] => format!("{first} {}.", last.chars().next().unwrap_or_default()),
     }
@@ -755,15 +755,15 @@ pub fn texts(s: &EbaySettings, db: &Db, o: &Order) -> DbResult<(String, String, 
         .title
         .replace("{kunde}", &customer)
         .replace("{titel}", what)
-        .replace("{nr}", &format!("A-{}", o.id));
+        .replace("{nr}", &crate::orders::order_number(o.id));
     if title.trim().is_empty() {
         title = format!("Reserviert für {customer}: {what}");
     }
     let title: String = title.chars().take(80).collect();
     let c = db.company();
     let mut d = format!(
-        "<p><b>Individuelles Angebot A-{} für {}.</b> Bitte nur kaufen, wenn es mit uns so abgesprochen ist.</p><ul>",
-        o.id,
+        "<p><b>Individuelles Angebot {} für {}.</b> Bitte nur kaufen, wenn es mit uns so abgesprochen ist.</p><ul>",
+        crate::orders::order_number(o.id),
         html(&customer)
     );
     for i in &items {
@@ -919,7 +919,7 @@ async fn publish(db: &Db, s: &EbaySettings, o: &Order, l: &mut Listing, title: &
     l.url = s.item_url(&l.listing_id);
     l.status = "aktiv".into();
     l.error.clear();
-    tracing::info!("eBay: Auftrag A-{} eingestellt als {} ({:.2} €)", o.id, l.listing_id, l.price);
+    tracing::info!("eBay: Auftrag {} eingestellt als {} ({:.2} €)", crate::orders::order_number(o.id), l.listing_id, l.price);
     Ok(())
 }
 
@@ -955,7 +955,7 @@ pub async fn refresh(db: &Db, order_id: i64) -> DbResult<Option<Listing>> {
                 db.set_order_status(order_id, "offen")?;
             }
         }
-        tracing::info!("eBay: Angebot zu Auftrag A-{order_id} wurde gekauft");
+        tracing::info!("eBay: Angebot zu Auftrag {} wurde gekauft", crate::orders::order_number(order_id));
     } else if status == "ENDED" || v.get("status").and_then(Value::as_str) == Some("UNPUBLISHED") {
         l.status = "beendet".into();
     }
@@ -1024,7 +1024,7 @@ mod tests {
         // the listing is public: no full names, and no text that a stranger put into the name field
         let public = |name: &str| public_name(&Order { customer_name: name.into(), ..db.order(id).unwrap().unwrap() });
         assert_eq!(public("Max Peter Mustermann"), "Max M.");
-        assert_eq!(public("Gratis auf boese.example"), format!("A-{id}"));
+        assert_eq!(public("Gratis auf boese.example"), format!("Auftrag {id}"));
         assert!(desc.contains("2 × 3D-Druck: Halter") && !desc.contains("DHL"));
         assert_eq!(aspects(&EbaySettings { aspects: "Marke: Markenlos\nFarbe: Rot | Blau\nkaputt".into(), ..s })["Farbe"], json!(["Rot", "Blau"]));
     }

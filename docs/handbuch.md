@@ -381,6 +381,8 @@ Ein Auftrag sammelt alles, was ein Kunde bekommt, und wird am Ende zur Rechnung.
 
 **+ Neuer Auftrag** öffnet einen leeren Auftrag. Alternativ entsteht einer, wenn du bei einem Druck, Artikel oder im Kalkulator „Neuer Auftrag“ wählst.
 
+Jeder neue Auftrag bekommt eine eigene, zufällige Nummer mit fünf Stellen, z. B. 48213. Sie steht auf Angebot und Rechnung und in den Mails, und der Kunde fragt damit im Shop den Stand ab. Aufträge aus der Zeit vor Version 2.38 behalten ihre alte Nummer (A-1, A-2 …). Rechnungsnummern sind davon unabhängig und laufen lückenlos weiter.
+
 Links trägst du ein:
 
 - **Titel** (nur intern, z. B. „20 Schlüsselanhänger“)
@@ -457,7 +459,7 @@ Voraussetzungen bei eBay: Gutscheine gibt es nur mit einem **eBay-Shop-Abo**. Au
 
 ### Angebot
 
-**Angebot (PDF)** erzeugt ein Angebot im gleichen Layout wie die Rechnung, mit Angebotsdatum und „Gültig bis“ (Standard 30 Tage, einstellbar unter Firma & Rechnung). Das Angebot wird nicht gespeichert und bekommt keine eigene Nummer, es trägt die Auftragsnummer (A-…). Ändern sich die Positionen, erzeugst du es einfach neu.
+**Angebot (PDF)** erzeugt ein Angebot im gleichen Layout wie die Rechnung, mit Angebotsdatum und „Gültig bis“ (Standard 30 Tage, einstellbar unter Firma & Rechnung). Das Angebot wird nicht gespeichert und bekommt keine eigene Nummer, es trägt die Auftragsnummer. Ändern sich die Positionen, erzeugst du es einfach neu.
 
 Mit **Angebot per Mail** (erscheint, sobald ein E-Mail-Konto eingerichtet ist) schickst du das Angebot als PDF direkt an die E-Mail-Adresse des Auftrags. Betreff und Text sind vorausgefüllt (bei englischsprachigen Shop-Kunden auf Englisch) und lassen sich vorher ändern. Eine Anfrage wechselt dabei auf „Angebot gesendet“.
 
@@ -726,7 +728,7 @@ In Layra unter **Einstellungen → eBay**:
 - Nur in der **Sandbox**: Neue Sandbox-Testbenutzer haben keine Geschäftsrichtlinien, und die Sandbox-Seiten von eBay dafür funktionieren nicht zuverlässig. **Sandbox-Richtlinien anlegen** schaltet die Richtlinien für den verbundenen Testbenutzer frei, legt je eine Test-Richtlinie für Zahlung, Rücknahme und Versand an (sofern noch keine da ist) und wählt sie aus. Meldet eBay fehlende Berechtigung, trenne die Verbindung und verbinde neu (Verbindungen vor Layra 2.16.2 dürfen keine Richtlinien anlegen).
 - **Kategorie-Nr.**: die eBay-Kategorie für deine Custom-Drucke. Du findest die Nummer, wenn du auf eBay.de in die Kategorie gehst (Zahl in der Adresse) oder beim Einstellen eines Artikels.
 - **Artikelstandort**: PLZ, Ort und Land, von wo du versendest.
-- **Titel**: Vorlage mit `{kunde}` (Vorname und erster Buchstabe des Nachnamens), `{titel}` (Auftragstitel ohne „Anfrage:“) und `{nr}` (A-12). eBay erlaubt 80 Zeichen, Layra kürzt.
+- **Titel**: Vorlage mit `{kunde}` (Vorname und erster Buchstabe des Nachnamens), `{titel}` (Auftragstitel ohne „Anfrage:“) und `{nr}` (Auftragsnummer, z. B. 48213). eBay erlaubt 80 Zeichen, Layra kürzt.
 - **Artikelmerkmale**: Merkmale, die deine Kategorie verlangt, eins pro Zeile, zum Beispiel `Marke: Markenlos`. Mehrere Werte mit `|` trennen. Fehlt eines, nennt eBay es in der Fehlermeldung beim Einstellen.
 - **Automatisch einstellen**:
   - *nie*: nur mit dem Knopf im Auftrag.

@@ -72,6 +72,53 @@ CREATE TABLE IF NOT EXISTS products (
 );
 "#;
 
+/// Smallest random order number. Orders from before 2.38.0 count up from 1.
+const FIRST_RANDOM_ID: i64 = 10_000;
+
+/// The number customers see: the random id ("48213"), or "A-12" for orders from before 2.38.0,
+/// because their customers already know them by that number.
+pub fn order_number(id: i64) -> String {
+    if id < FIRST_RANDOM_ID { format!("A-{id}") } else { id.to_string() }
+}
+
+/// Reads a number as typed by a customer ("48213", "A-12", "a12").
+pub fn parse_order_number(s: &str) -> Option<i64> {
+    s.trim().trim_start_matches(['A', 'a']).trim_start_matches('-').parse().ok()
+}
+
+/// Random id for a new order: five digits, more only once those are nearly used up. Numbers of
+/// deleted orders that an invoice, a mail or a sale still refers to are not given out again.
+fn free_order_id(c: &crate::sql::Conn) -> DbResult<i64> {
+    let mut first = FIRST_RANDOM_ID;
+    loop {
+        for _ in 0..50 {
+            let mut b = [0u8; 8];
+            getrandom::fill(&mut b).map_err(err)?;
+            let id = first + (u64::from_le_bytes(b) % (9 * first as u64)) as i64;
+            if !order_id_used(c, id)? {
+                return Ok(id);
+            }
+        }
+        first *= 10;
+    }
+}
+
+fn order_id_used(c: &crate::sql::Conn, id: i64) -> DbResult<bool> {
+    let rows = c
+        .query_all(
+            "SELECT 1 FROM orders WHERE id = ?1
+             UNION ALL SELECT 1 FROM invoices WHERE order_id = ?1
+             UNION ALL SELECT 1 FROM mail_log WHERE order_id = ?1
+             UNION ALL SELECT 1 FROM stock_moves WHERE order_id = ?1
+             UNION ALL SELECT 1 FROM ebay_listings WHERE order_id = ?1
+             UNION ALL SELECT 1 FROM ebay_orders WHERE order_id = ?1
+             UNION ALL SELECT 1 FROM etsy_orders WHERE order_id = ?1",
+            params![id],
+        )
+        .map_err(err)?;
+    Ok(!rows.is_empty())
+}
+
 pub const ORDER_STATUS: &[&str] = &["anfrage", "angebot", "offen", "in_arbeit", "fertig", "abgerechnet", "storniert"];
 
 /// Columns added after 2.4 (table, column, definition).
@@ -452,7 +499,7 @@ impl Db {
         let c = self.c();
         let mut st = c
             .prepare(&format!(
-                "SELECT {ORDER_COLS} FROM orders ORDER BY CASE status WHEN 'anfrage' THEN 0 WHEN 'storniert' THEN 3 WHEN 'abgerechnet' THEN 2 ELSE 1 END, id DESC"
+                "SELECT {ORDER_COLS} FROM orders ORDER BY CASE status WHEN 'anfrage' THEN 0 WHEN 'storniert' THEN 3 WHEN 'abgerechnet' THEN 2 ELSE 1 END, created DESC, id DESC"
             ))
             .map_err(err)?;
         let rows = st.query_map([], row_order).map_err(err)?;
@@ -472,13 +519,14 @@ impl Db {
             return Err("Ungültiger Status".into());
         }
         let c = self.c();
+        let id = free_order_id(&c)?;
         c.execute(
-            "INSERT INTO orders (title, customer_name, customer_address, customer_email, note, status, created)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![o.title.trim(), o.customer_name.trim(), o.customer_address.trim(), o.customer_email.trim(), o.note, status, crate::db::now()],
+            "INSERT INTO orders (id, title, customer_name, customer_address, customer_email, note, status, created)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![id, o.title.trim(), o.customer_name.trim(), o.customer_address.trim(), o.customer_email.trim(), o.note, status, crate::db::now()],
         )
         .map_err(err)?;
-        Ok(c.last_insert_rowid())
+        Ok(id)
     }
 
     /// A request from the shop: an order with the status "anfrage".
@@ -622,7 +670,7 @@ impl Db {
                 .optional()
                 .map_err(err)?;
             if let Some(o) = other {
-                return Err(format!("Der Druck ist schon in Auftrag A-{o}"));
+                return Err(format!("Der Druck ist schon in Auftrag {}", order_number(o)));
             }
         }
         let pos: i64 = c
@@ -696,7 +744,7 @@ impl Db {
     pub fn copy_order(&self, id: i64) -> DbResult<i64> {
         let o = self.order(id)?.ok_or("Auftrag nicht gefunden")?;
         let new = self.create_order(&OrderInput {
-            title: if o.title.is_empty() { format!("Kopie von A-{id}") } else { format!("{} (Kopie)", o.title) },
+            title: if o.title.is_empty() { format!("Kopie von {}", order_number(id)) } else { format!("{} (Kopie)", o.title) },
             customer_name: o.customer_name,
             customer_address: o.customer_address,
             customer_email: o.customer_email,
@@ -720,7 +768,7 @@ impl Db {
         let mut st = c
             .prepare(
                 "SELECT customer_name, customer_address, customer_email FROM orders
-                 WHERE TRIM(customer_name) <> '' ORDER BY id DESC",
+                 WHERE TRIM(customer_name) <> '' ORDER BY created DESC, id DESC",
             )
             .map_err(err)?;
         let rows = st
@@ -869,7 +917,7 @@ impl Db {
             .collect();
         Ok(Invoice {
             id: 0,
-            number: format!("A-{order_id}"),
+            number: order_number(order_id),
             order_id: Some(order_id),
             date: date.to_string(),
             service_date: String::new(),
@@ -1023,7 +1071,7 @@ mod tests {
         let job = db.create_job("u1", "bunny.gcode", Some(0)).unwrap();
         db.add_item(o, &ItemInput { job_id: Some(job), description: "Bunny schwarz".into(), quantity: Some(2.0), unit_price: 12.99, cost: 3.1 }).unwrap();
         let o2 = db.create_order(&OrderInput::default()).unwrap();
-        assert!(db.add_item(o2, &ItemInput { job_id: Some(job), ..ItemInput::default() }).unwrap_err().contains("A-"));
+        assert!(db.add_item(o2, &ItemInput { job_id: Some(job), ..ItemInput::default() }).unwrap_err().contains(&o.to_string()));
         db.add_item(o, &ItemInput { description: "Versand".into(), unit_price: 4.5, ..ItemInput::default() }).unwrap();
 
         let id = db.create_invoice(o, &InvoiceInput { date: Some("2026-12-06".into()), ..InvoiceInput::default() }).unwrap();
@@ -1094,7 +1142,7 @@ mod tests {
         assert_eq!(db.items(o).unwrap()[0].description, "Rabatt");
 
         let q = db.quote(o).unwrap();
-        assert_eq!(q.number, format!("A-{o}"));
+        assert_eq!(q.number, o.to_string());
         assert!((q.total - 12.0).abs() < 1e-9);
         let pdf = crate::invoice::render_doc(&q, &db.company(), None, crate::invoice::Kind::Quote).unwrap();
         assert!(pdf.starts_with(b"%PDF"));
@@ -1105,6 +1153,39 @@ mod tests {
         let customers = db.customers().unwrap();
         assert_eq!(customers.len(), 1);
         assert_eq!(customers[0].orders, 2);
+    }
+
+    #[test]
+    fn order_numbers() {
+        assert_eq!(order_number(12), "A-12");
+        assert_eq!(order_number(48213), "48213");
+        for (s, id) in [(" 48213 ", 48213), ("A-12", 12), ("a12", 12), ("A-48213", 48213)] {
+            assert_eq!(parse_order_number(s), Some(id));
+        }
+        assert_eq!(parse_order_number("A-"), None);
+
+        let db = Db::open_memory();
+        let ids: std::collections::HashSet<i64> = (0..200).map(|_| db.create_order(&OrderInput::default()).unwrap()).collect();
+        assert_eq!(ids.len(), 200);
+        assert!(ids.iter().all(|id| (10_000..100_000).contains(id)));
+
+        // the number of a deleted order stays reserved while an invoice shows it
+        let o = db.create_order(&OrderInput { customer_name: "Max".into(), customer_address: "Weg 1".into(), ..OrderInput::default() }).unwrap();
+        db.add_item(o, &ItemInput { description: "Druck".into(), unit_price: 5.0, ..ItemInput::default() }).unwrap();
+        db.create_invoice(o, &InvoiceInput::default()).unwrap();
+        db.delete_order(o).unwrap();
+        assert!(order_id_used(&db.c(), o).unwrap());
+    }
+
+    #[test]
+    fn newest_order_first() {
+        let db = Db::open_memory();
+        let ids: Vec<i64> = (0..5).map(|_| db.create_order(&OrderInput::default()).unwrap()).collect();
+        for (n, id) in ids.iter().enumerate() {
+            db.c().execute("UPDATE orders SET created = ?1 WHERE id = ?2", params![format!("2026-12-2{n}T10:00:00Z"), id]).unwrap();
+        }
+        let listed: Vec<i64> = db.orders().unwrap().iter().map(|o| o.id).collect();
+        assert_eq!(listed, ids.iter().rev().copied().collect::<Vec<_>>());
     }
 
     #[test]

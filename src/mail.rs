@@ -281,10 +281,10 @@ pub fn request_confirmation(c: &Company, o: &Order, r: &RequestInfo) -> (String,
         let en_money = |v: f64| format!("€{v:.2}");
         let range = if (e.high - e.low).abs() < 0.01 { en_money(e.low) } else { format!("{} – {}", en_money(e.low), en_money(e.high)) };
         let color = if r.color == crate::shop::COLOR_OPEN { "to be agreed" } else { r.color };
-        let subject = format!("Your request A-{} at {}", o.id, if c.name.is_empty() { "our shop" } else { &c.name });
+        let subject = format!("Your request {} at {}", crate::orders::order_number(o.id), if c.name.is_empty() { "our shop" } else { &c.name });
         let mut body = format!(
-            "Hello{},\n\nthank you for your request! We received it as number A-{}.\n\nFile: {}\nMaterial: {}, colour: {}, quality: {}, quantity: {}\nEstimate: about {:.0} g and {:.1} h printing time per piece\n\nEstimated price: {} (non-binding, total, plus shipping)\n",
-            greeting, o.id, file, r.material, color, r.quality, r.quantity, e.grams, e.hours, range
+            "Hello{},\n\nthank you for your request! We received it as number {}.\n\nFile: {}\nMaterial: {}, colour: {}, quality: {}, quantity: {}\nEstimate: about {:.0} g and {:.1} h printing time per piece\n\nEstimated price: {} (non-binding, total, plus shipping)\n",
+            greeting, crate::orders::order_number(o.id), file, r.material, color, r.quality, r.quantity, e.grams, e.hours, range
         );
         if let Some(d) = r.discount {
             body += &format!("Discount code {} ({}) is already deducted.\n", d.code, d.short().replace(',', "."));
@@ -304,10 +304,10 @@ pub fn request_confirmation(c: &Company, o: &Order, r: &RequestInfo) -> (String,
         );
         return (subject, body);
     }
-    let subject = format!("Deine Anfrage A-{} bei {}", o.id, name);
+    let subject = format!("Deine Anfrage {} bei {}", crate::orders::order_number(o.id), name);
     let mut body = format!(
-        "Hallo{},\n\nvielen Dank für deine Anfrage! Wir haben sie unter der Nummer A-{} erhalten.\n\nDatei: {}\nMaterial: {}, Farbe: {}, Qualität: {}, Stückzahl: {}\nGeschätzt: ca. {} g und {} h Druckzeit pro Stück\n\nVoraussichtlicher Preis: {} (unverbindlich, gesamt, zzgl. Versand)\n",
-        greeting, o.id, file, r.material, r.color, r.quality, r.quantity, number(e.grams, 0), number(e.hours, 1), range
+        "Hallo{},\n\nvielen Dank für deine Anfrage! Wir haben sie unter der Nummer {} erhalten.\n\nDatei: {}\nMaterial: {}, Farbe: {}, Qualität: {}, Stückzahl: {}\nGeschätzt: ca. {} g und {} h Druckzeit pro Stück\n\nVoraussichtlicher Preis: {} (unverbindlich, gesamt, zzgl. Versand)\n",
+        greeting, crate::orders::order_number(o.id), file, r.material, r.color, r.quality, r.quantity, number(e.grams, 0), number(e.hours, 1), range
     );
     if let Some(d) = r.discount {
         body += &format!("Rabattcode {} ({}) ist bereits abgezogen.\n", d.code, d.short());
@@ -331,10 +331,10 @@ pub fn request_confirmation(c: &Company, o: &Order, r: &RequestInfo) -> (String,
 /// Notification to the owner about a new request.
 pub fn request_notification(o: &Order, r: &RequestInfo) -> (String, String) {
     let e = r.estimate;
-    let subject = format!("Neue Anfrage A-{}: {} ({})", o.id, r.file_name, o.customer_name);
+    let subject = format!("Neue Anfrage {}: {} ({})", crate::orders::order_number(o.id), r.file_name, o.customer_name);
     let body = format!(
-        "Neue Anfrage aus dem Shop\n\nAuftrag: A-{}\nKunde: {} <{}>\n{}\n\nDatei: {}\nMaterial: {}, Farbe: {}, Qualität: {}, Stückzahl: {}\nSchätzung: {} g, {} h pro Stück, Richtpreis {} ({} – {}){}{}{}\n\nNachricht:\n{}\n\nIn Layra unter Aufträge › A-{} prüfen, slicen, Preis anpassen und das Angebot schicken.\n",
-        o.id,
+        "Neue Anfrage aus dem Shop\n\nAuftrag: {}\nKunde: {} <{}>\n{}\n\nDatei: {}\nMaterial: {}, Farbe: {}, Qualität: {}, Stückzahl: {}\nSchätzung: {} g, {} h pro Stück, Richtpreis {} ({} – {}){}{}{}\n\nNachricht:\n{}\n\nIn Layra unter Aufträge › {} prüfen, slicen, Preis anpassen und das Angebot schicken.\n",
+        crate::orders::order_number(o.id),
         o.customer_name,
         o.customer_email,
         o.customer_address,
@@ -352,7 +352,7 @@ pub fn request_notification(o: &Order, r: &RequestInfo) -> (String, String) {
         if e.available { "" } else { "\nACHTUNG: Filament nicht ausreichend auf Lager" },
         r.discount.map(|d| format!("\nRabattcode: {} ({})", d.code, d.short())).unwrap_or_default(),
         if o.message.trim().is_empty() { "–" } else { o.message.trim() },
-        o.id
+        crate::orders::order_number(o.id)
     );
     (subject, body)
 }

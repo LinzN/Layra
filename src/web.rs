@@ -963,7 +963,7 @@ fn order_summary(db: &Db, ebay: &crate::ebay::EbaySettings, o: &crate::orders::O
     let fee = fees.as_ref().map(|f| f.amount).unwrap_or(0.0);
     json!({
         "order": o,
-        "number": format!("A-{}", o.id),
+        "number": crate::orders::order_number(o.id),
         "items": items.len(),
         "total": total,
         "cost": cost,
@@ -1428,7 +1428,7 @@ async fn file_to_library(State(st): State<AppState>, Path(id): Path<i64>) -> Api
     let (f, data) = st.db.file(id)?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Datei nicht gefunden".into()))?;
     crate::library::check_file(&f.name).map_err(bad)?;
     let preview = library_preview(&f.name, &data).await;
-    let note = format!("aus Auftrag A-{}", f.order_id);
+    let note = format!("aus Auftrag {}", crate::orders::order_number(f.order_id));
     let mid = st.db.add_model(&crate::library::ModelInput { note, ..Default::default() }, &f.name, &f.content_type, &data, &preview)?;
     Ok(Json(json!({ "id": mid })))
 }
@@ -2267,7 +2267,7 @@ async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResul
                 match crate::ebay::create_listing(&db, id).await {
                     Ok(l) => Some((l.url, l.price)),
                     Err(e) => {
-                        tracing::warn!("eBay-Angebot für Anfrage A-{id}: {e}");
+                        tracing::warn!("eBay-Angebot für Anfrage {}: {e}", crate::orders::order_number(id));
                         None
                     }
                 }
@@ -2303,7 +2303,7 @@ async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResul
     }
     Ok(Json(json!({
         "order_id": id,
-        "number": format!("A-{id}"),
+        "number": crate::orders::order_number(id),
         "status": "anfrage",
         "estimate": estimate,
         "mail": { "customer": send_customer, "owner": send_owner },
@@ -2330,14 +2330,14 @@ const STATUS_TEXT: &[(&str, &str, &str)] = &[
 
 async fn shop_request_status(State(st): State<AppState>, Path(number): Path<String>, Query(q): Query<StatusQuery>) -> ApiResult<Value> {
     let not_found = || ApiError(StatusCode::NOT_FOUND, "Anfrage nicht gefunden".into());
-    let id: i64 = number.trim().trim_start_matches(['A', 'a']).trim_start_matches('-').parse().map_err(|_| not_found())?;
+    let id: i64 = crate::orders::parse_order_number(&number).ok_or_else(not_found)?;
     let o = st.db.order(id)?.ok_or_else(not_found)?;
     if q.email.trim().is_empty() || !o.customer_email.trim().eq_ignore_ascii_case(q.email.trim()) {
         return Err(not_found());
     }
     let (_, de, en) = STATUS_TEXT.iter().find(|(k, _, _)| *k == o.status).copied().unwrap_or(("", "", ""));
     let ebay_url = st.db.ebay_listing(id).filter(|l| l.status == "aktiv").map(|l| l.url);
-    Ok(Json(json!({ "number": format!("A-{id}"), "status": o.status, "status_text": de, "status_text_en": en, "ebay_url": ebay_url })))
+    Ok(Json(json!({ "number": crate::orders::order_number(id), "status": o.status, "status_text": de, "status_text_en": en, "ebay_url": ebay_url })))
 }
 
 // ---------- settings: shop and mail ----------
@@ -2504,7 +2504,7 @@ async fn get_order_ebay(State(st): State<AppState>, Path(id): Path<i64>, Query(q
         match crate::ebay::refresh(&st.db, id).await {
             Ok(l) => l,
             Err(e) => {
-                tracing::warn!("eBay-Status für A-{id}: {e}");
+                tracing::warn!("eBay-Status für {}: {e}", crate::orders::order_number(id));
                 st.db.ebay_listing(id)
             }
         }
@@ -2643,7 +2643,7 @@ async fn mail_quote(State(st): State<AppState>, Path(id): Path<i64>, Json(t): Js
         subject: t.subject,
         body,
         reply_to: None,
-        attachments: vec![crate::mail::Attachment { name: format!("Angebot-A-{id}.pdf"), content_type: "application/pdf".into(), data: pdf }],
+        attachments: vec![crate::mail::Attachment { name: format!("Angebot-{}.pdf", crate::orders::order_number(id)), content_type: "application/pdf".into(), data: pdf }],
         to_customer: true,
     };
     crate::mail::send_logged(&st.db, Some(id), "angebot", m).await?;

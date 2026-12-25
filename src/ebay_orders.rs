@@ -467,7 +467,7 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
             params![id, order_id, buyer, total, payment, fulfillment, cancelled as i64, Value::Array(line_items).to_string(), t, method, invoice, fee],
         )
         .map_err(err)?;
-    tracing::info!("eBay: Bestellung {id} von {buyer} → Auftrag A-{order_id}");
+    tracing::info!("eBay: Bestellung {id} von {buyer} → Auftrag {}", crate::orders::order_number(order_id));
     Ok(Some(order_id))
 }
 

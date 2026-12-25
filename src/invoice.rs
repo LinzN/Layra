@@ -145,7 +145,7 @@ pub fn csv(invoices: &[Invoice]) -> String {
             date_de(&i.date),
             date_de(&i.service_date),
             csv_field(&i.customer_name),
-            i.order_id.map(|o| format!("A-{o}")).unwrap_or_default(),
+            i.order_id.map(crate::orders::order_number).unwrap_or_default(),
             amount(i.total),
             i.status.clone(),
             date_de(&i.due_date),
@@ -229,7 +229,7 @@ pub fn render_doc(inv: &Invoice, company: &Company, logo: Option<&[u8]>, kind: K
         vec![("Rechnungsdatum", date_de(&inv.date)), ("Liefer-/Leistungsdatum", date_de(&inv.service_date))]
     };
     if let Some(o) = inv.order_id.filter(|_| !quote) {
-        info.push(("Auftragsnummer", format!("A-{o}")));
+        info.push(("Auftragsnummer", crate::orders::order_number(o)));
     }
     if !quote && inv.status != "bezahlt" {
         info.push(("Zahlbar bis", date_de(&inv.due_date)));

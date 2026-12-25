@@ -348,7 +348,7 @@ pub fn import(db: &Db, r: &Value, touched: &mut Vec<i64>) -> DbResult<Option<i64
             params![id, oid, name, total, pieces, status, paid as i64, shipped as i64, method, invoice, t],
         )
         .map_err(err)?;
-    tracing::info!("Etsy: Bestellung {id} von {name} → Auftrag A-{oid}");
+    tracing::info!("Etsy: Bestellung {id} von {name} → Auftrag {}", crate::orders::order_number(oid));
     Ok(Some(oid))
 }
 
