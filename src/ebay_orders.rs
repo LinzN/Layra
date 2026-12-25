@@ -467,6 +467,9 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
             params![id, order_id, buyer, total, payment, fulfillment, cancelled as i64, Value::Array(line_items).to_string(), t, method, invoice, fee],
         )
         .map_err(err)?;
+    if !cancelled && fulfillment != "FULFILLED" {
+        db.queue_order_notice("ebay", &id, order_id);
+    }
     tracing::info!("eBay: Bestellung {id} von {buyer} → Auftrag {}", crate::orders::order_number(order_id));
     Ok(Some(order_id))
 }
@@ -661,6 +664,7 @@ mod tests {
         assert_eq!(inv.status, "offen");
         assert!(inv.note.contains("Überweisung") && inv.note.contains("noch offen"));
         assert_eq!(db.waiting_invoice_mails(), Vec::<i64>::new(), "not paid yet");
+        assert_eq!(db.waiting_order_notices(), vec![("1-1".to_string(), oid)], "the owner hears of it right away");
         assert_eq!(db.ebay_order_for(oid).unwrap().payment_method, "Überweisung");
         // the money arrives
         o1["orderPaymentStatus"] = json!("PAID");
@@ -687,6 +691,7 @@ mod tests {
         let req = db.create_request(&OrderInput { title: "Anfrage: Halter".into(), customer_name: "Erika".into(), ..Default::default() }, "shop", "r", "", "de").unwrap();
         let got = import(&db, &order("2-2", &format!("LAYRA-A{req}-1700000000"), "PAID")).unwrap();
         assert_eq!(got, Some(req));
+        assert!(db.waiting_order_notices().contains(&("2-2".to_string(), req)), "a bought custom listing is reported too");
         let r = db.order(req).unwrap().unwrap();
         assert_eq!((r.status.as_str(), r.customer_address.as_str()), ("offen", "Weg 1\n10115 Berlin"));
         assert_eq!(db.ebay_order_for(req).unwrap().ebay_order_id, "2-2");

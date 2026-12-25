@@ -2701,7 +2701,7 @@ views.settings = async () => {
         <div class="row" style="margin-top:12px"><span class="small muted">Backup von woanders, z. B. nach einem Serverumzug:</span><span class="spacer"></span><label class="btn" style="cursor:pointer">Backup-Datei einspielen…<input type="file" id="bkfile" accept=".zip,application/zip" style="display:none"></label></div>
       </form>
       <form class="card" id="mailf"><h3>E-Mail</h3>
-        <div class="small muted" style="margin-bottom:10px">Damit verschickt Layra Eingangsbestätigungen für Shop-Anfragen, Angebote und Rechnungen. Die Zugangsdaten bekommst du von deinem Mail-Anbieter (SMTP).</div>
+        <div class="small muted" style="margin-bottom:10px">Damit verschickt Layra Eingangsbestätigungen für Shop-Anfragen, Angebote und Rechnungen und sagt dir Bescheid, wenn eine Anfrage oder Bestellung eingeht. Die Zugangsdaten bekommst du von deinem Mail-Anbieter (SMTP).</div>
         <div class="form">
           <label class="f">SMTP-Server<input name="host" value="${esc(ml.host)}" placeholder="z. B. smtp.strato.de"></label>
           <label class="f">Port<input type="number" name="port" min="1" max="65535" value="${ml.port}"></label>
@@ -2715,6 +2715,7 @@ views.settings = async () => {
         <div style="margin-top:12px;display:grid;gap:6px">
           <label class="small"><input type="checkbox" name="confirm_requests" ${ml.confirm_requests ? "checked" : ""}> Shop-Anfragen dem Kunden automatisch bestätigen (mit unverbindlichem Richtpreis)</label>
           <label class="small"><input type="checkbox" name="notify_owner" ${ml.notify_owner ? "checked" : ""}> Mich über neue Shop-Anfragen benachrichtigen (mit 3D-Datei im Anhang)</label>
+          <label class="small"><input type="checkbox" name="notify_orders" ${ml.notify_orders ? "checked" : ""}> Mich über neue eBay- und Etsy-Bestellungen benachrichtigen</label>
           <label class="small"><input type="checkbox" name="bcc_self" ${ml.bcc_self ? "checked" : ""}> Kopie (BCC) jeder Mail an Kunden an mich</label>
         </div>
         <div class="row" style="margin-top:14px"><button type="button" id="mailtest">Testmail senden</button><span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>

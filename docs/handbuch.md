@@ -767,9 +767,10 @@ Die Daten bekommst du von deinem Mail-Anbieter (SMTP-Server, Port, Benutzername,
 | SMTP-Server, Port, Verschlüsselung | z. B. Port 587 mit STARTTLS oder Port 465 mit SSL/TLS |
 | Benutzername, Passwort | Zugang zum Postfach. Das gespeicherte Passwort wird nicht angezeigt, ein leeres Feld behält es |
 | Absendername, Absenderadresse | so erscheinen die Mails beim Kunden |
-| Benachrichtigungen an | wohin Hinweise auf neue Anfragen gehen (leer = Absenderadresse) |
+| Benachrichtigungen an | wohin Hinweise auf neue Anfragen und Bestellungen gehen (leer = Absenderadresse) |
 | Shop-Anfragen automatisch bestätigen | Eingangsbestätigung mit unverbindlichem Preis an den Kunden |
-| Über neue Anfragen benachrichtigen | Mail an dich, mit der 3D-Datei im Anhang (bis 20 MB) |
+| Über neue Anfragen benachrichtigen | Mail an dich, mit der 3D-Datei im Anhang (bis 20 MB; lehnt der Mailserver sie ab, kommt die Mail ohne Datei) |
+| Über neue eBay- und Etsy-Bestellungen benachrichtigen | Mail an dich mit Artikeln, Betrag, Zahlungsstand und Lieferadresse, spätestens gut 10 Minuten nach der Bestellung (so oft fragt Layra eBay und Etsy ab). Klappt der Versand nicht, versucht Layra es mehrmals erneut |
 | Kopie (BCC) an mich | jede Mail an Kunden auch an dich |
 
 Mit **Testmail senden** prüfst du die Einstellungen. Solange kein Konto eingerichtet ist, verschickt Layra nichts und die Knöpfe „per Mail“ fehlen.

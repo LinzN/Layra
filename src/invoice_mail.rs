@@ -22,11 +22,11 @@ CREATE TABLE IF NOT EXISTS invoice_mails (
 "#;
 
 /// Minutes until the next attempt after the 1st, 2nd … failure; then Layra gives up.
-const RETRY_MINUTES: &[i64] = &[5, 30, 120, 480];
+pub(crate) const RETRY_MINUTES: &[i64] = &[5, 30, 120, 480];
 /// Older invoices are not sent any more, e.g. when a mail account is only set up weeks later.
-const MAX_AGE_DAYS: i64 = 3;
+pub(crate) const MAX_AGE_DAYS: i64 = 3;
 
-fn from_now(d: chrono::Duration) -> String {
+pub(crate) fn from_now(d: chrono::Duration) -> String {
     (chrono::Utc::now() + d).format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
@@ -172,7 +172,7 @@ pub async fn run(db: std::sync::Arc<Db>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::orders::{ItemInput, OrderInput};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -186,7 +186,7 @@ mod tests {
     }
 
     /// A mail server that hands out every message it takes.
-    async fn smtp() -> (u16, tokio::sync::mpsc::UnboundedReceiver<String>) {
+    pub(crate) async fn smtp() -> (u16, tokio::sync::mpsc::UnboundedReceiver<String>) {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = l.local_addr().unwrap().port();
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
@@ -217,7 +217,7 @@ mod tests {
         (port, rx)
     }
 
-    fn use_port(db: &Db, port: u16) {
+    pub(crate) fn use_port(db: &Db, port: u16) {
         let s = crate::mail::MailSettings { host: "127.0.0.1".into(), port, security: "none".into(), from_email: "shop@example.org".into(), ..Default::default() };
         db.save_mail_settings(&s).unwrap();
     }

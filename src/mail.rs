@@ -24,7 +24,7 @@ pub struct MailSettings {
     pub password: String,
     pub from_name: String,
     pub from_email: String,
-    /// Where notifications about new requests go (default: from_email).
+    /// Where notifications about new requests and orders go (default: from_email).
     pub owner_email: String,
     /// Send yourself a copy (BCC) of every mail to a customer.
     pub bcc_self: bool,
@@ -32,6 +32,8 @@ pub struct MailSettings {
     pub confirm_requests: bool,
     /// Tell the owner about new shop requests (with the 3D file attached).
     pub notify_owner: bool,
+    /// Tell the owner about new eBay and Etsy orders.
+    pub notify_orders: bool,
 }
 
 impl Default for MailSettings {
@@ -48,6 +50,7 @@ impl Default for MailSettings {
             bcc_self: false,
             confirm_requests: true,
             notify_owner: true,
+            notify_orders: true,
         }
     }
 }

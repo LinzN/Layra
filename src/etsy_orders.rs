@@ -348,6 +348,9 @@ pub fn import(db: &Db, r: &Value, touched: &mut Vec<i64>) -> DbResult<Option<i64
             params![id, oid, name, total, pieces, status, paid as i64, shipped as i64, method, invoice, t],
         )
         .map_err(err)?;
+    if !shipped {
+        db.queue_order_notice("etsy", &id, oid);
+    }
     tracing::info!("Etsy: Bestellung {id} von {name} → Auftrag {}", crate::orders::order_number(oid));
     Ok(Some(oid))
 }
@@ -478,6 +481,7 @@ mod tests {
         old["is_shipped"] = json!(true);
         import(&db, &old, &mut Vec::new()).unwrap().unwrap();
         assert_eq!(db.waiting_invoice_mails(), Vec::<i64>::new(), "shipped before the first sync");
+        assert!(db.waiting_order_notices().is_empty(), "already shipped: nothing to tell");
         db.set_setting("etsy", &json!({ "mail_invoice": false }).to_string()).unwrap();
         import(&db, &receipt(2, "x", 1), &mut Vec::new()).unwrap().unwrap();
         assert_eq!(db.invoices().unwrap().len(), 2);
@@ -496,6 +500,7 @@ mod tests {
 
         let r = receipt(2, &format!("LAYRA-P{pid}"), 2);
         let oid = import(&db, &r, &mut touched).unwrap().unwrap();
+        assert_eq!(db.waiting_order_notices().last().map(|n| n.1), Some(oid), "the owner hears of it");
         assert_eq!(touched, vec![pid]);
         assert_eq!(db.products().unwrap()[0].stock, 3);
         let o = db.order(oid).unwrap().unwrap();

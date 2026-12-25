@@ -26,6 +26,7 @@ mod invoice;
 mod invoice_mail;
 mod library;
 mod mail;
+mod order_notice;
 mod orders;
 mod preview;
 mod pdf;
@@ -156,6 +157,7 @@ async fn main() {
     tokio::spawn(ebay_orders::run(db.clone()));
     tokio::spawn(etsy_orders::run(db.clone()));
     tokio::spawn(invoice_mail::run(db.clone()));
+    tokio::spawn(order_notice::run(db.clone()));
     tokio::spawn(backup::scheduler(db.clone()));
     tokio::spawn(library::redraw_previews(db.clone()));
     tokio::spawn(dryers::scheduler(db.clone()));

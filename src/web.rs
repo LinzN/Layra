@@ -2552,14 +2552,7 @@ async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResul
                 let _ = crate::mail::send_logged(&db, Some(id), "bestaetigung", m).await;
             }
             if send_owner {
-                let (subject, body) = crate::mail::request_notification(&o, &info);
-                let attachments = stl
-                    .filter(|f| f.2.len() <= 20 * 1024 * 1024)
-                    .map(|(name, ct, data)| vec![crate::mail::Attachment { name, content_type: ct, data }])
-                    .unwrap_or_default();
-                let to = db.mail_settings().owner_email_or_from();
-                let m = crate::mail::Mail { to, subject, body, reply_to: Some(o.customer_email.clone()), attachments, to_customer: false };
-                let _ = crate::mail::send_logged(&db, Some(id), "benachrichtigung", m).await;
+                crate::order_notice::send_request(&db, &o, &info, stl).await;
             }
         });
     }
