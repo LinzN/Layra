@@ -66,6 +66,8 @@ CREATE TABLE IF NOT EXISTS models (
 pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("jobs", "model_id", "INTEGER"),
     ("product_models", "library_id", "INTEGER"),
+    // the preview is also a picture next to the article's own photos (eBay, Etsy)
+    ("product_models", "with_photos", "INTEGER NOT NULL DEFAULT 0"),
 ];
 
 #[derive(Clone, Debug, Serialize, PartialEq)]

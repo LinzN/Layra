@@ -1675,11 +1675,12 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false) {
             <span class="pimg-tools"><button type="button" class="ghost icon" data-imgmove="-1" title="nach vorne" ${i ? "" : "disabled"}>←</button>${i ? `<button type="button" class="ghost icon" data-imgfirst title="Als Titelbild">★</button>` : ""}<button type="button" class="ghost icon" data-imgmove="1" title="nach hinten" ${i < imgs.length - 1 ? "" : "disabled"}>→</button><button type="button" class="ghost danger icon" data-imgdel="${im.id}" title="Bild löschen">×</button></span></span>`).join("")}
           <label class="btn" style="cursor:pointer;align-self:center">Bilder wählen …<input type="file" name="imgs" multiple accept="image/jpeg,image/png,image/webp" style="display:none"></label><span class="small muted" id="imgsel" style="align-self:center"></span></div>
         ${imgs.length || md || !ebayOn ? "" : `<span class="small muted">Ohne Bild nimmt eBay die Vorschau des 3D-Modells oder dein Logo.</span>`}</div>
-      <div class="f wide">3D-Modell <span class="small muted">(STL, 3MF, OBJ oder AMF. Layra zeichnet daraus ein Vorschaubild in den Farben der Datei. Es dient als Bild, solange du keine eigenen Bilder hochlädst.)</span>
+      <div class="f wide">3D-Modell <span class="small muted">(STL, 3MF, OBJ oder AMF. Layra zeichnet daraus ein Vorschaubild in den Farben der Datei. Es dient als Bild, solange du keine eigenen Bilder hochlädst, mit dem Haken „Auch neben Fotos zeigen“ zusätzlich hinter deinen Fotos.)</span>
         <div class="row" id="mdlbox" style="gap:10px;flex-wrap:wrap;margin-top:6px">${md ? `<span class="pimg" id="mdlcur">
             <a href="/api/products/${pr.id}/model/preview" target="_blank" rel="noopener"><img src="/api/products/${pr.id}/model/preview?v=${encodeURIComponent(md.created)}" alt="Vorschau"></a>
             <span class="pimg-tools"><button type="button" class="ghost danger icon" data-mdldel title="Modell entfernen">×</button></span></span>
-          <span class="small" id="mdlinfo" style="align-self:center;max-width:220px"><a href="/api/products/${pr.id}/model">${esc(md.name)}</a><br><span class="muted">${imgs.length ? "Nicht als Bild genutzt, weil eigene Bilder da sind" : "Wird als Bild genutzt"}</span>${md.library_id ? `<br><a href="#models" class="muted">aus der Modell-Bibliothek</a>` : `<br><button type="button" class="ghost" id="mdltolib" style="padding:2px 8px;font-size:12px">In Bibliothek übernehmen</button>`}</span>` : ""}
+          <span class="small" id="mdlinfo" style="align-self:center;max-width:220px"><a href="/api/products/${pr.id}/model">${esc(md.name)}</a><br><span class="muted">${!imgs.length ? "Wird als Bild genutzt" : md.with_photos ? "Kommt nach deinen Fotos als weiteres Bild" : "Nicht als Bild genutzt, weil eigene Bilder da sind"}</span>
+            <br><label class="small" title="Bei eBay und Etsy steht die Vorschau dann hinter deinen Fotos. Ohne Fotos ist sie ohnehin das Bild."><input type="checkbox" name="mdlwp" ${md.with_photos ? "checked" : ""}> Auch neben Fotos zeigen</label>${md.library_id ? `<br><a href="#models" class="muted">aus der Modell-Bibliothek</a>` : `<br><button type="button" class="ghost" id="mdltolib" style="padding:2px 8px;font-size:12px">In Bibliothek übernehmen</button>`}</span>` : ""}
           <label class="btn" style="cursor:pointer;align-self:center">${md ? "Anderes Modell …" : "Modell wählen …"}<input type="file" name="mdl" accept=".stl,.3mf,.obj,.amf" style="display:none"></label>
           ${libModels.some((m) => m.has_preview) ? `<select name="mlib" style="align-self:center;max-width:220px" title="Modell aus der Bibliothek nehmen">${modelOptions(libModels.filter((m) => m.has_preview), null, "oder aus Bibliothek …")}</select>` : ""}<span class="small muted" id="mdlsel" style="align-self:center"></span></div></div>
       ${ebayBox}
@@ -1702,6 +1703,9 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false) {
       }
       if (!f.mdl.files.length && f.mlib && f.mlib.value) {
         const r = await api(`/products/${id}/model/library`, { method: "POST", body: { model_id: +f.mlib.value } }); if (r.ebay_error) errs.push(r.ebay_error);
+      }
+      if (f.mdlwp && f.mdlwp.checked !== !!md.with_photos) {
+        const r = await api(`/products/${id}/model`, { method: "PUT", body: { with_photos: f.mdlwp.checked } }); if (r.ebay_error) errs.push(r.ebay_error);
       }
       if (f.mdl.files.length) {
         const fd = new FormData(); fd.append("model", f.mdl.files[0], f.mdl.files[0].name);

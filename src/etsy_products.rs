@@ -270,12 +270,18 @@ pub async fn shop_image(db: &Db, product_id: i64, key: &str) -> DbResult<Option<
 /// Pictures the listing should have: (key, name, content type) in order. The key changes when
 /// the picture changes.
 fn wanted_images(db: &Db, product_id: i64) -> DbResult<Vec<(String, String, String)>> {
-    let own: Vec<_> = db.product_images(product_id)?.into_iter().take(MAX_IMAGES).map(|i| (format!("i{}", i.id), i.name, i.content_type)).collect();
+    let mut own: Vec<_> = db.product_images(product_id)?.into_iter().take(MAX_IMAGES).map(|i| (format!("i{}", i.id), i.name, i.content_type)).collect();
+    let model = db.product_model(product_id)?;
+    let preview = |m: &crate::ebay_products::ProductModel| (format!("m{}", m.created), "vorschau.png".to_string(), "image/png".to_string());
     if !own.is_empty() {
+        // the preview after the photos, if chosen and there is room
+        if let Some(m) = model.filter(|m| m.with_photos && own.len() < MAX_IMAGES) {
+            own.push(preview(&m));
+        }
         return Ok(own);
     }
-    if let Some(m) = db.product_model(product_id)? {
-        return Ok(vec![(format!("m{}", m.created), "vorschau.png".into(), "image/png".into())]);
+    if let Some(m) = model {
+        return Ok(vec![preview(&m)]);
     }
     if db.logo().is_some() {
         return Ok(vec![("logo".into(), "logo.png".into(), "image/png".into())]);
@@ -595,6 +601,19 @@ mod tests {
     fn tags_and_text() {
         assert_eq!(tags("Kabelhalter, 3D-Druck!, kabelhalter", "3D Druck, Geschenkidee für Bastler und Modellbauer"), vec!["Kabelhalter", "3D-Druck", "3D Druck", "Geschenkidee für Bas"]);
         assert_eq!(plain_text("## Maße\n- 5 cm\nText"), "Maße\n• 5 cm\nText");
+    }
+
+    #[test]
+    fn preview_next_to_photos_only_when_chosen() {
+        let db = Db::open_memory();
+        let pid = db.create_product(&ProductInput { name: "Vase".into(), price: 10.0, ..Default::default() }).unwrap();
+        db.set_product_model(pid, "vase.stl", "model/stl", b"solid", b"png").unwrap();
+        let keys = |db: &Db| wanted_images(db, pid).unwrap().into_iter().map(|x| x.0.chars().next().unwrap()).collect::<String>();
+        assert_eq!(keys(&db), "m", "no photos: the preview");
+        db.add_product_image(pid, "a.jpg", "image/jpeg", b"\xff\xd8\xffjpg").unwrap();
+        assert_eq!(keys(&db), "i", "photos only");
+        db.set_product_model_with_photos(pid, true).unwrap();
+        assert_eq!(keys(&db), "im", "photos, then the preview");
     }
 
     #[test]

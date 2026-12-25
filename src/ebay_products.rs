@@ -96,7 +96,7 @@ pub struct EbayProduct {
 }
 
 /// The 3D model (STL, 3MF …) of an article: its rendered preview is the picture as long as the
-/// article has no pictures of its own.
+/// article has no pictures of its own, and after its photos when `with_photos` is set.
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct ProductModel {
     pub name: String,
@@ -104,6 +104,8 @@ pub struct ProductModel {
     pub created: String,
     /// Model of the library this copy came from.
     pub library_id: Option<i64>,
+    /// The preview also goes to eBay and Etsy after the article's own photos.
+    pub with_photos: bool,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -201,12 +203,14 @@ impl Db {
     /// Stores (replaces) the article's 3D model with its rendered preview (PNG).
     pub fn set_product_model(&self, product_id: i64, name: &str, content_type: &str, data: &[u8], preview: &[u8]) -> DbResult<()> {
         product(self, product_id)?;
+        // a new file keeps the choice whether the preview is shown next to the photos
+        let with_photos = self.product_model(product_id)?.is_some_and(|m| m.with_photos);
         let mut c = self.c();
         let tx = c.transaction().map_err(err)?;
         tx.execute("DELETE FROM product_models WHERE product_id = ?1", params![product_id]).map_err(err)?;
         tx.execute(
-            "INSERT INTO product_models (product_id, name, content_type, data, preview, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![product_id, name, content_type, data, preview, now()],
+            "INSERT INTO product_models (product_id, name, content_type, data, preview, created, with_photos) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![product_id, name, content_type, data, preview, now(), with_photos as i64],
         )
         .map_err(err)?;
         tx.commit().map_err(err)?;
@@ -216,9 +220,17 @@ impl Db {
     pub fn product_model(&self, product_id: i64) -> DbResult<Option<ProductModel>> {
         self.c()
             .query_row(
-                "SELECT name, length(data), created, library_id FROM product_models WHERE product_id = ?1",
+                "SELECT name, length(data), created, library_id, with_photos FROM product_models WHERE product_id = ?1",
                 params![product_id],
-                |r| Ok(ProductModel { name: r.get(0)?, size: r.get(1)?, created: r.get(2)?, library_id: r.get(3)? }),
+                |r| {
+                    Ok(ProductModel {
+                        name: r.get(0)?,
+                        size: r.get(1)?,
+                        created: r.get(2)?,
+                        library_id: r.get(3)?,
+                        with_photos: r.get::<_, i64>(4)? != 0,
+                    })
+                },
             )
             .optional()
             .map_err(err)
@@ -246,6 +258,18 @@ impl Db {
 
     pub(crate) fn set_model_url(&self, product_id: i64, url: &str) -> DbResult<()> {
         self.c().execute("UPDATE product_models SET eps_url = ?2 WHERE product_id = ?1", params![product_id, url]).map_err(err)?;
+        Ok(())
+    }
+
+    /// Whether the preview is also a picture next to the article's own photos.
+    pub fn set_product_model_with_photos(&self, product_id: i64, on: bool) -> DbResult<()> {
+        let n = self
+            .c()
+            .execute("UPDATE product_models SET with_photos = ?2 WHERE product_id = ?1", params![product_id, on as i64])
+            .map_err(err)?;
+        if n == 0 {
+            return Err("Der Artikel hat kein 3D-Modell".into());
+        }
         Ok(())
     }
 
@@ -524,8 +548,8 @@ async fn sync_inner(db: &Db, product_id: i64, e: &mut EbayProduct) -> DbResult<(
             images.push(url);
         }
     }
-    // no pictures of its own: the preview of its 3D model, else the logo
-    if images.is_empty() {
+    // no pictures of its own (or chosen to go next to them): the preview of its 3D model, else the logo
+    if images.is_empty() || db.product_model(product_id)?.is_some_and(|m| m.with_photos) {
         if let Some((png, url)) = db.product_model_preview(product_id)? {
             let url = if url.is_empty() {
                 let u = api.upload_image("vorschau.png", "image/png", png).await?;
@@ -1165,6 +1189,11 @@ mod tests {
         assert_eq!(db.product_model(id).unwrap().unwrap().size, 2);
         assert_eq!(db.product_model_preview(id).unwrap(), Some((b"png2".to_vec(), String::new())));
         assert_eq!(db.product_model_file(id).unwrap().unwrap().2, b"PK");
+        // the preview next to own photos: off by default, kept with a new file
+        assert!(!db.product_model(id).unwrap().unwrap().with_photos);
+        db.set_product_model_with_photos(id, true).unwrap();
+        db.set_product_model(id, "vase2.3mf", "model/3mf", b"PK2", b"png3").unwrap();
+        assert!(db.product_model(id).unwrap().unwrap().with_photos);
         db.delete_product(id).unwrap();
         assert!(db.product_model(id).unwrap().is_none());
     }

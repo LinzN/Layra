@@ -125,7 +125,11 @@ pub fn router(state: AppState) -> Router {
         .route("/product-images/{id}", get(get_product_image).delete(delete_product_image))
         .route(
             "/products/{id}/model",
-            get(get_product_model).post(upload_product_model).delete(delete_product_model).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)),
+            get(get_product_model)
+                .post(upload_product_model)
+                .put(put_product_model)
+                .delete(delete_product_model)
+                .layer(DefaultBodyLimit::max(UPLOAD_LIMIT)),
         )
         .route("/products/{id}/model/preview", get(get_product_model_preview))
         .route("/products/{id}/model/library", post(product_model_from_library).put(product_model_to_library))
@@ -1221,8 +1225,24 @@ async fn upload_product_model(State(st): State<AppState>, Path(id): Path<i64>, m
     }
     let preview = render_async(name.clone(), data.clone()).await.map_err(|e| bad(format!("Aus {name} ließ sich keine Vorschau erstellen: {e}")))?;
     st.db.set_product_model(id, &name, &ct, &data, &preview)?;
-    // the preview only goes to eBay while the article has no pictures of its own
-    let error = if st.db.product_images(id)?.is_empty() { sync_if_listed(&st.db, id).await } else { None };
+    let error = if preview_in_listing(&st.db, id)? { sync_if_listed(&st.db, id).await } else { None };
+    Ok(Json(json!({ "model": st.db.product_model(id)?, "ebay_error": error })))
+}
+
+/// The preview is one of the article's listing pictures: it has no photos, or it is chosen next to them.
+fn preview_in_listing(db: &Db, id: i64) -> crate::db::DbResult<bool> {
+    Ok(db.product_images(id)?.is_empty() || db.product_model(id)?.is_some_and(|m| m.with_photos))
+}
+
+#[derive(Deserialize)]
+struct ModelOptions {
+    with_photos: bool,
+}
+
+/// `{with_photos}`: the preview also goes to eBay and Etsy after the article's own photos.
+async fn put_product_model(State(st): State<AppState>, Path(id): Path<i64>, Json(o): Json<ModelOptions>) -> ApiResult<Value> {
+    st.db.set_product_model_with_photos(id, o.with_photos)?;
+    let error = if st.db.product_images(id)?.is_empty() { None } else { sync_if_listed(&st.db, id).await };
     Ok(Json(json!({ "model": st.db.product_model(id)?, "ebay_error": error })))
 }
 
@@ -1238,8 +1258,9 @@ async fn get_product_model_preview(State(st): State<AppState>, Path(id): Path<i6
 }
 
 async fn delete_product_model(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    let listed = preview_in_listing(&st.db, id)?;
     st.db.delete_product_model(id)?;
-    let error = if st.db.product_images(id)?.is_empty() { sync_if_listed(&st.db, id).await } else { None };
+    let error = if listed { sync_if_listed(&st.db, id).await } else { None };
     Ok(Json(json!({ "ok": true, "ebay_error": error })))
 }
 
@@ -1367,7 +1388,7 @@ async fn replace_model_file(State(st): State<AppState>, Path(id): Path<i64>, mut
     // articles without own pictures show the new preview on eBay too
     let mut error = None;
     for p in products {
-        if st.db.product_images(p)?.is_empty() {
+        if preview_in_listing(&st.db, p)? {
             if let Some(e) = sync_if_listed(&st.db, p).await {
                 error.get_or_insert(e);
             }
@@ -1407,7 +1428,7 @@ struct ModelRef {
 
 async fn product_model_from_library(State(st): State<AppState>, Path(id): Path<i64>, Json(r): Json<ModelRef>) -> ApiResult<Value> {
     st.db.set_product_model_from_library(id, r.model_id)?;
-    let error = if st.db.product_images(id)?.is_empty() { sync_if_listed(&st.db, id).await } else { None };
+    let error = if preview_in_listing(&st.db, id)? { sync_if_listed(&st.db, id).await } else { None };
     Ok(Json(json!({ "model": st.db.product_model(id)?, "ebay_error": error })))
 }
 
