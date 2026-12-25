@@ -17,6 +17,8 @@ pub struct Quality {
     pub infill_pct: f64,
     /// Throughput of the printer at this quality in grams per hour (for the print time).
     pub speed_g_h: f64,
+    /// Follow the throughput learned from finished prints (see `throughput`); off = `speed_g_h` as set.
+    pub learn: bool,
 }
 
 impl Default for Quality {
@@ -28,12 +30,13 @@ impl Default for Quality {
             layer_mm: 0.2,
             infill_pct: 15.0,
             speed_g_h: 14.0,
+            learn: true,
         }
     }
 }
 
 fn q(key: &str, name: &str, name_en: &str, layer_mm: f64, infill_pct: f64, speed_g_h: f64) -> Quality {
-    Quality { key: key.into(), name: name.into(), name_en: name_en.into(), layer_mm, infill_pct, speed_g_h }
+    Quality { key: key.into(), name: name.into(), name_en: name_en.into(), layer_mm, infill_pct, speed_g_h, learn: true }
 }
 
 /// Settings of the shop connection (Einstellungen → Shop-Anbindung).

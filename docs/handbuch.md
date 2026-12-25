@@ -791,7 +791,8 @@ Mit **Testmail senden** prüfst du die Einstellungen. Solange kein Konto eingeri
 - **Max. Größe**: größtes Teil, das deine Drucker schaffen (in beliebiger Lage).
 - **Wandstärke**: Wände, Boden und Deckel werden voll gerechnet, das Innere mit der Füllung der Qualität.
 - **Preis ohne Spule**: Preis pro kg, wenn für ein Material keine Spule mit Preis im Lager ist.
-- **Qualitäten**: Name (deutsch und englisch), Schichthöhe, Füllung und **Durchsatz** in Gramm pro Stunde. Aus dem Durchsatz ergibt sich die geschätzte Druckzeit. Vergleiche ein paar Slicer-Ergebnisse mit der Schätzung und passe ihn an, dann werden die Richtpreise genauer.
+- **Qualitäten**: Name (deutsch und englisch), Schichthöhe, Füllung und **Durchsatz** in Gramm pro Stunde. Aus dem Durchsatz ergibt sich die geschätzte Druckzeit (Gramm ÷ Durchsatz + 6 Minuten).
+- **Gelernter Durchsatz**: Layra lernt aus deinen Drucken, wie viel Gramm pro Stunde deine Drucker wirklich schaffen. Gezählt werden nur fertige Drucke ab 30 Minuten und 20 g. Mehrfarbdrucke zählen nicht, weil die Farbwechsel Zeit kosten. Ab 5 solchen Drucken gilt der Durchschnitt für „Standard“. Welche Qualität ein Druck hatte, weiß Layra nicht, deshalb behalten die anderen Qualitäten ihr Verhältnis zu Standard, so wie du die Werte eingetragen hast. Ein Beispiel: Fein 8 g/h und Standard 14 g/h, gelernt sind 28 g/h, dann gilt für Fein 16 g/h. Die Spalte **Gilt** zeigt den Wert, mit dem der Shop gerade rechnet. Ohne Haken bei **Lernen** gilt für die Qualität fest dein eingetragener Wert.
 
 ### Benutzer
 

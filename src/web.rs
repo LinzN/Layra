@@ -158,6 +158,7 @@ pub fn router(state: AppState) -> Router {
         .route("/shop/requests/{number}", get(shop_request_status))
         .route("/shop/preview", post(shop_preview).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
         .route("/shop-settings", get(get_shop_settings).put(put_shop_settings))
+        .route("/throughput", get(get_throughput))
         .route("/mail-settings", get(get_mail_settings).put(put_mail_settings))
         .route("/mail-test", post(mail_test))
         .route("/ebay-settings", get(get_ebay_settings).put(put_ebay_settings))
@@ -2283,7 +2284,10 @@ fn shop_fees(db: &Db) -> crate::shop::SaleFees {
 
 fn run_estimate(db: &Db, r: &crate::shop::EstimateRequest) -> Result<crate::shop::Estimate, String> {
     let learned = crate::power_stats::stats(db).lookup(None, Some(&r.material), None);
-    crate::shop::estimate(r, &db.spools(false)?, &db.materials()?, &db.shop_settings(), &db.settings(), &learned, Some(shop_fees(db)))
+    // print time with the throughput learned from finished prints, where the quality follows it
+    let shop = db.shop_settings();
+    let shop = crate::throughput::apply(&shop, &crate::throughput::learned(db, &shop));
+    crate::shop::estimate(r, &db.spools(false)?, &db.materials()?, &shop, &db.settings(), &learned, Some(shop_fees(db)))
 }
 
 async fn shop_estimate(State(st): State<AppState>, Json(r): Json<crate::shop::EstimateRequest>) -> ApiResult<Value> {
@@ -2611,6 +2615,15 @@ async fn shop_request_status(State(st): State<AppState>, Path(number): Path<Stri
 
 async fn get_shop_settings(State(st): State<AppState>) -> ApiResult<Value> {
     Ok(Json(json!(st.db.shop_settings())))
+}
+
+/// Learned throughput and the value that applies to each quality (Einstellungen → Shop).
+async fn get_throughput(State(st): State<AppState>) -> ApiResult<Value> {
+    let shop = st.db.shop_settings();
+    let l = crate::throughput::learned(&st.db, &shop);
+    let effective: BTreeMap<String, f64> =
+        shop.qualities.iter().map(|q| (q.key.clone(), crate::throughput::effective(&shop, &l, q))).collect();
+    Ok(Json(json!({ "learned": l, "effective": effective, "min_prints": crate::throughput::MIN_PRINTS })))
 }
 
 async fn put_shop_settings(State(st): State<AppState>, Json(s): Json<crate::shop::ShopSettings>) -> ApiResult<Value> {

@@ -37,6 +37,7 @@ mod shipping;
 mod shop;
 mod sql;
 mod status;
+mod throughput;
 mod tracker;
 mod two_factor;
 mod variants;

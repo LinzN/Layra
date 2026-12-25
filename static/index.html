@@ -2618,7 +2618,8 @@ function showCodes(codes) {
 views.settings = async () => {
   loadStatus();
   const view = $("#view");
-  const [{ settings: s, printers }, mats, comp, shop, ms] = await Promise.all([api("/settings"), api("/materials"), api("/company"), api("/shop-settings"), api("/mail-settings")]);
+  const [{ settings: s, printers }, mats, comp, shop, ms, tp] = await Promise.all([api("/settings"), api("/materials"), api("/company"), api("/shop-settings"), api("/mail-settings"), api("/throughput")]);
+  const tl = tp.learned;
   const [eb, ai, et] = await Promise.all([api("/ebay-settings"), api("/ai-settings"), api("/etsy-settings")]);
   const [{ users }, { tokens }, bk, { devices }] = await Promise.all([api("/users"), api("/tokens"), api("/backup-settings"), api("/auth/devices"), loadMe()]);
   const ml = ms.mail;
@@ -2750,10 +2751,15 @@ views.settings = async () => {
           <label class="f">Preis ohne Spule (€/kg)<input type="number" name="fallback_price_kg" min="0" step="0.5" value="${shop.fallback_price_kg}"></label>
         </div>
         <h3 style="margin-top:16px">Qualitäten</h3>
-        <table><thead><tr><th>Schlüssel</th><th>Name</th><th>Name (EN)</th><th class="num">Schicht (mm)</th><th class="num">Füllung (%)</th><th class="num" title="Wie viel Gramm der Drucker in dieser Qualität pro Stunde schafft">Durchsatz (g/h)</th></tr></thead>
+        <table><thead><tr><th>Schlüssel</th><th>Name</th><th>Name (EN)</th><th class="num">Schicht (mm)</th><th class="num">Füllung (%)</th><th class="num" title="Wie viel Gramm der Drucker in dieser Qualität pro Stunde schafft">Durchsatz (g/h)</th><th title="Durchsatz aus fertigen Drucken lernen">Lernen</th><th class="num" title="Wert, mit dem die Preisschätzung gerade rechnet">Gilt</th></tr></thead>
         <tbody>${shop.qualities.map((q, i) => `<tr data-q="${i}"><td><code>${esc(q.key)}</code></td><td><input name="name" value="${esc(q.name)}" style="width:110px"></td><td><input name="name_en" value="${esc(q.name_en)}" style="width:110px"></td>
           <td class="num"><input type="number" name="layer_mm" min="0.04" step="0.01" value="${q.layer_mm}" style="width:80px"></td><td class="num"><input type="number" name="infill_pct" min="0" max="100" step="1" value="${q.infill_pct}" style="width:80px"></td>
-          <td class="num"><input type="number" name="speed_g_h" min="1" step="0.5" value="${q.speed_g_h}" style="width:80px"></td></tr>`).join("")}</tbody></table>
+          <td class="num"><input type="number" name="speed_g_h" min="1" step="0.5" value="${q.speed_g_h}" style="width:80px"></td>
+          <td style="text-align:center"><input type="checkbox" name="learn" ${q.learn !== false ? "checked" : ""}></td>
+          <td class="num"><strong>${num(tp.effective[q.key] ?? q.speed_g_h, 1)}</strong> <span class="small muted">${q.learn !== false && tl.g_h != null ? "gelernt" : "von Hand"}</span></td></tr>`).join("")}</tbody></table>
+        <div class="small muted" style="margin-top:8px">${tl.g_h != null
+          ? `Gelernt aus ${tl.prints} fertigen Drucken: <strong>${num(tl.g_h, 1)} g/h</strong> für „${esc((shop.qualities.find((q) => q.key === tl.reference) || {}).name || tl.reference)}“. Die anderen Qualitäten mit Haken behalten ihr Verhältnis dazu, so wie du die Durchsatzwerte eingetragen hast (z. B. Fein 8 zu Standard 14 g/h). Ohne Haken gilt dein Wert.`
+          : `Noch zu wenige Drucke zum Lernen (${tl.prints} von ${tp.min_prints}). Gezählt werden fertige Drucke ab 30 Minuten und 20 g mit höchstens einer Farbe. Bis dahin gelten die eingetragenen Werte.`}</div>
         <div class="row" style="margin-top:14px"><span class="small muted">Richtpreis = Kalkulator mit Spulenpreis, Strom, Verschleiß, Fehldruckquote, Arbeitszeit und Marge.</span><span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
       </form>
       <form class="card" id="ebayf"><h3>eBay</h3>
@@ -3006,7 +3012,7 @@ views.settings = async () => {
     const o = { ...shop, token: token ?? shop.token, max_size_mm: [+f.mx.value, +f.my.value, +f.mz.value] };
     for (const k of ["min_stock_g", "labor_minutes", "min_price", "color_fee", "spread_pct", "wall_mm", "fallback_price_kg"]) o[k] = +f[k].value;
     o.url = f.url.value.trim();
-    o.qualities = shop.qualities.map((q, i) => { const tr = view.querySelector(`tr[data-q="${i}"]`); return { ...q, name: $("[name=name]", tr).value, name_en: $("[name=name_en]", tr).value, layer_mm: +$("[name=layer_mm]", tr).value, infill_pct: +$("[name=infill_pct]", tr).value, speed_g_h: +$("[name=speed_g_h]", tr).value }; });
+    o.qualities = shop.qualities.map((q, i) => { const tr = view.querySelector(`tr[data-q="${i}"]`); return { ...q, name: $("[name=name]", tr).value, name_en: $("[name=name_en]", tr).value, layer_mm: +$("[name=layer_mm]", tr).value, infill_pct: +$("[name=infill_pct]", tr).value, speed_g_h: +$("[name=speed_g_h]", tr).value, learn: $("[name=learn]", tr).checked }; });
     await api("/shop-settings", { method: "PUT", body: o });
   };
   $("#shopf").onsubmit = async (e) => { e.preventDefault(); await saveShop(); toast("Shop-Einstellungen gespeichert"); loadStatus(true); };
