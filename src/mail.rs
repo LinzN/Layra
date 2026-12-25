@@ -218,9 +218,9 @@ pub struct RequestInfo<'a> {
 pub fn with_ebay_link(body: &str, url: &str, language: &str, price: Option<f64>) -> String {
     let text = match (language == "en", price) {
         (true, Some(p)) => format!("If you want to order right away at the estimated price of €{p:.2}, you can buy it directly on eBay (reserved for you): {url}"),
-        (true, None) => format!("You can also buy it directly on eBay (reserved for you): {url}"),
+        (true, None) => format!("You can buy and pay for it directly on eBay, where it is reserved for you: {url}"),
         (false, Some(p)) => format!("Wenn du gleich zum voraussichtlichen Preis von {} bestellen möchtest, kannst du direkt auf eBay kaufen (für dich reserviert): {url}", money(p)),
-        (false, None) => format!("Du kannst es auch direkt auf eBay kaufen (für dich reserviert): {url}"),
+        (false, None) => format!("Kaufen und bezahlen kannst du es direkt bei eBay, dort ist es für dich reserviert: {url}"),
     };
     let marks = ["\nViele Grüße", "\nBest regards"];
     match marks.iter().filter_map(|m| body.rfind(m)).max() {
@@ -302,7 +302,7 @@ pub fn request_confirmation(c: &Company, o: &Order, r: &RequestInfo) -> (String,
             body += &format!("\nYour message to us:\n{m}\n");
         }
         body += &format!(
-            "\nThe price is an automatic estimate. We will check your model and send you a binding quote.\n\nBest regards\n{}\n",
+            "\nThe price is an automatic estimate. We will check your model and send you a binding quote. You can then buy and pay on eBay.\n\nBest regards\n{}\n",
             signature(c)
         );
         return (subject, body);
@@ -325,7 +325,7 @@ pub fn request_confirmation(c: &Company, o: &Order, r: &RequestInfo) -> (String,
         body += &format!("\nDeine Nachricht an uns:\n{m}\n");
     }
     body += &format!(
-        "\nDer Preis ist eine automatische Schätzung. Wir prüfen dein Modell und schicken dir ein verbindliches Angebot.\n\nViele Grüße\n{}\n",
+        "\nDer Preis ist eine automatische Schätzung. Wir prüfen dein Modell und schicken dir ein verbindliches Angebot. Kaufen und bezahlen kannst du dann bei eBay.\n\nViele Grüße\n{}\n",
         signature(c)
     );
     (subject, body)
@@ -425,7 +425,7 @@ mod ebay_link_tests {
     #[test]
     fn link_goes_before_the_greeting() {
         let b = super::with_ebay_link("Hallo Max,\n\nText.\n\nViele Grüße\nNiklas\n", "https://e/1", "de", None);
-        assert_eq!(b, "Hallo Max,\n\nText.\n\nDu kannst es auch direkt auf eBay kaufen (für dich reserviert): https://e/1\n\nViele Grüße\nNiklas\n");
+        assert_eq!(b, "Hallo Max,\n\nText.\n\nKaufen und bezahlen kannst du es direkt bei eBay, dort ist es für dich reserviert: https://e/1\n\nViele Grüße\nNiklas\n");
         let b = super::with_ebay_link("Hi", "https://e/1", "en", Some(9.5));
         assert!(b.starts_with("Hi\n\nIf you want to order right away at the estimated price of €9.50"));
     }

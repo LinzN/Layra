@@ -331,7 +331,7 @@ pub fn render_doc(inv: &Invoice, company: &Company, logo: Option<&[u8]>, kind: K
     if quote {
         w.paragraph(
             "Gültigkeit: ",
-            &format!("Dieses Angebot gilt bis zum {}. Melde dich einfach, wenn du es annehmen möchtest.", date_de(&inv.due_date)),
+            &format!("Dieses Angebot gilt bis zum {}. Kaufen und bezahlen kannst du es bei eBay, den Link bekommst du per E-Mail.", date_de(&inv.due_date)),
             BODY,
         );
     } else if inv.status != "storniert" {

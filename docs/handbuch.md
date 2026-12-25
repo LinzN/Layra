@@ -515,7 +515,7 @@ Voraussetzungen bei eBay: Gutscheine gibt es nur mit einem **eBay-Shop-Abo**. Au
 | Status | Bedeutung |
 | --- | --- |
 | Anfrage | neue Anfrage aus dem Shop, noch nicht geprüft |
-| Angebot gesendet | Angebot per Mail verschickt, Antwort des Kunden steht aus |
+| Angebot gesendet | Angebot per Mail verschickt, der Kauf bei eBay steht aus |
 | offen | angelegt bzw. angenommen, noch nicht begonnen |
 | in Arbeit | wird gedruckt |
 | fertig | fertig, noch nicht abgerechnet |
@@ -547,7 +547,7 @@ Ist eBay eingerichtet (Einstellungen → eBay), hat jeder Auftrag eine Karte **e
 - Wird der Auftrag **storniert** (oder die Anfrage abgelehnt), beendet Layra das eBay-Angebot automatisch.
 - Öffnest du den Auftrag, fragt Layra bei eBay nach, ob gekauft wurde. Dann steht die Karte auf **verkauft**, und eine Anfrage oder ein Angebot springt auf **offen**. Bezahlung und Versandetikett laufen über eBay.
 
-Beim **Angebot per Mail** gibt es den Haken **Bei eBay einstellen und den Link einsetzen**. Er fügt die Zeile „Du kannst es auch direkt auf eBay kaufen …“ in den Text ein. Beim Senden stellt Layra das Angebot ein und setzt den Link an der Stelle `{eBay-Link}` ein.
+Beim **Angebot per Mail** gibt es den Haken **Bei eBay einstellen und den Link einsetzen**. Er fügt die Zeile „Kaufen und bezahlen kannst du es direkt bei eBay …“ in den Text ein. Beim Senden stellt Layra das Angebot ein und setzt den Link an der Stelle `{eBay-Link}` ein. Ohne den Haken (oder solange eBay nicht verbunden ist) steht im Text, dass der eBay-Link in einer eigenen E-Mail folgt. Schick ihn dann nach, sobald das Angebot eingestellt ist.
 
 Wichtig: eBay kennt keine privaten Angebote nur für einen Käufer. Das Angebot ist öffentlich auffindbar, der Titel macht klar, für wen es gedacht ist. Kauft trotzdem jemand anderes, kannst du den Kauf in eBay abbrechen.
 

@@ -1374,8 +1374,8 @@ async function mailDialog(kind, ctx) {
   if (kind === "quote") {
     subject = en ? `Your quote ${onr(ctx.id)} from ${firm}` : `Dein Angebot ${onr(ctx.id)} von ${firm}`;
     body = en
-      ? `Hello ${ctx.name},\n\nthank you for your request. Please find our quote of ${eur(ctx.total)} attached.\n\nIf you would like to accept it, simply reply to this email.\n\nBest regards\n${sig}`
-      : `Hallo ${ctx.name},\n\nvielen Dank für deine Anfrage. Im Anhang findest du unser Angebot über ${eur(ctx.total)}.\n\nWenn du es annehmen möchtest, antworte einfach auf diese Mail.\n\nViele Grüße\n${sig}`;
+      ? `Hello ${ctx.name},\n\nthank you for your request. Please find our quote of ${eur(ctx.total)} attached.\n\nBest regards\n${sig}`
+      : `Hallo ${ctx.name},\n\nvielen Dank für deine Anfrage. Im Anhang findest du unser Angebot über ${eur(ctx.total)}.\n\nViele Grüße\n${sig}`;
   } else {
     const pay = ctx.paid ? (en ? "The amount has already been paid, thank you!" : "Der Betrag ist bereits bezahlt, vielen Dank!")
       : (en ? `Please transfer the amount by ${dateDe(ctx.due)}.` : `Bitte überweise den Betrag bis zum ${dateDe(ctx.due)}.`);
@@ -1383,16 +1383,18 @@ async function mailDialog(kind, ctx) {
     body = en ? `Hello ${ctx.name},\n\nplease find invoice ${ctx.number} of ${eur(ctx.total)} attached. ${pay}\n\nBest regards\n${sig}`
       : `Hallo ${ctx.name},\n\nim Anhang findest du die Rechnung ${ctx.number} über ${eur(ctx.total)}. ${pay}\n\nViele Grüße\n${sig}`;
   }
-  const ebayLine = en ? "You can also buy it directly on eBay (reserved for you): {eBay-Link}" : "Du kannst es auch direkt auf eBay kaufen (für dich reserviert): {eBay-Link}";
+  // every sale goes through eBay: with a listing the link, otherwise the note that it follows
+  const ebayLine = en ? "You can buy and pay for it directly on eBay, where it is reserved for you: {eBay-Link}" : "Kaufen und bezahlen kannst du es direkt bei eBay, dort ist es für dich reserviert: {eBay-Link}";
+  const laterLine = en ? "You can buy and pay for it on eBay. We will send you the link to your listing in a separate email." : "Kaufen und bezahlen kannst du es bei eBay. Den Link zu deinem Angebot schicken wir dir in einer eigenen E-Mail.";
   const greet = en ? "\n\nBest regards" : "\n\nViele Grüße";
   const withLine = (b, on) => {
-    const lines = b.split("\n").filter((l) => !l.includes("{eBay-Link}"));
+    const lines = b.split("\n").filter((l) => !l.includes("{eBay-Link}") && l !== laterLine);
     b = lines.join("\n").replace(/\n{3,}/g, "\n\n");
-    if (!on) return b;
+    const line = on ? ebayLine : laterLine;
     const i = b.lastIndexOf(greet);
-    return i >= 0 ? b.slice(0, i) + "\n\n" + ebayLine + b.slice(i) : b + "\n\n" + ebayLine;
+    return i >= 0 ? b.slice(0, i) + "\n\n" + line + b.slice(i) : b + "\n\n" + line;
   };
-  if (kind === "quote" && ctx.ebay) body = withLine(body, ctx.ebay.on);
+  if (kind === "quote") body = withLine(body, !!ctx.ebay && ctx.ebay.on);
   const p = dialog(kind === "quote" ? "Angebot per Mail senden" : "Rechnung per Mail senden", `<div class="form">
       <label class="f wide">An<input type="email" name="to" required value="${esc(ctx.email)}"></label>
       <label class="f wide">Betreff<input name="subject" required value="${esc(subject)}"></label>
