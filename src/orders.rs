@@ -147,8 +147,19 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("order_items", "variant_id", "INTEGER"),
     ("order_items", "to_print", "INTEGER NOT NULL DEFAULT 0"),
     ("order_files", "sliced", "TEXT NOT NULL DEFAULT ''"),
+    ("orders", "carrier", "TEXT NOT NULL DEFAULT ''"),
+    ("orders", "tracking", "TEXT NOT NULL DEFAULT ''"),
+    ("invoices", "payment", "TEXT NOT NULL DEFAULT ''"),
 ];
 pub const INVOICE_STATUS: &[&str] = &["offen", "bezahlt", "storniert"];
+
+/// Ways to pay an order that is not bought on eBay or Etsy, with the words for the invoice.
+pub const PAYMENTS: &[(&str, &str)] = &[("ueberweisung", "per Überweisung"), ("paypal", "per PayPal"), ("bar", "bar")];
+
+/// "per PayPal", empty if the way to pay is not known.
+pub fn paid_by(payment: &str) -> &'static str {
+    PAYMENTS.iter().find(|(k, _)| *k == payment).map_or("", |(_, t)| t)
+}
 
 /// Company data printed on invoices (Einstellungen → Firma & Rechnung).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -167,6 +178,8 @@ pub struct Company {
     pub bank: String,
     pub iban: String,
     pub bic: String,
+    /// Address or paypal.me link for customers who pay with PayPal.
+    pub paypal: String,
     /// Start of the invoice number, `{YYYY}`/`{YY}`, `{MM}` and `{DD}` become the invoice date:
     /// `PL-{YYYY}{MM}{DD}-` → `PL-20261225-48213`.
     pub invoice_prefix: String,
@@ -214,6 +227,7 @@ impl Default for Company {
             tax_number: String::new(),
             bank: String::new(),
             iban: String::new(),
+            paypal: String::new(),
             bic: String::new(),
             invoice_prefix: "RE-{YYYY}{MM}{DD}-".into(),
             payment_days: 14,
@@ -338,7 +352,7 @@ pub struct InvoiceItem {
     pub total: f64,
 }
 
-#[derive(Clone, Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
 pub struct Invoice {
     pub id: i64,
     pub number: String,
@@ -355,6 +369,8 @@ pub struct Invoice {
     pub status: String,
     pub paid_date: Option<String>,
     pub created: String,
+    /// One of [`PAYMENTS`], empty if not known (or bought on eBay or Etsy, see the note).
+    pub payment: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -365,6 +381,12 @@ pub struct InvoiceInput {
     /// Delivery / service date, default the invoice date.
     pub service_date: Option<String>,
     pub note: String,
+    /// One of [`PAYMENTS`] or empty.
+    pub payment: String,
+    /// The money is there already.
+    pub paid: bool,
+    /// Send it to the customer by mail.
+    pub mail: bool,
 }
 
 /// A catalog article (shop product or service) with a fixed price.
@@ -488,10 +510,11 @@ fn row_invoice(r: &crate::sql::Row) -> crate::sql::Result<Invoice> {
         status: r.get(12)?,
         paid_date: r.get(13)?,
         created: r.get(14)?,
+        payment: r.get(15)?,
     })
 }
 const INVOICE_COLS: &str = "id, number, order_id, date, service_date, due_date, customer_name, customer_address, \
-     customer_email, items_json, total, note, status, paid_date, created";
+     customer_email, items_json, total, note, status, paid_date, created, payment";
 
 /// Fills in the date: `RE-{YYYY}{MM}{DD}-` → `RE-20261225-`.
 fn fill_prefix(template: &str, date: chrono::NaiveDate) -> String {
@@ -643,6 +666,26 @@ impl Db {
             return Err("Ungültiger Status".into());
         }
         self.c().execute("UPDATE orders SET status = ?1 WHERE id = ?2", params![status, id]).map_err(err)?;
+        Ok(())
+    }
+
+    /// Carrier (as eBay calls it) and tracking number of a parcel that Layra does not get from
+    /// eBay or Etsy.
+    pub fn order_parcel(&self, id: i64) -> DbResult<(String, String)> {
+        let c = self.c();
+        let row = c.query_row("SELECT carrier, tracking FROM orders WHERE id = ?1", params![id], |r| Ok((r.get(0)?, r.get(1)?)));
+        Ok(row.optional().map_err(err)?.unwrap_or_default())
+    }
+
+    pub fn set_order_parcel(&self, id: i64, carrier: &str, tracking: &str) -> DbResult<()> {
+        let number: String = tracking.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+        if number.len() > 40 {
+            return Err("Die Sendungsnummer ist zu lang".into());
+        }
+        if !crate::ebay_orders::CARRIERS.iter().any(|(k, _)| *k == carrier) {
+            return Err("Unbekannter Versanddienst".into());
+        }
+        self.c().execute("UPDATE orders SET carrier = ?2, tracking = ?3 WHERE id = ?1", params![id, carrier, number]).map_err(err)?;
         Ok(())
     }
 
@@ -1079,6 +1122,7 @@ impl Db {
             status: "angebot".into(),
             paid_date: None,
             created: crate::db::now(),
+            payment: String::new(),
         })
     }
 
@@ -1135,10 +1179,28 @@ impl Db {
             .map_err(err)
     }
 
-    /// Write an invoice for an order: numbers it, freezes customer and positions and
-    /// marks the order as billed.
+    /// Newest invoice of an order that is not cancelled.
+    pub fn order_invoice(&self, order_id: i64) -> DbResult<Option<Invoice>> {
+        self.c()
+            .query_row(
+                &format!("SELECT {INVOICE_COLS} FROM invoices WHERE order_id = ?1 AND status <> 'storniert' ORDER BY id DESC LIMIT 1"),
+                params![order_id],
+                row_invoice,
+            )
+            .optional()
+            .map_err(err)
+    }
+
+    /// Write an invoice for an order: numbers it and freezes customer and positions. The order is
+    /// over with it only if the goods are with the customer already.
     pub fn create_invoice(&self, order_id: i64, input: &InvoiceInput) -> DbResult<i64> {
         let order = self.order(order_id)?.ok_or("Auftrag nicht gefunden")?;
+        if !input.payment.is_empty() && paid_by(&input.payment).is_empty() {
+            return Err("Unbekannte Zahlungsart".into());
+        }
+        if order.status == "storniert" {
+            return Err("Der Auftrag ist storniert".into());
+        }
         if order.customer_name.trim().is_empty() {
             return Err("Für die Rechnung fehlt der Kundenname".into());
         }
@@ -1177,8 +1239,8 @@ impl Db {
         let number = new_invoice_number(&existing, &company.invoice_prefix, date)?;
         tx.execute(
             "INSERT INTO invoices (number, order_id, date, service_date, due_date, customer_name, customer_address,
-                 customer_email, items_json, total, note, created)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                 customer_email, items_json, total, note, created, payment)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 number,
                 order_id,
@@ -1191,12 +1253,18 @@ impl Db {
                 serde_json::to_string(&frozen).map_err(err)?,
                 total,
                 input.note,
-                crate::db::now()
+                crate::db::now(),
+                input.payment
             ],
         )
         .map_err(err)?;
         let id = tx.last_insert_rowid();
-        tx.execute("UPDATE orders SET status = 'abgerechnet' WHERE id = ?1", params![order_id]).map_err(err)?;
+        tx.execute(
+            "UPDATE orders SET status = CASE WHEN EXISTS (SELECT 1 FROM order_steps WHERE order_id = ?1 AND step = 'versand') THEN 'abgerechnet'
+                                             WHEN status IN ('anfrage', 'angebot') THEN 'offen' ELSE status END WHERE id = ?1",
+            params![order_id],
+        )
+        .map_err(err)?;
         tx.commit().map_err(err)?;
         Ok(id)
     }
@@ -1271,7 +1339,8 @@ mod tests {
         assert_eq!(inv.items.len(), 2);
         assert!((inv.total - 30.48).abs() < 1e-9);
         assert_eq!(inv.due_date, "2026-12-20");
-        assert_eq!(db.order(o).unwrap().unwrap().status, "abgerechnet");
+        let status = || db.order(o).unwrap().unwrap().status;
+        assert_eq!(status(), "offen", "still to be printed and packed");
 
         // the invoice is frozen
         let items = db.items(o).unwrap();
@@ -1279,6 +1348,17 @@ mod tests {
         assert_eq!(db.invoice(id).unwrap().unwrap().items[0].description, "Bunny schwarz");
         let id2 = db.create_invoice(o, &InvoiceInput { date: Some("2026-12-07".into()), ..InvoiceInput::default() }).unwrap();
         assert!(db.invoice(id2).unwrap().unwrap().number.starts_with("PL-20261207-"));
+        assert_eq!(db.order_invoice(o).unwrap().unwrap().id, id2);
+        db.set_invoice_status(id2, "storniert", None).unwrap();
+        assert_eq!(db.order_invoice(o).unwrap().unwrap().id, id);
+
+        // written when the goods are gone already: the order is over
+        db.set_tick(o, "versand", true).unwrap();
+        assert!(db.create_invoice(o, &InvoiceInput { payment: "tausch".into(), ..InvoiceInput::default() }).is_err());
+        let id3 = db.create_invoice(o, &InvoiceInput { payment: "bar".into(), ..InvoiceInput::default() }).unwrap();
+        assert_eq!((status().as_str(), db.invoice(id3).unwrap().unwrap().payment.as_str()), ("abgerechnet", "bar"));
+        db.set_order_status(o, "storniert").unwrap();
+        assert!(db.create_invoice(o, &InvoiceInput::default()).is_err());
 
         db.set_invoice_status(id, "bezahlt", Some("2026-12-10")).unwrap();
         assert_eq!(db.invoice(id).unwrap().unwrap().paid_date.as_deref(), Some("2026-12-10"));

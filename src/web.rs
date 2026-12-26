@@ -2,6 +2,7 @@
 
 use crate::filament_types::{FilamentType, FilamentTypeInput};
 use crate::calc::{self, CalcRequest, Settings};
+use crate::customer_mails::When;
 use crate::db::{Assignment, Db, Job, ManualJob, Material, MeterConfig, Spool, SpoolInput};
 use crate::auth::{self, Caller, Login};
 use crate::guard;
@@ -120,9 +121,13 @@ pub fn router(state: AppState) -> Router {
         .route("/orders/{id}/items", post(add_item))
         .route("/orders/{id}/products", post(add_product_item))
         .route("/orders/{id}/invoice", post(create_invoice))
+        .route("/orders/{id}/direct-sale", post(sell_direct))
+        .route("/orders/{id}/parcel", put(put_parcel))
+        .route("/orders/{id}/customer-mail", put(put_customer_mail))
         .route("/orders/{id}/copy", post(copy_order))
         .route("/orders/{id}/quote", get(quote_pdf))
         .route("/orders/{id}/delivery-note", get(delivery_note_pdf))
+        .route("/orders/{id}/papers", get(order_papers))
         .route("/orders/{id}/discount", put(put_order_discount))
         .route("/discount-codes", get(list_discount_codes).post(create_discount_code))
         .route("/discount-codes/{id}", put(update_discount_code).delete(delete_discount_code))
@@ -212,7 +217,7 @@ pub fn router(state: AppState) -> Router {
         .route("/orders/{id}/mail-quote", post(mail_quote))
         .route("/orders/{id}/send-quote", post(send_quote))
         .route("/orders/{id}/message", get(get_order_message).post(post_order_message))
-        .route("/invoices/{id}/mail", post(mail_invoice))
+        .route("/invoices/{id}/mail", get(get_invoice_mail).post(mail_invoice))
         .route("/handbook", get(|| async { ([(header::CONTENT_TYPE, "text/markdown; charset=utf-8")], HANDBOOK) }))
         .route("/invoices", get(list_invoices))
         .route("/invoices/export.csv", get(export_invoices))
@@ -1253,6 +1258,8 @@ async fn get_order(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult
     v["flow"] = json!(crate::workflow::flow(&st.db, &o)?);
     let shipping = st.db.order_shipping(id);
     v["shipping_id"] = json!(shipping);
+    let (carrier, tracking) = st.db.order_parcel(id)?;
+    v["shipment"] = json!({ "carrier": carrier, "tracking": tracking });
     v["parcel"] = json!(crate::parcel::advise(&st.db, &st.db.order_load(id)?, shipping)?);
     v["spools"] = json!(crate::workflow::spools_to_load(&st.db, &o)?);
     let same = crate::workflow::same_parcel(&st.db, &o)?;
@@ -1544,16 +1551,20 @@ async fn take_slice(
 }
 
 async fn update_order(State(st): State<AppState>, Path(id): Path<i64>, Json(o): Json<OrderInput>) -> ApiResult<Value> {
-    let cancelled = || Ok::<_, String>(st.db.order(id)?.is_some_and(|x| x.status == "storniert"));
-    let was = cancelled()?;
+    let status = || Ok::<_, String>(st.db.order(id)?.map(|x| x.status).unwrap_or_default());
+    let was = status()?;
     st.db.update_order(id, &o)?;
-    if was && !cancelled()? {
+    let is = status()?;
+    if was == "storniert" && is != was {
         crate::workflow::take_up(&st.db, id)?;
     }
     crate::workflow::take_from_stock(&st.db, id)?;
+    if is != was {
+        crate::customer_mails::update(&st.db, id, When::Soon);
+    }
     // a cancelled order must not stay buyable on eBay
     let mut ebay_ended = false;
-    if cancelled()? && st.db.ebay_listing(id).is_some_and(|l| l.status == "aktiv") {
+    if is == "storniert" && st.db.ebay_listing(id).is_some_and(|l| l.status == "aktiv") {
         match crate::ebay::end_listing(&st.db, id).await {
             Ok(_) => ebay_ended = true,
             Err(e) => return Err(format!("Auftrag gespeichert, aber das eBay-Angebot ließ sich nicht beenden: {e}").into()),
@@ -2429,6 +2440,16 @@ async fn delivery_note_pdf(State(st): State<AppState>, Path(id): Path<i64>) -> R
     Ok(pdf_response(pdf, &format!("Lieferschein-{}", n.number)))
 }
 
+/// What goes into the parcel as one PDF: the delivery note and, once there is one, the invoice.
+async fn order_papers(State(st): State<AppState>, Path(id): Path<i64>) -> Result<Response, ApiError> {
+    use crate::invoice::Kind;
+    let (note, invoice) = (st.db.delivery_note(id)?, st.db.order_invoice(id)?);
+    let docs: Vec<_> = std::iter::once((&note, Kind::DeliveryNote)).chain(invoice.as_ref().map(|i| (i, Kind::Invoice))).collect();
+    let pdf = crate::invoice::render_docs(&docs, &st.db.company(), st.db.logo().as_deref())?;
+    let name = if invoice.is_some() { "Lieferschein-Rechnung" } else { "Lieferschein" };
+    Ok(pdf_response(pdf, &format!("{name}-{}", note.number)))
+}
+
 #[derive(Deserialize)]
 struct ExportQuery {
     year: Option<i32>,
@@ -2603,9 +2624,12 @@ async fn delete_item(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResu
 }
 
 async fn create_invoice(State(st): State<AppState>, Path(id): Path<i64>, Json(i): Json<InvoiceInput>) -> ApiResult<Value> {
-    let invoice = st.db.create_invoice(id, &i)?;
-    crate::workflow::take_from_stock(&st.db, id)?;
-    Ok(Json(json!({ "id": invoice })))
+    Ok(Json(json!({ "id": crate::quotes::write_invoice(&st.db, id, &i)? })))
+}
+
+/// The customer takes the order without buying it on eBay.
+async fn sell_direct(State(st): State<AppState>, Path(id): Path<i64>, Json(s): Json<crate::quotes::DirectSale>) -> ApiResult<Value> {
+    Ok(Json(json!({ "invoice": crate::quotes::sell_direct(&st.db, id, &s).await? })))
 }
 
 async fn list_invoices(State(st): State<AppState>) -> ApiResult<Value> {
@@ -2624,6 +2648,9 @@ struct InvoiceUpdate {
 
 async fn update_invoice(State(st): State<AppState>, Path(id): Path<i64>, Json(u): Json<InvoiceUpdate>) -> ApiResult<Value> {
     st.db.set_invoice_status(id, &u.status, u.paid_date.as_deref())?;
+    if let Some(o) = st.db.invoice(id)?.and_then(|i| i.order_id) {
+        crate::customer_mails::update(&st.db, o, When::Soon);
+    }
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -3684,6 +3711,13 @@ async fn post_order_message(State(st): State<AppState>, Path(id): Path<i64>, Jso
     Ok(Json(json!({ "ok": true })))
 }
 
+/// Suggested mail with an invoice.
+async fn get_invoice_mail(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    let inv = st.db.invoice(id)?.ok_or_else(|| "Rechnung nicht gefunden".to_string())?;
+    let d = crate::invoice_mail::draft(&st.db, &inv)?;
+    Ok(Json(json!({ "to": inv.customer_email, "subject": d.subject, "body": d.body })))
+}
+
 async fn mail_invoice(State(st): State<AppState>, Path(id): Path<i64>, Json(t): Json<MailText>) -> ApiResult<Value> {
     let inv = st.db.invoice(id)?.ok_or_else(|| "Rechnung nicht gefunden".to_string())?;
     let to = if t.to.trim().is_empty() { inv.customer_email.clone() } else { t.to.trim().to_string() };
@@ -3692,7 +3726,32 @@ async fn mail_invoice(State(st): State<AppState>, Path(id): Path<i64>, Json(t): 
     }
     let m = crate::invoice_mail::with_pdf(&st.db, &inv, to, t.subject, t.body)?;
     crate::mail::send_logged(&st.db, inv.order_id, "rechnung", m).await?;
-    st.db.invoice_mail_sent(id)?;
+    st.db.invoice_mail_sent(&inv)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct CustomerMail {
+    kind: String,
+    /// false: not at all.
+    send: bool,
+}
+
+/// Sends a waiting mail about the progress of an order right now, or drops it.
+async fn put_customer_mail(State(st): State<AppState>, Path(id): Path<i64>, Json(m): Json<CustomerMail>) -> ApiResult<Value> {
+    crate::customer_mails::decide(&st.db, id, &m.kind, m.send)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct Parcel {
+    carrier: String,
+    tracking: String,
+}
+
+/// Carrier and tracking number of a parcel that was not sold on eBay or Etsy.
+async fn put_parcel(State(st): State<AppState>, Path(id): Path<i64>, Json(p): Json<Parcel>) -> ApiResult<Value> {
+    st.db.set_order_parcel(id, &p.carrier, &p.tracking)?;
     Ok(Json(json!({ "ok": true })))
 }
 

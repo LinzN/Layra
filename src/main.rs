@@ -10,6 +10,7 @@ mod backup;
 mod auth;
 mod calc;
 mod config;
+mod customer_mails;
 mod db;
 mod discounts;
 mod dryers;
@@ -172,6 +173,7 @@ async fn main() {
     tokio::spawn(ebay_orders::run(db.clone()));
     tokio::spawn(etsy_orders::run(db.clone()));
     tokio::spawn(invoice_mail::run(db.clone()));
+    tokio::spawn(customer_mails::run(db.clone()));
     tokio::spawn(order_notice::run(db.clone()));
     tokio::spawn(quotes::run(db.clone()));
     tokio::spawn(reminder::run(db.clone()));

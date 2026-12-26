@@ -51,6 +51,7 @@ It is developed for and used at [Mirra's PrintLab](https://www.mirras-printlab.d
 
 - Every order shows its steps from the request to the parcel, open tasks are collected in one list
 - Quotes, invoices and delivery notes as PDF, sent by e-mail if you like
+- Tells customers by e-mail when their order is paid, printed and shipped
 - Discount codes, shipping methods by size and weight, label printing
 - CSV export of the invoices per year
 

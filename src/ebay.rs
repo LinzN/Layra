@@ -1018,12 +1018,22 @@ async fn publish(db: &Db, s: &EbaySettings, o: &Order, l: &mut Listing, title: &
     Ok(())
 }
 
+/// What eBay says about an offer, None if the account has no such offer, e.g. after the change
+/// from the sandbox to the real eBay.
+async fn offer_answer(r: Result<reqwest::Response, reqwest::Error>) -> DbResult<Option<Value>> {
+    if r.as_ref().is_ok_and(|r| r.status() == reqwest::StatusCode::NOT_FOUND) {
+        return Ok(None);
+    }
+    Ok(Some(read(r).await?.1))
+}
+
 /// Ends the listing on eBay (the offer is withdrawn).
 pub async fn end_listing(db: &Db, order_id: i64) -> DbResult<Listing> {
     let mut l = db.ebay_listing(order_id).ok_or("Der Auftrag hat kein eBay-Angebot")?;
     if l.status == "aktiv" && !l.offer_id.is_empty() {
         let api = Api::new(db).await?;
-        api.send(reqwest::Method::POST, &format!("/sell/inventory/v1/offer/{}/withdraw", l.offer_id), &json!({})).await?;
+        let path = format!("/sell/inventory/v1/offer/{}/withdraw", l.offer_id);
+        offer_answer(api.req(reqwest::Method::POST, &path).json(&json!({})).send().await).await?;
     }
     if l.status != "verkauft" {
         l.status = "beendet".into();
@@ -1039,8 +1049,8 @@ pub async fn refresh(db: &Db, order_id: i64) -> DbResult<Option<Listing>> {
     if l.status != "aktiv" || l.offer_id.is_empty() {
         return Ok(Some(l));
     }
-    let api = Api::new(db).await?;
-    let v = api.get(&format!("/sell/inventory/v1/offer/{}", l.offer_id)).await?;
+    let r = Api::new(db).await?.req(reqwest::Method::GET, &format!("/sell/inventory/v1/offer/{}", l.offer_id)).send().await;
+    let v = offer_answer(r).await?.unwrap_or_else(|| json!({ "status": "UNPUBLISHED" }));
     let sold = v.pointer("/listing/soldQuantity").and_then(Value::as_i64).unwrap_or(0);
     let status = v.pointer("/listing/listingStatus").and_then(Value::as_str).unwrap_or("");
     if sold > 0 {

@@ -4,7 +4,8 @@
 use crate::db::{Db, DbResult};
 use crate::ebay::Listing;
 use crate::mail::{Attachment, Draft, Mail, MailLog, EBAY_PLACEHOLDER};
-use crate::orders::{order_number, Order, OrderInput};
+use crate::customer_mails::When;
+use crate::orders::{order_number, InvoiceInput, Order, OrderInput};
 use chrono::Timelike;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -204,6 +205,87 @@ pub async fn message(db: &Db, order_id: i64, kind: &str, t: MailText, mail: bool
     Ok(())
 }
 
+// ---------- sold without eBay ----------
+
+/// The customer takes the order, but does not buy it on eBay.
+#[derive(Debug, Deserialize, Default)]
+#[serde(default)]
+pub struct DirectSale {
+    /// One of [`crate::orders::PAYMENTS`].
+    pub payment: String,
+    /// The money is there already.
+    pub paid: bool,
+    /// Write the invoice, on request with its mail.
+    pub invoice: bool,
+    pub mail: bool,
+    /// Taken over if the order has none.
+    pub address: String,
+    pub email: String,
+    /// Change to this shipping method first (0 = picked up).
+    pub shipping_id: Option<i64>,
+}
+
+/// Ends the listing on eBay, so that nobody can buy it any more, and writes the invoice. Returns
+/// the invoice.
+pub async fn sell_direct(db: &Db, order_id: i64, s: &DirectSale) -> DbResult<Option<i64>> {
+    let o = db.order(order_id)?.ok_or("Auftrag nicht gefunden")?;
+    if o.status == "storniert" {
+        return Err("Der Auftrag ist storniert".into());
+    }
+    if crate::orders::paid_by(&s.payment).is_empty() {
+        return Err("Unbekannte Zahlungsart".into());
+    }
+    let invoice = s.invoice && db.order_invoice(order_id)?.is_none();
+    if invoice && o.customer_name.trim().is_empty() {
+        return Err("Für die Rechnung fehlt der Kundenname".into());
+    }
+    if invoice && db.items(order_id)?.iter().filter(|i| !is_shipping(&i.description)).map(|i| i.total()).sum::<f64>() <= 0.0 {
+        return Err("Trag zuerst einen Preis ein".into());
+    }
+    // bought in the meantime?
+    let listing = crate::ebay::refresh(db, order_id).await.map_err(|e| format!("Das eBay-Angebot ließ sich nicht prüfen: {e}"))?;
+    if sold(db, order_id) {
+        return Err("Der Auftrag ist schon bei eBay gekauft".into());
+    }
+    if listing.is_some_and(|l| l.status == "aktiv") {
+        crate::ebay::end_listing(db, order_id).await.map_err(|e| format!("Das eBay-Angebot ließ sich nicht beenden: {e}"))?;
+    }
+    if let Some(m) = s.shipping_id {
+        change_shipping(db, order_id, m, false).await?;
+    }
+    let or = |old: &str, new: &str| if old.trim().is_empty() { new.trim().to_string() } else { old.to_string() };
+    let filled = OrderInput {
+        title: o.title.clone(),
+        customer_name: o.customer_name.clone(),
+        customer_address: or(&o.customer_address, &s.address),
+        customer_email: or(&o.customer_email, &s.email),
+        status: Some(db.order(order_id)?.map_or(o.status, |o| o.status)),
+        note: o.note.clone(),
+    };
+    db.update_order(order_id, &filled)?;
+    crate::workflow::tick(db, order_id, "kauf", true)?;
+    if !invoice {
+        return Ok(None);
+    }
+    write_invoice(db, order_id, &InvoiceInput { payment: s.payment.clone(), paid: s.paid, mail: s.mail, ..Default::default() }).map(Some)
+}
+
+/// Writes the invoice of an order for the owner, on request with its mail to the customer.
+pub fn write_invoice(db: &Db, order_id: i64, input: &InvoiceInput) -> DbResult<i64> {
+    let o = db.order(order_id)?.ok_or("Auftrag nicht gefunden")?;
+    let paid = input.paid || crate::workflow::news(db, &o)?.paid;
+    let id = db.create_invoice(order_id, input)?;
+    if paid {
+        db.set_invoice_status(id, "bezahlt", None)?;
+    }
+    if input.mail && !o.customer_email.trim().is_empty() {
+        db.queue_invoice_mail(id)?;
+    }
+    crate::workflow::take_from_stock(db, order_id)?;
+    crate::customer_mails::update(db, order_id, When::Soon);
+    Ok(id)
+}
+
 // ---------- reminder and end ----------
 
 /// When the quote went out and until when it is valid.
@@ -317,7 +399,7 @@ pub async fn run(db: Arc<Db>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::invoice_mail::tests::{smtp, use_port};
+    use crate::invoice_mail::tests::{plain, smtp, use_port};
     use crate::orders::{InvoiceInput, ItemInput};
     use serde_json::{json, Value};
     use std::sync::Mutex;
@@ -332,7 +414,7 @@ mod tests {
 
     /// Mock eBay that takes everything and counts what was sold.
     async fn ebay() -> (tokio::sync::MutexGuard<'static, ()>, Arc<Mutex<(Vec<String>, i64)>>) {
-        use axum::http::{Method, Uri};
+        use axum::http::{Method, StatusCode, Uri};
         let state: Arc<Mutex<(Vec<String>, i64)>> = Arc::default();
         let st = state.clone();
         let app = axum::Router::new().fallback(move |m: Method, u: Uri| {
@@ -340,7 +422,9 @@ mod tests {
             async move {
                 let mut st = st.lock().unwrap();
                 st.0.push(format!("{m} {}", u.path()));
-                axum::Json(match u.path() {
+                // an offer of another account
+                let status = if u.path().contains("/offer/weg") { StatusCode::NOT_FOUND } else { StatusCode::OK };
+                let answer = match u.path() {
                     "/identity/v1/oauth2/token" => json!({ "access_token": "tok", "expires_in": 7200 }),
                     p if p.ends_with("create_image_from_file") => json!({ "imageUrl": "https://i.ebayimg.com/1" }),
                     p if p.ends_with("/publish") => json!({ "listingId": "777" }),
@@ -348,7 +432,8 @@ mod tests {
                     p if p.ends_with("/offer") => json!({ "offerId": "O1" }),
                     p if p.ends_with("/fulfillment_policy/") || p.ends_with("/fulfillment_policy") => json!({ "fulfillmentPolicyId": "F2" }),
                     _ => json!({}),
-                })
+                };
+                (status, axum::Json(answer))
             }
         });
         let guard = crate::ebay::TEST_LOCK.lock().await;
@@ -368,11 +453,6 @@ mod tests {
         })
         .unwrap();
         db
-    }
-
-    /// Text of a mail without the line breaks of the transfer encoding.
-    fn plain(mail: &str) -> String {
-        mail.replace("=\n", "").replace("=C3=BC", "ü").replace("=E2=82=AC", "€").replace("=3D", "=")
     }
 
     #[test]
@@ -473,5 +553,68 @@ mod tests {
         let kinds: Vec<Value> = db.mail_log(id).unwrap().iter().map(|m| json!([m.kind, m.error.is_none()])).collect();
         assert_eq!(kinds, [json!(["absage", true]), json!(["rueckfrage", true]), json!(["absage", false])]);
         std::env::remove_var("LAYRA_EBAY_API");
+    }
+
+    #[tokio::test]
+    async fn sold_without_ebay() {
+        let (_guard, ebay) = ebay().await;
+        let db = connected();
+        let (port, mut rx) = smtp().await;
+        use_port(&db, port);
+        db.save_company(&crate::orders::Company { name: "PrintLab".into(), owner: "Erika Muster".into(), iban: "DE00 1234".into(), ..Default::default() }).unwrap();
+        let sale = |payment: &str| DirectSale { payment: payment.into(), invoice: true, mail: true, address: "Weg 1\n12345 Ort".into(), email: "neu@example.org".into(), ..Default::default() };
+        let order = |id: i64| db.order(id).unwrap().unwrap();
+        let flow = |id: i64| crate::workflow::flow(&db, &order(id)).unwrap();
+        let seen = |id: i64| -> Vec<String> {
+            crate::workflow::customer_view(&db, &order(id)).unwrap().steps.iter().skip(1).map(|s| format!("{} {} {}", s.key, s.state, s.note).trim().to_string()).collect()
+        };
+        let id = request(&db);
+        send_now(&db, id, true, None).await.unwrap();
+        rx.recv().await.unwrap();
+        assert!(sell_direct(&db, id, &sale("tausch")).await.is_err());
+        ebay.lock().unwrap().1 = 1;
+        assert!(sell_direct(&db, id, &sale("bar")).await.unwrap_err().contains("schon bei eBay gekauft"), "a moment ago");
+        assert_eq!((order(id).status.as_str(), db.invoices().unwrap().len()), ("offen", 0));
+        ebay.lock().unwrap().1 = 0;
+
+        // by bank transfer: the invoice says where to, the work waits for the money
+        let id = request(&db);
+        send_now(&db, id, true, None).await.unwrap();
+        rx.recv().await.unwrap();
+        assert!(db.order_fees(id, &db.ebay_settings()).is_some());
+        let inv = sell_direct(&db, id, &sale("ueberweisung")).await.unwrap().unwrap();
+        assert_eq!(ebay.lock().unwrap().0.last().unwrap(), "POST /sell/inventory/v1/offer/O1/withdraw");
+        assert_eq!((db.ebay_listing(id).unwrap().status.as_str(), order(id).status.as_str()), ("beendet", "offen"));
+        assert_eq!((order(id).customer_address.as_str(), order(id).customer_email.as_str()), ("Weg 1\n12345 Ort", "max@example.org"), "only what was missing");
+        assert!(db.order_fees(id, &db.ebay_settings()).is_none(), "nothing to pay to eBay");
+        assert_eq!(flow(id).current, "zahlung");
+        assert_eq!(seen(id), ["quote done", "purchase current transfer", "print open", "shipping open pickup"]);
+        assert_eq!(crate::invoice_mail::send_due(&db).await.unwrap(), 1);
+        let (mail, number) = (plain(&rx.recv().await.unwrap()), db.invoice(inv).unwrap().unwrap().number);
+        assert!(mail.contains(&format!("Im Anhang findest du die Rechnung {number} über 15,00 €.")) && mail.contains(&format!("Rechnung-{number}.pdf")), "{mail}");
+        assert!(mail.contains(&format!("auf dieses Konto:\n\nEmpfänger: Erika Muster\nIBAN: DE00 1234\nVerwendungszweck: {number}\n\nSobald das Geld da ist, fangen wir mit dem Druck an.")), "{mail}");
+        crate::workflow::tick(&db, id, "spaeter", true).unwrap();
+        assert_eq!(flow(id).current, "drucken", "the owner trusts the customer");
+        crate::workflow::tick(&db, id, "spaeter", false).unwrap();
+        crate::workflow::tick(&db, id, "zahlung", true).unwrap();
+        assert_eq!((flow(id).current, flow(id).mail.unwrap().kind.as_str()), ("drucken", "bezahlt"));
+
+        // paid already, the offer was made in the sandbox: one mail says it all
+        let id = request(&db);
+        send_now(&db, id, true, None).await.unwrap();
+        rx.recv().await.unwrap();
+        db.save_listing(&Listing { offer_id: "weg".into(), ..db.ebay_listing(id).unwrap() }).unwrap();
+        sell_direct(&db, id, &DirectSale { paid: true, ..sale("paypal") }).await.unwrap();
+        assert_eq!((db.ebay_listing(id).unwrap().status.as_str(), flow(id).current, flow(id).mail), ("beendet", "drucken", None));
+        assert_eq!(crate::invoice_mail::send_due(&db).await.unwrap(), 1);
+        let mail = plain(&rx.recv().await.unwrap());
+        assert!(mail.contains("Deine Zahlung ist angekommen.") && mail.contains("Als Nächstes drucken wir „Halter“.") && !mail.contains("IBAN"), "{mail}");
+
+        // the invoice later, from the step
+        let id = request(&db);
+        assert_eq!(sell_direct(&db, id, &DirectSale { invoice: false, ..sale("bar") }).await.unwrap(), None);
+        let s = flow(id).steps.into_iter().find(|s| s.key == "rechnung").unwrap();
+        assert_eq!((s.title, s.state), ("Rechnung schreiben", crate::workflow::State::Open));
+        assert_eq!(seen(id), ["quote done direct", "purchase done direct", "print current", "shipping open pickup"]);
     }
 }

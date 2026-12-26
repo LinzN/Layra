@@ -2,7 +2,7 @@
 
 use crate::db::Db;
 use crate::invoice::money;
-use crate::orders::{Company, Order};
+use crate::orders::{order_number, Company, Order};
 use crate::shop::Estimate;
 use lettre::message::header::ContentType;
 use lettre::message::{Attachment as MailAttachment, Mailbox, MultiPart, SinglePart};
@@ -30,6 +30,11 @@ pub struct MailSettings {
     pub bcc_self: bool,
     /// Confirm shop requests to the customer with the non-binding price.
     pub confirm_requests: bool,
+    /// Tell the customer how far the order is: paid, printing, printed, on its way (or ready).
+    pub tell_paid: bool,
+    pub tell_printing: bool,
+    pub tell_printed: bool,
+    pub tell_shipped: bool,
     /// Tell the owner about new shop requests (with the 3D file attached).
     pub notify_owner: bool,
     /// Tell the owner about new eBay and Etsy orders.
@@ -57,6 +62,10 @@ impl Default for MailSettings {
             owner_email: String::new(),
             bcc_self: false,
             confirm_requests: true,
+            tell_paid: true,
+            tell_printing: true,
+            tell_printed: true,
+            tell_shipped: true,
             notify_owner: true,
             notify_orders: true,
             remind_owner: true,
@@ -539,6 +548,212 @@ pub fn decline_draft(c: &Company, o: &Order, text: &str) -> Draft {
     Draft { subject, body: parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n") }
 }
 
+// ---------- mails about the progress ----------
+
+/// Page where the carrier shows the parcel, empty if Layra knows none.
+fn tracking_url(carrier: &str, number: &str) -> String {
+    match carrier {
+        "DHL" | "Deutsche Post" => format!("https://www.dhl.de/de/privatkunden/pakete-empfangen/verfolgen.html?piececode={number}"),
+        _ => String::new(),
+    }
+}
+
+fn status_line(english: bool, url: Option<&str>) -> Option<String> {
+    url.map(|u| if english { format!("You can check the status of your order here at any time: {u}") } else { format!("Wie weit dein Auftrag ist, siehst du jederzeit hier: {u}") })
+}
+
+/// What a mail about the progress of an order says.
+pub struct Progress<'a> {
+    /// See `customer_mails`: bezahlt, druck_start, druck_fertig, versendet or abholbereit.
+    pub kind: &'a str,
+    /// What comes next: "drucken", "packen" or empty.
+    pub next: &'a str,
+    pub parcel: bool,
+    /// Carrier and number of the parcel.
+    pub tracking: Option<(&'a str, &'a str)>,
+    /// To be paid in cash when it is picked up.
+    pub cash: Option<f64>,
+    pub status_url: Option<String>,
+    /// The customer hears of the next step as well.
+    pub more: bool,
+}
+
+/// Mail that tells the customer how far the order is.
+pub fn progress_draft(c: &Company, o: &Order, p: &Progress) -> Draft {
+    let (en, number, what) = (o.language == "en", order_number(o.id), about(o));
+    let named = |text: &str, without: &str| if what.is_empty() { without.to_string() } else { text.replace("{}", &what) };
+    let then = |text: &str| if p.more { format!(" {text}") } else { String::new() };
+    let status = status_line(en, p.status_url.as_deref());
+    let (subject, first, second, third) = if en {
+        match p.kind {
+            "bezahlt" => (
+                "Payment received",
+                "we have received your payment, thank you!".to_string(),
+                match p.next {
+                    "drucken" => Some(named("Next, we will print “{}”.", "Next, we will print your order.")),
+                    "packen" => Some("Next, we will pack your order.".into()),
+                    _ => None,
+                },
+                status,
+            ),
+            "druck_start" => (
+                "Your print has started",
+                format!("{}{}", named("we have started printing “{}”.", "we have started your print."), then("We will write to you when it is finished.")),
+                None,
+                status,
+            ),
+            "druck_fertig" if p.parcel => (
+                "Your print is finished",
+                format!("{} We are now checking it and packing it for shipping.{}", named("“{}” has been printed.", "your print is finished."), then("We will write to you again when the parcel is on its way.")),
+                None,
+                status,
+            ),
+            "druck_fertig" => (
+                "Your print is finished",
+                format!("{} We are now checking it.{}", named("“{}” has been printed.", "your print is finished."), then("We will write to you again when you can pick it up.")),
+                None,
+                status,
+            ),
+            "abholbereit" => (
+                "Ready for pickup",
+                named("“{}” is finished and ready for pickup.", "your order is finished and ready for pickup."),
+                Some("Simply reply to this email and tell us when it suits you.".into()),
+                p.cash.map(|v| format!("You can pay the €{v:.2} in cash when you pick it up.")),
+            ),
+            _ => (
+                "Your parcel is on its way",
+                named("we have shipped your parcel with “{}”.", "we have shipped your parcel."),
+                p.tracking.map(|(carrier, n)| match tracking_url(carrier, n) {
+                    _ if carrier == "Andere" => format!("The tracking number is {n}."),
+                    url if url.is_empty() => format!("It was sent with {carrier}, tracking number {n}."),
+                    url => format!("It was sent with {carrier}, tracking number {n}. You can track it here: {url}"),
+                }),
+                Some("If anything is wrong when it arrives, simply reply to this email.".into()),
+            ),
+        }
+    } else {
+        match p.kind {
+            "bezahlt" => (
+                "Zahlung erhalten",
+                "deine Zahlung ist angekommen, vielen Dank!".to_string(),
+                match p.next {
+                    "drucken" => Some(named("Als Nächstes drucken wir „{}“.", "Als Nächstes drucken wir deinen Auftrag.")),
+                    "packen" => Some("Als Nächstes verpacken wir deine Bestellung.".into()),
+                    _ => None,
+                },
+                status,
+            ),
+            "druck_start" => (
+                "Dein Druck läuft",
+                format!("{}{}", named("wir haben angefangen, „{}“ zu drucken.", "wir haben mit deinem Druck angefangen."), then("Sobald alles fertig ist, schreiben wir dir.")),
+                None,
+                status,
+            ),
+            "druck_fertig" if p.parcel => (
+                "Dein Druck ist fertig",
+                format!("{} Wir prüfen jetzt alles und verpacken es für den Versand.{}", named("„{}“ ist fertig gedruckt.", "dein Druck ist fertig."), then("Wenn das Paket unterwegs ist, schreiben wir dir noch einmal.")),
+                None,
+                status,
+            ),
+            "druck_fertig" => (
+                "Dein Druck ist fertig",
+                format!("{} Wir prüfen jetzt noch alles.{}", named("„{}“ ist fertig gedruckt.", "dein Druck ist fertig."), then("Sobald du es abholen kannst, schreiben wir dir noch einmal.")),
+                None,
+                status,
+            ),
+            "abholbereit" => (
+                "Bereit zur Abholung",
+                named("„{}“ ist fertig und liegt zur Abholung bereit.", "dein Auftrag ist fertig und liegt zur Abholung bereit."),
+                Some("Antworte einfach auf diese E-Mail und schreib uns, wann es dir passt.".into()),
+                p.cash.map(|v| format!("Die {} kannst du bei der Abholung bar bezahlen.", money(v))),
+            ),
+            _ => (
+                "Dein Paket ist unterwegs",
+                named("wir haben dein Paket mit „{}“ verschickt.", "wir haben dein Paket verschickt."),
+                p.tracking.map(|(carrier, n)| match tracking_url(carrier, n) {
+                    _ if carrier == "Andere" => format!("Die Sendungsnummer ist {n}."),
+                    url if url.is_empty() => format!("Es kommt mit {carrier}, die Sendungsnummer ist {n}."),
+                    url => format!("Es kommt mit {carrier}, die Sendungsnummer ist {n}. Hier kannst du es verfolgen: {url}"),
+                }),
+                Some("Stimmt etwas nicht, wenn es ankommt? Dann antworte einfach auf diese E-Mail.".into()),
+            ),
+        }
+    };
+    let subject = format!("{subject}: {} {number}", if en { "order" } else { "Auftrag" });
+    let parts = [Some(hello(o)), Some(first), second, third, Some(bye(c, o))];
+    Draft { subject, body: parts.into_iter().flatten().collect::<Vec<_>>().join("\n\n") }
+}
+
+/// The invoice as a mail; the PDF is attached. `o`: the order of a customer who bought nothing on
+/// a marketplace or asked for it in the shop, None for buyers of an article. `next` as in
+/// [`Progress`].
+pub fn invoice_draft(c: &Company, o: Option<&Order>, inv: &crate::orders::Invoice, next: &str, status_url: Option<&str>, language: &str) -> Draft {
+    let en = language == "en";
+    let (firm, number, paid) = (company_name(c, en), inv.number.as_str(), inv.status == "bezahlt");
+    let name = plain_name(&inv.customer_name).map(|n| format!(" {n}")).unwrap_or_default();
+    let what = o.map(about).unwrap_or_default();
+    let due = chrono::NaiveDate::parse_from_str(&inv.due_date, "%Y-%m-%d").ok();
+    let account = |to: &str, reference: &str| {
+        let owner = if c.owner.trim().is_empty() { c.name.trim() } else { c.owner.trim() };
+        let lines = [(to, owner), ("IBAN", c.iban.trim()), ("BIC", c.bic.trim()), (reference, number)];
+        lines.iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join("\n")
+    };
+    let paypal = |to: &str| if c.paypal.trim().is_empty() { String::new() } else { format!("{to}{}", c.paypal.trim()) };
+    let mut parts: Vec<String> = Vec::new();
+    let subject = if en {
+        parts.push(format!("Hello{name},"));
+        let total = format!("€{:.2}", inv.total);
+        let by = due.map(|d| format!(" by {}", d.format("%d %B %Y"))).unwrap_or_default();
+        parts.push(match (o.is_some(), paid) {
+            (true, true) => format!("thank you for your order! We have received your payment. Please find invoice {number} of {total} attached."),
+            (true, false) => format!("thank you for your order! Please find invoice {number} of {total} attached."),
+            (false, true) => format!("please find invoice {number} of {total} attached. The amount has already been paid, thank you!"),
+            (false, false) => format!("please find invoice {number} of {total} attached."),
+        });
+        if !paid {
+            parts.push(match inv.payment.as_str() {
+                "bar" => "You can pay in cash when you receive it.".into(),
+                "paypal" => format!("Please pay the amount{by} with PayPal{} and add the invoice number.", paypal(" to ")),
+                _ if c.iban.trim().is_empty() => format!("Please pay the amount{by}."),
+                _ => format!("Please transfer the amount{by} to this account:\n\n{}", account("Recipient", "Reference")),
+            });
+        }
+        match (o.is_some(), next) {
+            (true, "drucken") if !paid && inv.payment != "bar" => parts.push("As soon as the money is there, we will start printing.".into()),
+            (true, "drucken") => parts.push(if what.is_empty() { "Next, we will print your order.".into() } else { format!("Next, we will print “{what}”.") }),
+            _ => {}
+        }
+        format!("Your invoice {number} from {firm}")
+    } else {
+        parts.push(format!("Hallo{name},"));
+        let total = money(inv.total);
+        let by = due.map(|d| format!(" bis zum {}", d.format("%d.%m.%Y"))).unwrap_or_default();
+        parts.push(match (o.is_some(), paid) {
+            (true, true) => format!("vielen Dank für deine Bestellung! Deine Zahlung ist angekommen. Im Anhang findest du die Rechnung {number} über {total}."),
+            (true, false) => format!("vielen Dank für deine Bestellung! Im Anhang findest du die Rechnung {number} über {total}."),
+            (false, true) => format!("im Anhang findest du die Rechnung {number} über {total}. Der Betrag ist bereits bezahlt, vielen Dank!"),
+            (false, false) => format!("im Anhang findest du die Rechnung {number} über {total}."),
+        });
+        if !paid {
+            parts.push(match inv.payment.as_str() {
+                "bar" => "Bezahlen kannst du bar bei der Übergabe.".into(),
+                "paypal" => format!("Bitte bezahle den Betrag{by} per PayPal{} und gib dabei die Rechnungsnummer an.", paypal(" an ")),
+                _ if c.iban.trim().is_empty() => format!("Bitte bezahle den Betrag{by}."),
+                _ => format!("Bitte überweise den Betrag{by} auf dieses Konto:\n\n{}", account("Empfänger", "Verwendungszweck")),
+            });
+        }
+        match (o.is_some(), next) {
+            (true, "drucken") if !paid && inv.payment != "bar" => parts.push("Sobald das Geld da ist, fangen wir mit dem Druck an.".into()),
+            (true, "drucken") => parts.push(if what.is_empty() { "Als Nächstes drucken wir deinen Auftrag.".into() } else { format!("Als Nächstes drucken wir „{what}“.") }),
+            _ => {}
+        }
+        format!("Deine Rechnung {number} von {firm}")
+    };
+    parts.extend(status_line(en, status_url));
+    parts.push(format!("{}\n{}", if en { "Best regards" } else { "Viele Grüße" }, signature(c)));
+    Draft { subject, body: parts.join("\n\n") }
+}
+
 #[cfg(test)]
 mod name_tests {
     #[test]
@@ -644,5 +859,72 @@ mod draft_tests {
         o.language = "en".into();
         assert!(decline_draft(&c, &o, "It is too large.").body.contains("cannot make it.\n\nIt is too large.\n\nIf you"));
         assert!(quote_draft(&c, &o, 21.36, 5.49, "2027-01-24", true).body.contains("€21.36, including €5.49 for shipping"));
+    }
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+    use crate::orders::Invoice;
+
+    fn order(language: &str) -> Order {
+        let db = Db::open_memory();
+        let input = crate::orders::OrderInput { title: "Anfrage: Halter_V2.stl".into(), customer_name: "Max".into(), customer_email: "max@example.org".into(), ..Default::default() };
+        let id = db.create_request(&input, "shop", "r1", "", language).unwrap();
+        db.order(id).unwrap().unwrap()
+    }
+
+    #[test]
+    fn invoices_say_how_to_pay() {
+        let company = Company { name: "PrintLab".into(), owner: "Erika Muster".into(), iban: "DE00 1234".into(), bic: "ABCDEF".into(), paypal: "paypal.me/printlab".into(), ..Default::default() };
+        let bill = |payment: &str, status: &str| Invoice {
+            number: "R-1".into(),
+            customer_name: "Max".into(),
+            total: 15.5,
+            due_date: "2027-01-09".into(),
+            payment: payment.into(),
+            status: status.into(),
+            ..Default::default()
+        };
+        let (de, en) = (order("de"), order("en"));
+        let text = |o: &Order, i: &Invoice| invoice_draft(&company, Some(o), i, "drucken", Some("https://shop.example/s"), &o.language).body;
+
+        let t = text(&de, &bill("ueberweisung", "offen"));
+        assert!(t.contains("Bitte überweise den Betrag bis zum 09.01.2027 auf dieses Konto:\n\nEmpfänger: Erika Muster\nIBAN: DE00 1234\nBIC: ABCDEF\nVerwendungszweck: R-1\n\nSobald das Geld da ist, fangen wir mit dem Druck an."), "{t}");
+        assert!(t.contains("Wie weit dein Auftrag ist, siehst du jederzeit hier: https://shop.example/s\n\nViele Grüße"), "{t}");
+        let t = text(&de, &bill("paypal", "offen"));
+        assert!(t.contains("per PayPal an paypal.me/printlab und gib dabei die Rechnungsnummer an.") && !t.contains("IBAN"), "{t}");
+        let t = text(&de, &bill("bar", "offen"));
+        assert!(t.contains("Bezahlen kannst du bar bei der Übergabe.\n\nAls Nächstes drucken wir „Halter V2“."), "{t}");
+        let t = text(&de, &bill("paypal", "bezahlt"));
+        assert!(t.contains("Deine Zahlung ist angekommen. Im Anhang findest du die Rechnung R-1 über 15,50 €.\n\nAls Nächstes drucken wir „Halter V2“.") && !t.contains("PayPal"), "{t}");
+        let t = text(&en, &bill("ueberweisung", "offen"));
+        assert!(t.contains("Please transfer the amount by 09 January 2027 to this account:\n\nRecipient: Erika Muster\nIBAN: DE00 1234") && t.contains("Reference: R-1"), "{t}");
+
+        // a buyer of an article only gets the invoice
+        let d = invoice_draft(&company, None, &bill("", "bezahlt"), "", None, "de");
+        assert_eq!(d.subject, "Deine Rechnung R-1 von PrintLab");
+        assert!(d.body.starts_with("Hallo Max,\n\nim Anhang findest du die Rechnung R-1 über 15,50 €. Der Betrag ist bereits bezahlt, vielen Dank!\n\nViele Grüße"), "{}", d.body);
+    }
+
+    #[test]
+    fn progress_in_both_languages() {
+        let progress = |kind: &'static str| Progress { kind, next: "", parcel: true, tracking: None, cash: None, status_url: None, more: false };
+        let (de, en) = (order("de"), order("en"));
+        let c = Company { name: "PrintLab".into(), ..Default::default() };
+        let d = progress_draft(&c, &de, &Progress { tracking: Some(("Hermes", "H123")), ..progress("versendet") });
+        assert_eq!(d.subject, format!("Dein Paket ist unterwegs: Auftrag {}", order_number(de.id)));
+        assert!(d.body.contains("Es kommt mit Hermes, die Sendungsnummer ist H123.\n\nStimmt etwas nicht"), "{}", d.body);
+        let d = progress_draft(&c, &en, &Progress { tracking: Some(("DHL", "0034")), ..progress("versendet") });
+        assert_eq!(d.subject, format!("Your parcel is on its way: order {}", order_number(en.id)));
+        assert!(d.body.starts_with("Hello Max,\n\nwe have shipped your parcel with “Halter V2”.\n\nIt was sent with DHL, tracking number 0034. You can track it here: https://www.dhl.de/"), "{}", d.body);
+        assert!(progress_draft(&c, &de, &progress("versendet")).body.contains("„Halter V2“ verschickt.\n\nStimmt etwas nicht"), "without a number");
+        assert!(progress_draft(&c, &de, &Progress { tracking: Some(("Andere", "X1")), ..progress("versendet") }).body.contains("\n\nDie Sendungsnummer ist X1.\n\n"));
+
+        // promises only what follows
+        let d = |more: bool| progress_draft(&c, &de, &Progress { more, ..progress("druck_fertig") }).body;
+        assert!(d(true).contains("Wenn das Paket unterwegs ist, schreiben wir dir noch einmal.") && !d(false).contains("noch einmal"));
+        let d = progress_draft(&c, &en, &Progress { parcel: false, cash: Some(9.5), ..progress("abholbereit") }).body;
+        assert!(d.contains("“Halter V2” is finished and ready for pickup.") && d.contains("You can pay the €9.50 in cash when you pick it up."), "{d}");
     }
 }

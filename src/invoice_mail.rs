@@ -1,10 +1,11 @@
-//! Sends the invoices of paid eBay and Etsy orders to the buyers by mail. The import puts an
-//! invoice into the queue once the money arrived; every invoice is queued only once.
+//! Sends invoices to the customers by mail. The import of eBay and Etsy orders puts an invoice into
+//! the queue once the money arrived, for other orders it is queued when it is written. Every
+//! invoice is queued only once.
 
 use crate::db::{now, Db, DbResult};
-use crate::mail::{Attachment, Mail};
-use crate::orders::{Company, Invoice};
-use crate::sql::params;
+use crate::mail::{Attachment, Draft, Mail};
+use crate::orders::{order_number, Invoice};
+use crate::sql::{params, OptionalExtension};
 use std::time::Duration;
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -26,12 +27,15 @@ pub(crate) const RETRY_MINUTES: &[i64] = &[5, 30, 120, 480];
 /// Older invoices are not sent any more, e.g. when a mail account is only set up weeks later.
 pub(crate) const MAX_AGE_DAYS: i64 = 3;
 
+/// An invoice was queued.
+static QUEUED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
 pub(crate) fn from_now(d: chrono::Duration) -> String {
     (chrono::Utc::now() + d).format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
 impl Db {
-    /// Puts a paid invoice into the queue, unless it was queued or mailed before.
+    /// Puts an invoice into the queue, unless it was queued or mailed before.
     pub fn queue_invoice_mail(&self, invoice_id: i64) -> DbResult<()> {
         self.c()
             .execute(
@@ -39,19 +43,31 @@ impl Db {
                 params![invoice_id, now()],
             )
             .map_err(err)?;
+        QUEUED.notify_one();
         Ok(())
     }
 
-    /// The invoice went out (also by hand): the queue leaves it alone.
-    pub fn invoice_mail_sent(&self, invoice_id: i64) -> DbResult<()> {
+    /// The invoice went out (also by hand): the queue leaves it alone. If it is paid, the mail said
+    /// so.
+    pub fn invoice_mail_sent(&self, inv: &Invoice) -> DbResult<()> {
         self.c()
             .execute(
                 "INSERT INTO invoice_mails (invoice_id, status, next_try, created) VALUES (?1, 'gesendet', ?2, ?2)
                  ON CONFLICT(invoice_id) DO UPDATE SET status = excluded.status",
-                params![invoice_id, now()],
+                params![inv.id, now()],
             )
             .map_err(err)?;
-        Ok(())
+        match inv.order_id {
+            Some(o) if inv.status == "bezahlt" => self.customer_knows(o, "bezahlt"),
+            _ => Ok(()),
+        }
+    }
+
+    /// wartet, gesendet or fehler, empty if the invoice never was in the queue.
+    pub fn invoice_mail_state(&self, invoice_id: i64) -> DbResult<String> {
+        let c = self.c();
+        let row = c.query_row("SELECT status FROM invoice_mails WHERE invoice_id = ?1", params![invoice_id], |r| r.get(0));
+        Ok(row.optional().map_err(err)?.unwrap_or_default())
     }
 
     /// (invoice, attempts so far)
@@ -100,42 +116,48 @@ pub fn with_pdf(db: &Db, inv: &Invoice, to: String, subject: String, body: Strin
     })
 }
 
-/// Subject and text for a paid invoice, worded like the dialog "Rechnung per Mail senden".
-fn text(c: &Company, inv: &Invoice, language: &str) -> (String, String) {
-    let en = language == "en";
-    let firm = match c.name.trim() {
-        "" if en => "us",
-        "" => "uns",
-        n => n,
-    };
-    let (name, number, total, sig) = (inv.customer_name.trim(), &inv.number, crate::invoice::money(inv.total), crate::mail::signature(c));
-    if en {
-        (
-            format!("Your invoice {number} from {firm}"),
-            format!("Hello {name},\n\nplease find invoice {number} of {total} attached. The amount has already been paid, thank you!\n\nBest regards\n{sig}"),
-        )
-    } else {
-        (
-            format!("Deine Rechnung {number} von {firm}"),
-            format!("Hallo {name},\n\nim Anhang findest du die Rechnung {number} über {total}. Der Betrag ist bereits bezahlt, vielen Dank!\n\nViele Grüße\n{sig}"),
-        )
+/// Subject and text of the mail with an invoice. Whoever ordered in the shop or from the owner
+/// also reads how it goes on, buyers of an article on eBay or Etsy only get the invoice.
+pub fn draft(db: &Db, inv: &Invoice) -> DbResult<Draft> {
+    let order = inv.order_id.map(|o| db.order(o)).transpose()?.flatten();
+    let company = db.company();
+    let Some(o) = &order else { return Ok(crate::mail::invoice_draft(&company, None, inv, "", None, "de")) };
+    if matches!(o.source.as_str(), "ebay" | "etsy") {
+        return Ok(crate::mail::invoice_draft(&company, None, inv, "", None, &o.language));
     }
+    let n = crate::workflow::news(db, o)?;
+    let status = db.shop_settings().status_url(&order_number(o.id)).filter(|_| n.asked);
+    Ok(crate::mail::invoice_draft(&company, Some(o), inv, n.next, status.as_deref(), &o.language))
+}
+
+/// Whether the invoice may go out by itself: not cancelled, and paid if it was bought on eBay or Etsy.
+fn ready(db: &Db, inv: &Invoice) -> DbResult<bool> {
+    if inv.status != "offen" {
+        return Ok(inv.status == "bezahlt");
+    }
+    let order = inv.order_id.map(|o| db.order(o)).transpose()?.flatten();
+    Ok(match order {
+        Some(o) => !crate::workflow::news(db, &o)?.sold,
+        None => false,
+    })
 }
 
 /// Sends the waiting invoices. Returns how many went out.
-async fn send_due(db: &Db) -> DbResult<usize> {
+pub(crate) async fn send_due(db: &Db) -> DbResult<usize> {
     if !db.mail_settings().configured() {
         return Ok(0);
     }
     let mut sent = 0;
     for (id, tries) in db.invoice_mails_due()? {
         // cancelled or set back to open in the meantime: nothing to send
-        let Some(inv) = db.invoice(id)?.filter(|i| i.status == "bezahlt") else {
-            db.invoice_mail_failed(id, tries, false)?;
-            continue;
+        let inv = match db.invoice(id)? {
+            Some(i) if ready(db, &i)? => i,
+            _ => {
+                db.invoice_mail_failed(id, tries, false)?;
+                continue;
+            }
         };
-        let order = inv.order_id.and_then(|o| db.order(o).ok().flatten());
-        let (subject, body) = text(&db.company(), &inv, order.map(|o| o.language).unwrap_or_default().as_str());
+        let Draft { subject, body } = draft(db, &inv)?;
         let to = inv.customer_email.trim().to_string();
         if to.is_empty() {
             db.log_mail(inv.order_id, "rechnung", "", &subject, Some("Die Bestellung enthält keine E-Mail-Adresse des Käufers"));
@@ -152,7 +174,7 @@ async fn send_due(db: &Db) -> DbResult<usize> {
         };
         match crate::mail::send_logged(db, inv.order_id, "rechnung", mail).await {
             Ok(()) => {
-                db.invoice_mail_sent(id)?;
+                db.invoice_mail_sent(&inv)?;
                 sent += 1;
             }
             Err(_) => db.invoice_mail_failed(id, tries, true)?,
@@ -161,10 +183,13 @@ async fn send_due(db: &Db) -> DbResult<usize> {
     Ok(sent)
 }
 
-/// Every minute: invoices waiting for their mail.
+/// Every minute, and as soon as one is queued: invoices waiting for their mail.
 pub async fn run(db: std::sync::Arc<Db>) {
     loop {
-        tokio::time::sleep(Duration::from_secs(60)).await;
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(60)) => {}
+            _ = QUEUED.notified() => {}
+        }
         if let Err(e) = send_due(&db).await {
             tracing::warn!("Rechnungsversand: {e}");
         }
@@ -217,6 +242,23 @@ pub(crate) mod tests {
         (port, rx)
     }
 
+    /// A mail with the transfer encoding of its text undone.
+    pub(crate) fn plain(mail: &str) -> String {
+        let mail = mail.replace("=\n", "");
+        let mut parts = mail.split('=');
+        let mut out = parts.next().unwrap_or("").as_bytes().to_vec();
+        for p in parts {
+            match p.get(..2).and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                Some(b) => {
+                    out.push(b);
+                    out.extend(&p.as_bytes()[2..]);
+                }
+                None => out.extend(format!("={p}").as_bytes()),
+            }
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
     pub(crate) fn use_port(db: &Db, port: u16) {
         let s = crate::mail::MailSettings { host: "127.0.0.1".into(), port, security: "none".into(), from_email: "shop@example.org".into(), ..Default::default() };
         db.save_mail_settings(&s).unwrap();
@@ -241,7 +283,7 @@ pub(crate) mod tests {
         // mailed by hand before its turn, or cancelled: not sent
         let (_, by_hand) = paid_invoice(&db, "a@example.org");
         db.queue_invoice_mail(by_hand).unwrap();
-        db.invoice_mail_sent(by_hand).unwrap();
+        db.invoice_mail_sent(&db.invoice(by_hand).unwrap().unwrap()).unwrap();
         let (_, cancelled) = paid_invoice(&db, "b@example.org");
         db.queue_invoice_mail(cancelled).unwrap();
         db.set_invoice_status(cancelled, "storniert", None).unwrap();

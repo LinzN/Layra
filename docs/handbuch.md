@@ -519,7 +519,7 @@ Ein Auftrag sammelt alles, was ein Kunde bekommt, und wird am Ende zur Rechnung.
 
 ### Zu tun
 
-Oben auf der Seite **Aufträge** und in der **Übersicht** steht, was gerade auf dich wartet: der nächste Schritt jedes Auftrags, der Kunde und, wenn es eine Frist gibt, bis wann. Ein Klick öffnet den Auftrag an der richtigen Stelle. **Geholt**, **Verpackt** und **Abgegeben** hakst du gleich in der Liste ab. Überfälliges, fehlgeschlagene Drucke und Stornowünsche stehen vorn. Was auf den Kunden wartet oder gerade druckt, ist darunter eingeklappt. Die Zahl bei **Aufträge** in der Leiste zählt dasselbe. Sie wird rot, wenn etwas heute fällig oder schiefgegangen ist.
+Oben auf der Seite **Aufträge** und in der **Übersicht** steht, was gerade auf dich wartet: der nächste Schritt jedes Auftrags, der Kunde und, wenn es eine Frist gibt, bis wann. Ein Klick öffnet den Auftrag an der richtigen Stelle. **Geholt**, **Verpackt**, **Abgegeben** und **Geld ist da** hakst du gleich in der Liste ab. Überfälliges, fehlgeschlagene Drucke und Stornowünsche stehen vorn. Was auf den Kunden wartet oder gerade druckt, ist darunter eingeklappt. Die Zahl bei **Aufträge** in der Leiste zählt dasselbe. Sie wird rot, wenn etwas heute fällig oder schiefgegangen ist.
 
 Die Frist kommt bei eBay-Bestellungen von eBay („Versand bis“), sonst rechnet Layra sie aus (Einstellungen → Automatik).
 
@@ -545,16 +545,19 @@ Jeder Auftrag hat oben die Karte **Ablauf** mit allen Schritten von der Anfrage 
 | Antwort des Kunden | **Antwort ist da** (nur nach einer Rückfrage) | wartet |
 | Druckdatei einlesen | Modell slicen und die Druckdatei auf das Feld ziehen | trägt Druckzeit und Gramm je Filament ein, rechnet Kosten und Preis neu, prüft das Filament im Lager |
 | Angebot senden | Preis prüfen, **Angebot senden** | wählt die Versandart, in die das Paket passt, stellt das Angebot bei eBay ein und schickt dem Kunden PDF und Link |
-| Kunde kauft bei eBay | nichts | merkt den Kauf, erinnert den Kunden einmal, beendet das Angebot, wenn es abgelaufen ist |
+| Kunde kauft bei eBay | nichts. Kauft er nicht dort: **Kunde zahlt anders** | merkt den Kauf, erinnert den Kunden einmal, beendet das Angebot, wenn es abgelaufen ist |
 | Bezahlung | nichts. Zahlt der Käufer nach vier Tagen nicht, kannst du den Kauf bei eBay abbrechen | sagt dir, wie lange die Zahlung schon offen ist |
+| Rechnung | meist nichts, sonst **Rechnung schreiben** | schreibt sie, sobald bei eBay oder Etsy bezahlt ist, und schickt sie dem Kunden per E-Mail |
+| Zahlungseingang | **Geld ist da**, oder **Trotzdem weiter**, wenn du nicht warten willst (nur wenn der Kunde nicht bei eBay oder Etsy zahlt) | nennt Betrag und Frist und meldet sich, wenn sie vorbei ist |
 | Ware aus dem Lager holen | Teil holen, **Geholt**. Fehlt es: **Nicht da, stattdessen drucken** | zeigt den Lagerort |
 | Drucken | Spule einlegen, Druck starten | nennt die passende Spule und wo sie steckt oder liegt, erkennt den Druck, setzt den Auftrag auf „in Arbeit“, meldet einen Fehldruck und übernimmt am Ende die echten Kosten |
-| Kontrollieren und verpacken | **Lieferschein drucken** und beilegen, dann **Verpackt** oder **Nicht in Ordnung, nochmal drucken** | schreibt den Lieferschein mit den Herstellerangaben und sagt Bescheid, wenn derselbe Käufer noch einen offenen Auftrag hat, der mit ins Paket kann |
+| Kontrollieren und verpacken | **Lieferschein und Rechnung drucken** und beilegen, dann **Verpackt** oder **Nicht in Ordnung, nochmal drucken** | gibt beides in einem PDF aus, den Lieferschein mit den Herstellerangaben, und sagt Bescheid, wenn derselbe Käufer noch einen offenen Auftrag hat, der mit ins Paket kann |
 | Versandlabel | Label bei eBay kaufen, PDF hineinziehen, drucken | nennt Größe und Gewicht des Pakets, bringt das Label auf deinen Etikettenbogen |
-| Paket abgeben | **Versand melden** oder, wenn das Label von eBay ist, nur **Ist abgegeben** | holt die Sendungsnummer von eBay |
-| Rechnung schreiben | nur bei Aufträgen ohne eBay und Etsy | schreibt die Rechnung bei eBay- und Etsy-Bestellungen selbst |
+| Paket abgeben | **Versand melden** oder, wenn das Label von eBay ist, nur **Ist abgegeben**. Bei Aufträgen ohne eBay und Etsy dazu die Sendungsnummer eintragen | holt die Sendungsnummer von eBay und schickt sie dem Kunden |
 
-Es stehen nur die Schritte da, die der Auftrag braucht: Ein Artikel aus dem Lager wird nicht gedruckt, ein Auftrag ohne Versand wird übergeben. Zwei Schritte kommen nur im Sonderfall: **Stornowunsch beantworten**, wenn der Käufer bei eBay um einen Abbruch bittet, und **Bestand nach Rückgabe**, wenn eine Bestellung storniert oder erstattet ist. Dort buchst du die Ware mit einem Klick zurück in den Bestand oder hakst ab, dass sie nicht zurückkommt.
+Bei den wichtigen Schritten schreibt Layra dem Kunden von selbst eine E-Mail (siehe E-Mails).
+
+Es stehen nur die Schritte da, die der Auftrag braucht: Ein Artikel aus dem Lager wird nicht gedruckt, ein Auftrag ohne Versand wird bereitgelegt und übergeben. Zwei Schritte kommen nur im Sonderfall: **Stornowunsch beantworten**, wenn der Käufer bei eBay um einen Abbruch bittet, und **Bestand nach Rückgabe**, wenn eine Bestellung storniert oder erstattet ist. Dort buchst du die Ware mit einem Klick zurück in den Bestand oder hakst ab, dass sie nicht zurückkommt.
 
 ### Druckdatei einlesen
 
@@ -578,9 +581,9 @@ Bestellte Artikel, die gedruckt werden müssen, kennt Layra schon: Im Schritt **
 
 Im Schritt **Drucken** stehen alle Drucke des Auftrags. Mit **Lösen** nimmst du einen falschen heraus, unter **Druck von Hand zuordnen** wählst du einen anderen. Sind alle Drucke fertig, ersetzt Layra bei Aufträgen mit einer Position die geschätzten Kosten durch die echten, Fehldrucke eingerechnet. Der Preis für den Kunden ändert sich dadurch nie.
 
-### Lieferschein
+### Lieferschein und Rechnung
 
-Im Schritt **Kontrollieren und verpacken** öffnet **Lieferschein drucken** ein PDF für das Paket. Darauf steht, was drin ist (ohne Preise), dazu die Nummer der eBay-Bestellung, dein Name mit Anschrift und E-Mail als Hersteller und zu jedem Artikel eine Modellnummer. Bei Sonderanfertigungen ist das die Auftragsnummer.
+Im Schritt **Kontrollieren und verpacken** öffnet **Lieferschein und Rechnung drucken** ein PDF mit beidem für das Paket. Gibt es noch keine Rechnung, ist nur der Lieferschein darin. Auf dem Lieferschein steht, was drin ist (ohne Preise), dazu die Nummer der eBay-Bestellung, dein Name mit Anschrift und E-Mail als Hersteller und zu jedem Artikel eine Modellnummer. Bei Sonderanfertigungen ist das die Auftragsnummer.
 
 Die Angaben zum Hersteller und eine Nummer, an der man das Produkt erkennt, verlangt die EU-Verordnung zur Produktsicherheit. Sie gehören auf das Produkt oder, wo das nicht geht, auf die Verpackung oder einen beigelegten Zettel. Firma, Anschrift und E-Mail kommen aus Einstellungen → Firma & Rechnung.
 
@@ -662,8 +665,8 @@ Voraussetzungen bei eBay: Gutscheine gibt es nur mit einem **eBay-Shop-Abo**. Au
 | Angebot gesendet | Angebot per Mail verschickt, der Kauf bei eBay steht aus |
 | offen | angelegt bzw. angenommen, noch nicht begonnen |
 | in Arbeit | wird gedruckt |
-| fertig | fertig, noch nicht abgerechnet |
-| abgerechnet | Rechnung erstellt (setzt Layra automatisch) |
+| fertig | verpackt, noch nicht übergeben |
+| abgerechnet | übergeben oder verschickt, die Rechnung ist geschrieben |
 | storniert | abgesagt |
 
 Den Status setzt Layra selbst, wenn du den Ablauf benutzt. Von Hand ändern kannst du ihn trotzdem jederzeit. Schickst du das Angebot, geht der Auftrag auf **Angebot gesendet**, wenn er auf Anfrage oder offen stand. Ist er schon gekauft, hat er eine Rechnung oder ist er weiter (in Arbeit, fertig), bleibt der Status. Kauft der Kunde das eBay-Angebot, geht der Auftrag wieder auf **offen**, mit dem ersten Druck auf **in Arbeit** und mit **Verpackt** auf **fertig**.
@@ -678,7 +681,17 @@ Verschickt wird es im Ablauf im Schritt **Angebot senden**. Dort stehen Preis, V
 
 Kauft der Kunde nicht, erinnert ihn Layra nach 7 Tagen einmal per E-Mail an das Angebot, mit Link und Gültigkeit. Läuft das Angebot ab, beendet Layra es bei eBay und setzt den Auftrag auf **storniert**, mit einem Vermerk in der internen Notiz. Beides stellst du unter Einstellungen → Automatik ein oder ab. Für Angebote, die vor dem Update auf 2.55 verschickt wurden, passiert nichts davon.
 
-Sagt der Kunde anders zu, zum Beispiel am Telefon, klickst du **Ohne Angebot weiter** oder nach dem Angebot **Kunde zahlt anders**. **Absagen** und **Angebot zurückziehen** beenden ein laufendes eBay-Angebot, stornieren den Auftrag und schicken dem Kunden auf Wunsch eine E-Mail.
+**Absagen** und **Angebot zurückziehen** beenden ein laufendes eBay-Angebot, stornieren den Auftrag und schicken dem Kunden auf Wunsch eine E-Mail.
+
+### Kunde zahlt anders
+
+Kauft der Kunde nicht bei eBay, klickst du im Schritt **Angebot senden** oder **Kunde kauft bei eBay** auf **Kunde zahlt anders** und wählst **Überweisung**, **PayPal** oder **Bar bei der Übergabe**. Layra
+
+- beendet das eBay-Angebot, damit es niemand mehr kaufen kann. Hat der Kunde gerade doch gekauft, sagt Layra dir das und ändert nichts,
+- schreibt die Rechnung und schickt sie dem Kunden. Darin steht, wie der Kunde bezahlt, zum Beispiel mit deiner IBAN oder PayPal-Adresse aus Einstellungen → Firma & Rechnung,
+- wartet mit dem Druck auf das Geld. Ist es da, klickst du **Geld ist da**, dann wird auch die Rechnung als bezahlt eingetragen. Willst du nicht warten, nimmst du **Trotzdem weiter**. Bei Barzahlung wartet Layra nicht.
+
+Ist das Geld schon da, setz den Haken gleich im Fenster. Holt der Kunde die Ware ab, nimmt Layra den Versand aus dem Auftrag. Gebühren für eBay rechnet Layra dann nicht mehr ein.
 
 ### Rückfrage und Absage
 
@@ -690,7 +703,22 @@ Jeder Auftrag hat einen Bereich **Dateien**. Dort liegen die 3D-Dateien aus Shop
 
 ### E-Mails
 
-Unter **E-Mails** siehst du jede Mail, die Layra zu diesem Auftrag verschickt hat (Eingangsbestätigung, Benachrichtigung, Rückfrage, Angebot, Erinnerung, Absage, Rechnung), mit Empfänger und ob der Versand geklappt hat. Fährst du über „fehlgeschlagen“, steht dort der Grund.
+Kunden aus dem Shop und von eigenen Aufträgen hält Layra auf dem Laufenden, wenn im Auftrag eine E-Mail-Adresse steht:
+
+| E-Mail | Wann |
+| --- | --- |
+| Rechnung | sobald sie geschrieben ist, als PDF |
+| Zahlung erhalten | nach **Geld ist da**. Entfällt, wenn schon in der E-Mail mit der Rechnung steht, dass die Zahlung da ist |
+| Druck läuft | 10 Minuten nach dem Start des ersten Drucks. Bricht er vorher ab, geht nichts raus |
+| Druck fertig | wenn alles gedruckt ist |
+| Bereit zur Abholung | nach **Liegt bereit**, wenn der Kunde die Ware abholt |
+| Paket unterwegs | wenn das Paket abgegeben ist, mit der Sendungsnummer, soweit Layra sie kennt |
+
+Jede davon bekommt der Kunde höchstens einmal, auf Deutsch oder Englisch, je nach Sprache der Anfrage. Nach deinem Klick wartet Layra noch eine Minute. So lange steht unter dem Ablauf, was an wen rausgeht, mit **Jetzt senden** und **Nicht senden**. Nimmst du den Schritt zurück, wird auch die E-Mail nicht verschickt. Was ein Drucker auslöst, geht nur zwischen 8 und 21 Uhr raus, nachts wartet es bis zum Morgen. Klappt der Versand nicht, versucht Layra es mehrmals und meldet sich dann unter **Zu tun**.
+
+Abschalten kannst du jede einzeln unter Einstellungen → E-Mail. Wer einen Artikel bei eBay oder Etsy kauft, bekommt von Layra nur die Rechnung, den Rest melden eBay und Etsy selbst.
+
+Unter **E-Mails** im Auftrag siehst du jede Mail, die Layra dazu verschickt hat, mit Empfänger und ob der Versand geklappt hat. Fährst du über „fehlgeschlagen“, steht dort der Grund.
 
 ### eBay-Angebot
 
@@ -754,15 +782,15 @@ Shop-Anfragen, aus denen kein Kauf wurde, löscht Layra nach 180 Tagen von selbs
 
 ## Rechnungen
 
-### Rechnung erstellen
+### Rechnung schreiben
 
-Im Auftrag auf **Rechnung erstellen** klicken, Rechnungsdatum und Liefer-/Leistungsdatum prüfen, optional einen Hinweis eintragen (z. B. „Abholung am 12.12.“). Layra
+Bei Käufen auf eBay und Etsy und bei **Kunde zahlt anders** schreibt Layra die Rechnung selbst. Sonst klickst du im Auftrag auf **Rechnung schreiben**, wählst, wie der Kunde zahlt, prüfst Rechnungsdatum und Liefer-/Leistungsdatum und trägst auf Wunsch einen Hinweis ein (z. B. „Abholung am 12.12.“). Ist das Geld schon da, setz den Haken. Layra
 
 - vergibt eine eindeutige Nummer aus dem Rechnungsdatum und fünf zufälligen Ziffern (z. B. RE-20261225-48213). Ältere Rechnungen behalten ihre Nummer,
 - übernimmt Kunde und Positionen **eingefroren**: spätere Änderungen am Auftrag ändern die Rechnung nicht,
 - setzt das Fälligkeitsdatum (Rechnungsdatum + Zahlungsziel),
-- setzt den Auftrag auf „abgerechnet“
-- und öffnet das PDF in einem neuen Tab zum Drucken oder Speichern.
+- setzt den Auftrag auf „abgerechnet“, wenn die Ware schon übergeben ist,
+- und schickt die Rechnung dem Kunden. Nimmst du den Haken dafür weg, öffnet sich das PDF zum Drucken oder Speichern.
 
 Für eine Rechnung braucht der Auftrag einen Kundennamen und mindestens eine Position.
 
@@ -774,7 +802,7 @@ Die Rechnung ist ein A4-Brief nach DIN 5008 für Fensterumschläge (Falz- und Lo
 - Absenderzeile und Kundenanschrift im Adressfenster, rechts Datum, Leistungsdatum, Auftragsnummer und Fälligkeit
 - Überschrift, Einleitung, Positionstabelle, Gesamtbetrag
 - Hinweis zur Kleinunternehmerregelung (§ 19 UStG), wenn eingestellt
-- Zahlungshinweis: mit IBAN die Bitte um Überweisung mit Rechnungsnummer, bei bezahlten Rechnungen das Zahlungsdatum
+- Zahlungshinweis: je nach Zahlungsart die Bitte um Überweisung mit Rechnungsnummer, um Zahlung per PayPal oder bar bei der Übergabe, bei bezahlten Rechnungen das Zahlungsdatum
 - Fußzeile mit Anschrift, Kontakt, Steuernummer und Bankverbindung
 
 Lange Rechnungen laufen automatisch auf weitere Seiten, mit Seitenzahlen.
@@ -783,17 +811,17 @@ Lange Rechnungen laufen automatisch auf weitere Seiten, mit Seitenzahlen.
 
 In **Rechnungen**:
 
-- **Bezahlt**: Datum des Zahlungseingangs eintragen. Das PDF zeigt danach „Der Betrag wurde am … beglichen“ statt der Zahlungsaufforderung. **Offen** nimmt das zurück.
-- **Stornieren**: Die Rechnung bleibt mit ihrer Nummer erhalten (Rechnungen werden nie gelöscht, damit keine Nummer doppelt vergeben wird) und wird als storniert gekennzeichnet. Für den Auftrag kannst du danach eine neue Rechnung erstellen.
+- **Bezahlt**: Datum des Zahlungseingangs eintragen. Dasselbe macht **Geld ist da** im Ablauf des Auftrags. Das PDF zeigt danach „Der Betrag wurde am … beglichen“ statt der Zahlungsaufforderung. **Offen** nimmt das zurück.
+- **Stornieren**: Die Rechnung bleibt mit ihrer Nummer erhalten (Rechnungen werden nie gelöscht, damit keine Nummer doppelt vergeben wird) und wird als storniert gekennzeichnet. Für den Auftrag kannst du danach eine neue Rechnung schreiben.
 - **Überfällig**: offene Rechnungen nach dem Fälligkeitsdatum sind rot markiert und oben gezählt.
 
 ### Rechnung per Mail
 
-Mit **Per Mail** (in der Rechnungsliste und im Auftrag) schickst du die Rechnung als PDF an den Kunden. Der Text enthält Betrag und Zahlungsziel bzw. den Dank für die Zahlung und lässt sich vorher ändern.
+Rechnungen gehen in der Regel von selbst raus. Mit **Per Mail** (in der Rechnungsliste und im Auftrag) schickst du eine noch einmal oder von Hand. Der Text enthält Betrag und Zahlungsweg bzw. den Dank für die Zahlung und lässt sich vorher ändern.
 
-Bei **eBay- und Etsy-Bestellungen** geht die Rechnung von selbst raus, spätestens etwa eine Minute nachdem Layra die Zahlung gesehen hat (Layra fragt eBay und Etsy alle 10 Minuten ab). Voraussetzung ist ein eingerichtetes Mail-Konto. Jede Rechnung wird nur einmal automatisch verschickt, und nicht mehr, wenn du sie vorher selbst per Mail geschickt hast oder sie storniert ist. Klappt der Versand nicht, versucht Layra es noch viermal. Das Ergebnis steht im Auftrag unter **E-Mails**, auch wenn die Bestellung keine Mailadresse enthält. Abschalten kannst du den Versand unter Einstellungen → eBay und Einstellungen → Etsy.
+Bei **eBay- und Etsy-Bestellungen** geht die Rechnung raus, spätestens etwa eine Minute nachdem Layra die Zahlung gesehen hat (Layra fragt eBay und Etsy alle 10 Minuten ab). Voraussetzung ist ein eingerichtetes Mail-Konto. Jede Rechnung wird nur einmal automatisch verschickt, und nicht mehr, wenn du sie vorher selbst per Mail geschickt hast oder sie storniert ist. Klappt der Versand nicht, versucht Layra es noch viermal. Das Ergebnis steht im Auftrag unter **E-Mails**, auch wenn die Bestellung keine Mailadresse enthält. Abschalten kannst du den Versand unter Einstellungen → eBay und Einstellungen → Etsy.
 
-Rechnungen für andere Aufträge verschickst du immer selbst.
+Bei **allen anderen Aufträgen** geht sie raus, sobald du sie schreibst, wenn der Haken gesetzt ist.
 
 ### Jahresfilter und CSV-Export
 
@@ -819,7 +847,8 @@ Auf der Statusseite im Shop gibt der Kunde seine Anfragenummer und E-Mail-Adress
 
 - Solange das Angebot bei eBay offen ist, stehen dort der Preis, die Gültigkeit und ein Knopf zum Kaufen.
 - Wartest du auf die Antwort zu einer Rückfrage, steht auch das da.
-- Sobald Layra die Sendungsnummer kennt, kann der Kunde das Paket verfolgen.
+- Zahlt er nicht bei eBay, steht dort **Bezahlung**, bis das Geld da ist.
+- Sobald Layra die Sendungsnummer kennt, kann der Kunde das Paket verfolgen. Holt er die Ware ab, steht dort statt des Versands, wann sie bereitliegt.
 - Ist die Anfrage abgesagt oder das Angebot abgelaufen, sieht er das statt der Schritte.
 
 Grundlage ist der Ablauf im Auftrag: Was du dort abhakst, sieht der Kunde beim nächsten Aufruf. Notizen, Dateien und Kosten sieht er nicht.
@@ -894,6 +923,7 @@ Dichten für die Umrechnung von Millimetern in Gramm (PLA 1,24 g/cm³ …). Neue
 - **Logo**: PNG, JPG oder SVG. Am besten nur das Symbol, der Firmenname steht daneben. Mit dem Haken wird es beim Hochladen in Schwarz-Weiß umgewandelt.
 - **Firmenname** (das erste Wort wird fett gedruckt), **Zeile unter dem Namen**, Inhaber, Anschrift, Kontakt.
 - **Steuernummer**, **Bank**, **IBAN**, **BIC**: stehen in der Fußzeile. Ohne IBAN fehlt die Überweisungsbitte.
+- **PayPal**: E-Mail-Adresse oder paypal.me-Link. Steht auf Rechnungen, die per PayPal bezahlt werden.
 - **Rechnungsnummer-Präfix**: `{YYYY}` wird zum Jahr, `{YY}` zur zweistelligen Jahreszahl, `{MM}` zum Monat und `{DD}` zum Tag der Rechnung. Dahinter setzt Layra fünf zufällige Ziffern: `RE-{YYYY}{MM}{DD}-` ergibt RE-20261225-48213.
 - **Zahlungsziel** in Tagen.
 - **Überschrift**, **Einleitung** (`{name}` wird zum Firmennamen) und **Schlusstext** der Rechnung.
@@ -953,7 +983,8 @@ Die Daten bekommst du von deinem Mail-Anbieter (SMTP-Server, Port, Benutzername,
 | Benutzername, Passwort | Zugang zum Postfach. Das gespeicherte Passwort wird nicht angezeigt, ein leeres Feld behält es |
 | Absendername, Absenderadresse | so erscheinen die Mails beim Kunden |
 | Benachrichtigungen an | wohin Hinweise auf neue Anfragen und Bestellungen und die Erinnerungen gehen (leer = Absenderadresse) |
-| Shop-Anfragen automatisch bestätigen | Eingangsbestätigung mit unverbindlichem Preis an den Kunden |
+| Shop-Anfrage ist eingegangen | Eingangsbestätigung mit unverbindlichem Preis an den Kunden |
+| Zahlung ist da, Druck läuft, Druck ist fertig, Paket ist unterwegs | E-Mails an den Kunden zum Stand des Auftrags (Standard: alle an, siehe Aufträge → E-Mails) |
 | Über neue Anfragen benachrichtigen | Mail an dich, mit der 3D-Datei im Anhang (bis 20 MB; lehnt der Mailserver sie ab, kommt die Mail ohne Datei) |
 | Über neue eBay- und Etsy-Bestellungen benachrichtigen | Mail an dich mit Artikeln, Betrag, Zahlungsstand und Lieferadresse, spätestens gut 10 Minuten nach der Bestellung (so oft fragt Layra eBay und Etsy ab). Klappt der Versand nicht, versucht Layra es mehrmals erneut |
 | Kopie (BCC) an mich | jede Mail an Kunden auch an dich |
@@ -978,12 +1009,12 @@ Was Layra bei Aufträgen von selbst macht:
 | Versand nach dem Kauf innerhalb von (Werktage) | Frist für den Versand, wenn eBay keine nennt (Standard: 3) |
 | Shop-Anfragen ohne Kauf löschen nach (Tage) | löscht sie mit Dateien, Mails und Adresse (Standard: 180, frühestens nach 30, mit 0 nie) |
 
-E-Mails an Kunden verschickt Layra dabei nur zwischen 9 und 19 Uhr. Als Werktage zählen Montag bis Samstag, Feiertage kennt Layra nicht. Angebote gehen nie von selbst raus, außer du hast unter Einstellungen → eBay das automatische Einstellen gewählt.
+Die Erinnerung an das Angebot verschickt Layra nur zwischen 9 und 19 Uhr. Als Werktage zählen Montag bis Samstag, Feiertage kennt Layra nicht. Angebote gehen nie von selbst raus, außer du hast unter Einstellungen → eBay das automatische Einstellen gewählt.
 
 ### Shop-Anbindung
 
 - **Shop-Adresse für Layra**: Darüber prüft Layra für den **Systemstatus** oben rechts, ob der Shop erreichbar ist (Abfrage von `/health.php`). Laufen Shop und Layra auf demselben Server, darf das eine interne Adresse sein, z. B. `http://192.168.1.20:8080`. Leer lassen geht auch, dann zeigt Layra nur, wann der Shop sich zuletzt gemeldet hat.
-- **Öffentliche Shop-Adresse für Kunden**: z. B. `https://www.example.de`. Sie steht als Link zur Statusseite in der Eingangsbestätigung an den Kunden und muss mit `https://` anfangen. Ist die Adresse für Layra schon öffentlich, kannst du das Feld leer lassen. Fehlt beides, geht die Mail ohne diesen Link raus.
+- **Öffentliche Shop-Adresse für Kunden**: z. B. `https://www.example.de`. Sie steht als Link zur Statusseite in den E-Mails an den Kunden und muss mit `https://` anfangen. Ist die Adresse für Layra schon öffentlich, kannst du das Feld leer lassen. Fehlt beides, geht die Mail ohne diesen Link raus.
 - **Zugang**: Der Shop meldet sich mit einem **API-Token** mit Berechtigung **Shop** an (siehe API-Tokens). Ein früher hier erzeugter Token wurde beim Update als „Shop (bisheriger Token)“ übernommen und gilt weiter.
 - **Farbe anbieten ab (g Rest)**: Eine Farbe erscheint im Shop nur, wenn eine Spule mindestens so viel Rest hat.
 - **Arbeitszeit je Anfrage**: Zeit für Prüfen, Slicen und Verpacken, wird mit dem Stundensatz berechnet.
@@ -1105,16 +1136,16 @@ Was du an den Anbieter schickst: Name, Details, eBay-Texte, Merkmale, deine Wün
 1. **Aufträge → + Neuer Auftrag**, Kunde eintragen (oder früheren Kunden wählen), speichern.
 2. **+ Artikel …** für jedes Produkt, Menge über **Bearbeiten** anpassen, **+ Versand**.
 3. Drucken. Die Drucke kannst du zusätzlich über **+ Druck hinzufügen** verknüpfen, wenn du die echten Kosten sehen willst, oder den Artikelpreis stehen lassen.
-4. **Rechnung erstellen**, PDF drucken und beilegen.
-5. Bei Zahlungseingang unter **Rechnungen → Bezahlt**.
+4. **Rechnung schreiben**. Beim Verpacken druckst du sie mit dem Lieferschein zusammen aus und legst beides bei.
+5. Ist die Zahlung da, im Ablauf **Geld ist da**.
 
 ### Kundenauftrag mit Angebot
 
 1. **Aufträge → + Neuer Auftrag**, Titel und Kunde eintragen.
 2. Die Druckdatei aus dem Slicer in den Ablauf ziehen. Layra legt die Position mit Preis und Kosten an. Oder du rechnest im **Kalkulator** und nimmst **Zu Auftrag hinzufügen**.
-3. Preis prüfen, **Angebot senden**. Hat der Kunde schon zugesagt, **Ohne Angebot weiter**.
+3. Preis prüfen, **Angebot senden**. Kauft der Kunde nicht bei eBay, **Kunde zahlt anders**.
 4. Drucken. Layra ordnet den Druck zu und trägt die echten Kosten ein.
-5. Verpacken und übergeben. Bei einem Kauf über eBay schreibt Layra die Rechnung, sonst klickst du **Rechnung schreiben**.
+5. Verpacken, Lieferschein und Rechnung beilegen, übergeben oder verschicken. Rechnung und Nachrichten an den Kunden verschickt Layra.
 
 ### Anfrage aus dem Shop
 
@@ -1191,7 +1222,7 @@ Wenn deine eufymake2mqtt-Installation unter einem anderen Topic sendet (z. B. `a
 
 **Der Lagerbestand stimmt nicht.** Spule nachwiegen. Fehldrucke, die nie erfasst wurden, kannst du als manuellen Druck eintragen.
 
-**Ich habe mich auf einer Rechnung vertan.** Rechnung stornieren, Auftrag korrigieren, neue Rechnung erstellen. Die stornierte Rechnung bleibt der Vollständigkeit halber in der Liste.
+**Ich habe mich auf einer Rechnung vertan.** Rechnung stornieren, Auftrag korrigieren, neue Rechnung schreiben. Die stornierte Rechnung bleibt der Vollständigkeit halber in der Liste.
 
 **Kann ich eine Rechnungsnummer selbst festlegen?** Nein, die fünf Ziffern am Ende vergibt Layra zufällig und nie doppelt. Das Präfix stellst du unter Firma & Rechnung ein.
 

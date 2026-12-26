@@ -74,7 +74,7 @@ impl Kind {
 }
 
 struct Writer<'a> {
-    pdf: Pdf,
+    pdf: &'a mut Pdf,
     page: Page,
     y: f64,
     inv: &'a Invoice,
@@ -173,10 +173,34 @@ pub fn render(inv: &Invoice, company: &Company, logo: Option<&[u8]>) -> Result<V
 
 /// Render an invoice, a quote or a delivery note.
 pub fn render_doc(inv: &Invoice, company: &Company, logo: Option<&[u8]>, kind: Kind) -> Result<Vec<u8>, String> {
+    render_docs(&[(inv, kind)], company, logo)
+}
+
+/// Several documents in one PDF, each with its own pages.
+pub fn render_docs(docs: &[(&Invoice, Kind)], company: &Company, logo: Option<&[u8]>) -> Result<Vec<u8>, String> {
+    let titles: Vec<String> = docs.iter().map(|(inv, kind)| format!("{} {}", kind.title(), inv.number)).collect();
+    let mut pdf = Pdf::new(&titles.join(", "));
+    let logo = match logo {
+        Some(png) => {
+            let img = Image::from_png(png)?;
+            let size = (img.width as f64, img.height as f64);
+            Some((pdf.add_image(img), size))
+        }
+        None => None,
+    };
+    for (inv, kind) in docs {
+        draw(&mut pdf, inv, company, logo, *kind);
+    }
+    Ok(pdf.finish())
+}
+
+/// Adds the pages of one document. `logo`: the image in the PDF and its size in pixels.
+fn draw(pdf: &mut Pdf, inv: &Invoice, company: &Company, logo: Option<(usize, (f64, f64))>, kind: Kind) {
     let quote = kind == Kind::Quote;
     let priced = kind != Kind::DeliveryNote;
+    let first_page = pdf.pages.len();
     let mut w = Writer {
-        pdf: Pdf::new(&format!("{} {}", kind.title(), inv.number)),
+        pdf,
         page: Page::default(),
         y: 0.0,
         inv,
@@ -186,10 +210,7 @@ pub fn render_doc(inv: &Invoice, company: &Company, logo: Option<&[u8]>, kind: K
 
     // ---- letterhead: logo, name and tagline left; "Rechnung" and number right
     let mut x = LEFT;
-    if let Some(png) = logo {
-        let img = Image::from_png(png)?;
-        let (iw, ih) = (img.width as f64, img.height as f64);
-        let idx = w.pdf.add_image(img);
+    if let Some((idx, (iw, ih))) = logo {
         // a wide logo (with lettering) gets more room than a square icon
         let scale = (if company.name.is_empty() { 80.0 } else { 45.0 } / iw).min(17.0 / ih);
         let (lw, lh) = (iw * scale, ih * scale);
@@ -242,7 +263,7 @@ pub fn render_doc(inv: &Invoice, company: &Company, logo: Option<&[u8]>, kind: K
         if let Some(o) = inv.order_id {
             info.push(("Auftragsnummer", crate::orders::order_number(o)));
         }
-        if inv.status != "bezahlt" {
+        if inv.status != "bezahlt" && inv.payment != "bar" {
             info.push(("Zahlbar bis", date_de(&inv.due_date)));
         }
     }
@@ -340,8 +361,15 @@ pub fn render_doc(inv: &Invoice, company: &Company, logo: Option<&[u8]>, kind: K
         w.y += 13.0;
     }
 
+    let by = crate::orders::paid_by(&inv.payment);
     let payment = if inv.status == "bezahlt" {
-        format!("Der Betrag wurde am {} beglichen.", inv.paid_date.as_deref().map(date_de).unwrap_or_default())
+        let on = inv.paid_date.as_deref().map(date_de).unwrap_or_default();
+        format!("Der Betrag wurde am {on} {by}{}beglichen.", if by.is_empty() { "" } else { " " })
+    } else if inv.payment == "bar" {
+        "Den Betrag bezahlst du bar bei der Übergabe.".to_string()
+    } else if inv.payment == "paypal" {
+        let to = prefixed(" an ", company.paypal.trim());
+        format!("Bitte bezahle den Betrag bis zum {} per PayPal{to} und gib dabei die Rechnungsnummer {} an.", date_de(&inv.due_date), inv.number)
     } else if !company.iban.trim().is_empty() {
         format!(
             "Bitte überweise den Betrag bis zum {} unter Angabe der Rechnungsnummer {} auf das unten genannte Konto.",
@@ -400,8 +428,8 @@ pub fn render_doc(inv: &Invoice, company: &Company, logo: Option<&[u8]>, kind: K
     if !priced {
         cols[2].1.clear(); // nobody pays with it
     }
-    let pages = w.pdf.pages.len();
-    for (n, page) in w.pdf.pages.iter_mut().enumerate() {
+    let pages = w.pdf.pages.len() - first_page;
+    for (n, page) in w.pdf.pages.iter_mut().skip(first_page).enumerate() {
         page.line(LEFT, 266.0, RIGHT, 266.0, 0.3);
         for (c, (head, lines)) in cols.iter().enumerate() {
             if lines.is_empty() && c > 0 {
@@ -417,7 +445,6 @@ pub fn render_doc(inv: &Invoice, company: &Company, logo: Option<&[u8]>, kind: K
             page.text_right(RIGHT, 292.0, 7.0, Font::Regular, &format!("Seite {} von {pages}", n + 1));
         }
     }
-    Ok(w.pdf.finish())
 }
 
 fn prefixed(prefix: &str, v: &str) -> String {
@@ -432,6 +459,13 @@ fn prefixed(prefix: &str, v: &str) -> String {
 mod tests {
     use super::*;
     use crate::orders::InvoiceItem;
+
+    /// The drawing commands of each page.
+    fn pages(pdf: &[u8]) -> Vec<String> {
+        let start: Vec<usize> = pdf.windows(7).enumerate().filter(|(_, w)| w == b"stream\n").map(|(i, _)| i + 7).collect();
+        let data = start.iter().filter_map(|i| miniz_oxide::inflate::decompress_to_vec_zlib(&pdf[*i..]).ok());
+        data.map(|d| String::from_utf8_lossy(&d).into_owned()).collect()
+    }
 
     #[test]
     fn names_are_no_formulas_in_the_list() {
@@ -473,7 +507,7 @@ mod tests {
                 InvoiceItem { description: "Gehäuse V3 für Sensorplatine, zweifarbig (weiß/rot), inkl. Einlegemuttern M3".into(), quantity: 1.0, unit_price: 34.5, total: 34.5 },
                 InvoiceItem { description: "Versand DHL Paket".into(), quantity: 1.0, unit_price: 5.49, total: 5.49 },
             ],
-            total: 65.97, note: String::new(), status: "offen".into(), paid_date: None, created: String::new(),
+            total: 65.97, note: String::new(), status: "offen".into(), paid_date: None, created: String::new(), payment: String::new(),
         };
         let company = Company {
             name: "Mirra's PrintLab".into(), tagline: "3D-Druck · Shop · eigene STL drucken".into(), owner: "Niklas Linz".into(), street: "Bezirksstraße 109".into(),
@@ -510,11 +544,23 @@ mod tests {
             status: "offen".into(),
             paid_date: None,
             created: String::new(),
+            payment: String::new(),
         };
         let company = Company { name: "Mirra's PrintLab".into(), iban: "DE00 0000".into(), ..Company::default() };
         let pdf = render(&inv, &company, None).unwrap();
         let s = String::from_utf8_lossy(&pdf);
         let count: usize = s.split("/Count ").nth(1).and_then(|r| r.split_whitespace().next()).unwrap().parse().unwrap();
         assert!(count > 1, "multi-page expected, got {count}");
+
+        // with the delivery note in one file: each counts its own pages
+        let short = Invoice { items: inv.items[..1].to_vec(), ..inv.clone() };
+        let pdf = render_docs(&[(&short, Kind::DeliveryNote), (&inv, Kind::Invoice)], &company, None).unwrap();
+        let s = String::from_utf8_lossy(&pdf);
+        assert!(s.contains(&format!("/Count {} ", count + 1)) && s.contains("Lieferschein PL-2026-0001, Rechnung PL-2026-0001"));
+        let pages = pages(&pdf);
+        let numbers: Vec<&str> = pages.iter().map(|p| p.split("(Seite ").nth(1).and_then(|r| r.split(')').next()).unwrap_or("")).collect();
+        let expected: Vec<String> = std::iter::once(String::new()).chain((1..=count).map(|n| format!("{n} von {count}"))).collect();
+        assert_eq!(numbers, expected);
+        assert!(pages[0].contains("(Lieferschein)") && !pages[0].contains("12,99") && pages[1].contains("(Rechnung)"));
     }
 }

@@ -26,7 +26,7 @@ A token has one of two scopes:
 | `GET /api/todo` | what waits for the owner, most urgent first: `{todo:[{order_id, number, name, customer, source, key, title, hint, warn, state, due, days, tick, product_id, job_id}]}`; entries of articles have `order_id` 0, `tick` is the label of the button for steps that only need a tick |
 | `GET/PUT /api/automation` | `{link_prints, stock_prints, quote_within, ship_within, remind_after, end_quotes, delete_requests_after}` |
 | `GET /api/handbook` | user manual (Markdown) |
-| `GET/PUT /api/mail-settings`, `POST /api/mail-test` | SMTP account, notices and reminder of the owner |
+| `GET/PUT /api/mail-settings`, `POST /api/mail-test` | SMTP account, mails to customers, notices and reminder of the owner |
 | `POST /api/reminder` | mail the owner now what is open, returns the number of `points` |
 
 ## Spools, printers and prints
@@ -88,21 +88,25 @@ A token has one of two scopes:
 | `POST /api/orders/{id}/copy` | copy an order |
 | `GET /api/orders/{id}/quote` | quote as PDF |
 | `GET /api/orders/{id}/delivery-note` | delivery note as PDF: the goods without prices, manufacturer, model numbers |
-| `POST /api/orders/{id}/steps` | tick a step of the flow off: `{"step":"packen","done":true}`; `bestand` with `book:true` puts the pieces back on stock, `nachdruck` (optional `item_id`) prints again |
+| `GET /api/orders/{id}/papers` | delivery note and, once there is one, the invoice in one PDF |
+| `POST /api/orders/{id}/steps` | tick a step of the flow off: `{"step":"packen","done":true}`; `bestand` with `book:true` puts the pieces back on stock, `nachdruck` (optional `item_id`) prints again, `zahlung` marks the invoice as paid, with `spaeter` the work goes on before that |
 | `POST /api/orders/{id}/reopen` | take up a cancelled order again where it stood (not those bought on eBay or Etsy) |
 | `POST /api/parcel` | parcel of one piece of an article `{calc?, parts?, product_id?}` → `{parcel, known, suggested, postage, unfit}`: weight and size as text, whether both are known, the cheapest shipping method that fits, else postage of DHL, reasons by the id of the methods that do not fit |
 | `GET/POST /api/shipping-methods`, `PUT/DELETE /api/shipping-methods/{id}` | shipping methods `{name, price, cost, max_g, max_size:[l,w,h], service, …}`; the list adds `limits` (own or known by the name) and the `postage` of DHL |
 | `POST /api/orders/{id}/slice` | read print time and filament from sliced files of the order: `{files:[id], item_id?, pieces?}` |
 | `POST /api/orders/{id}/send-quote` | quote with one click `{ebay, shipping_id?}`: eBay listing, PDF and mail |
 | `GET/POST /api/orders/{id}/message` | suggested mail `?kind=angebot\|rueckfrage\|absage` / send a question or refusal `{kind, mail, to, subject, body}` |
+| `POST /api/orders/{id}/direct-sale` | the customer does not buy on eBay: `{payment:"ueberweisung"\|"paypal"\|"bar", paid, invoice, mail, address, email, shipping_id?}` ends the listing and writes the invoice (`shipping_id` 0 = picked up) |
+| `PUT /api/orders/{id}/parcel` | `{"carrier":"DHL","tracking":"…"}` of a parcel that was not sold on eBay or Etsy |
+| `PUT /api/orders/{id}/customer-mail` | send a waiting mail about the progress now or not at all: `{kind, send}`, `kind` from `flow.mail` of the order |
 | `PUT /api/orders/{id}/discount` | `{"code":"DENNIS10"}` uses a discount code (empty removes it) |
 | `GET/POST /api/discount-codes`, `PUT/DELETE /api/discount-codes/{id}` | discount codes `{code, kind:"prozent"\|"betrag", value, min_total, valid_from, valid_until, max_uses, active, note, ebay}`; list adds `uses`, `given`, `revenue`, `ebay_promotion_id`, `ebay_status`, `ebay_error`. `ebay:true` keeps an eBay coded coupon (Marketing API, private, all listings) in line |
 | `POST /api/discount-codes/ebay-sync` | sync all eBay coupons now (else every 10 minutes) |
 | `GET /api/customers` | customers of earlier orders |
 | `GET /api/invoices/export.csv?year=2026` | invoices as CSV |
 | `POST /api/orders/{id}/files`, `GET/DELETE /api/files/{id}` | files of an order (multipart upload) |
-| `POST /api/orders/{id}/mail-quote`, `POST /api/invoices/{id}/mail` | send quote / invoice as PDF `{to, subject, body}` |
-| `POST /api/orders/{id}/invoice` | create an invoice `{"date","service_date","note"}` |
+| `POST /api/orders/{id}/mail-quote`, `GET/POST /api/invoices/{id}/mail` | send quote / invoice as PDF `{to, subject, body}`, GET suggests the mail with the invoice |
+| `POST /api/orders/{id}/invoice` | write an invoice `{date, service_date, note, payment, paid, mail}`, `mail` sends it to the customer |
 | `GET /api/invoices` | all invoices |
 | `PUT /api/invoices/{id}` | `{"status":"bezahlt","paid_date":"2026-12-05"}` |
 | `GET /api/invoices/{id}/pdf` | invoice as PDF |
@@ -154,5 +158,5 @@ Used by the web shop, with a token of scope `shop` or `admin`.
 | `POST /api/shop/estimate` | `{volume_mm3, area_mm2, size_mm:[x,y,z], material, color, colors?, quality, quantity}` → `{grams, hours, price_per_piece, price, low, high, cost_per_piece, fits, available, binding:false}` (per piece: grams, hours; total: price, low, high). `colors` is for multicolor prints: the color names, `""` for one that is not decided yet; every color after the first adds the surcharge from the settings; `color` is then only the text shown in the order and the mails |
 | `POST /api/shop/discount` | `{code, subtotal?}` → `{valid:true, code, kind:"prozent"\|"betrag", value, min_total, label, amount}` or `{valid:false, code, reason:"unknown"\|"inactive"\|"not_yet"\|"expired"\|"used_up"\|"min_total", message, min_total}` |
 | `POST /api/shop/requests` | multipart: `data` (JSON `{reference, language, customer:{name, email, phone, address}, message, discount_code?, item:{file_name, color_slots?, …estimate fields}}`) and file `stl` (≤ 64 MB) → `{order_id, number, status, estimate, mail:{customer, owner}, discount, discount_error}` (a code that does not fit is noted in the order, the request still goes through) |
-| `GET /api/shop/requests/{number}?email=…` | `{number, status, status_text, status_text_en, ebay_url, steps:[{key:"request"\|"quote"\|"purchase"\|"print"\|"shipping", state:"done"\|"current"\|"open", date, note:""\|"question"\|"payment"\|"printing"}], quote:{total, shipping, valid_until}, tracking:{carrier, number}, closed:""\|"expired"\|"declined"\|"cancelled"}` (`ebay_url` and `quote` while a listing is online, `steps` empty when closed, days as `YYYY-MM-DD`), 404 for unknown number or e-mail |
+| `GET /api/shop/requests/{number}?email=…` | `{number, status, status_text, status_text_en, ebay_url, steps:[{key:"request"\|"quote"\|"purchase"\|"print"\|"shipping", state:"done"\|"current"\|"open", date, note:""\|"question"\|"payment"\|"transfer"\|"printing"\|"direct"\|"pickup"\|"ready"}], quote:{total, shipping, valid_until}, tracking:{carrier, number}, closed:""\|"expired"\|"declined"\|"cancelled"}` (`ebay_url` and `quote` while a listing is online, `steps` empty when closed, days as `YYYY-MM-DD`), 404 for unknown number or e-mail |
 | `POST /api/shop/preview` | multipart: one 3D file (STL, 3MF, OBJ, AMF, ≤ 64 MB) → PNG 1000×1000, drawn in the colors of the file (3MF materials, Bambu/Orca/PrusaSlicer filament colors and painted faces) |

@@ -253,7 +253,7 @@ nav a .cnt.calm { background: var(--accent); }
 .fp { position: relative; margin: 4px 0 10px; padding: 14px 16px; border-radius: var(--radius-in); background: #f5f8fe; box-shadow: inset 0 0 0 1px var(--line); display: grid; gap: 12px; }
 .fp > * { min-width: 0; margin: 0; }
 .fp p { margin: 0; max-width: 90ch; }
-.fp .warn { color: #7c3a06; } .fp .bad { color: var(--bad); }
+.fp .warn, #dlg .warn { color: #7c3a06; } .fp .bad, #fmail .bad { color: var(--bad); }
 @container (min-width: 900px) {
   .flow { display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); gap: 0; }
   .fs { grid-row: 1; grid-template-columns: minmax(0, 1fr); justify-items: center; align-content: start; gap: 6px; padding: 8px 6px; text-align: center; }
@@ -1698,24 +1698,15 @@ async function shipLabelDialog(id) {
   await refresh();
 }
 
-// Compose and send a mail with an invoice as PDF.
-async function invoiceMailDialog(ctx) {
-  const { company: c } = await api("/company");
-  const en = ctx.language === "en";
-  const sig = [c.owner, c.name, c.website].filter((x) => x && x.trim()).join("\n");
-  const firm = c.name || (en ? "us" : "uns");
-  const pay = ctx.paid ? (en ? "The amount has already been paid, thank you!" : "Der Betrag ist bereits bezahlt, vielen Dank!")
-    : (en ? `Please transfer the amount by ${dateDe(ctx.due)}.` : `Bitte überweise den Betrag bis zum ${dateDe(ctx.due)}.`);
-  const subject = en ? `Your invoice ${ctx.number} from ${firm}` : `Deine Rechnung ${ctx.number} von ${firm}`;
-  const body = en ? `Hello ${ctx.name},\n\nplease find invoice ${ctx.number} of ${eur(ctx.total)} attached. ${pay}\n\nBest regards\n${sig}`
-    : `Hallo ${ctx.name},\n\nim Anhang findest du die Rechnung ${ctx.number} über ${eur(ctx.total)}. ${pay}\n\nViele Grüße\n${sig}`;
-  return dialog("Rechnung per Mail senden", `${mailFields(ctx.email, subject, body)}<p class="small muted">Die Rechnung wird als PDF angehängt.</p>`,
+// The mail with an invoice: Layra writes it, here it can be changed.
+async function mailInvoice(id) {
+  const d = await api(`/invoices/${id}/mail`);
+  return dialog("Rechnung per Mail senden", `${mailFields(d.to, d.subject, d.body)}<p class="small muted">Die Rechnung wird als PDF angehängt.</p>`,
     [{ label: "Abbrechen" }, { label: "Senden", cls: "primary", submit: true, action: async () => {
-      await api(`/invoices/${ctx.invoiceId}/mail`, { method: "POST", body: mailText() });
+      await api(`/invoices/${id}/mail`, { method: "POST", body: mailText() });
       toast("E-Mail gesendet"); route();
     }}]);
 }
-const mailInvoice = (o, i) => invoiceMailDialog({ invoiceId: i.id, number: i.number, name: i.customer_name, email: i.customer_email, total: i.total, due: i.due_date, paid: i.status === "bezahlt", language: o.order.language });
 const mailFields = (to, subject, body, extra = "") => `<div class="form">
       <label class="f wide">An<input type="email" name="to" required value="${esc(to)}"></label>
       <label class="f wide">Betreff<input name="subject" required value="${esc(subject)}"></label>
@@ -2040,6 +2031,97 @@ function goodsLines(o, label) {
   return list.length > 1 ? shelf.map((i) => `<div class="fcalc"><strong>${i.quantity > 1 ? `${num(i.quantity, 0)} × ` : ""}${esc(firstLine(i.description))}</strong><button type="button" class="ghost" data-freprint="${i.id}">${label}</button></div>`).join("") : "";
 }
 
+const payments = { ueberweisung: "Überweisung", paypal: "PayPal", bar: "Bar bei der Übergabe" };
+const lastInvoice = (o) => o.invoices.filter((i) => i.status !== "storniert").sort((a, b) => b.id - a.id)[0];
+// what stands in the form right now, saved or not
+const customer = () => { const f = $("#of").elements; return { address: f.customer_address.value.trim(), email: f.customer_email.value.trim() }; };
+// what the customer has to know to pay, if Layra does not know it
+const payGap = (c, pay) => (pay === "paypal" && !c.paypal.trim() ? "PayPal-Adresse" : pay === "ueberweisung" && !c.iban.trim() ? "IBAN" : "");
+const payHint = (gap) => `<span class="warn">Unter <a href="#settings">Einstellungen</a> → Firma & Rechnung steht noch keine ${gap}. Trag sie dort zuerst ein, sonst weiß der Kunde nicht, wohin das Geld soll.</span>`;
+
+// Writes the invoice. How an order from eBay or Etsy was paid, Layra knows.
+async function invoiceDialog(o, flush) {
+  await flush();
+  const { company: c } = await api("/company"), sale = o.ebay_order || o.etsy_order, old = lastInvoice(o), { email } = customer(), mails = o.mail_ready && email;
+  const p = dialog("Rechnung schreiben", `<p class="muted">Kunde und ${o.positions.length === 1 ? "eine Position" : `${o.positions.length} Positionen`} über ${eur(o.total)} kommen auf die Rechnung. Die Nummer vergibt Layra.</p>
+    ${old ? `<p class="warn">Zu diesem Auftrag gibt es schon die Rechnung ${esc(old.number)}. Ist sie falsch, storniere sie zuerst unter „Rechnungen“.</p>` : ""}
+    <div class="form">
+      ${sale ? "" : `<label class="f">Der Kunde zahlt<select name="payment">${Object.entries(payments).map(([k, t]) => `<option value="${k}">${t}</option>`).join("")}</select></label>
+      <label class="small" style="align-self:end;padding-bottom:9px"><input type="checkbox" name="paid"> Das Geld ist schon da</label>`}
+      <label class="f">Rechnungsdatum<input type="date" name="date" value="${today()}"></label>
+      <label class="f">Liefer-/Leistungsdatum<input type="date" name="service_date" value="${today()}"></label>
+      <label class="f wide">Hinweis auf der Rechnung (optional)<textarea name="note" rows="2"></textarea></label>
+      ${mails ? `<label class="wide small"><input type="checkbox" name="mail" checked> Gleich per E-Mail an ${esc(email)} schicken</label>` : ""}
+    </div><p class="small muted" id="invnote" aria-live="polite"></p>`, [{ label: "Abbrechen" }, { label: "Rechnung schreiben", cls: "primary", submit: true, action: async () => {
+      const f = $("#dlgForm").elements, mail = !!(f.mail && f.mail.checked);
+      const r = await api(`/orders/${o.order.id}/invoice`, { method: "POST", body: { date: f.date.value, service_date: f.service_date.value, note: f.note.value, payment: f.payment ? f.payment.value : "", paid: !!(f.paid && f.paid.checked), mail } });
+      flowSel.order = 0;
+      if (mail) toast(`Rechnung geschrieben, sie geht gleich an ${email}`);
+      else { openFile(`/api/invoices/${r.id}/pdf`); toast("Rechnung geschrieben"); }
+      route();
+    }}]);
+  const f = $("#dlgForm").elements;
+  const show = () => {
+    const gap = f.payment && !f.paid.checked ? payGap(c, f.payment.value) : "";
+    $("#invnote").innerHTML = gap ? payHint(gap) : mails ? "" : !o.mail_ready ? "E-Mail ist in Layra noch nicht eingerichtet, die Rechnung öffnet sich als PDF." : "Im Auftrag steht keine E-Mail-Adresse, die Rechnung öffnet sich als PDF.";
+  };
+  if (f.payment) f.payment.onchange = f.paid.onchange = show;
+  show();
+  return p;
+}
+
+// The customer takes it, but does not buy on eBay. `ship` is the chosen shipping method (0 =
+// picked up, null = as it is).
+async function directSaleDialog(o, ship, flush) {
+  await flush();
+  const { company: c } = await api("/company"), had = lastInvoice(o), { address, email } = customer();
+  const goods = o.positions.filter((p) => !isShipping(p.item)).reduce((a, p) => a + p.total, 0);
+  const sent = ship === null ? o.positions.some((p) => isShipping(p.item)) : ship !== 0;
+  const p = dialog("Kunde zahlt anders", `<div class="form">
+      <label class="f wide">Wie zahlt der Kunde?<select name="payment">${Object.entries(payments).map(([k, t]) => `<option value="${k}">${t}</option>`).join("")}</select></label>
+      ${had ? "" : `<label class="wide small"><input type="checkbox" name="paid"> Das Geld ist schon da</label>`}
+      ${sent ? `<label class="wide small" id="dspick"><input type="checkbox" name="pickup"> Der Kunde holt es ab, der Versand fällt weg (dann ${eur(goods)})</label>` : ""}
+      ${address ? "" : `<label class="f wide">Anschrift<textarea name="address" rows="3" placeholder="Straße Nr.&#10;PLZ Ort"></textarea></label>`}
+      ${email ? "" : `<label class="f wide">E-Mail<input type="email" name="email" placeholder="für die Rechnung"></label>`}
+      ${had ? "" : `<label class="wide small"><input type="checkbox" name="invoice" checked> <span id="dsinv"></span></label>`}
+    </div><p class="small muted" id="dsnote" aria-live="polite"></p>`, [{ label: "Abbrechen" }, { label: "Weiter", cls: "primary", submit: true, action: async () => {
+      const invoice = !had && f.invoice.checked, mail = invoice && !!to();
+      const r = await api(`/orders/${o.order.id}/direct-sale`, { method: "POST", body: {
+        payment: f.payment.value, paid: invoice && f.paid.checked, invoice, mail,
+        address: f.address ? f.address.value : "", email: f.email ? f.email.value : "", shipping_id: f.pickup && f.pickup.checked ? 0 : ship,
+      } });
+      flowSel.order = 0;
+      toast(r.invoice ? (mail ? `Rechnung geschrieben, sie geht gleich an ${to()}` : "Rechnung geschrieben") : "Weiter geht es ohne eBay");
+      route();
+    }}]);
+  const f = $("#dlgForm").elements, to = () => (o.mail_ready ? email || f.email.value.trim() : "");
+  const show = () => {
+    const pay = f.payment.value, invoice = !had && f.invoice.checked, paid = invoice && f.paid.checked, gap = invoice && !paid ? payGap(c, pay) : "";
+    if (!had) { f.paid.disabled = !invoice; $("#dsinv").textContent = to() ? `Rechnung schreiben und per E-Mail an ${to()} schicken` : "Rechnung schreiben"; }
+    $("#dsnote").innerHTML = [
+      o.ebay && o.ebay.status === "aktiv" ? "Das eBay-Angebot wird beendet, damit es niemand mehr kaufen kann." : "",
+      gap ? payHint(gap) : !invoice ? "" : paid ? "Danach geht es gleich mit dem Druck weiter." : pay === "bar" ? "Der Druck muss nicht auf das Geld warten." : "Der Druck wartet dann, bis du im Schritt „Zahlungseingang“ sagst, dass das Geld da ist.",
+    ].filter(Boolean).join(" ");
+  };
+  // who pays in cash usually comes by
+  f.payment.onchange = () => { if (f.pickup) f.pickup.checked = f.payment.value === "bar"; show(); };
+  for (const el of [f.paid, f.invoice]) if (el) el.onchange = show;
+  if (f.email) f.email.oninput = show;
+  show();
+  return p;
+}
+
+// The next mail to the customer about the order: it can still be stopped, or it did not go out.
+function mailLine(o) {
+  const m = o.flow.mail;
+  if (!m) return "";
+  const t = new Date(m.at), at = t.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+  const when = t - Date.now() < 90000 ? "gleich" : `${t.toDateString() === new Date().toDateString() ? "" : `am ${shortDay(m.at)} `}um ${at} Uhr`;
+  const failed = m.status === "fehler", why = failed && o.mails.find((x) => x.kind === m.kind && x.error);
+  return `<div class="row small" id="fmail" style="margin-top:12px"><span class="${failed ? "bad" : "muted"}">${failed ? `Die E-Mail „${esc(m.title)}“ an ${esc(m.to)} ging nicht raus${why ? `: ${esc(why.error)}` : "."}` : `Die E-Mail „${esc(m.title)}“ geht ${when} an ${esc(m.to)} raus.`}</span>
+    <button type="button" class="ghost" data-fmail="1">${failed ? "Noch einmal senden" : "Jetzt senden"}</button><button type="button" class="ghost" data-fmail="">Nicht senden</button></div>`;
+}
+
 function flowPanel(c, s) {
   const { o, ships } = c, ord = o.order, done = s.state === "done", sale = o.ebay_order || o.etsy_order;
   const act = (k, label, cls = "", title = "") => `<button type="button" class="${cls}" data-fa="${k}"${title ? ` title="${esc(title)}"` : ""}>${label}</button>`;
@@ -2079,13 +2161,13 @@ function flowPanel(c, s) {
         <div id="fqpar"></div>
         ${canList ? `<label class="small"><input type="checkbox" id="fqebay" checked> Bei eBay reserviert einstellen${to ? " und den Link mitschicken" : ""}</label>` : `<p class="small muted">eBay ist noch nicht verbunden. Das Angebot geht nur per E-Mail raus.</p>`}
         <p class="small muted">${to ? `Geht an ${esc(ord.customer_email)}, mit dem Angebot als PDF.` : !o.mail_ready ? "E-Mail ist in Layra noch nicht eingerichtet, das Angebot wird nur bei eBay eingestellt." : "Im Auftrag steht keine E-Mail-Adresse, das Angebot wird nur bei eBay eingestellt."}${o.profit ? ` Nach Kosten und Gebühren bleiben dir etwa ${eur(o.profit)}.` : ""}</p>`;
-      b = act("send", "Angebot senden", "primary") + (to ? act("text", "Text ansehen") : "") + act("pdf", "PDF ansehen") + act("ok", "Ohne Angebot weiter", "ghost", "Der Kunde hat schon zugesagt") + act("decline", "Absagen", no);
+      b = act("send", "Angebot senden", "primary") + (to ? act("text", "Text ansehen") : "") + act("pdf", "PDF ansehen") + act("direct", "Kunde zahlt anders", "ghost", "Der Kunde hat zugesagt und kauft nicht bei eBay") + act("decline", "Absagen", no);
       break;
     }
     case "kauf":
       if (sale) { b = link(sale.url, o.ebay_order ? "Bei eBay öffnen" : "Bei Etsy öffnen"); break; }
       if (o.ebay && o.ebay.url) main = `<p>${link(o.ebay.url, esc(o.ebay.url), "")} <span class="small muted">${eur(o.ebay.price)} zzgl. Versand</span></p>`;
-      if (!done) b = (o.ebay && o.ebay.status === "aktiv" ? act("copylink", "Link kopieren") : "") + act("text", "Angebot noch einmal senden") + act("ok", "Kunde zahlt anders", "ghost", "Zusage ohne Kauf bei eBay") + act("decline", "Angebot zurückziehen", no);
+      if (!done) b = (o.ebay && o.ebay.status === "aktiv" ? act("copylink", "Link kopieren") : "") + act("text", "Angebot noch einmal senden") + act("direct", "Kunde zahlt anders", "ghost", "Zusage ohne Kauf bei eBay") + act("decline", "Angebot zurückziehen", no);
       break;
     case "holen":
       main = goodsLines(o, "Nicht da, drucken");
@@ -2100,7 +2182,7 @@ function flowPanel(c, s) {
     }
     case "packen":
       main = (done || !o.same_parcel.length ? "" : `<p class="warn">Vom selben Käufer ist noch offen: ${o.same_parcel.map((x) => `<a href="#order-${x.id}">${esc(x.number)} ${esc(x.title)}</a>`).join(", ")}. Beides passt vielleicht in ein Paket.</p>`) + goodsLines(o, "Nochmal drucken");
-      b = (done ? "" : act("ok", "Verpackt", "primary")) + act("slip", "Lieferschein drucken", "", "Für das Paket, ohne Preise, mit Hersteller und Modellnummer") + (main.includes("data-freprint") ? "" : act("reprint", "Nicht in Ordnung, nochmal drucken", "ghost"));
+      b = (done ? "" : act("ok", o.flow.steps.some((x) => x.key === "label") ? "Verpackt" : "Liegt bereit", "primary")) + act("slip", lastInvoice(o) ? "Lieferschein und Rechnung drucken" : "Lieferschein drucken", "", `Ein PDF${lastInvoice(o) ? " mit beidem" : ""} für das Paket. Der Lieferschein ist ohne Preise, mit Hersteller und Modellnummer.`) + (main.includes("data-freprint") ? "" : act("reprint", "Nicht in Ordnung, nochmal drucken", "ghost"));
       break;
     case "label": {
       const labels = o.ship_labels.filter((l) => !l.old);
@@ -2109,21 +2191,29 @@ function flowPanel(c, s) {
       b = (sale && !done ? link(sale.url, o.ebay_order ? "Bei eBay kaufen" : "Bei Etsy öffnen", labels.length ? "btn" : "btn primary") : "") + (done ? "" : act("ok", "Ohne Label weiter", "ghost"));
       break;
     }
-    case "versand":
-      if (done) break;
+    case "versand": {
+      // a parcel that eBay and Etsy know nothing about
+      const own = !sale && o.flow.steps.some((x) => x.key === "label"), known = o.shipment.tracking;
+      if (own) main = `<div class="form" style="max-width:640px"><label class="f">Versand mit<select id="fcar">${o.carriers.map((x) => `<option value="${x.code}" ${x.code === o.shipment.carrier ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label>
+          <label class="f">Sendungsnummer<input id="ftrk" placeholder="optional" value="${esc(known)}"></label></div>${done || known ? "" : `<p class="small muted">Die Nummer steht auf dem Label. ${o.mail_ready && ord.customer_email ? "Layra schickt sie dem Kunden mit." : "Du findest sie dann hier wieder."}</p>`}`;
+      if (done) { b = own ? act("parcel", "Sendungsnummer speichern", "ghost") : ""; break; }
       if (sale && !s.manual) {
         main = `<div class="form" style="max-width:640px"><label class="f">Versand mit<select id="fcar">${o.carriers.map((x) => `<option value="${x.code}">${esc(x.name)}</option>`).join("")}</select></label>
           <label class="f">Sendungsnummer<input id="ftrk" placeholder="optional"></label></div>
           <p class="small muted">${o.ebay_order ? "Kaufst du das Label bei eBay, musst du hier nichts eintragen: Layra holt die Sendungsnummer beim nächsten Abgleich." : "Etsy zeigt dem Käufer dann die Sendungsverfolgung."}</p>`;
         b = act("ship", "Versand melden", "primary");
-      } else b = act("ok", s.title === "Übergeben" ? "Übergeben" : "Ist abgegeben", "primary");
+      } else b = act(own ? "handed" : "ok", s.title === "Übergeben" ? "Übergeben" : "Ist abgegeben", "primary");
       break;
-    case "rechnung":
-      if (sale) {
-        const inv = o.invoices.find((i) => i.status === "bezahlt");
-        b = done || !inv ? "" : (o.mail_ready ? act("mailinv", "Rechnung per Mail senden", "primary") : "") + link(`/api/invoices/${inv.id}/pdf`, "PDF öffnen") + act("ok", "Käufer hat sie", "ghost", "Zum Beispiel über eine Nachricht bei eBay geschickt");
-      }
-      else b = done ? "" : act("invoice", "Rechnung schreiben", "primary") + act("ok", "Ohne Rechnung", "ghost");
+    }
+    case "rechnung": {
+      const inv = lastInvoice(o), sent = inv && o.mails.some((m) => m.kind === "rechnung" && !m.error && m.created >= inv.created);
+      if (inv) b = link(`/api/invoices/${inv.id}/pdf`, "Rechnung öffnen") + (o.mail_ready ? act("mailinv", sent ? "Noch einmal per E-Mail senden" : "Per E-Mail senden", done ? "" : "primary") : "") + (done ? "" : act("ok", "Kunde hat sie", "ghost", sale ? "Zum Beispiel über eine Nachricht bei eBay geschickt" : "Zum Beispiel ausgedruckt"));
+      else if (!done && s.state !== "waiting") b = act("invoice", "Rechnung schreiben", "primary") + act("ok", "Ohne Rechnung", "ghost");
+      break;
+    }
+    case "zahlung":
+      // paid in cash with the goods, or the owner went on: the last step
+      if (!done) b = act("ok", "Geld ist da", "primary") + (o.flow.steps.at(-1).key === "zahlung" ? "" : act("later", "Trotzdem weiter", "ghost", "Der Druck wartet dann nicht auf das Geld")) + (o.mail_ready ? act("mailinv", "Rechnung noch einmal senden", "ghost") : "");
       break;
     case "bestand":
       b = done ? "" : act("book", "Zurück in den Bestand", "primary") + act("ok", "Kommt nicht zurück", "ghost");
@@ -2135,7 +2225,8 @@ function flowPanel(c, s) {
   const other = sale && sale.asked_by && s.key === o.flow.current ? `<p class="warn">Angefragt hatte ${esc(sale.asked_by)}, gekauft hat ${esc(ord.customer_name)}. Kennst du den Käufer nicht, brich den Kauf bei eBay ab und nimm bei „Artikel wiedereinstellen?“ Nein. Danach kannst du das Angebot neu senden.</p>` : "";
   // the price stands in the fields already
   const hint = s.key === "angebot" && s.state === "open" && /^\d/.test(s.hint) ? "" : s.hint;
-  const text = [done && s.at ? `Erledigt am ${dt(s.at)}.` : "", hint].filter(Boolean).join(" ") || (done ? "Erledigt." : "");
+  const at = s.at.length > 10 ? dt(s.at) : dateDe(s.at);
+  const text = [done && s.at ? `${s.key === "zahlung" ? "Da seit" : "Erledigt am"} ${at}.` : "", hint].filter(Boolean).join(" ") || (done ? "Erledigt." : "");
   return `${text ? `<p class="${s.state === "problem" ? "bad" : ""}">${esc(text)}</p>` : ""}${other}${warn}${main}${b ? `<div class="row">${b}</div>` : ""}`;
 }
 
@@ -2148,7 +2239,7 @@ function flowCard(c) {
   const icon = (s, i) => ({ done: "✓", problem: "!", waiting: s.key === f.current ? "…" : i + 1, running: "" })[s.state] ?? i + 1;
   return `<div class="card" id="flowcard"><div class="row" style="margin-bottom:10px"><h3 style="margin:0">Ablauf</h3>${f.current ? dueBadge(f.due) : `<span class="badge b-ok">alles erledigt</span>`}${again}</div>
     <div class="flow" style="--n:${f.steps.length};--i:${at}">${f.steps.map((s, i) => `<button type="button" class="fs ${s.state}${i ? "" : " first"}${s.key === f.current ? " now" : ""}${i === at ? " sel" : ""}" data-fs="${s.key}" style="order:${2 * i}" ${s.key === f.current ? `aria-current="step"` : ""} aria-expanded="${i === at}"><span class="fi" aria-hidden="true">${icon(s, i)}</span><span>${esc(s.title)}</span><span class="fd">${s.state === "done" && s.at ? shortDay(s.at) : ""}</span></button>`).join("")}
-      ${at >= 0 ? `<div class="fp" style="order:${2 * at + 1}">${flowPanel(c, f.steps[at])}</div>` : ""}</div></div>`;
+      ${at >= 0 ? `<div class="fp" style="order:${2 * at + 1}">${flowPanel(c, f.steps[at])}</div>` : ""}</div>${mailLine(c.o)}</div>`;
 }
 
 function bindFlow(c) {
@@ -2164,6 +2255,7 @@ function bindFlow(c) {
   const go = async (fn, msg) => { await c.flush(); await fn(); flowSel.order = 0; if (msg) toast(msg); route(); };
   const tick = (key, more = {}) => go(() => api(`/orders/${id}/steps`, { method: "POST", body: { step: key, ...more } }));
   const shipping = () => { const v = $("#fqship") ? $("#fqship").value : ""; return v === "" ? null : +v; };
+  const sentWith = () => api(`/orders/${id}/parcel`, { method: "PUT", body: { carrier: $("#fcar").value, tracking: $("#ftrk").value } });
   const reprint = (item) => go(async () => {
     const r = await api(`/orders/${id}/steps`, { method: "POST", body: { step: "nachdruck", item_id: item } });
     if (r.stock > 0) setTimeout(() => toast(`Layra führt davon noch ${num(r.stock, 0)} Stück im Bestand. Stimmt das nicht, korrigier es im Inventar.`, false, 6000), 50);
@@ -2173,7 +2265,10 @@ function bindFlow(c) {
     book: () => go(() => api(`/orders/${id}/steps`, { method: "POST", body: { step: "bestand", book: true } }), "Zurück in den Bestand gebucht"),
     ask: async () => { await c.flush(); customerDialog(o, "rueckfrage"); },
     decline: async () => { await c.flush(); customerDialog(o, "absage"); },
-    calc: () => itemCalcDialog(c.calcItem), item: () => itemDialog(id, null), invoice: () => $("#oinv").click(), mailinv: async () => { await c.flush(); mailInvoice(o, o.invoices.find((i) => i.status === "bezahlt")); }, pdf: () => $("#oquote").click(), slip: () => window.open(`/api/orders/${id}/delivery-note`, "_blank"),
+    calc: () => itemCalcDialog(c.calcItem), item: () => itemDialog(id, null), invoice: () => invoiceDialog(o, c.flush), mailinv: async () => { await c.flush(); mailInvoice(lastInvoice(o).id); }, pdf: () => $("#oquote").click(), slip: () => openFile(`/api/orders/${id}/papers`),
+    direct: () => directSaleDialog(o, shipping(), c.flush), later: () => tick("spaeter"),
+    parcel: () => go(sentWith, "Sendungsnummer gespeichert"),
+    handed: () => go(async () => { await sentWith(); await api(`/orders/${id}/steps`, { method: "POST", body: { step } }); }),
     copylink: async () => { try { await navigator.clipboard.writeText(o.ebay.url); toast("Link kopiert"); } catch { toast(o.ebay.url); } },
     text: async () => { await c.flush(); quoteMailDialog(o, shipping(), $("#fqebay") ? $("#fqebay").checked : undefined); },
     send: async () => {
@@ -2189,6 +2284,12 @@ function bindFlow(c) {
     ship: () => go(() => api(`/orders/${id}/${o.ebay_order ? "ebay" : "etsy"}/ship`, { method: "POST", body: { carrier: $("#fcar").value, tracking: $("#ftrk").value } }), `Versand an ${o.ebay_order ? "eBay" : "Etsy"} gemeldet`),
   };
   card.querySelectorAll("[data-fa]").forEach((b) => (b.onclick = () => acts[b.dataset.fa]()));
+  card.querySelectorAll("[data-fmail]").forEach((b) => (b.onclick = async () => {
+    const m = o.flow.mail, send = !!b.dataset.fmail;
+    await c.flush();
+    try { await api(`/orders/${id}/customer-mail`, { method: "PUT", body: { kind: m.kind, send } }); toast(send ? `„${m.title}“ geht jetzt raus` : `„${m.title}“ wird nicht verschickt`); } catch { /* sent in the meantime */ }
+    route();
+  }));
   bindDrop($("#fslice"), async (files) => { await c.flush(); uploadOrderFiles(id, files, true); });
   bindDrop($("#flabel"), async (files) => { await c.flush(); uploadLabel(id, files); });
   bindLabels(card);
@@ -2248,7 +2349,7 @@ views.order = async (id) => {
   const flow = { o, ships, jobs: jobs.jobs, calcItem: made && made.item.id, flush: async () => { if (dirty) await save(); } };
   view.innerHTML = `
     <div class="head"><div class="row"><a href="#orders" class="small" style="text-decoration:none">← Aufträge</a><h2 style="margin-left:8px">Auftrag ${o.number}</h2>${badge(orderStatus, ord.status)}</div>
-      <div class="row"><button class="danger" id="odel">Löschen</button><button id="ocopy" title="Neuer Auftrag mit denselben Positionen">Kopieren</button><button id="oquote" title="Angebot als PDF, wird nicht gespeichert">Angebot (PDF)</button>${o.mail_ready && !inFlow("angebot") && !o.ebay_order && !o.etsy_order ? `<button id="oquotemail" title="Angebot als PDF an den Kunden schicken">Angebot per Mail</button>` : ""}<button id="oinv">Rechnung erstellen</button></div></div>
+      <div class="row"><button class="danger" id="odel">Löschen</button><button id="ocopy" title="Neuer Auftrag mit denselben Positionen">Kopieren</button><button id="oquote" title="Angebot als PDF, wird nicht gespeichert">Angebot (PDF)</button>${o.mail_ready && !inFlow("angebot") && !o.ebay_order && !o.etsy_order ? `<button id="oquotemail" title="Angebot als PDF an den Kunden schicken">Angebot per Mail</button>` : ""}<button id="oinv">Rechnung schreiben</button></div></div>
     ${flowCard(flow)}
     <div class="grid ordergrid" style="align-items:start">
       <form class="card" id="of"><h3>Kunde & Auftrag</h3><div class="form" style="grid-template-columns:1fr">
@@ -2304,13 +2405,13 @@ views.order = async (id) => {
             <td class="num">${isModel(f.name) ? `<button class="ghost" data-flib="${f.id}" title="Datei in die Modell-Bibliothek übernehmen">In Bibliothek</button>` : ""}<button class="ghost danger" data-fdel="${f.id}">Löschen</button></td></tr>`).join("")}</tbody></table>`
           : `<div class="muted small">Keine Dateien. Hier landen die 3D-Dateien aus Shop-Anfragen und deine Druckdateien. Aus einer Druckdatei liest Layra Druckzeit und Filament.</div>`}
         </div>
-        ${o.mails.length ? `<div class="card"><h3>E-Mails</h3><table><tbody>${o.mails.map((m) => `<tr><td class="small">${dt(m.created)}</td><td>${esc({ bestaetigung: "Eingangsbestätigung", benachrichtigung: "Benachrichtigung an dich", angebot: "Angebot", rueckfrage: "Rückfrage", erinnerung: "Erinnerung", absage: "Absage", rechnung: "Rechnung" }[m.kind] || m.kind)}</td>
+        ${o.mails.length ? `<div class="card"><h3>E-Mails</h3><table><tbody>${o.mails.map((m) => `<tr><td class="small">${dt(m.created)}</td><td>${esc({ bestaetigung: "Eingangsbestätigung", benachrichtigung: "Benachrichtigung an dich", angebot: "Angebot", rueckfrage: "Rückfrage", erinnerung: "Erinnerung", absage: "Absage", rechnung: "Rechnung", bezahlt: "Zahlung erhalten", druck_start: "Druck läuft", druck_fertig: "Druck fertig", abholbereit: "Bereit zur Abholung", versendet: "Paket unterwegs" }[m.kind] || m.kind)}</td>
           <td class="small">${esc(m.recipient)}</td><td>${m.error ? `<span class="badge b-bad" title="${esc(m.error)}">fehlgeschlagen</span>` : `<span class="badge b-ok">gesendet</span>`}</td></tr>`).join("")}</tbody></table></div>` : ""}
         <div class="card"><h3>Rechnungen zu diesem Auftrag</h3>
           ${o.invoices.length ? `<table><thead><tr><th>Nr.</th><th>Datum</th><th class="num">Betrag</th><th>Status</th><th></th></tr></thead><tbody>
             ${o.invoices.map((i) => `<tr><td><strong>${esc(i.number)}</strong></td><td>${dateDe(i.date)}</td><td class="num">${eur(i.total)}</td><td>${badge(invoiceStatus, i.status)}</td>
             <td class="num"><a class="btn" href="/api/invoices/${i.id}/pdf" target="_blank">PDF</a>${o.mail_ready && i.status !== "storniert" ? `<button class="ghost" data-imail="${i.id}">Per Mail</button>` : ""}</td></tr>`).join("")}</tbody></table>`
-          : `<div class="muted small">Noch keine Rechnung. „Rechnung erstellen“ friert Kunde und Positionen ein und vergibt die nächste Rechnungsnummer.</div>`}
+          : `<div class="muted small">Noch keine Rechnung. „Rechnung schreiben“ friert Kunde und Positionen ein und vergibt die Rechnungsnummer.</div>`}
         </div>
       </div>
     </div>`;
@@ -2378,7 +2479,7 @@ views.order = async (id) => {
     if (!o.positions.length) { toast("Der Auftrag hat keine Positionen", true); return; }
     await flow.flush(); quoteMailDialog(o, null);
   };
-  view.querySelectorAll("[data-imail]").forEach((b) => (b.onclick = () => mailInvoice(o, o.invoices.find((x) => x.id === +b.dataset.imail))));
+  view.querySelectorAll("[data-imail]").forEach((b) => (b.onclick = async () => { await flow.flush(); mailInvoice(+b.dataset.imail); }));
   const ebayGo = async (btn, path, msg) => {
     btn.disabled = true; btn.textContent = "bitte warten …";
     try { await api(path, { method: "POST" }); toast(msg); } catch { /* toast shown */ }
@@ -2422,20 +2523,9 @@ views.order = async (id) => {
     if (!(await confirmDlg("Auftrag löschen?", `Auftrag ${o.number} wird mit Positionen, Dateien und Mails gelöscht${o.ebay && o.ebay.status === "aktiv" ? ", das eBay-Angebot wird beendet" : ""}. Die Drucke und bereits erstellte Rechnungen bleiben erhalten.`))) return;
     await api(`/orders/${id}`, { method: "DELETE" }); location.hash = "#orders";
   };
-  $("#oinv").onclick = async () => {
-    await flow.flush();
-    await dialog("Rechnung erstellen", `<p class="muted">Kunde und ${o.positions.length} Position(en) über ${eur(o.total)} werden auf die Rechnung übernommen. Die Rechnungsnummer vergibt Layra automatisch.</p>
-      <div class="form"><label class="f">Rechnungsdatum<input type="date" name="date" value="${today()}"></label>
-      <label class="f">Liefer-/Leistungsdatum<input type="date" name="service_date" value="${today()}"></label>
-      <label class="f wide">Hinweis auf der Rechnung (optional)<textarea name="note" rows="2"></textarea></label></div>`,
-      [{ label: "Abbrechen" }, { label: "Rechnung erstellen", cls: "primary", action: async () => {
-        const f = $("#dlgForm").elements;
-        const r = await api(`/orders/${id}/invoice`, { method: "POST", body: { date: f.date.value, service_date: f.service_date.value, note: f.note.value } });
-        openFile(`/api/invoices/${r.id}/pdf`); toast("Rechnung erstellt"); route();
-      }}]);
-  };
+  $("#oinv").onclick = () => invoiceDialog(o, flow.flush);
   // bought, printed, shipped: show it without a reload, but never while something is being typed
-  const mark = (x) => JSON.stringify([x.order.status, x.flow.steps.map((s) => [s.key, s.state, s.hint]), x.flow.prints.map((p) => p.status), x.mails.length, x.ebay && x.ebay.status]);
+  const mark = (x) => JSON.stringify([x.order.status, x.flow.steps.map((s) => [s.key, s.state, s.hint]), x.flow.prints.map((p) => p.status), x.flow.mail && [x.flow.mail.kind, x.flow.mail.status], x.mails.length, x.ebay && x.ebay.status]);
   const seen = mark(o);
   timer = setInterval(async () => {
     const busy = () => dirty || $("#dlg").open || document.hidden || /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName);
@@ -2478,8 +2568,7 @@ views.invoices = async () => {
     </div>`;
   $("#invyear").onchange = (e) => { views.invoices.year = e.target.value; views.invoices(); };
   view.querySelectorAll("[data-imail]").forEach((b) => (b.onclick = () => {
-    const i = r.invoices.find((x) => x.id === +b.dataset.imail);
-    invoiceMailDialog({ invoiceId: i.id, number: i.number, name: i.customer_name, email: i.customer_email, total: i.total, due: i.due_date, paid: i.status === "bezahlt", language: "de" });
+    mailInvoice(+b.dataset.imail);
   }));
   view.querySelectorAll("[data-paid]").forEach((b) => (b.onclick = () => dialog("Als bezahlt markieren", `<label class="f">Zahlungseingang<input type="date" name="d" value="${today()}"></label>`,
     [{ label: "Abbrechen" }, { label: "Bezahlt", cls: "primary", action: async () => {
@@ -4106,6 +4195,7 @@ views.settings = async () => {
           ${cf("bank", "Bank")}
           ${cf("iban", "IBAN")}
           ${cf("bic", "BIC")}
+          ${cf("paypal", "PayPal (E-Mail oder paypal.me-Link)")}
           ${cf("invoice_prefix", "Rechnungsnummer-Präfix", "RE-{YYYY}{MM}{DD}-")}
           <label class="f">Zahlungsziel (Tage)<input type="number" min="0" step="1" name="payment_days" value="${c.payment_days}"></label>
           ${cf("greeting", "Überschrift", "", true)}
@@ -4160,7 +4250,7 @@ views.settings = async () => {
         <div class="row" style="margin-top:14px"><span class="small muted">0 schaltet das Erinnern oder das Löschen aus. Deine eigene Erinnerung stellst du unter E-Mail ein.</span><span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
       </form>
       <form class="card" id="mailf"><h3>E-Mail</h3>
-        <div class="small muted" style="margin-bottom:10px">Damit verschickt Layra Eingangsbestätigungen für Shop-Anfragen, Angebote und Rechnungen. Außerdem sagt Layra dir Bescheid, wenn eine Anfrage oder Bestellung eingeht, und erinnert dich an Offenes. Die Zugangsdaten bekommst du von deinem Mail-Anbieter (SMTP).</div>
+        <div class="small muted" style="margin-bottom:10px">Damit verschickt Layra alle E-Mails an deine Kunden: Eingangsbestätigung, Angebot, Rechnung und wie weit der Auftrag ist. Außerdem sagt Layra dir Bescheid, wenn eine Anfrage oder Bestellung eingeht, und erinnert dich an Offenes. Die Zugangsdaten bekommst du von deinem Mail-Anbieter (SMTP).</div>
         <div class="form">
           <label class="f">SMTP-Server<input name="host" value="${esc(ml.host)}" placeholder="z. B. smtp.strato.de"></label>
           <label class="f">Port<input type="number" name="port" min="1" max="65535" value="${ml.port}"></label>
@@ -4171,8 +4261,15 @@ views.settings = async () => {
           <label class="f">Absenderadresse<input type="email" name="from_email" value="${esc(ml.from_email)}" placeholder="info@…"></label>
           <label class="f">Benachrichtigungen an<input type="email" name="owner_email" value="${esc(ml.owner_email)}" placeholder="leer = Absenderadresse"></label>
         </div>
-        <div style="margin-top:12px;display:grid;gap:6px">
-          <label class="small"><input type="checkbox" name="confirm_requests" ${ml.confirm_requests ? "checked" : ""}> Shop-Anfragen dem Kunden automatisch bestätigen (mit unverbindlichem Richtpreis)</label>
+        <div style="margin-top:14px;display:grid;gap:6px">
+          <strong class="small">E-Mails an Kunden</strong>
+          <label class="small"><input type="checkbox" name="confirm_requests" ${ml.confirm_requests ? "checked" : ""}> Shop-Anfrage ist eingegangen (mit unverbindlichem Richtpreis)</label>
+          <label class="small"><input type="checkbox" name="tell_paid" ${ml.tell_paid ? "checked" : ""}> Zahlung ist da</label>
+          <label class="small"><input type="checkbox" name="tell_printing" ${ml.tell_printing ? "checked" : ""}> Druck läuft</label>
+          <label class="small"><input type="checkbox" name="tell_printed" ${ml.tell_printed ? "checked" : ""}> Druck ist fertig</label>
+          <label class="small"><input type="checkbox" name="tell_shipped" ${ml.tell_shipped ? "checked" : ""}> Paket ist unterwegs oder liegt zur Abholung bereit</label>
+          <div class="small muted">Das bekommen Kunden aus dem Shop und von eigenen Aufträgen, jede E-Mail nur einmal. Wer einen Artikel bei eBay oder Etsy kauft, bekommt die Meldungen schon von dort.</div>
+          <strong class="small" style="margin-top:8px">E-Mails an dich</strong>
           <label class="small"><input type="checkbox" name="notify_owner" ${ml.notify_owner ? "checked" : ""}> Mich über neue Shop-Anfragen benachrichtigen (mit 3D-Datei im Anhang)</label>
           <label class="small"><input type="checkbox" name="notify_orders" ${ml.notify_orders ? "checked" : ""}> Mich über neue eBay- und Etsy-Bestellungen benachrichtigen</label>
           <label class="small"><input type="checkbox" name="bcc_self" ${ml.bcc_self ? "checked" : ""}> Kopie (BCC) jeder Mail an Kunden an mich</label>

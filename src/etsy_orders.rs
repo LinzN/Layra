@@ -176,14 +176,9 @@ fn shipped_status(db: &Db, order_id: i64) -> &'static str {
 
 fn write_invoice(db: &Db, order_id: i64, receipt: &str, method: &str, date: Option<&str>) -> Option<i64> {
     let how = if method.is_empty() { "über Etsy".to_string() } else { format!("{method} (über Etsy)") };
-    let input = crate::orders::InvoiceInput { date: None, service_date: None, note: format!("Zahlungsart: {how}. Etsy-Bestellung {receipt}.") };
-    let before = db.order(order_id).ok().flatten().map(|o| o.status);
+    let input = crate::orders::InvoiceInput { note: format!("Zahlungsart: {how}. Etsy-Bestellung {receipt}."), ..Default::default() };
     match db.create_invoice(order_id, &input) {
         Ok(inv) => {
-            // still to be printed and shipped: the order stays in the work list until shipped
-            if let Some(st) = before.filter(|s| s != "abgerechnet") {
-                let _ = db.set_order_status(order_id, &st);
-            }
             if let Err(e) = db.set_invoice_status(inv, "bezahlt", date) {
                 tracing::warn!("Etsy: Rechnung {inv} nicht auf bezahlt gesetzt: {e}");
             }

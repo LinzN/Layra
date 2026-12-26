@@ -3,6 +3,7 @@
 //! for by its file name. [`todo`] lists everything that waits for the owner.
 
 use crate::article_prints::Ware;
+use crate::customer_mails::When;
 use crate::db::{now, Db, DbResult};
 use crate::ebay::Listing;
 use crate::ebay_orders::EbayOrder;
@@ -10,7 +11,7 @@ use crate::etsy_orders::EtsyOrder;
 use crate::inventory::Move;
 use crate::item_calc::ItemCalc;
 use crate::mail::MailLog;
-use crate::orders::{Item, Order};
+use crate::orders::{Invoice, Item, Order};
 use crate::sql::{params, OptionalExtension};
 use chrono::{Datelike, Duration, NaiveDate};
 use serde::{Deserialize, Serialize};
@@ -118,6 +119,8 @@ pub struct Flow {
     /// Filament that is missing for what is still to print.
     pub warn: Option<String>,
     pub prints: Vec<OrderPrint>,
+    /// Mail to the customer that goes out soon or could not be sent.
+    pub mail: Option<crate::customer_mails::Waiting>,
 }
 
 /// One entry of the to-do list: an order or an article.
@@ -278,26 +281,6 @@ impl Db {
             .map_err(err)
     }
 
-    /// Number of a paid invoice whose mail to the buyer failed for good.
-    fn unsent_invoice(&self, order_id: i64) -> DbResult<Option<String>> {
-        self.c()
-            .query_row(
-                "SELECT i.number FROM invoices i JOIN invoice_mails m ON m.invoice_id = i.id WHERE i.order_id = ?1 AND i.status = 'bezahlt' AND m.status = 'fehler' LIMIT 1",
-                params![order_id],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(err)
-    }
-
-    /// Number of an invoice of the order that is not cancelled.
-    fn order_invoice(&self, order_id: i64) -> DbResult<Option<String>> {
-        self.c()
-            .query_row("SELECT number FROM invoices WHERE order_id = ?1 AND status <> 'storniert' ORDER BY id DESC LIMIT 1", params![order_id], |r| r.get(0))
-            .optional()
-            .map_err(err)
-    }
-
     /// Calculations of the positions, by the id of the position. For an article that has to be
     /// printed it is the one of its print.
     pub fn order_calcs(&self, order_id: i64) -> DbResult<Vec<(i64, ItemCalc)>> {
@@ -350,8 +333,11 @@ struct Facts<'a> {
     ebay: Option<EbayOrder>,
     etsy: Option<EtsyOrder>,
     label: bool,
-    invoice: Option<String>,
-    unsent_invoice: Option<String>,
+    invoice: Option<Invoice>,
+    /// Its mail: wartet, gesendet or fehler, empty if Layra was not asked to send it.
+    invoice_mail: String,
+    /// Carrier and tracking number typed in for a parcel without eBay or Etsy.
+    sent_with: (String, String),
 }
 
 /// Since when Layra keeps steps: the first start of a version that does. No customer is reminded
@@ -392,6 +378,7 @@ fn is_ware(i: &Item) -> bool {
 
 impl<'a> Facts<'a> {
     fn load(db: &'a Db, o: &'a Order) -> DbResult<Self> {
+        let invoice = db.order_invoice(o.id)?;
         Ok(Self {
             ticks: db.ticks(o.id)?,
             items: db.items(o.id)?,
@@ -402,8 +389,9 @@ impl<'a> Facts<'a> {
             ebay: db.ebay_order_for(o.id),
             etsy: db.etsy_order_for(o.id),
             label: db.ship_labels(o.id)?.iter().any(|l| !l.old),
-            invoice: db.order_invoice(o.id)?,
-            unsent_invoice: db.unsent_invoice(o.id)?,
+            invoice_mail: invoice.as_ref().map(|i| db.invoice_mail_state(i.id)).transpose()?.unwrap_or_default(),
+            invoice,
+            sent_with: db.order_parcel(o.id)?,
             db,
             o,
         })
@@ -521,11 +509,20 @@ impl<'a> Facts<'a> {
         self.items.iter().filter(|i| !i.discount && crate::discounts::is_shipping(&i.description)).map(Item::total).sum()
     }
 
-    /// Carrier and number of the parcel, once eBay or Etsy knows them.
+    /// Carrier and number of the parcel, once they are known.
     fn tracking(&self) -> Option<(&str, &str)> {
         let ebay = self.ebay.as_ref().map(|e| (e.carrier.as_str(), e.tracking.as_str()));
         let etsy = self.etsy.as_ref().map(|e| (e.carrier.as_str(), e.tracking.as_str()));
-        ebay.into_iter().chain(etsy).find(|(_, number)| !number.is_empty())
+        let own = Some((self.sent_with.0.as_str(), self.sent_with.1.as_str()));
+        let (carrier, number) = ebay.into_iter().chain(etsy).chain(own).find(|(_, number)| !number.is_empty())?;
+        Some((crate::ebay_orders::carrier_name(carrier), number))
+    }
+
+    /// Goes out as a parcel, else the customer picks it up. For a request from the shop that is
+    /// chosen with the quote or when the customer agrees without one.
+    fn parcel(&self) -> bool {
+        let chosen = self.quoted().is_some() || self.tick("kauf").is_some();
+        self.sold() || self.label || self.items.iter().any(|i| !i.discount && crate::discounts::is_shipping(&i.description)) || (self.o.source == "shop" && !chosen)
     }
 
     /// Everything is an article from the shelf: prints of the order are history.
@@ -596,10 +593,13 @@ impl<'a> Facts<'a> {
         let mut s = self.step("angebot", "Angebot senden", "");
         if let Some(at) = self.quoted() {
             (s.state, s.at, s.ticked) = (State::Done, at.to_string(), false);
-        } else if self.sold() || self.invoice.is_some() || !matches!(self.o.status.as_str(), "anfrage" | "angebot" | "offen") {
+        } else if self.sold() || self.invoice.is_some() || self.tick("kauf").is_some() || !matches!(self.o.status.as_str(), "anfrage" | "angebot" | "offen") {
             s.state = State::Done;
         }
         if s.state == State::Done {
+            if self.tick("kauf").is_some() && self.mail("angebot").is_none() && !self.sold() {
+                s.hint = "Der Kunde hat ohne Angebot zugesagt.".into();
+            }
             return s;
         }
         let price: f64 = self.items.iter().filter(|i| is_ware(i) || i.discount).map(Item::total).sum();
@@ -625,8 +625,13 @@ impl<'a> Facts<'a> {
         let mut s = self.step("kauf", if custom { "Kunde kauft bei eBay" } else { "Bezahlung" }, "");
         let bought = self.ebay.as_ref().map(|e| e.created.clone()).or(self.etsy.as_ref().map(|e| e.created.clone()));
         if self.paid() || (!self.sold() && (self.invoice.is_some() || matches!(self.o.status.as_str(), "in_arbeit" | "fertig" | "abgerechnet"))) {
-            (s.state, s.ticked, s.at) = (State::Done, false, bought.unwrap_or_default());
+            (s.state, s.ticked, s.at) = (State::Done, false, bought.clone().unwrap_or(s.at));
             s.hint.clear();
+        }
+        if s.state == State::Done && !self.sold() {
+            s.title = "Zusage";
+            let how = self.invoice.as_ref().map(|i| crate::orders::paid_by(&i.payment)).filter(|h| !h.is_empty());
+            s.hint = how.map(|h| format!("Der Kunde zahlt {h}, nicht bei eBay.")).unwrap_or_default();
         } else if s.state != State::Done {
             (s.state, s.hint) = match (bought, self.quoted()) {
                 // eBay lets the seller cancel an unpaid purchase after four days
@@ -708,8 +713,16 @@ impl<'a> Facts<'a> {
         Ok(s)
     }
 
-    fn pack(&self) -> Step {
-        let mut s = self.step("packen", "Kontrollieren und verpacken", "Teil prüfen, einpacken, Siegel aufkleben.");
+    fn pack(&self, parcel: bool) -> Step {
+        let hint = if parcel {
+            "Teil prüfen, mit Lieferschein und Rechnung einpacken, Siegel aufkleben.".to_string()
+        } else {
+            let s = self.db.mail_settings();
+            let told = s.configured() && s.tell_shipped && !self.o.customer_email.trim().is_empty();
+            let mail = if told { " Klickst du auf „Liegt bereit“, schreibt Layra dem Kunden, dass die Ware abgeholt werden kann." } else { "" };
+            format!("Teil prüfen und mit der Rechnung bereitlegen, der Kunde holt es ab.{mail} Soll es doch verschickt werden, trag unten bei den Positionen den Versand ein.")
+        };
+        let mut s = self.step("packen", if parcel { "Kontrollieren und verpacken" } else { "Kontrollieren und bereitlegen" }, hint);
         if s.state != State::Done && self.o.status == "fertig" {
             s.state = State::Done;
         }
@@ -735,6 +748,7 @@ impl<'a> Facts<'a> {
             (true, true) => "Gib das Paket ab und melde den Versand, dann bekommt der Käufer die Sendungsnummer.",
             (true, false) => "Gib das Paket ab.",
         };
+        let tracking = self.tracking().map(|(carrier, number)| format!("{carrier} {number}")).unwrap_or_default();
         let mut s = self.step("versand", if parcel { "Paket abgeben" } else { "Übergeben" }, hint);
         // else eBay would not hear of it
         s.manual = !self.sold() || self.label_bought();
@@ -743,31 +757,73 @@ impl<'a> Facts<'a> {
             if s.at.is_empty() {
                 s.at = at.to_string();
             }
-            s.hint.clear();
+            s.hint = tracking;
         }
         s
     }
 
-    /// Only if Layra does not write the invoice by itself when the order is bought, or if it could
-    /// not send it.
-    fn bill(&self, bought_later: bool) -> Option<Step> {
-        if let Some(n) = &self.unsent_invoice {
-            let mut s = self.step("rechnung", "Rechnung schicken", "");
-            if s.state != State::Done {
-                let why = self.mails.iter().find(|m| m.kind == "rechnung").and_then(|m| m.error.as_deref()).map(|e| format!(" ({e})")).unwrap_or_default();
-                s.state = State::Problem;
-                s.hint = format!("Rechnung {n} kam nicht beim Käufer an{why}. Schick sie unter Rechnungen noch einmal oder häng das PDF an eine Nachricht bei eBay.");
+    /// Layra writes the invoice as soon as the order is paid on eBay or Etsy.
+    fn bill_comes(&self, bought_later: bool) -> bool {
+        let auto = || if self.o.source == "etsy" { self.db.etsy_settings().auto_invoice } else { self.db.ebay_settings().auto_invoice };
+        !self.paid() && self.tick("kauf").is_none() && (self.sold() || bought_later) && auto()
+    }
+
+    /// The invoice: Layra writes and sends it with the payment, else the owner does.
+    fn bill(&self, bought_later: bool) -> Step {
+        let by_mail = self.db.mail_settings().configured() && !self.o.customer_email.trim().is_empty();
+        let hint = match (by_mail, self.shipped().is_some()) {
+            (true, false) => "Sie geht per E-Mail an den Kunden und liegt gedruckt bei.",
+            (true, true) => "Sie geht per E-Mail an den Kunden.",
+            (false, false) => "Leg sie gedruckt bei.",
+            (false, true) => "",
+        };
+        let mut s = self.step("rechnung", "Rechnung schreiben", hint);
+        let Some(inv) = &self.invoice else {
+            if s.state == State::Done {
+                s.hint = "Ohne Rechnung.".into();
+            } else if self.o.status == "abgerechnet" {
+                (s.state, s.hint) = (State::Done, String::new());
+            } else if self.bill_comes(bought_later) {
+                (s.state, s.title, s.hint) = (State::Waiting, "Rechnung", "Layra schreibt sie, sobald der Kunde bezahlt hat.".into());
             }
-            return Some(s);
+            return s;
+        };
+        let sent = self.mails.iter().find(|m| m.kind == "rechnung" && m.error.is_none() && m.created >= inv.created);
+        let failed = self.invoice_mail == "fehler" && sent.is_none();
+        if failed && s.state != State::Done {
+            let why = self.mails.iter().find(|m| m.kind == "rechnung").and_then(|m| m.error.as_deref()).map(|e| format!(" ({e})")).unwrap_or_default();
+            let how = if self.market() { "Schick sie noch einmal oder häng das PDF an eine Nachricht bei eBay." } else { "Schick sie noch einmal oder leg sie ins Paket." };
+            (s.state, s.title) = (State::Problem, "Rechnung schicken");
+            s.hint = format!("Rechnung {} kam nicht beim Kunden an{why}. {how}", inv.number);
+            return s;
         }
-        if if self.sold() { self.invoice.is_some() } else { self.invoice.is_none() && bought_later && self.db.ebay_settings().auto_invoice } {
-            return None;
-        }
-        let mut s = self.step("rechnung", "Rechnung schreiben", "");
-        if let Some(n) = &self.invoice {
-            (s.state, s.hint) = (State::Done, n.clone());
-        }
-        Some(s)
+        (s.state, s.title, s.ticked, s.at) = (State::Done, "Rechnung", s.ticked && failed, inv.created.clone());
+        s.hint = match sent {
+            Some(m) => format!("{} ging am {} an {}.", inv.number, short(&m.created), m.recipient),
+            None if self.invoice_mail == "wartet" => format!("{} geht gleich per E-Mail an {}.", inv.number, inv.customer_email),
+            None => format!("{}, noch nicht per E-Mail verschickt.", inv.number),
+        };
+        s
+    }
+
+    /// The money for an invoice that is not paid on eBay or Etsy, and whether the work goes on
+    /// without waiting for it: paid in cash with the goods, or the owner said so.
+    fn money(&self) -> Option<(Step, bool)> {
+        let inv = self.invoice.as_ref().filter(|_| !self.sold())?;
+        let later = inv.payment == "bar" || self.tick("spaeter").is_some();
+        let how = crate::orders::paid_by(&inv.payment);
+        let amount = [crate::invoice::money(inv.total).as_str(), how].join(" ").trim_end().to_string();
+        let mut s = self.step("zahlung", "Zahlungseingang", "");
+        (s.state, s.hint, s.at, s.ticked) = if inv.status == "bezahlt" {
+            (State::Done, format!("{amount}."), inv.paid_date.clone().unwrap_or_default(), true)
+        } else if inv.payment == "bar" {
+            (State::Open, format!("{amount} bei der Übergabe."), String::new(), false)
+        } else if day(&inv.due_date).is_some_and(|d| d < today()) {
+            (State::Open, format!("{amount}, fällig seit dem {} Ist das Geld nicht da, erinnere den Kunden.", short(&inv.due_date)), String::new(), false)
+        } else {
+            (State::Waiting, format!("{amount}, fällig am {}", short(&inv.due_date)), String::new(), false)
+        };
+        Some((s, later))
     }
 
     /// Articles that can go back on stock: taken from it or printed for the order.
@@ -837,8 +893,8 @@ impl<'a> Facts<'a> {
         if custom || self.items.iter().any(|i| i.to_print) || self.tick("nachdruck").is_some() || self.prints.iter().any(|p| !p.position) {
             steps.push(self.print()?);
         }
-        let parcel = self.sold() || self.items.iter().any(|i| !i.discount && crate::discounts::is_shipping(&i.description)) || self.o.source == "shop";
-        steps.push(self.pack());
+        let parcel = self.parcel();
+        steps.push(self.pack(parcel));
         if parcel {
             steps.push(self.label());
         }
@@ -856,7 +912,17 @@ impl<'a> Facts<'a> {
                 s.hint.clear();
             }
         }
-        steps.extend(self.bill(custom && !agreed));
+        // the invoice comes with the purchase, one written by hand has to be ready for the parcel
+        let place = |key: &str| steps.iter().position(|s| s.key == key);
+        let bought_later = custom && !agreed;
+        let with_purchase = place("kauf").map(|i| i + 1).filter(|_| self.invoice.is_some() || self.bill_comes(bought_later));
+        let at = with_purchase.or(place("packen")).unwrap_or(steps.len());
+        steps.insert(at, self.bill(bought_later));
+        match self.money() {
+            Some((s, true)) => steps.push(s),
+            Some((s, false)) => steps.insert(at + 1, s),
+            None => {}
+        }
         steps.extend(self.back_to_stock()?);
         Ok(steps)
     }
@@ -918,7 +984,7 @@ pub fn flow(db: &Db, o: &Order) -> DbResult<Flow> {
     let due = f.due(current).map(|d| d.to_string());
     let printing = steps.iter().any(|s| s.key == "drucken" && matches!(s.state, State::Open | State::Problem));
     let warn = if printing { f.shortage()? } else { None };
-    Ok(Flow { steps, current, due, warn, prints: f.prints })
+    Ok(Flow { steps, current, due, warn, prints: f.prints, mail: db.customer_mail(o)? })
 }
 
 /// A spool the order's print needs and where it is.
@@ -991,7 +1057,9 @@ pub struct CustomerStep {
     pub state: &'static str,
     /// Day (YYYY-MM-DD) it was done, empty if unknown.
     pub date: String,
-    /// More about the current step: question (since `date`), payment or printing, else empty.
+    /// More about the step: question (since `date`), payment, transfer or printing for the current
+    /// one, direct if it was agreed without a quote or without buying on eBay, pickup or ready (for
+    /// it) instead of shipping.
     pub note: &'static str,
 }
 
@@ -1036,6 +1104,7 @@ pub fn customer_view(db: &Db, o: &Order) -> DbResult<CustomerView> {
         return Ok(CustomerView { closed, ..Default::default() });
     }
     let all = f.steps()?;
+    let done = |key: &str| all.iter().any(|s| s.key == key && s.state == State::Done);
     let mut steps: Vec<CustomerStep> = Vec::new();
     if !f.market() {
         steps.push(CustomerStep { key: "request", state: "done", date: date(&o.created), note: "" });
@@ -1043,14 +1112,23 @@ pub fn customer_view(db: &Db, o: &Order) -> DbResult<CustomerView> {
     let question = f.mail("rueckfrage").filter(|_| all.iter().any(|s| s.key == "antwort" && s.state != State::Done));
     for (name, key) in [("angebot", "quote"), ("kauf", "purchase"), ("drucken", "print"), ("versand", "shipping")] {
         let Some(s) = all.iter().find(|s| s.key == name) else { continue };
-        let mut step = CustomerStep { key, state: "open", date: String::new(), note: "" };
-        if s.state == State::Done {
+        let pickup = key == "shipping" && !f.parcel();
+        let mut step = CustomerStep { key, state: "open", date: String::new(), note: if pickup { "pickup" } else { "" } };
+        // the invoice waits for its money
+        let unpaid = key == "purchase" && f.money().is_some_and(|(m, later)| m.state != State::Done && !later);
+        if s.state == State::Done && !unpaid {
             (step.state, step.date) = ("done", date(&s.at));
+            // agreed without a quote, or without buying on eBay
+            if !f.sold() && (key == "purchase" || key == "quote" && f.mail("angebot").is_none()) {
+                step.note = "direct";
+            }
         } else if steps.iter().all(|s| s.state == "done") {
             step.state = "current";
             match (key, question) {
                 ("quote", Some(m)) => (step.note, step.date) = ("question", date(&m.created)),
                 ("purchase", _) if f.sold() => step.note = "payment",
+                ("purchase", _) if unpaid => step.note = "transfer",
+                ("shipping", _) if pickup && done("packen") => step.note = "ready",
                 ("print", _) if s.state == State::Running => step.note = "printing",
                 _ => {}
             }
@@ -1066,17 +1144,107 @@ pub fn customer_view(db: &Db, o: &Order) -> DbResult<CustomerView> {
     Ok(CustomerView { steps, quote, tracking, closed: "" })
 }
 
-/// Steps that can be ticked off by hand. "nachdruck" is no step: it starts the printing again.
-const TICKS: &[&str] = &["pruefen", "antwort", "slicen", "angebot", "kauf", "holen", "drucken", "nachdruck", "packen", "label", "versand", "rechnung", "bestand"];
+/// Steps that can be ticked off by hand. Two are no steps: "nachdruck" starts the printing again,
+/// with "spaeter" the work goes on before the invoice is paid.
+const TICKS: &[&str] =
+    &["pruefen", "antwort", "slicen", "angebot", "kauf", "holen", "drucken", "nachdruck", "packen", "label", "versand", "rechnung", "zahlung", "spaeter", "bestand"];
+
+/// What the mails to the customer of an order are about.
+pub(crate) struct News {
+    /// Kind of the mail that fits where the order is now, None if there is nothing to tell.
+    pub kind: Option<&'static str>,
+    /// What is still to be done for it: "drucken", "packen" or empty.
+    pub next: &'static str,
+    /// Goes out as a parcel, else the customer picks it up.
+    pub parcel: bool,
+    /// Carrier and number of the parcel.
+    pub tracking: Option<(String, String)>,
+    /// Address the mail goes to, may be empty.
+    pub to: String,
+    /// It goes to the one who asked and may look at the request in the shop.
+    pub asked: bool,
+    /// Bought on eBay or Etsy, not paid to the owner.
+    pub sold: bool,
+    pub paid: bool,
+    pub invoice: Option<Invoice>,
+    /// See [`Db::invoice_mail_state`].
+    pub invoice_mail: String,
+}
+
+/// The customer took the order without eBay: it costs no fees.
+pub(crate) fn sold_direct(db: &Db, order_id: i64) -> bool {
+    db.ticks(order_id).is_ok_and(|t| t.contains_key("kauf")) || db.order_invoice(order_id).ok().flatten().is_some_and(|i| !i.payment.is_empty())
+}
+
+/// How far an order is for its customer. Purchases of articles on eBay and Etsy have no news
+/// here, the marketplace tells its buyers itself.
+pub(crate) fn news(db: &Db, o: &Order) -> DbResult<News> {
+    let f = Facts::load(db, o)?;
+    let steps = f.steps()?;
+    let state = |key: &str| steps.iter().find(|s| s.key == key).map(|s| s.state);
+    let done = |key: &str| state(key) == Some(State::Done);
+    let parcel = f.parcel();
+    let next = match state("drucken") {
+        Some(State::Open | State::Problem) => "drucken",
+        _ if !done("packen") => "packen",
+        _ => "",
+    };
+    // everybody can buy the listing: the mails are for the one who did
+    let other = f.ebay.as_ref().is_some_and(|e| e.asked_by_other(&o.customer_name).is_some());
+    let to = if other { f.invoice.as_ref().map(|i| i.customer_email.clone()).unwrap_or_default() } else { o.customer_email.clone() };
+    // a print before anybody bought it is nobody's business
+    let agreed = steps.iter().filter(|s| matches!(s.key, "angebot" | "kauf")).all(|s| s.state == State::Done);
+    let paid = f.paid() || !f.sold() && f.invoice.as_ref().is_some_and(|i| i.status == "bezahlt");
+    // a parcel that left days ago is no news any more
+    let left = f.tick("versand").or(f.ebay.as_ref().filter(|e| e.fulfillment == "FULFILLED").map(|e| e.shipped.as_str()));
+    let on_its_way = left.is_some_and(|at| days_since(at) <= crate::invoice_mail::MAX_AGE_DAYS);
+    let printing = state("drucken") == Some(State::Running) || f.prints().any(|p| p.status == "finished");
+    let kind = if f.market() || o.status == "storniert" || !agreed {
+        None
+    } else if done("versand") {
+        (parcel && on_its_way).then_some("versendet")
+    } else if !parcel && done("packen") {
+        Some("abholbereit")
+    } else if done("drucken") && !f.all_shelved() {
+        Some("druck_fertig")
+    } else if state("drucken").is_some() && printing {
+        Some("druck_start")
+    } else {
+        paid.then_some("bezahlt")
+    };
+    let tracking = f.tracking().map(|(carrier, number)| (carrier.to_string(), number.to_string()));
+    Ok(News {
+        kind,
+        next,
+        parcel,
+        tracking,
+        to: to.trim().to_string(),
+        asked: !other && o.source == "shop",
+        sold: f.sold(),
+        paid,
+        invoice: f.invoice.clone(),
+        invoice_mail: f.invoice_mail.clone(),
+    })
+}
 
 /// Ticks a step off (or takes the tick away) and moves the status of the order along.
 pub fn tick(db: &Db, order_id: i64, step: &str, done: bool) -> DbResult<()> {
+    set_step(db, order_id, step, done)?;
+    crate::customer_mails::update(db, order_id, When::Soon);
+    Ok(())
+}
+
+fn set_step(db: &Db, order_id: i64, step: &str, done: bool) -> DbResult<()> {
     let o = db.order(order_id)?.ok_or("Auftrag nicht gefunden")?;
     if !TICKS.contains(&step) {
         return Err("Unbekannter Schritt".into());
     }
     if step == "nachdruck" && done {
         return reprint(db, order_id, None).map(|_| ());
+    }
+    if step == "zahlung" {
+        let inv = db.order_invoice(order_id)?.ok_or("Der Auftrag hat noch keine Rechnung")?;
+        return db.set_invoice_status(inv.id, if done { "bezahlt" } else { "offen" }, None);
     }
     db.set_tick(order_id, step, done)?;
     let status = o.status.as_str();
@@ -1233,6 +1401,7 @@ pub fn take_up(db: &Db, order_id: i64) -> DbResult<()> {
             db.set_tick(order_id, step, false)?;
         }
         db.drop_purchase(order_id)?;
+        db.forget_customer_mails(order_id)?;
     }
     Ok(())
 }
@@ -1292,21 +1461,28 @@ pub(crate) fn serve_waiting(db: &Db, product_id: i64, variant_id: Option<i64>) -
 
 /// Links a print to an order by hand (or takes the link away).
 pub fn link_print(db: &Db, job_id: i64, order_id: Option<i64>) -> DbResult<()> {
+    let before = db.job_order(job_id)?;
     db.set_job_order(job_id, order_id)?;
     crate::article_prints::rebook(db, job_id)?;
+    if let Some(o) = before.filter(|b| Some(*b) != order_id) {
+        crate::customer_mails::update(db, o, When::Soon);
+    }
     let Some(o) = order_id.and_then(|o| db.order(o).ok().flatten()) else { return Ok(()) };
     if o.status == "offen" {
         db.set_order_status(o.id, "in_arbeit")?;
     }
     print_ended(db, job_id);
+    crate::customer_mails::update(db, o.id, When::Soon);
     Ok(())
 }
 
 /// Button for steps that take nothing but a tick.
 fn quick_tick(s: &Step) -> &'static str {
     match s.key {
+        "zahlung" if s.state != State::Done => "Geld ist da",
         _ if s.state != State::Open || !s.manual => "",
         "holen" => "Geholt",
+        "packen" if s.title.ends_with("bereitlegen") => "Liegt bereit",
         "packen" => "Verpackt",
         "versand" if s.title == "Übergeben" => "Übergeben",
         "versand" => "Abgegeben",
@@ -1317,11 +1493,12 @@ fn quick_tick(s: &Step) -> &'static str {
 /// Everything that is not finished, what the owner has to do first.
 pub fn todo(db: &Db) -> DbResult<Vec<Todo>> {
     let cutoff = (chrono::Utc::now() - Duration::days(30)).format("%Y-%m-%dT%H:%M:%SZ").to_string();
-    // of the closed orders only recent ones: parcel not handed over yet, cancelled, paid back
+    // of the closed orders only some: parcel not handed over yet, cancelled, paid back, not paid
     let recent = db
         .c()
         .query_all(
-            "SELECT order_id FROM ebay_orders WHERE updated >= ?1 UNION SELECT order_id FROM stock_moves WHERE order_id IS NOT NULL AND ts >= ?1",
+            "SELECT order_id FROM ebay_orders WHERE updated >= ?1 UNION SELECT order_id FROM stock_moves WHERE order_id IS NOT NULL AND ts >= ?1
+             UNION SELECT order_id FROM invoices WHERE order_id IS NOT NULL AND status = 'offen'",
             params![cutoff],
         )
         .map_err(err)?;
@@ -1333,6 +1510,7 @@ pub fn todo(db: &Db) -> DbResult<Vec<Todo>> {
         }
         let f = flow(db, &o)?;
         let Some(s) = f.steps.iter().find(|s| s.key == f.current) else { continue };
+        let unsent = f.mail.as_ref().filter(|m| m.status == "fehler").map(|m| format!("Die E-Mail „{}“ ging nicht an den Kunden raus.", m.title));
         let days = f.due.as_deref().and_then(day).map(|d| (d - today()).num_days());
         list.push(Todo {
             order_id: o.id,
@@ -1344,7 +1522,7 @@ pub fn todo(db: &Db) -> DbResult<Vec<Todo>> {
             title: s.title,
             hint: s.hint.clone(),
             // while the owner can still do something about it
-            warn: f.warn.clone().filter(|_| !matches!(s.key, "antwort" | "kauf")),
+            warn: f.warn.clone().filter(|_| !matches!(s.key, "antwort" | "kauf")).or(unsent),
             state: s.state,
             due: f.due.clone(),
             days,
@@ -1573,6 +1751,9 @@ pub fn print_ended(db: &Db, job_id: i64) {
         Ok(None) => {}
         Err(e) => tracing::warn!("Kosten von Druck #{job_id} nicht übernommen: {e}"),
     }
+    if let Ok(Some(o)) = db.job_order(job_id) {
+        crate::customer_mails::update(db, o, When::Daytime);
+    }
 }
 
 /// A print started: links it to its order and sets the order to "in Arbeit".
@@ -1589,7 +1770,10 @@ pub fn print_started(db: &Db, job_id: i64, filename: &str) {
         Ok(Some(order))
     };
     match link() {
-        Ok(Some(o)) => tracing::info!("Druck #{job_id} gehört zu Auftrag {}", crate::orders::order_number(o)),
+        Ok(Some(o)) => {
+            tracing::info!("Druck #{job_id} gehört zu Auftrag {}", crate::orders::order_number(o));
+            crate::customer_mails::update(db, o, When::Daytime);
+        }
         Ok(None) => {}
         Err(e) => tracing::warn!("Druck #{job_id} nicht zugeordnet: {e}"),
     }
@@ -1650,7 +1834,8 @@ mod tests {
     fn a_request_from_the_question_to_the_parcel() {
         let db = Db::open_memory();
         let id = request(&db, "Halter V2");
-        assert_eq!(keys(&db, id), ["pruefen", "slicen", "angebot", "kauf", "drucken", "packen", "label", "versand"]);
+        assert_eq!(keys(&db, id), ["pruefen", "slicen", "angebot", "kauf", "rechnung", "drucken", "packen", "label", "versand"]);
+        assert_eq!(step(&db, id, "rechnung").state, State::Waiting, "Layra writes it with the purchase");
         let f = state(&db, id);
         assert_eq!(f.current, "pruefen");
         assert_eq!(f.due, Some(add_workdays(today(), 2).to_string()));
@@ -1684,6 +1869,8 @@ mod tests {
         let total: f64 = db.items(id).unwrap().iter().map(|i| i.total()).sum();
         assert!((total - 20.49).abs() < 0.001, "the shipping the buyer paid is a position now");
         assert_eq!(db.invoices().unwrap()[0].total, 20.49);
+        let s = step(&db, id, "rechnung");
+        assert!(s.state == State::Done && s.hint.starts_with(&db.invoices().unwrap()[0].number), "{}", s.hint);
 
         // the print is found by its name; it fails and is printed again
         let job = start(&db, "Halter_V2_PLA_1h2m.gcode");
@@ -1816,7 +2003,7 @@ mod tests {
         let p = db.create_product(&ProductInput { name: "Vase".into(), price: 14.5, stock: Some(3), location: Some("Regal 2".into()), ..Default::default() }).unwrap();
         let mut o = purchase("2-2", &format!("LAYRA-P{p}"), 19.99);
         let id = crate::ebay_orders::import(&db, &o).unwrap().unwrap();
-        assert_eq!(keys(&db, id), ["kauf", "holen", "packen", "label", "versand"]);
+        assert_eq!(keys(&db, id), ["kauf", "rechnung", "holen", "packen", "label", "versand"]);
         assert_eq!((state(&db, id).current, step(&db, id, "holen").hint.as_str()), ("holen", "Vase, Lagerort Regal 2"));
         let quick = || todo(&db).unwrap()[0].tick;
         assert_eq!(quick(), "Geholt");
@@ -1831,7 +2018,7 @@ mod tests {
         tick(&db, id, "label", false).unwrap();
         tick(&db, id, "nachdruck", true).unwrap();
         assert_eq!((state(&db, id).current, db.order(id).unwrap().unwrap().status.as_str()), ("drucken", "in_arbeit"));
-        assert_eq!(keys(&db, id), ["kauf", "drucken", "packen", "label", "versand"]);
+        assert_eq!(keys(&db, id), ["kauf", "rechnung", "drucken", "packen", "label", "versand"]);
 
         // the buyer asks to cancel, then the order is cancelled: the vase goes back
         o["cancelStatus"] = json!({ "cancelState": "IN_PROGRESS" });
@@ -1884,6 +2071,7 @@ mod tests {
         reopen(&db, id).unwrap();
         assert_eq!((state(&db, id).current, db.order(id).unwrap().unwrap().status.as_str(), stock()), ("holen", "offen", 3));
         assert!(reopen(&db, id).is_err());
+        tick(&db, id, "rechnung", true).unwrap();
         tick(&db, id, "holen", true).unwrap();
         assert_eq!((state(&db, id).current, stock()), ("packen", 1));
         // cancelled before anything was fetched
@@ -1969,7 +2157,9 @@ mod tests {
         assert_eq!(db.job_order(job).unwrap(), Some(id));
         db.finish_job(job, "finished").unwrap();
         tick(&db, id, "holen", true).unwrap();
-        assert_eq!(state(&db, id).current, "packen");
+        assert_eq!(state(&db, id).current, "rechnung", "it has to be ready for the parcel");
+        tick(&db, id, "rechnung", true).unwrap();
+        assert_eq!((state(&db, id).current, step(&db, id, "rechnung").hint.as_str()), ("packen", "Ohne Rechnung."));
     }
 
     #[test]
@@ -2019,14 +2209,18 @@ mod tests {
         assert_eq!(state(&db, id).current, "angebot");
         // no quote needed: no purchase either, but an invoice to write
         tick(&db, id, "angebot", true).unwrap();
-        assert_eq!(keys(&db, id), ["slicen", "angebot", "drucken", "packen", "versand", "rechnung"]);
+        assert_eq!(keys(&db, id), ["slicen", "angebot", "drucken", "rechnung", "packen", "versand"]);
         assert_eq!(state(&db, id).current, "drucken");
         tick(&db, id, "drucken", true).unwrap();
         tick(&db, id, "packen", true).unwrap();
         tick(&db, id, "versand", true).unwrap();
         assert_eq!((state(&db, id).current, db.order(id).unwrap().unwrap().status.as_str()), ("rechnung", "fertig"));
+        // written at the end: the order is over once it is paid
         db.create_invoice(id, &Default::default()).unwrap();
-        assert_eq!(state(&db, id).current, "");
+        assert_eq!((state(&db, id).current, db.order(id).unwrap().unwrap().status.as_str()), ("zahlung", "abgerechnet"));
+        assert_eq!((todo(&db).unwrap()[0].state, todo(&db).unwrap()[0].tick), (State::Waiting, "Geld ist da"));
+        tick(&db, id, "zahlung", true).unwrap();
+        assert_eq!((state(&db, id).current, todo(&db).unwrap().len()), ("", 0));
         tick(&db, id, "packen", false).unwrap();
         assert!(tick(&db, id, "quatsch", true).is_err());
     }
@@ -2065,7 +2259,8 @@ mod tests {
     fn an_invoice_that_did_not_arrive() {
         let db = Db::open_memory();
         let id = crate::ebay_orders::import(&db, &purchase("5-5", "x", 19.99)).unwrap().unwrap();
-        assert!(!keys(&db, id).contains(&"rechnung"), "Layra wrote and sends it");
+        let s = step(&db, id, "rechnung");
+        assert!(s.state == State::Done && s.hint.contains("geht gleich per E-Mail an"), "Layra wrote and sends it: {s:?}");
         let inv = db.invoices().unwrap()[0].id;
         db.c().execute("INSERT INTO invoice_mails (invoice_id, status, next_try, created) VALUES (?1, 'fehler', ?2, ?2) ON CONFLICT(invoice_id) DO UPDATE SET status = 'fehler'", params![inv, now()]).unwrap();
         db.log_mail(Some(id), "rechnung", "max@example.org", "Rechnung", Some("Postfach voll"));
@@ -2074,8 +2269,10 @@ mod tests {
         tick(&db, id, "rechnung", true).unwrap();
         assert_eq!(step(&db, id, "rechnung").state, State::Done, "handed over another way");
         tick(&db, id, "rechnung", false).unwrap();
-        db.invoice_mail_sent(inv).unwrap();
-        assert!(!keys(&db, id).contains(&"rechnung"));
+        db.invoice_mail_sent(&db.invoice(inv).unwrap().unwrap()).unwrap();
+        db.log_mail(Some(id), "rechnung", "max@example.org", "Rechnung", None);
+        let s = step(&db, id, "rechnung");
+        assert!(s.state == State::Done && s.hint.ends_with(" an max@example.org."), "{s:?}");
     }
 
     #[test]

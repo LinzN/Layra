@@ -2,6 +2,7 @@
 //! address and the positions, a purchase of a custom listing ("Reserviert für …") is linked to
 //! its Layra order, and shipping (carrier + tracking number) is reported back to eBay.
 
+use crate::customer_mails::When;
 use crate::db::{now, Db, DbResult};
 use crate::ebay::Api;
 use crate::orders::{round2, ItemInput, OrderInput};
@@ -55,6 +56,11 @@ pub const CARRIERS: &[(&str, &str)] = &[
     ("UPS", "UPS"),
     ("Other", "Andere"),
 ];
+
+/// "Deutsche_Post" → "Deutsche Post", other names stay.
+pub fn carrier_name(code: &str) -> &str {
+    CARRIERS.iter().find(|(k, _)| *k == code).map_or(code, |(_, name)| name)
+}
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct EbayOrder {
@@ -189,6 +195,9 @@ impl Db {
         }
         let order = self.order(order_id).ok().flatten()?;
         let listing = self.ebay_listing(order_id).filter(|l| l.status == "aktiv");
+        if listing.is_none() && crate::workflow::sold_direct(self, order_id) {
+            return None;
+        }
         // everything is sold on eBay, so orders without a listing are estimated on their total
         if listing.is_none() && (!settings.fee_all_orders || order.status == "storniert") {
             return None;
@@ -329,12 +338,11 @@ fn invoice_note(id: &str, method: &str, paid: bool) -> String {
 /// customer of a custom order before eBay's took its place.
 fn write_invoice(db: &Db, order_id: i64, o: &Value, asked: Option<&str>) -> DbResult<Option<i64>> {
     let (ebay_id, paid) = (s(o, "/orderId"), s(o, "/orderPaymentStatus") == "PAID");
-    let before = db.order(order_id)?.map(|o| o.status);
     // already written by hand: no second one for the same purchase
     let inv = match db.invoices()?.into_iter().find(|i| i.order_id == Some(order_id) && i.status != "storniert") {
         Some(i) if (i.total - amount(o, "/pricingSummary/total")).abs() < 0.01 => i.id,
         Some(_) => return Ok(None),
-        None => match db.create_invoice(order_id, &crate::orders::InvoiceInput { date: None, service_date: None, note: invoice_note(ebay_id, &payment_method(o), paid) }) {
+        None => match db.create_invoice(order_id, &crate::orders::InvoiceInput { note: invoice_note(ebay_id, &payment_method(o), paid), ..Default::default() }) {
             Ok(inv) => {
                 // everybody can buy a custom listing: the invoice names the buyer, so it goes to
                 // the address eBay gives for the buyer if that is not the customer
@@ -350,10 +358,6 @@ fn write_invoice(db: &Db, order_id: i64, o: &Value, asked: Option<&str>) -> DbRe
             }
         },
     };
-    // still to be printed and shipped: the order stays in the work list until shipped
-    if let Some(st) = before.filter(|s| s != "abgerechnet") {
-        let _ = db.set_order_status(order_id, &st);
-    }
     if paid {
         if let Err(e) = db.set_invoice_status(inv, "bezahlt", paid_date(o).as_deref()) {
             tracing::warn!("eBay: Rechnung {inv} nicht auf bezahlt gesetzt: {e}");
@@ -577,6 +581,7 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
                 mail_invoice(inv);
             }
         }
+        crate::customer_mails::update(db, order_id, When::Soon);
         return Ok(Some(order_id));
     }
     // checkout not completed (or payment failed), nothing to do yet
@@ -740,6 +745,9 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
     } else if !cancelled {
         db.queue_order_notice("ebay", &id, order_id);
     }
+    if !old {
+        crate::customer_mails::update(db, order_id, When::Soon);
+    }
     tracing::info!("eBay: Bestellung {id} von {buyer} → Auftrag {}", crate::orders::order_number(order_id));
     Ok(Some(order_id))
 }
@@ -841,6 +849,7 @@ pub async fn ship(db: &Db, order_id: i64, s_in: &ShipInput) -> DbResult<EbayOrde
         }
     }
     db.set_tick(order_id, "versand", true)?;
+    crate::customer_mails::update(db, order_id, When::Soon);
     db.ebay_order_for(order_id).ok_or_else(|| "eBay-Bestellung nicht gefunden".into())
 }
 
