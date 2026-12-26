@@ -69,7 +69,7 @@ Templates for the common firmwares:
 |--------------|--------------------------------|----------------|----------------------|
 | Tasmota      | `tele/<device>/SENSOR`         | `ENERGY.Power` | `ENERGY.Total` (kWh) |
 | Shelly Gen2+ | `<device>/status/switch:0`     | `apower`       | `aenergy.total` (Wh) |
-| Shelly Gen1  | `shellies/<device>/relay/0/power` | *(empty)*   |,                    |
+| Shelly Gen1  | `shellies/<device>/relay/0/power` | *(empty)*   | -                    |
 | Zigbee2MQTT  | `zigbee2mqtt/<device>`         | `power`        | `energy` (kWh)       |
 
 Only energy while a job of that printer runs is booked. With a counter, the difference between two messages is used
