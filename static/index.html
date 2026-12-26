@@ -2,9 +2,15 @@
 <html lang="de">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Layra</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231d4ed8'/%3E%3Crect x='8' y='20' width='16' height='3.5' rx='1.2' fill='%23fff'/%3E%3Crect x='10' y='14.5' width='12' height='3.5' rx='1.2' fill='%23fff' opacity='.8'/%3E%3Crect x='12' y='9' width='8' height='3.5' rx='1.2' fill='%23fff' opacity='.6'/%3E%3C/svg%3E">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/assets/icon-180.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Layra">
+<meta name="theme-color" content="#eef3fa">
 <style>
 @font-face { font-family: Inter; font-style: normal; font-display: swap; font-weight: 100 900; src: url("/assets/inter.woff2") format("woff2"); }
 /* Glass look after Ondura: panes stand on a ground with a soft blue glow; a pane is translucent
@@ -24,6 +30,7 @@
   color-scheme: light;
 }
 * { box-sizing: border-box; }
+html { background: var(--bg); -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 [hidden] { display: none !important; }
 body { margin: 0; font: 14px/1.5 Inter, "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif; color: var(--text); -webkit-font-smoothing: antialiased; min-height: 100vh; }
 body::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none; background:
@@ -31,7 +38,7 @@ body::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-even
   radial-gradient(56% 50% at 100% 100%, rgba(64,177,254,.28), transparent 76%), var(--bg); }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 a { color: var(--accent); }
-header { position: sticky; top: 0; z-index: 10; max-width: 1680px; margin: 0 auto; padding: 8px 24px 0; }
+header { position: sticky; top: 0; z-index: 10; max-width: 1680px; margin: 0 auto; padding: calc(8px + env(safe-area-inset-top)) max(24px, env(safe-area-inset-right)) 0 max(24px, env(safe-area-inset-left)); }
 .bar { position: relative; display: flex; align-items: center; gap: 20px; padding: 0 12px 0 16px; height: 58px; border-radius: var(--radius); background: var(--bar); box-shadow: var(--shadow); -webkit-backdrop-filter: saturate(1.5) blur(18px); backdrop-filter: saturate(1.5) blur(18px); }
 .logo { display: flex; align-items: center; gap: 10px; flex-shrink: 0; white-space: nowrap; font-weight: 700; font-size: 17px; letter-spacing: -.2px; color: var(--text); }
 .logo svg { width: 28px; height: 28px; }
@@ -42,7 +49,7 @@ nav a { display: flex; align-items: center; height: 36px; padding: 0 11px; borde
 nav a:hover { color: var(--text); background: var(--accent-soft); }
 nav a.active { color: var(--accent); background: var(--pane-hover); box-shadow: var(--rim), var(--hair), 0 4px 10px -6px rgba(21,34,99,.35); }
 .userbox { margin-left: auto; flex-shrink: 0; display: flex; align-items: center; gap: 8px; white-space: nowrap; }
-main { max-width: 1680px; margin: 0 auto; padding: 24px 24px 56px; }
+main { max-width: 1680px; margin: 0 auto; padding: 24px max(24px, env(safe-area-inset-right)) calc(56px + env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left)); }
 h2 { font-size: 25px; line-height: 1.2; font-weight: 720; margin: 0; letter-spacing: -.03em; }
 h3 { font-size: 15.5px; letter-spacing: -.01em; font-weight: 680; margin: 0 0 12px; color: var(--text); }
 .head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 18px; flex-wrap: wrap; }
@@ -147,7 +154,7 @@ header.compact .bar { gap: 12px; }
 header.compact .menubtn { display: inline-flex; order: 2; }
 header.compact .userbox { order: 3; margin-left: 0; }
 header.compact .logo { margin-right: auto; }
-header.compact nav { display: none; position: absolute; top: calc(100% + 8px); left: 0; right: 0; flex-direction: column; align-items: stretch; gap: 0; margin: 0; background: var(--panel); border-radius: var(--radius); box-shadow: var(--lift2); padding: 8px; max-height: calc(100vh - 84px); overflow-y: auto; }
+header.compact nav { display: none; position: absolute; top: calc(100% + 8px); left: 0; right: 0; flex-direction: column; align-items: stretch; gap: 0; margin: 0; background: var(--panel); border-radius: var(--radius); box-shadow: var(--lift2); padding: 8px; max-height: calc(100vh - 84px); max-height: calc(100dvh - 84px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overflow-y: auto; }
 header.compact.open nav { display: flex; }
 header.compact nav a { height: 44px; flex: none; padding: 0 14px; font-size: 15px; }
 header.compact nav a.active { background: var(--accent-soft); box-shadow: none; }
@@ -160,7 +167,7 @@ header.slim .logo .sub, header.slim .sysbtn .t, header.slim .sysbtn .minis { dis
   .tile { padding: 10px 12px; } .tile .v { font-size: 19px; }
   .card { padding: 14px; }
   h2 { font-size: 18px; }
-  dialog { width: calc(100vw - 12px); max-height: calc(100vh - 12px); }
+  dialog { width: calc(100vw - 12px); max-height: calc(100vh - 12px); max-height: calc(100dvh - 12px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
   dialog .db { padding: 16px; } dialog .dh { padding: 14px 16px; } dialog .df { padding: 12px 16px; flex-wrap: wrap; }
   .form { grid-template-columns: 1fr; }
   .head > .row, .head > div:last-child { flex-wrap: wrap; }
@@ -299,7 +306,7 @@ dialog::backdrop { background: rgba(11,18,48,.36); -webkit-backdrop-filter: blur
 dialog .dh { padding: 16px 22px; border-bottom: 1px solid var(--line); font-weight: 700; font-size: 18px; letter-spacing: -.02em; }
 dialog .db { padding: 20px 22px; }
 dialog .df { padding: 14px 22px; border-top: 1px solid var(--line); background: var(--panel2); display: flex; justify-content: flex-end; gap: 8px; border-radius: 0 0 18px 18px; }
-#toast { position: fixed; inset: auto 24px 24px auto; margin: 0; border: 0; background: #141b35; color: #fff; padding: 12px 18px; border-radius: var(--radius-in); box-shadow: 0 8px 24px rgba(15,23,42,.2); opacity: 0; transform: translateY(10px); transition: .2s; pointer-events: none; z-index: 100; max-width: min(420px, calc(100vw - 48px)); }
+#toast { position: fixed; inset: auto 24px calc(24px + env(safe-area-inset-bottom)) auto; margin: 0; border: 0; background: #141b35; color: #fff; padding: 12px 18px; border-radius: var(--radius-in); box-shadow: 0 8px 24px rgba(15,23,42,.2); opacity: 0; transform: translateY(10px); transition: .2s; pointer-events: none; z-index: 100; max-width: min(420px, calc(100vw - 48px)); }
 #toast.show { opacity: 1; transform: none; }
 #toast.err { background: var(--bad); }
 .chips { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
@@ -317,6 +324,14 @@ dialog .df { padding: 14px 22px; border-top: 1px solid var(--line); background: 
 @media (max-width: 900px) { .calc { grid-template-columns: 1fr; } .printers { grid-template-columns: 1fr; } .logo .sub { display: none; } }
 @media (max-width: 520px) { .heads { grid-template-columns: 1fr; } .bar { gap: 12px; } }
 @media (max-width: 440px) { .bar { gap: 8px; } .sys { margin-right: 0; gap: 3px; } .sysbtn { padding: 8px 9px; } .sysbtn .lbl { display: none; } .menubtn #menucur { max-width: 84px; } }
+/* iPhones zoom into smaller fields and do not zoom back */
+@media (pointer: coarse) and (max-width: 1000px) { input:not([type=checkbox]):not([type=radio]), select, textarea { font-size: 16px !important; } }
+#filedlg { width: calc(100vw - 12px); max-width: 1000px; height: calc(100dvh - 12px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); max-height: none; }
+#filedlg[open] { display: flex; flex-direction: column; }
+#filedlg .dh { font-size: 15px; overflow-wrap: anywhere; } #filedlg .df { align-items: center; }
+#filebody { flex: 1; min-height: 0; overflow: auto; display: grid; place-items: center; padding: 0; }
+#filebody img { max-width: 100%; max-height: 100%; object-fit: contain; } #filebody iframe { width: 100%; height: 100%; border: 0; background: #fff; }
+#filebody p { padding: 20px; text-align: center; }
 </style>
 </head>
 <body>
@@ -338,6 +353,7 @@ dialog .df { padding: 14px 22px; border-top: 1px solid var(--line); background: 
       <a href="#calc" data-v="calc">Kalkulator</a>
       <a href="#settings" data-v="settings">Einstellungen</a>
       <a href="#help" data-v="help">Hilfe</a>
+      <a href="" id="reload" hidden>Neu laden</a>
     </nav>
     <button type="button" class="ghost menubtn" id="menubtn" aria-expanded="false" aria-controls="nav"><span id="menucur"></span><span class="burger" aria-hidden="true">☰</span></button>
     <div class="userbox"><div id="sys" class="sys" aria-live="polite"></div><span id="who" class="small muted"></span><button class="ghost small" id="logout" title="Abmelden">Abmelden</button></div>
@@ -348,10 +364,12 @@ dialog .df { padding: 14px 22px; border-top: 1px solid var(--line); background: 
 <dialog id="dlg"><form method="dialog" id="dlgForm"><div class="dh" id="dlgTitle"></div><div class="db" id="dlgBody"></div><div class="df" id="dlgFoot"></div></form></dialog>
 <dialog id="pwdlg"><form method="dialog" id="pwForm"><div class="dh">Bitte bestätigen</div><div class="db">
   <p>Dafür braucht Layra noch einmal dein Passwort.</p>
-  <div class="form"><label class="f wide">Dein Passwort<input type="password" name="password" autocomplete="current-password" required></label>
+  <div class="form"><input name="username" autocomplete="username" hidden><label class="f wide">Dein Passwort<input type="password" name="password" autocomplete="current-password" required></label>
     <label class="f wide" id="pwCode">Code aus der Authenticator-App (oder ein Ersatzcode)<input name="code" autocomplete="one-time-code"></label></div>
   <p class="small" id="pwErr" style="color:var(--bad);min-height:1.5em;margin:10px 0 0"></p></div>
   <div class="df"><button type="button" id="pwCancel">Abbrechen</button><button class="primary">Bestätigen</button></div></form></dialog>
+<dialog id="filedlg"><div class="dh" id="filename"></div><div id="filebody"></div>
+  <div class="df"><button type="button" id="fileshare" hidden>Teilen, drucken, sichern</button><button type="button" class="primary" id="fileclose">Schließen</button></div></dialog>
 <div id="toast" popover="manual"></div>
 
 <script>
@@ -389,6 +407,7 @@ let asking = null;
 const askPassword = () => (asking ??= new Promise((done) => {
   const d = $("#pwdlg"), f = $("#pwForm"), { password, code } = f.elements, ok = $(".primary", f);
   f.reset(); $("#pwErr").textContent = "";
+  f.elements.username.value = me ? me.username : "";
   code.required = !!(me && me.two_factor); $("#pwCode").hidden = !code.required;
   f.onsubmit = async (ev) => {
     ev.preventDefault();
@@ -443,6 +462,56 @@ const printStateBadge = {
   cancelled: ["abgebrochen", "b-warn"], error: ["Fehler", "b-bad"], standby: ["bereit", ""],
 };
 const badge = (map, k) => { const [t, c] = map[k] || [k || "–", ""]; return `<span class="badge ${c}">${esc(t)}</span>`; };
+
+// ---------- files in the app on the home screen ----------
+// There an iPhone opens PDFs and downloads in place of Layra, without a way back. So Layra shows
+// them itself, and the share sheet of the iPhone prints and saves them.
+const homeApp = navigator.standalone === true;
+async function showFile(name, load) {
+  const d = $("#filedlg"), box = $("#filebody"), share = $("#fileshare");
+  let url = "";
+  $("#filename").textContent = name; box.innerHTML = `<p class="muted">Lädt …</p>`; share.hidden = true;
+  const note = (msg) => { const p = document.createElement("p"); p.className = "muted"; p.textContent = msg; box.replaceChildren(p); };
+  const mine = (showFile.run = (showFile.run || 0) + 1);
+  d.onclose = () => { if (d.open) return; showFile.run++; if (url) URL.revokeObjectURL(url); box.replaceChildren(); };
+  $("#fileclose").onclick = () => d.close();
+  if (!d.open) d.showModal();
+  try {
+    const file = await load();
+    if (mine !== showFile.run) return;
+    $("#filename").textContent = file.name;
+    url = URL.createObjectURL(file);
+    const canShare = !!(navigator.canShare && navigator.canShare({ files: [file] }));
+    const kind = file.type.startsWith("image/") ? "img" : file.type === "application/pdf" ? "iframe" : "";
+    if (kind) { const el = document.createElement(kind); el.src = url; el[kind === "img" ? "alt" : "title"] = file.name; box.replaceChildren(el); }
+    else note(canShare ? "Diese Datei kannst du teilen oder in „Dateien“ sichern." : "Diese Datei kann die App nicht anzeigen.");
+    if (!canShare) { if (!window.isSecureContext) toast("Teilen und Sichern geht nur, wenn du Layra über https öffnest", true); return; }
+    share.hidden = false;
+    share.onclick = () => navigator.share({ files: [file] }).catch((e) => { if (e.name !== "AbortError") toast("Teilen ging nicht: " + e.message, true); });
+  } catch (e) { if (mine === showFile.run) note(e.message); }
+}
+// Opens a file of Layra: in a new tab, in the app on the home screen in its own window.
+function openFile(href, name = "Datei") {
+  if (!homeApp) { window.open(href, "_blank"); return; }
+  showFile(name, async () => {
+    const u = new URL(href, location.href), r = await fetch(u.pathname + u.search);
+    if (r.status === 401) { location.href = "/login" + location.hash; throw new Error("Bitte anmelden"); }
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+    const blob = await r.blob(), type = (r.headers.get("content-type") || blob.type).split(";")[0];
+    const given = (r.headers.get("content-disposition") || "").match(/filename="([^"]+)"/);
+    return new File([blob], given ? given[1] : type.startsWith("image/") ? "Bild." + type.slice(6).replace("jpeg", "jpg").replace("svg+xml", "svg") : name, { type });
+  });
+}
+if (homeApp) {
+  document.addEventListener("click", (e) => {
+    const a = e.target.closest && e.target.closest("a[href]");
+    if (!a || e.defaultPrevented || a.origin !== location.origin || !a.pathname.startsWith("/api/")) return;
+    e.preventDefault(); openFile(a.href, a.textContent.trim() || undefined);
+  });
+  $("#reload").hidden = false;
+  $("#reload").onclick = (e) => { e.preventDefault(); location.reload(); };
+}
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
 
 // ---------- dialog ----------
 function dialog(title, body, buttons) {
@@ -2342,7 +2411,7 @@ views.order = async (id) => {
   }));
   $("#oquote").onclick = () => {
     if (!o.positions.length) { toast("Der Auftrag hat keine Positionen", true); return; }
-    window.open(`/api/orders/${id}/quote`, "_blank");
+    openFile(`/api/orders/${id}/quote`);
   };
   view.querySelectorAll("[data-edit]").forEach((b) => (b.onclick = () => itemDialog(id, o.positions.find((p) => p.item.id === +b.dataset.edit).item)));
   view.querySelectorAll("[data-calc]").forEach((b) => (b.onclick = () => itemCalcDialog(+b.dataset.calc)));
@@ -2362,7 +2431,7 @@ views.order = async (id) => {
       [{ label: "Abbrechen" }, { label: "Rechnung erstellen", cls: "primary", action: async () => {
         const f = $("#dlgForm").elements;
         const r = await api(`/orders/${id}/invoice`, { method: "POST", body: { date: f.date.value, service_date: f.service_date.value, note: f.note.value } });
-        window.open(`/api/invoices/${r.id}/pdf`, "_blank"); toast("Rechnung erstellt"); route();
+        openFile(`/api/invoices/${r.id}/pdf`); toast("Rechnung erstellt"); route();
       }}]);
   };
   // bought, printed, shipped: show it without a reload, but never while something is being typed
@@ -3968,6 +4037,7 @@ function showCodes(codes) {
       return false;
     } },
     { label: "Als Datei speichern", action: () => {
+      if (homeApp) { showFile("layra-ersatzcodes.txt", async () => new File([text], "layra-ersatzcodes.txt", { type: "text/plain" })); return false; }
       const a = document.createElement("a");
       a.href = URL.createObjectURL(new Blob([text], { type: "text/plain" })); a.download = "layra-ersatzcodes.txt"; a.click();
       return false;
@@ -4326,7 +4396,7 @@ views.settings = async () => {
     finally { loadStatus(); views.settings(); }
   };
   view.querySelectorAll("[data-bkget]").forEach((a) => (a.onclick = async (e) => {
-    e.preventDefault(); await api("/auth/confirm"); location.href = a.href;
+    e.preventDefault(); await api("/auth/confirm"); if (homeApp) openFile(a.href); else location.href = a.href;
   }));
   const bkRestore = async (what, upload) => {
     await api("/auth/confirm");
@@ -4754,6 +4824,7 @@ async function showStatus() {
 }
 loadStatus();
 setInterval(() => loadStatus(), 60000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { loadStatus(); loadTodo().catch(() => {}); } });
 fitHeader();
 route();
 loadMe().catch(() => {});

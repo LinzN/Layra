@@ -120,6 +120,7 @@ Snapmaker U1 ──► snapmaker2mqtt ──► MQTT broker ──► Layra ─�
   every invoice as PDF (`rechnungen/<year>/`) and a CSV list, in `/var/lib/layra/backups`; keeps the newest N plus one
   per month, optional off-site copy to a WebDAV folder (Nextcloud, Storage Box, NAS), "Backup jetzt", download,
   delete and restore (upload or from the list; the current state is backed up first). Shown in the header status.
+- **Home screen app** (iPhone, Android): Layra can be added to the home screen and runs there without the browser bars.
 - **User manual** in German under *Hilfe* in the web UI ([docs/handbuch.md](docs/handbuch.md)).
 - Prices without VAT (small business rule, § 19 UStG).
 

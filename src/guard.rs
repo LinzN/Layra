@@ -89,7 +89,7 @@ pub fn same_origin(headers: &HeaderMap) -> bool {
 static PAGE_POLICY: LazyLock<HeaderValue> = LazyLock::new(|| {
     let hashes: String = [crate::web::INDEX_HTML, crate::web::LOGIN_HTML].iter().flat_map(|p| script_hashes(p)).collect();
     HeaderValue::from_str(&format!(
-        "default-src 'self'; script-src 'self'{hashes}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; \
+        "default-src 'self'; script-src 'self'{hashes}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-src 'self' blob:; \
          object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'"
     ))
     .expect("ASCII")

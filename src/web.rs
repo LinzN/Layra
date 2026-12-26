@@ -24,6 +24,14 @@ use tokio::sync::Semaphore;
 pub(crate) const INDEX_HTML: &str = include_str!("../static/index.html");
 pub(crate) const LOGIN_HTML: &str = include_str!("../static/login.html");
 const FONT: &[u8] = include_bytes!("../static/inter.woff2");
+// For the app on the home screen of a phone
+const MANIFEST: &str = include_str!("../static/app/manifest.webmanifest");
+const SERVICE_WORKER: &str = include_str!("../static/app/sw.js");
+const OFFLINE_HTML: &str = include_str!("../static/app/offline.html");
+const ICON_180: &[u8] = include_bytes!("../static/app/icon-180.png");
+const ICON_192: &[u8] = include_bytes!("../static/app/icon-192.png");
+const ICON_512: &[u8] = include_bytes!("../static/app/icon-512.png");
+const ICON_MASKABLE: &[u8] = include_bytes!("../static/app/icon-maskable-512.png");
 const HANDBOOK: &str = include_str!("../docs/handbuch.md");
 /// Largest upload (3D files).
 const UPLOAD_LIMIT: usize = 64 * 1024 * 1024;
@@ -229,8 +237,17 @@ pub fn router(state: AppState) -> Router {
         .route("/labels/pdf", get(label_pdf))
         .route("/company/logo", get(get_logo).put(put_logo).delete(delete_logo));
 
+    let icon = |png: &'static [u8]| get(move || async move { ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "public, max-age=86400")], png) });
+
     Router::new()
         .route("/", get(|| async { Html(INDEX_HTML) }))
+        .route("/offline", get(|| async { Html(OFFLINE_HTML) }))
+        .route("/manifest.webmanifest", get(|| async { ([(header::CONTENT_TYPE, "application/manifest+json"), (header::CACHE_CONTROL, "no-cache")], MANIFEST) }))
+        .route("/sw.js", get(service_worker))
+        .route("/assets/icon-180.png", icon(ICON_180))
+        .route("/assets/icon-192.png", icon(ICON_192))
+        .route("/assets/icon-512.png", icon(ICON_512))
+        .route("/assets/icon-maskable-512.png", icon(ICON_MASKABLE))
         .route("/login", get(|| async { Html(LOGIN_HTML) }))
         .route("/assets/inter.woff2", get(|| async { ([(header::CONTENT_TYPE, "font/woff2"), (header::CACHE_CONTROL, "public, max-age=2592000")], FONT) }))
         .route("/etsy/callback", get(etsy_callback))
@@ -354,7 +371,27 @@ fn confirm_first() -> ApiError {
     ApiError(StatusCode::PRECONDITION_REQUIRED, "Bitte erst mit deinem Passwort bestätigen".into())
 }
 
-const PUBLIC: &[&str] = &["/login", "/assets/inter.woff2", "/api/auth/state", "/api/auth/login", "/api/auth/setup", "/api/health"];
+/// Named after the version, so that every update brings a fresh offline page.
+async fn service_worker() -> Response {
+    let script = SERVICE_WORKER.replace("{version}", env!("CARGO_PKG_VERSION"));
+    ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8"), (header::CACHE_CONTROL, "no-cache")], script).into_response()
+}
+
+const PUBLIC: &[&str] = &[
+    "/login",
+    "/offline",
+    "/manifest.webmanifest",
+    "/sw.js",
+    "/assets/inter.woff2",
+    "/assets/icon-180.png",
+    "/assets/icon-192.png",
+    "/assets/icon-512.png",
+    "/assets/icon-maskable-512.png",
+    "/api/auth/state",
+    "/api/auth/login",
+    "/api/auth/setup",
+    "/api/health",
+];
 
 async fn require_login(State(st): State<AppState>, headers: HeaderMap, mut req: Request, next: Next) -> Response {
     let path = req.uri().path().to_string();

@@ -2,14 +2,20 @@
 <html lang="de">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Layra – Anmelden</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231d4ed8'/%3E%3Crect x='8' y='20' width='16' height='3.5' rx='1.2' fill='%23fff'/%3E%3Crect x='10' y='14.5' width='12' height='3.5' rx='1.2' fill='%23fff' opacity='.8'/%3E%3Crect x='12' y='9' width='8' height='3.5' rx='1.2' fill='%23fff' opacity='.6'/%3E%3C/svg%3E">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/assets/icon-180.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Layra">
+<meta name="theme-color" content="#eef3fa">
 <style>
 @font-face { font-family: Inter; font-style: normal; font-display: swap; font-weight: 100 900; src: url("/assets/inter.woff2") format("woff2"); }
 :root { --text: #10162e; --muted: #566179; --line2: rgba(16,22,46,.2); --accent: #2456d6; --bad: #b91c1c; color-scheme: light; }
 * { box-sizing: border-box; }
-body { margin: 0; min-height: 100vh; display: grid; place-items: center; font: 15px/1.5 Inter, "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif; color: var(--text); -webkit-font-smoothing: antialiased; background:
+body { margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; font: 15px/1.5 Inter, "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif; color: var(--text); -webkit-font-smoothing: antialiased; background:
   radial-gradient(62% 58% at 0% 0%, rgba(64,177,254,.36), transparent 76%), radial-gradient(48% 52% at 100% 0%, rgba(49,103,237,.16), transparent 74%),
   radial-gradient(56% 50% at 100% 100%, rgba(64,177,254,.28), transparent 76%), #eef3fa; }
 .box { width: min(400px, calc(100vw - 32px)); background: rgba(255,255,255,.74); border-radius: 20px; padding: 32px;
@@ -19,7 +25,7 @@ body { margin: 0; min-height: 100vh; display: grid; place-items: center; font: 1
 h1 { font-size: 25px; line-height: 1.2; font-weight: 720; letter-spacing: -.03em; margin: 0 0 6px; }
 p { color: var(--muted); margin: 0 0 18px; }
 label { display: block; font-size: 13px; font-weight: 600; color: var(--muted); margin: 14px 0 5px; }
-input { width: 100%; min-height: 46px; padding: 10px 13px; border: 1px solid var(--line2); border-radius: 10px; font: inherit; background: rgba(255,255,255,.8); color: var(--text); }
+input { width: 100%; min-height: 46px; padding: 10px 13px; border: 1px solid var(--line2); border-radius: 10px; font: inherit; font-size: 16px; background: rgba(255,255,255,.8); color: var(--text); }
 input:focus { outline: 3px solid rgba(49,103,237,.25); border-color: var(--accent); }
 button { width: 100%; min-height: 48px; margin-top: 22px; border: 0; border-radius: 10px; background: linear-gradient(135deg, #3167ed, #2339c1); box-shadow: inset 1px 1px 0 rgba(255,255,255,.28), 0 8px 18px -10px #2339c1; color: #fff; font: inherit; font-weight: 650; cursor: pointer; }
 button:hover { background: #2339c1; }
@@ -27,7 +33,7 @@ button:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 button:disabled { opacity: .6; cursor: default; }
 button.link { width: auto; min-height: 0; margin-top: 12px; padding: 0; background: none; box-shadow: none; color: var(--accent); font-size: 14px; font-weight: 600; }
 button.link:hover { background: none; text-decoration: underline; }
-#c { font-size: 18px; letter-spacing: .08em; }
+#totp:not(:placeholder-shown), #rescue { font-size: 18px; letter-spacing: .08em; }
 .err { color: var(--bad); font-size: 14px; margin-top: 12px; min-height: 1em; }
 </style>
 </head>
@@ -37,59 +43,69 @@ button.link:hover { background: none; text-decoration: underline; }
   <h1 id="t">Anmelden</h1>
   <p id="d">Melde dich mit deinem Layra-Konto an.</p>
   <div id="s1">
-    <label for="u">Benutzername</label><input id="u" name="username" autocomplete="username" required autofocus>
-    <label for="p">Passwort</label><input id="p" name="password" type="password" autocomplete="current-password" required>
-    <div id="p2w" hidden><label for="p2">Passwort wiederholen</label><input id="p2" type="password" autocomplete="new-password"></div>
+    <label for="username">Benutzername</label><input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required autofocus>
+    <label for="password">Passwort</label><input id="password" name="password" type="password" autocomplete="current-password" required>
   </div>
-  <div id="s2" hidden>
-    <label for="c" id="cl">Code</label><input id="c" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="20">
-    <button type="button" class="link" id="alt">Handy nicht da? Ersatzcode verwenden</button>
+  <div id="s2">
+    <label for="totp">Code aus der Authenticator-App</label><input id="totp" name="totp" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="nur mit Zwei-Faktor-Anmeldung">
   </div>
+  <div id="s3" hidden></div>
+  <button type="button" class="link" id="alt" hidden></button>
   <button id="b">Anmelden</button>
   <div class="err" id="e"></div>
 </form>
 <script>
 let setup = false;
 const $ = (s) => document.querySelector(s);
+const user = $("#username"), pass = $("#password"), totp = $("#totp");
+const say = (msg) => { $("#e").textContent = msg; };
 fetch("/api/auth/state").then((r) => r.json()).then((s) => {
   setup = s.setup;
   if (!setup) return;
   $("#t").textContent = "Willkommen bei Layra";
   $("#d").textContent = "Lege dein Admin-Konto an. Damit meldest du dich künftig an; weitere Benutzer und API-Tokens verwaltest du unter Einstellungen.";
-  $("#p").autocomplete = "new-password"; $("#p").minLength = 8; $("#p2w").hidden = false; $("#p2").required = true;
+  // not in the page before: password managers take a form with a new password for a registration
+  pass.autocomplete = "new-password"; pass.minLength = 8; $("#s2").remove();
+  $("#s1").insertAdjacentHTML("beforeend", `<label for="password2">Passwort wiederholen</label><input id="password2" name="password2" type="password" autocomplete="new-password" required>`);
   $("#b").textContent = "Konto anlegen";
 });
-// Second step: a code from the app, or a recovery code (letters and digits)
+// Name and password are right, the code is missing or wrong: ask for the code from the app alone,
+// or for a recovery code (letters and digits) in a field that no password manager fills
 let recovery = false;
 function askCode() {
   $("#t").textContent = "Zweiter Schritt";
   $("#d").textContent = recovery ? "Gib einen deiner Ersatzcodes ein. Jeder gilt nur einmal." : "Gib den 6-stelligen Code ein, den deine Authenticator-App gerade anzeigt.";
-  $("#cl").textContent = recovery ? "Ersatzcode" : "Code aus der App";
   $("#alt").textContent = recovery ? "Doch den Code aus der App verwenden" : "Handy nicht da? Ersatzcode verwenden";
-  $("#s1").hidden = true; $("#s2").hidden = false;
-  $("#c").inputMode = recovery ? "text" : "numeric"; $("#c").required = true; $("#c").value = ""; $("#c").focus();
+  $("#s1").hidden = true; $("#s2").hidden = recovery; $("#s3").hidden = !recovery; $("#alt").hidden = false;
+  totp.value = ""; totp.placeholder = " "; totp.required = !recovery;
+  $("#s3").innerHTML = recovery ? `<label for="rescue">Ersatzcode</label><input id="rescue" name="rescue" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="20" required>` : "";
+  (recovery ? $("#rescue") : totp).focus();
 }
-$("#alt").onclick = () => { recovery = !recovery; $("#e").textContent = ""; askCode(); };
-$("#c").oninput = () => { if (!recovery && !$("#b").disabled && /^\d{3} ?\d{3}$/.test($("#c").value.trim())) $("#f").requestSubmit(); };
+$("#alt").onclick = () => { recovery = !recovery; say(""); askCode(); };
+// a complete code signs in by itself, typed or filled in by a password manager
+totp.oninput = () => { if (user.value && pass.value && !$("#b").disabled && /^\d{3} ?\d{3}$/.test(totp.value.trim())) $("#f").requestSubmit(); };
 $("#f").onsubmit = async (ev) => {
   ev.preventDefault();
-  $("#e").textContent = "";
-  if (setup && $("#p").value !== $("#p2").value) { $("#e").textContent = "Die Passwörter sind nicht gleich."; return; }
+  if ($("#b").disabled) return;
+  say("");
+  if (setup && pass.value !== $("#password2").value) { say("Die Passwörter sind nicht gleich."); return; }
+  const code = setup ? "" : recovery ? $("#rescue").value : totp.value;
   $("#b").disabled = true;
   try {
-    const r = await fetch(setup ? "/api/auth/setup" : "/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: $("#u").value, password: $("#p").value, code: $("#c").value }) });
+    const r = await fetch(setup ? "/api/auth/setup" : "/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: user.value, password: pass.value, code }) });
     const j = await r.json().catch(() => ({}));
     $("#b").disabled = false;
     if (!r.ok) {
-      const first = j.code && $("#s2").hidden;
+      totp.value = "";
       if (j.code) askCode();
-      if (!first) $("#e").textContent = j.error || r.statusText;
+      if (!j.code || code) say(j.error || r.statusText);
       return;
     }
     if (!j.notice) { location.href = "/" + location.hash; return; }
-    $("#t").textContent = "Angemeldet"; $("#d").textContent = j.notice; $("#s2").hidden = true; $("#b").textContent = "Weiter";
+    $("#t").textContent = "Angemeldet"; $("#d").textContent = j.notice; $("#s1").hidden = $("#s2").hidden = $("#s3").hidden = $("#alt").hidden = true; $("#b").textContent = "Weiter";
+    $("#f").noValidate = true;
     $("#f").onsubmit = (e) => { e.preventDefault(); location.href = "/" + location.hash; };
-  } catch (e) { $("#e").textContent = e.message; $("#b").disabled = false; }
+  } catch (e) { say(e.message); $("#b").disabled = false; }
 };
 </script>
 </body>

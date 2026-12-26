@@ -76,6 +76,24 @@ Die Oberfläche erreichst du unter `http://<server>:8090`. Beim ersten Aufruf le
 - Hattest du früher in der config.yml unter `web` ein Passwort gesetzt, wurde daraus beim Update automatisch dein erster Benutzer. Das Passwort in der config.yml wird danach nicht mehr gebraucht.
 - **Handy und Ersatzcodes weg?** Auf dem Server: `sudo -u layra layra --config /etc/layra/config.yml --reset-2fa niklas`. Danach reicht zu Hause wieder das Passwort, und du richtest die Zwei-Faktor-Anmeldung neu ein.
 
+### Anmelden mit Passwortmanager
+
+Die Anmeldeseite hat Benutzername, Passwort und Code auf einer Seite. Bitwarden und andere Passwortmanager füllen so alles in einem Zug aus, und Layra meldet dich an, sobald der Code vollständig ist. Ohne Zwei-Faktor-Anmeldung lässt du das Feld für den Code leer. Einen Ersatzcode gibst du im zweiten Schritt ein: erst nur Name und Passwort, dann **Ersatzcode verwenden**.
+
+Damit der Passwortmanager auch den Code kennt, trägst du den Schlüssel aus **Einstellungen → Benutzer** beim Einschalten der Zwei-Faktor-Anmeldung dort ein (in Bitwarden das Feld **Authenticator-Schlüssel**, bei Bitwarden selbst braucht das Ausfüllen des Codes ein Premium-Konto). Als Adresse gehört die Adresse in den Eintrag, unter der du Layra öffnest.
+
+Auf dem iPhone schaltest du den Passwortmanager unter **Einstellungen → Allgemein → Automatisch ausfüllen & Passwörter** ein, auch für Bestätigungscodes, falls er dort dafür angeboten wird.
+
+### Layra als App auf dem iPhone
+
+1. Öffne Layra in Safari, am besten über deine Adresse mit `https`.
+2. Tippe auf **Teilen** und dann auf **Zum Home-Bildschirm**. Fragt das iPhone, ob es als Web-App geöffnet werden soll, lass das eingeschaltet.
+3. Öffne Layra über das neue Symbol und melde dich einmal an. Die App hat eine eigene Anmeldung, getrennt von Safari.
+
+Layra läuft dann ohne Adressleiste wie eine App. PDFs und andere Dateien öffnen sich in einem Fenster in Layra. Mit **Teilen, drucken, sichern** kommst du zum Drucken, zu „Dateien“ und zu Mail oder Messenger. Das geht nur über `https`. Von langen PDFs zeigt das iPhone in der Vorschau eventuell nur die erste Seite, geteilt und gedruckt werden immer alle. **Neu laden** steht im Menü ☰ ganz unten.
+
+Ist Layra nicht zu erreichen, zeigt die App eine Hinweisseite und versucht es von selbst wieder. Ohne Verbindung kannst du nicht arbeiten, auf dem iPhone werden keine Daten gespeichert. Auf Android geht es genauso: in Chrome im Menü **Zum Startbildschirm hinzufügen**.
+
 ### Zugriff von unterwegs
 
 Layra lässt sich auf zwei Wegen von außerhalb benutzen:
