@@ -410,6 +410,8 @@ pub struct Product {
     pub print_pieces: i64,
     /// Below this stock the article is on the to-do list to be printed again (0 = never).
     pub min_stock: i64,
+    /// Shown first on the start page of the shop.
+    pub favorite: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -940,7 +942,7 @@ impl Db {
         let c = self.c();
         let mut st = c
             .prepare(
-                "SELECT id, name, description, price, cost, archived, stock, location, shipping_id, print_pieces, min_stock
+                "SELECT id, name, description, price, cost, archived, stock, location, shipping_id, print_pieces, min_stock, favorite
                  FROM products ORDER BY archived, name COLLATE NOCASE",
             )
             .map_err(err)?;
@@ -958,6 +960,7 @@ impl Db {
                     shipping_id: r.get(8)?,
                     print_pieces: r.get(9)?,
                     min_stock: r.get(10)?,
+                    favorite: r.get::<_, i64>(11)? != 0,
                 })
             })
             .map_err(err)?;
@@ -1013,6 +1016,15 @@ impl Db {
         }
         self.set_product_print(id, p)?;
         Ok(id)
+    }
+
+    /// Marks an article for the start page of the shop.
+    pub fn set_product_favorite(&self, id: i64, favorite: bool) -> DbResult<()> {
+        let n = self.c().execute("UPDATE products SET favorite = ?2 WHERE id = ?1", params![id, favorite as i64]).map_err(err)?;
+        if n == 0 {
+            return Err("Artikel nicht gefunden".into());
+        }
+        Ok(())
     }
 
     pub fn update_product(&self, id: i64, p: &ProductInput) -> DbResult<()> {
@@ -1400,6 +1412,12 @@ mod tests {
 
         let p = db.create_product(&ProductInput { name: "Schlüsselanhänger".into(), description: "PLA, Wunschfarbe".into(), price: 3.5, cost: 0.4, archived: false, stock: None, location: None, shipping_id: None, ..Default::default() }).unwrap();
         assert!(db.create_product(&ProductInput::default()).is_err());
+        let favorite = || db.products().unwrap().iter().find(|x| x.id == p).unwrap().favorite;
+        assert!(!favorite());
+        db.set_product_favorite(p, true).unwrap();
+        db.update_product(p, &ProductInput { name: "Schlüsselanhänger".into(), description: "PLA, Wunschfarbe".into(), price: 3.5, cost: 0.4, ..Default::default() }).unwrap();
+        assert!(favorite(), "saving the article keeps it");
+        assert!(db.set_product_favorite(-1, true).is_err());
         let o = db.create_order(&OrderInput { title: "Shop".into(), customer_name: "Erika".into(), customer_address: "Weg 2".into(), ..OrderInput::default() }).unwrap();
         db.add_product_item(o, p, 4.0, None).unwrap();
         db.add_item(o, &ItemInput { description: "Rabatt".into(), unit_price: -2.0, ..ItemInput::default() }).unwrap();

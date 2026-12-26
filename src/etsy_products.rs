@@ -246,6 +246,7 @@ pub fn shop_catalog(db: &Db) -> DbResult<Value> {
         items.push(json!({
             "product_id": p.id, "listing_id": e.listing_id, "url": e.url, "title": title, "description": description,
             "price": price, "currency": "EUR", "stock": p.stock, "attrs": db.variant_attrs(p.id), "variants": options, "images": images,
+            "favorite": p.favorite,
         }));
     }
     let shop_url = if s.shop_name.is_empty() { String::new() } else { format!("https://www.etsy.com/shop/{}", s.shop_name) };

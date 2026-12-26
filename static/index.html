@@ -234,6 +234,8 @@ button.active { border-color: var(--accent); color: var(--accent); background: #
 .md table { margin: 8px 0 14px; } .md blockquote { margin: 10px 0; padding: 8px 14px; border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 0 6px 6px 0; }
 .md .toc { columns: 2; font-size: 14px; } .md .toc a { text-decoration: none; }
 button.icon { padding: 2px 7px; }
+button.fav { font-size: 1.1rem; line-height: 1; vertical-align: middle; margin-right: 4px; color: var(--muted); }
+button.fav[aria-pressed="true"] { color: #d97706; }
 nav a .cnt { margin-left: 6px; background: #dc2626; color: #fff; border-radius: 9px; font-size: 11px; font-weight: 700; padding: 0 6px; line-height: 17px; }
 nav a .cnt.calm { background: var(--accent); }
 .msg { white-space: pre-line; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; }
@@ -3410,7 +3412,7 @@ views.products = async () => {
     <div id="ptodo"></div>
     <div class="card tablewrap" id="plist">
     ${products.length ? `<table><thead><tr><th>Name</th><th>Details</th><th class="num">Preis</th><th class="num">Kosten</th><th class="num">Gewinn</th>${sh.methods.length ? "<th>Versand</th>" : ""}<th class="num" title="Fertig gedruckte Teile">Auf Lager</th>${ebayOn ? "<th>eBay</th>" : ""}${etsyOn ? "<th>Etsy</th>" : ""}<th></th></tr></thead><tbody>
-      ${products.map((p) => `<tr style="${p.archived ? "opacity:.55" : ""}"><td>${prodThumb(p)}<strong>${esc(p.name)}</strong>${p.archived ? ` <span class="badge">archiviert</span>` : ""}${varSummary(p)}</td>
+      ${products.map((p) => `<tr style="${p.archived ? "opacity:.55" : ""}"><td><button class="ghost icon fav" data-fav="${p.id}" aria-pressed="${p.favorite}" aria-label="Favorit" title="${p.favorite ? "Steht im Shop vorn auf der Startseite" : "Im Shop vorn auf der Startseite zeigen"}">${p.favorite ? "★" : "☆"}</button>${prodThumb(p)}<strong>${esc(p.name)}</strong>${p.archived ? ` <span class="badge">archiviert</span>` : ""}${varSummary(p)}</td>
         <td class="small muted" style="white-space:pre-line">${esc(p.description)}</td><td class="num">${priceText(p)}</td><td class="num muted">${eur(p.cost)}</td>
         <td class="num"${p.ebay_fee ? ` title="Bei Verkauf über eBay: ${eur(p.price)} − Kosten ${eur(p.cost)} − eBay-Gebühren ~${eur(p.ebay_fee)} (auf Preis + Versand)"` : ""}>${eur(p.price - p.cost - (p.ebay_fee || 0))}${p.ebay_fee ? `<div class="small muted">nach eBay ~${eur(p.ebay_fee)}</div>` : ""}</td>
         ${sh.methods.length ? `<td class="small">${p.shipping_id && shipName(p.shipping_id) ? esc(shipName(p.shipping_id)) : `<span class="muted">–</span>`}</td>` : ""}
@@ -3441,6 +3443,10 @@ views.products = async () => {
     b.disabled = true;
     const r = await api(`/products/${b.dataset.stock}/stock`, { method: "POST", body: { delta: +b.dataset.d } });
     if (r.ebay_error) toast("Bestand geändert, aber eBay: " + r.ebay_error, true);
+    views.products();
+  }));
+  view.querySelectorAll("[data-fav]").forEach((b) => (b.onclick = async () => {
+    await api(`/products/${b.dataset.fav}/favorite`, { method: "PUT", body: { favorite: !byId(b.dataset.fav).favorite } });
     views.products();
   }));
   view.querySelectorAll("[data-toord]").forEach((b) => (b.onclick = () => {

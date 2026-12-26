@@ -129,6 +129,7 @@ A token has one of two scopes:
 | `POST /api/slice/read` | what sliced files (multipart) say about an article: `{name, details, print_pieces, mode, names:[{file, name}], variants, shortage, calc, parts}`, `calc` is `null` without values of a slicer; `parts` are the sizes `{mm, count}` in the 3D models among the files; `?mode=teile\|varianten\|einzeln` for several files |
 | `POST /api/slice/calc` | calculates a print again (cost, price, fees); nothing is stored |
 | `GET/POST /api/products`, `PUT/DELETE /api/products/{id}` | catalog articles |
+| `PUT /api/products/{id}/favorite` | `{"favorite": true}`: the shop shows the article first on its start page |
 
 ## Shop settings, backups and reset
 
@@ -151,8 +152,8 @@ Used by the web shop, with a token of scope `shop` or `admin`.
 | Method and path | Description |
 |---|---|
 | `GET /api/shop/ping` | `{status:"ok", app, version}`: Layra reachable and token valid (shop status line) |
-| `GET /api/shop/listings` | `{sandbox, items:[{listing_id, product_id, url}], custom:[listing_id]}`: eBay listings of articles Layra keeps online (`custom` = item numbers of custom-order offers, the shop hides them); the shop loads them by item number because eBay's search misses them (always in the sandbox) |
-| `GET /api/shop/etsy` | `{connected, shop_name, shop_url, items:[{product_id, listing_id, url, title, description, price, currency, stock, attrs:[name], variants:[{values, price, stock, image}], images:[key]}]}`: articles Layra keeps online on Etsy, newest first; `description` with `## ` headings and `- ` lists; the website shows them and links to Etsy for buying |
+| `GET /api/shop/listings` | `{sandbox, items:[{listing_id, product_id, url, favorite}], custom:[listing_id]}`: eBay listings of articles Layra keeps online (`custom` = item numbers of custom-order offers, the shop hides them); the shop loads them by item number because eBay's search misses them (always in the sandbox) |
+| `GET /api/shop/etsy` | `{connected, shop_name, shop_url, items:[{product_id, listing_id, url, title, description, price, currency, stock, attrs:[name], variants:[{values, price, stock, image}], images:[key], favorite}]}`: articles Layra keeps online on Etsy, newest first; `description` with `## ` headings and `- ` lists; the website shows them and links to Etsy for buying |
 | `GET /api/shop/etsy/images/{product_id}/{key}` | a picture of such an article (key from `images`/`variants[].image`), 404 when the article is not on Etsy |
 | `GET /api/shop/options` | `{materials:[{name, density, colors:[{name, hex, available_g}]}], qualities:[{key, name, name_en, layer_mm, infill_pct}], max_size_mm, min_price, currency, small_business}` |
 | `POST /api/shop/estimate` | `{volume_mm3, area_mm2, size_mm:[x,y,z], material, color, colors?, quality, quantity}` → `{grams, hours, price_per_piece, price, low, high, cost_per_piece, fits, available, binding:false}` (per piece: grams, hours; total: price, low, high). `colors` is for multicolor prints: the color names, `""` for one that is not decided yet; every color after the first adds the surcharge from the settings; `color` is then only the text shown in the order and the mails |

@@ -19,6 +19,7 @@ fn err(e: impl std::fmt::Display) -> String {
 pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("products", "print_pieces", "INTEGER NOT NULL DEFAULT 1"),
     ("products", "min_stock", "INTEGER NOT NULL DEFAULT 0"),
+    ("products", "favorite", "INTEGER NOT NULL DEFAULT 0"),
     ("products", "calc", "TEXT NOT NULL DEFAULT ''"),
     ("jobs", "stock_skip", "INTEGER NOT NULL DEFAULT 0"),
 ];

@@ -139,6 +139,7 @@ pub fn router(state: AppState) -> Router {
         .route("/products", get(list_products).post(create_product))
         .route("/products/{id}", put(update_product).delete(delete_product))
         .route("/products/{id}/stock", post(adjust_stock))
+        .route("/products/{id}/favorite", put(put_product_favorite))
         .route("/products/{id}/variants", put(put_product_variants))
         .route("/shipping-methods", get(list_shipping).post(create_shipping))
         .route("/shipping-methods/services", get(shipping_services))
@@ -455,12 +456,13 @@ async fn shop_ping() -> Json<Value> {
 /// "Reserviert für" offers; their numbers come separately in `custom` so the shop can hide them). The shop loads them by item number, so they show up even when
 /// eBay's search does not find them (always the case in the sandbox).
 async fn shop_listings(State(st): State<AppState>) -> ApiResult<Value> {
+    let favorites: Vec<i64> = st.db.products()?.into_iter().filter(|p| p.favorite).map(|p| p.id).collect();
     let items: Vec<Value> = st
         .db
         .ebay_products()?
         .into_iter()
         .filter(|e| e.status == "aktiv" && !e.listing_id.is_empty())
-        .map(|e| json!({ "listing_id": e.listing_id, "product_id": e.product_id, "url": e.url }))
+        .map(|e| json!({ "listing_id": e.listing_id, "product_id": e.product_id, "url": e.url, "favorite": favorites.contains(&e.product_id) }))
         .collect();
     // Custom offers for single customers: the shop must never show them, even when eBay's search finds them.
     let custom = st.db.ebay_custom_listing_ids()?;
@@ -2282,6 +2284,16 @@ async fn update_product(State(st): State<AppState>, Path(id): Path<i64>, Json(p)
     let error = sync_if_listed(&st.db, id).await;
     let etsy_error = st.db.etsy_product(id)?.map(|e| e.error).filter(|e| !e.is_empty());
     Ok(Json(json!({ "ok": true, "ebay_error": error, "etsy_error": etsy_error })))
+}
+
+#[derive(Deserialize)]
+struct Favorite {
+    favorite: bool,
+}
+
+async fn put_product_favorite(State(st): State<AppState>, Path(id): Path<i64>, Json(f): Json<Favorite>) -> ApiResult<Value> {
+    st.db.set_product_favorite(id, f.favorite)?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn put_product_etsy(State(st): State<AppState>, Path(id): Path<i64>, Json(e): Json<crate::etsy_products::EtsyProductInput>) -> ApiResult<Value> {

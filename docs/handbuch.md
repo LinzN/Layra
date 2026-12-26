@@ -355,6 +355,8 @@ Artikel sind feste Produkte oder Leistungen mit Preis: Shop-Artikel, Versand, De
 - **Archiviert**: der Artikel bleibt erhalten, wird aber nicht mehr zur Auswahl angeboten.
 - **Varianten**: wenn es den Artikel in mehreren Ausführungen gibt, zum Beispiel in Rot, Blau und Weiß (siehe nächster Abschnitt).
 
+Mit dem Stern **☆** vor dem Namen machst du einen Artikel zum Favoriten (**★**). Favoriten zeigt der Shop oben auf der Startseite zuerst. Dort ist Platz für drei, bei mehr Favoriten erscheinen die neuesten. Freie Plätze füllt der Shop mit den übrigen Artikeln. Sichtbar wird das nur bei Artikeln, die online sind, und erst, wenn der Shop seine Artikel das nächste Mal abholt (alle 30 Minuten).
+
 Mit **+ Auftrag** in der Artikelliste fügst du ihn direkt einem Auftrag hinzu. Ändern oder Löschen eines Artikels ändert keine bestehenden Aufträge oder Rechnungen.
 
 ### Artikel aus Dateien anlegen
