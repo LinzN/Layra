@@ -63,6 +63,7 @@ A token has one of two scopes:
 | `GET/POST /api/orders/{id}/ebay` | listing of an order (`?refresh=1` asks eBay) / list it |
 | `POST /api/orders/{id}/ebay/end` | end the listing |
 | `PUT/POST /api/products/{id}/ebay` | eBay settings of an article and sync / sync now |
+| `POST /api/products/{id}/ebay/activate` | publish the eBay draft of an article (`draft: true` in the settings above) |
 | `POST /api/products/ebay/refresh` | read sales / stock back from eBay |
 | `POST /api/ebay/orders/sync` | fetch eBay orders now |
 | `POST /api/orders/{id}/ebay/ship` | `{"carrier":"DHL","tracking":"…"}` report shipping to eBay |

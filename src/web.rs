@@ -150,6 +150,7 @@ pub fn router(state: AppState) -> Router {
         .route("/orders/{id}/shipping", post(add_order_shipping))
         .route("/inventory", get(inventory))
         .route("/products/{id}/ebay", put(put_product_ebay).post(sync_product_ebay))
+        .route("/products/{id}/ebay/activate", post(activate_product_ebay))
         .route("/products/{id}/images/order", put(order_product_images))
         .route("/products/{id}/images", post(upload_product_images).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
         .route("/product-images/{id}", get(get_product_image).delete(delete_product_image))
@@ -1852,7 +1853,7 @@ async fn sync_if_listed(db: &Db, id: i64) -> Option<String> {
         tracing::warn!("Etsy: Artikel {id}: {e}");
     }
     let e = db.ebay_product(id).ok().flatten()?;
-    if !e.enabled && e.status != "aktiv" {
+    if !e.enabled && !matches!(e.status.as_str(), "aktiv" | "entwurf") {
         return None;
     }
     crate::ebay_products::sync(db, id).await.err()
@@ -1866,6 +1867,11 @@ async fn put_product_ebay(State(st): State<AppState>, Path(id): Path<i64>, Json(
 
 async fn sync_product_ebay(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
     Ok(Json(json!(crate::ebay_products::sync(&st.db, id).await?)))
+}
+
+/// Puts the eBay draft of an article online.
+async fn activate_product_ebay(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    Ok(Json(json!(crate::ebay_products::activate(&st.db, id).await?)))
 }
 
 async fn refresh_product_ebay(State(st): State<AppState>) -> ApiResult<Value> {
@@ -2416,7 +2422,7 @@ async fn delete_product(State(st): State<AppState>, Path(id): Path<i64>) -> ApiR
         st.db.delete_etsy_product(id)?;
     }
     if let Some(e) = st.db.ebay_product(id)? {
-        if e.status == "aktiv" {
+        if matches!(e.status.as_str(), "aktiv" | "entwurf") {
             st.db.set_ebay_product(id, &crate::ebay_products::EbayProductInput { enabled: false, ..Default::default() })?;
             crate::ebay_products::sync(&st.db, id)
                 .await

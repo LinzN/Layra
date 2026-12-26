@@ -2793,6 +2793,8 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
   const ebayBox = ebayOn ? `
       <div class="wide" style="border-top:1px solid var(--line);margin-top:6px;padding-top:12px"><label class="small"><input type="checkbox" name="eb" ${e.enabled ? "checked" : ""}> <strong>Bei eBay anbieten</strong> – Layra stellt den Artikel ein und hält Preis, Texte, Bilder und Bestand aktuell</label></div>
       <div class="wide form" id="ebfields" style="${e.enabled ? "" : "display:none"};padding:0">
+        ${e.status === "aktiv" ? "" : `<label class="f wide">Beim Speichern<select name="edr"><option value="0">online stellen</option><option value="1" ${e.draft ? "selected" : ""}>als Entwurf zu eBay laden und später aktivieren</option></select>
+          <span class="small muted">Einen Entwurf sieht kein Käufer. Aktivieren kannst du ihn in der Artikelliste oder hier. In den Entwürfen bei eBay selbst taucht er nicht auf.</span></label>`}
         <div class="wide row" style="gap:8px;flex-wrap:wrap"><button type="button" id="aigen" title="Schreibt eBay-Titel und Beschreibung, sucht die Kategorie aus und füllt die Artikelmerkmale aus. Grundlage sind Name, Details und Bilder. Erst Speichern übernimmt alles.">✨ Mit KI ausfüllen</button>
           <input name="aihint" placeholder="Wünsche (optional), z. B. kürzer, für Modellbauer" style="flex:1;min-width:180px"><button type="button" class="ghost" id="aiundo" style="display:none">Rückgängig</button></div>
         <div class="fcol wide" id="ebcat"></div>
@@ -2870,9 +2872,9 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
         if (!r.ok) { toast(j.error || "Modell-Upload fehlgeschlagen", true); } else if (j.ebay_error) errs.push(j.ebay_error);
       }
       if (f.eb && (f.eb.checked || (pr && pr.ebay))) {
-        const r = await api(`/products/${id}/ebay`, { method: "PUT", body: { enabled: f.eb.checked, title: f.et.value, description: f.ed.value, category_id: f.ec.value, aspects: specs.text(), on_demand: f.eod.checked ? Math.min(50, Math.max(1, Math.round(+f.eodn.value || 1))) : 0 } });
+        const r = await api(`/products/${id}/ebay`, { method: "PUT", body: { enabled: f.eb.checked, title: f.et.value, description: f.ed.value, category_id: f.ec.value, aspects: specs.text(), draft: f.edr ? f.edr.value === "1" : null, on_demand: f.eod.checked ? Math.min(50, Math.max(1, Math.round(+f.eodn.value || 1))) : 0 } });
         errs = r.ebay_error ? [r.ebay_error] : [];
-        if (!errs.length && r.ebay && f.eb.checked) r.ebay.status === "aktiv" ? toast("Artikel gespeichert und bei eBay aktuell") : toast("Gespeichert. Zu eBay geht der Artikel, sobald etwas auf Lager ist.", false, 5000);
+        if (!errs.length && r.ebay && f.eb.checked) r.ebay.status === "aktiv" ? toast("Artikel gespeichert und bei eBay aktuell") : r.ebay.status === "entwurf" ? toast("Artikel gespeichert, der Entwurf liegt bei eBay") : toast("Gespeichert. Zu eBay geht der Artikel, sobald etwas auf Lager ist.", false, 5000);
       }
       if (f.etc && (f.etc.checked || (pr && pr.etsy))) {
         const r = await api(`/products/${id}/etsy`, { method: "PUT", body: { enabled: f.etc.checked, title: f.ett.value, description: f.etd.value, tags: f.etg.value, taxonomy_id: f.etx.value, shipping_profile_id: f.ets.value } });
@@ -3270,7 +3272,7 @@ function prodThumb(p) {
 const isModel = (n) => /\.(stl|3mf|obj|amf)$/i.test(n);
 
 function ebayBadge(e) {
-  const m = { aktiv: ["b-ok", "eBay online"], beendet: ["", "eBay beendet"], ausverkauft: ["b-warn", "eBay ausverkauft"], fehler: ["b-bad", "eBay Fehler"] };
+  const m = { entwurf: ["b-run", "eBay Entwurf"], aktiv: ["b-ok", "eBay online"], beendet: ["", "eBay beendet"], ausverkauft: ["b-warn", "eBay ausverkauft"], fehler: ["b-bad", "eBay Fehler"] };
   const [c, t] = m[e.status] || ["", ""];
   return t ? `<span class="badge ${c}" ${e.error ? `title="${esc(e.error)}"` : ""}>${t}</span>` : "";
 }
@@ -3417,7 +3419,7 @@ views.products = async () => {
         <td class="num"${p.ebay_fee ? ` title="Bei Verkauf über eBay: ${eur(p.price)} − Kosten ${eur(p.cost)} − eBay-Gebühren ~${eur(p.ebay_fee)} (auf Preis + Versand)"` : ""}>${eur(p.price - p.cost - (p.ebay_fee || 0))}${p.ebay_fee ? `<div class="small muted">nach eBay ~${eur(p.ebay_fee)}</div>` : ""}</td>
         ${sh.methods.length ? `<td class="small">${p.shipping_id && shipName(p.shipping_id) ? esc(shipName(p.shipping_id)) : `<span class="muted">–</span>`}</td>` : ""}
         <td class="num" style="white-space:nowrap"><button class="ghost icon" data-stock="${p.id}" data-d="-1" title="1 Stück ausbuchen" ${p.stock ? "" : "disabled"}>−</button><strong style="display:inline-block;min-width:2.2em;text-align:center">${p.stock}</strong><button class="ghost icon" data-stock="${p.id}" data-d="1" title="1 Stück einlagern">+</button>${belowMin(p)}</td>
-        ${ebayOn ? `<td>${p.ebay && (p.ebay.enabled || p.ebay.status) ? `${p.ebay.url && p.ebay.status === "aktiv" ? `<a href="${esc(p.ebay.url)}" target="_blank" rel="noopener">${ebayBadge(p.ebay)}</a>` : ebayBadge(p.ebay) || `<span class="badge">nicht eingestellt</span>`}${p.ebay.enabled && p.ebay.on_demand ? `<div class="small muted" title="Auch ohne Vorrat kaufbar, gedruckt wird nach dem Kauf">auf Bestellung</div>` : ""}${p.ebay.sold ? `<div class="small muted">${p.ebay.sold} verkauft</div>` : ""}` : ""}</td>` : ""}
+        ${ebayOn ? `<td>${p.ebay && (p.ebay.enabled || p.ebay.status) ? `${p.ebay.url && p.ebay.status === "aktiv" ? `<a href="${esc(p.ebay.url)}" target="_blank" rel="noopener">${ebayBadge(p.ebay)}</a>` : ebayBadge(p.ebay) || `<span class="badge">nicht eingestellt</span>`}${p.ebay.status === "entwurf" && p.ebay.enabled && !p.archived ? `<div><button class="ghost" data-ebact="${p.id}" title="Den Entwurf bei eBay online stellen">Aktivieren</button></div>` : ""}${p.ebay.enabled && p.ebay.on_demand ? `<div class="small muted" title="Auch ohne Vorrat kaufbar, gedruckt wird nach dem Kauf">auf Bestellung</div>` : ""}${p.ebay.sold ? `<div class="small muted">${p.ebay.sold} verkauft</div>` : ""}` : ""}</td>` : ""}
         ${etsyOn ? `<td>${etsyCell(p.etsy)}</td>` : ""}
         <td class="num"><button class="ghost" data-toord="${p.id}">+ Auftrag</button><button class="ghost" data-pedit="${p.id}">Bearbeiten</button><button class="ghost danger" data-pdel="${p.id}">Löschen</button></td></tr>`).join("")}
       </tbody></table>` : `<div class="empty">Noch keine Artikel. Lege Produkte aus deinem Shop oder feste Leistungen wie Versand an. Im Kalkulator kannst du ein Ergebnis direkt als Artikel speichern.</div>`}
@@ -3433,6 +3435,14 @@ views.products = async () => {
     views.products.refreshed = true;
     api("/products/ebay/refresh", { method: "POST" }).then((r) => { if (r.changed && location.hash === "#products") { toast("eBay-Verkäufe übernommen"); views.products(); } }).catch(() => {}).finally(() => setTimeout(() => (views.products.refreshed = false), 60000));
   }
+  view.querySelectorAll("[data-ebact]").forEach((b) => (b.onclick = async () => {
+    const p = byId(b.dataset.ebact);
+    if (!(await confirmDlg("Bei eBay online stellen?", `„${esc(p.name)}“ ist danach für alle Käufer sichtbar.`, "Aktivieren"))) return;
+    try {
+      const e = await api(`/products/${p.id}/ebay/activate`, { method: "POST" });
+      e.status === "aktiv" ? toast("Bei eBay online") : toast("Aktiviert. Online geht der Artikel, sobald etwas auf Lager ist.", false, 5000);
+    } finally { views.products(); }
+  }));
   view.querySelectorAll("[data-pdel]").forEach((b) => (b.onclick = async () => {
     if (!(await confirmDlg("Artikel löschen?", `„${esc(byId(b.dataset.pdel).name)}“ wird gelöscht. Aufträge und Rechnungen, die ihn enthalten, bleiben unverändert.`))) return;
     await api(`/products/${b.dataset.pdel}`, { method: "DELETE" }); views.products();

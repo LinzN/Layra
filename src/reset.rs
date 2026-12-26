@@ -141,7 +141,7 @@ impl Db {
         let c = self.c();
         let mut out = Vec::new();
         for (area, kind, sql) in [
-            ("products", "ebay", "SELECT e.product_id, COALESCE(p.name, '') FROM ebay_products e LEFT JOIN products p ON p.id = e.product_id WHERE e.status = 'aktiv' ORDER BY 1"),
+            ("products", "ebay", "SELECT e.product_id, COALESCE(p.name, '') FROM ebay_products e LEFT JOIN products p ON p.id = e.product_id WHERE e.status IN ('aktiv', 'entwurf') ORDER BY 1"),
             ("products", "etsy", "SELECT e.product_id, COALESCE(p.name, '') FROM etsy_products e LEFT JOIN products p ON p.id = e.product_id WHERE e.status = 'aktiv' ORDER BY 1"),
             ("orders", "ebay_order", "SELECT l.order_id, COALESCE(o.title, '') FROM ebay_listings l LEFT JOIN orders o ON o.id = l.order_id WHERE l.status = 'aktiv' ORDER BY 1"),
             ("discounts", "coupon", "SELECT id, code FROM discount_codes WHERE ebay_promotion_id != '' ORDER BY 1"),
