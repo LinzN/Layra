@@ -4120,7 +4120,8 @@ views.settings = async () => {
         <div class="small muted" style="margin-bottom:10px">Der Shop holt hier Materialien, Farben und den unverbindlichen Richtpreis für eigene 3D-Dateien und legt Anfragen als Auftrag an. Er meldet sich mit einem API-Token an (in der config.php des Shops eintragen).</div>
         <div class="small muted" style="margin-bottom:12px">Den Zugang für den Shop legst du unten unter <strong>API-Tokens</strong> an (Berechtigung „Shop“).</div>
         <div class="form">
-          <label class="f wide">Shop-Adresse (für Statusanzeige und Kundenmails)<input name="url" value="${esc(shop.url || "")}" placeholder="https://shop.mirras-printlab.de" title="Layra fragt dort /health.php ab, um zu prüfen, ob der Shop erreichbar ist. Mit https:// steht die Adresse auch als Link zur Statusseite in der Eingangsbestätigung an den Kunden"></label>
+          <label class="f wide">Shop-Adresse für Layra (Statusanzeige, darf intern sein)<input name="url" value="${esc(shop.url || "")}" placeholder="z. B. http://192.168.1.20:8080" title="Layra fragt dort /health.php ab, um zu prüfen, ob der Shop erreichbar ist"></label>
+          <label class="f wide">Öffentliche Shop-Adresse für Kunden (Link in den Mails)<input name="public_url" value="${esc(shop.public_url || "")}" placeholder="z. B. https://www.example.de" title="Steht als Link zur Statusseite in der Eingangsbestätigung an den Kunden. Leer lassen geht, wenn die Adresse darüber schon mit https:// öffentlich erreichbar ist"></label>
           <label class="f">Farbe anbieten ab (g Rest)<input type="number" name="min_stock_g" min="0" step="10" value="${shop.min_stock_g}"></label>
           <label class="f">Arbeitszeit je Anfrage (min)<input type="number" name="labor_minutes" min="0" step="1" value="${shop.labor_minutes}"></label>
           <label class="f">Mindestpreis (€)<input type="number" name="min_price" min="0" step="0.5" value="${shop.min_price}"></label>
@@ -4406,7 +4407,7 @@ views.settings = async () => {
     const f = $("#shopf").elements;
     const o = { ...shop, token: token ?? shop.token, max_size_mm: [+f.mx.value, +f.my.value, +f.mz.value] };
     for (const k of ["min_stock_g", "labor_minutes", "min_price", "color_fee", "spread_pct", "wall_mm", "fallback_price_kg"]) o[k] = +f[k].value;
-    o.url = f.url.value.trim();
+    for (const k of ["url", "public_url"]) o[k] = f[k].value.trim();
     o.qualities = shop.qualities.map((q, i) => { const tr = view.querySelector(`tr[data-q="${i}"]`); return { ...q, name: $("[name=name]", tr).value, name_en: $("[name=name_en]", tr).value, layer_mm: +$("[name=layer_mm]", tr).value, infill_pct: +$("[name=infill_pct]", tr).value, speed_g_h: +$("[name=speed_g_h]", tr).value, learn: $("[name=learn]", tr).checked }; });
     await api("/shop-settings", { method: "PUT", body: o });
   };

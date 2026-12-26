@@ -964,7 +964,8 @@ E-Mails an Kunden verschickt Layra dabei nur zwischen 9 und 19 Uhr. Als Werktage
 
 ### Shop-Anbindung
 
-- **Shop-Adresse**: z. B. `https://shop.mirras-printlab.de`. Layra prüft darüber für den **Systemstatus** oben rechts, ob der Shop erreichbar ist (Abfrage von `/health.php`). Sie steht außerdem als Link zur Statusseite in der Eingangsbestätigung (nur Adressen mit `https://`). Leer lassen geht auch, dann zeigt Layra nur, wann der Shop sich zuletzt gemeldet hat.
+- **Shop-Adresse für Layra**: Darüber prüft Layra für den **Systemstatus** oben rechts, ob der Shop erreichbar ist (Abfrage von `/health.php`). Laufen Shop und Layra auf demselben Server, darf das eine interne Adresse sein, z. B. `http://192.168.1.20:8080`. Leer lassen geht auch, dann zeigt Layra nur, wann der Shop sich zuletzt gemeldet hat.
+- **Öffentliche Shop-Adresse für Kunden**: z. B. `https://www.example.de`. Sie steht als Link zur Statusseite in der Eingangsbestätigung an den Kunden und muss mit `https://` anfangen. Ist die Adresse für Layra schon öffentlich, kannst du das Feld leer lassen. Fehlt beides, geht die Mail ohne diesen Link raus.
 - **Zugang**: Der Shop meldet sich mit einem **API-Token** mit Berechtigung **Shop** an (siehe API-Tokens). Ein früher hier erzeugter Token wurde beim Update als „Shop (bisheriger Token)“ übernommen und gilt weiter.
 - **Farbe anbieten ab (g Rest)**: Eine Farbe erscheint im Shop nur, wenn eine Spule mindestens so viel Rest hat.
 - **Arbeitszeit je Anfrage**: Zeit für Prüfen, Slicen und Verpacken, wird mit dem Stundensatz berechnet.

@@ -45,8 +45,10 @@ fn q(key: &str, name: &str, name_en: &str, layer_mm: f64, infill_pct: f64, speed
 pub struct ShopSettings {
     /// Bearer token of the shop; empty = shop API off.
     pub token: String,
-    /// Address of the shop (e.g. https://shop.mirras-printlab.de) for the status display: Layra asks its health.php.
+    /// Address under which Layra reaches the shop, may be an internal one. For the status display Layra asks its health.php.
     pub url: String,
+    /// Address the customers open (https), for the link in their mails; empty = `url`.
+    pub public_url: String,
     /// Colors are offered only with a spool that has at least this much left.
     pub min_stock_g: f64,
     /// Work per request (preparing, slicing, packing) in minutes.
@@ -67,9 +69,10 @@ pub struct ShopSettings {
 }
 
 impl ShopSettings {
-    /// Page of the shop where the customer sees how far a request is, None without the address of the shop.
+    /// Page of the shop where the customer sees how far a request is, None without an address that customers can open.
     pub fn status_url(&self, number: &str) -> Option<String> {
-        let url = self.url.trim().trim_end_matches('/');
+        let url = if self.public_url.is_empty() { &self.url } else { &self.public_url };
+        let url = url.trim().trim_end_matches('/');
         url.starts_with("https://").then(|| format!("{url}/status.php?nr={number}"))
     }
 }
@@ -79,6 +82,7 @@ impl Default for ShopSettings {
         Self {
             token: String::new(),
             url: String::new(),
+            public_url: String::new(),
             min_stock_g: 100.0,
             labor_minutes: 15.0,
             min_price: 5.0,
@@ -109,7 +113,13 @@ impl Db {
         if s.max_size_mm.iter().any(|v| !v.is_finite() || *v <= 0.0) {
             return Err("Ungültige maximale Größe".into());
         }
-        self.set_setting("shop", &serde_json::to_string(s).map_err(|e| e.to_string())?)
+        let public = s.public_url.trim();
+        let public_url = if public.is_empty() || public.contains("://") { public.to_string() } else { format!("https://{public}") };
+        if !public_url.is_empty() && !public_url.starts_with("https://") {
+            return Err("Die öffentliche Shop-Adresse muss mit https:// anfangen, sonst warnt der Browser den Kunden".into());
+        }
+        let s = ShopSettings { public_url, ..s.clone() };
+        self.set_setting("shop", &serde_json::to_string(&s).map_err(|e| e.to_string())?)
     }
 }
 
@@ -376,6 +386,21 @@ pub fn estimate(
 mod tests {
     use super::*;
     use crate::db::SpoolInput;
+
+    #[test]
+    fn customers_get_the_public_address() {
+        let db = Db::open_memory();
+        let link = |url: &str, public_url: &str| {
+            db.save_shop_settings(&ShopSettings { url: url.into(), public_url: public_url.into(), ..Default::default() }).unwrap();
+            db.shop_settings().status_url("A-7")
+        };
+        let page = Some("https://www.shop.example/status.php?nr=A-7".to_string());
+        assert_eq!(link("http://10.0.0.8:8080/", "https://www.shop.example/"), page);
+        assert_eq!(link("http://10.0.0.8:8080/", " www.shop.example "), page);
+        assert_eq!(link("https://www.shop.example", ""), page, "one address is enough if it is public");
+        assert_eq!(link("http://10.0.0.8:8080/", ""), None);
+        assert!(db.save_shop_settings(&ShopSettings { public_url: "http://www.shop.example".into(), ..Default::default() }).is_err());
+    }
 
     #[test]
     fn options_and_estimate() {
