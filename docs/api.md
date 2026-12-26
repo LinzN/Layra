@@ -55,7 +55,7 @@ A token has one of two scopes:
 
 | Method and path | Description |
 |---|---|
-| `GET/PUT /api/ebay-settings` | eBay keys, policies, category, automation (no secrets returned) |
+| `GET/PUT /api/ebay-settings` | eBay keys, policies, category, automation (no secrets returned); GET also returns `deletion:{url, token, checked, received}`, address and token for eBay's account deletion notices |
 | `GET /api/ebay/consent`, `POST /api/ebay/connect` | eBay consent URL / exchange the code (`{"code": "<url or code>"}`) |
 | `GET /api/ebay/policies` | business policies of the connected seller |
 | `GET /api/ebay/categories?q=` | categories eBay suggests for a name: `{categories: [{id, name, path}], sandbox, error}` |
@@ -161,4 +161,6 @@ Used by the web shop, with a token of scope `shop` or `admin`.
 | `POST /api/shop/discount` | `{code, subtotal?}` → `{valid:true, code, kind:"prozent"\|"betrag", value, min_total, label, amount}` or `{valid:false, code, reason:"unknown"\|"inactive"\|"not_yet"\|"expired"\|"used_up"\|"min_total", message, min_total}` |
 | `POST /api/shop/requests` | multipart: `data` (JSON `{reference, language, customer:{name, email, phone, address}, message, discount_code?, item:{file_name, color_slots?, …estimate fields}}`) and file `stl` (≤ 64 MB) → `{order_id, number, status, estimate, mail:{customer, owner}, discount, discount_error}` (a code that does not fit is noted in the order, the request still goes through) |
 | `GET /api/shop/requests/{number}?email=…` | `{number, status, status_text, status_text_en, ebay_url, steps:[{key:"request"\|"quote"\|"purchase"\|"print"\|"shipping", state:"done"\|"current"\|"open", date, note:""\|"question"\|"payment"\|"transfer"\|"printing"\|"direct"\|"pickup"\|"ready"}], quote:{total, shipping, valid_until}, tracking:{carrier, number}, closed:""\|"expired"\|"declined"\|"cancelled"}` (`ebay_url` and `quote` while a listing is online, `steps` empty when closed, days as `YYYY-MM-DD`), 404 for unknown number or e-mail |
+| `GET /api/shop/ebay-deletion?challenge_code=…` | `{challengeResponse}`: answer to eBay's check of the address for account deletion notices |
+| `POST /api/shop/ebay-deletion` | such a notice, body and header `X-Ebay-Signature` exactly as eBay sent them → 204; 412 if it is not from eBay, 503 if it can't be handled now (eBay sends it again) |
 | `POST /api/shop/preview` | multipart: one 3D file (STL, 3MF, OBJ, AMF, ≤ 64 MB) → PNG 1000×1000, drawn in the colors of the file (3MF materials, Bambu/Orca/PrusaSlicer filament colors and painted faces) |

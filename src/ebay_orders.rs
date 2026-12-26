@@ -44,6 +44,8 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("ebay_orders", "asked_name", "TEXT"),
     // cancelled, and the order went on without this purchase
     ("ebay_orders", "dropped", "INTEGER NOT NULL DEFAULT 0"),
+    // when the data of the buyer were deleted, see `ebay_deletion`
+    ("ebay_orders", "erased", "TEXT NOT NULL DEFAULT ''"),
 ];
 
 /// Carriers eBay knows (shippingCarrierCode), for the ship dialog.
@@ -230,7 +232,7 @@ impl Db {
         let c = self.c();
         let mut st = c
             .prepare(
-                "SELECT ebay_order_id FROM ebay_orders WHERE fulfillment IN ('FULFILLED', 'IN_PROGRESS') AND tracking = '' AND cancelled = 0
+                "SELECT ebay_order_id FROM ebay_orders WHERE fulfillment IN ('FULFILLED', 'IN_PROGRESS') AND tracking = '' AND cancelled = 0 AND erased = ''
                  AND updated >= ?1 ORDER BY updated DESC LIMIT 20",
             )
             .map_err(err)?;
@@ -748,7 +750,7 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
     if !old {
         crate::customer_mails::update(db, order_id, When::Soon);
     }
-    tracing::info!("eBay: Bestellung {id} von {buyer} → Auftrag {}", crate::orders::order_number(order_id));
+    tracing::info!("eBay: Bestellung {id} → Auftrag {}", crate::orders::order_number(order_id));
     Ok(Some(order_id))
 }
 

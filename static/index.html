@@ -1568,7 +1568,7 @@ function ebayOrderCard(e, carriers) {
   return `<div class="card"><div class="row" style="margin-bottom:8px"><h3 style="margin:0">eBay-Bestellung</h3>
       <span class="badge ${pay[0]}">${esc(pay[1])}</span>${e.refunded > 0 && e.payment === "PAID" ? `<span class="badge b-warn">${eur(e.refunded)} erstattet</span>` : ""}${e.cancelled ? `<span class="badge b-bad">storniert</span>` : e.cancel_asked && !shipped ? `<span class="badge b-bad">Käufer möchte stornieren</span>` : shipped ? `<span class="badge b-ok">versendet</span>` : `<span class="badge b-warn">nicht versendet</span>`}
       <span class="spacer"></span><a class="btn" href="${esc(e.url)}" target="_blank" rel="noopener" title="Öffnet die Bestellung bei eBay, dort kaufst du das Versandlabel">Bei eBay öffnen</a></div>
-    <div class="small muted">Bestellung ${esc(e.ebay_order_id)} · Käufer ${esc(e.buyer)} · ${eur(e.total)} inkl. Versand${e.payment_method ? ` · ${esc(e.payment_method)}` : ""} · ${dt(e.created)}${e.ship_by && !shipped && !e.cancelled ? ` · Versand laut eBay bis ${dateDe(e.ship_by.slice(0, 10))}` : ""}</div>
+    <div class="small muted">Bestellung ${esc(e.ebay_order_id)} · ${e.buyer ? `Käufer ${esc(e.buyer)}` : "Käuferdaten gelöscht"} · ${eur(e.total)} inkl. Versand${e.payment_method ? ` · ${esc(e.payment_method)}` : ""} · ${dt(e.created)}${e.ship_by && !shipped && !e.cancelled ? ` · Versand laut eBay bis ${dateDe(e.ship_by.slice(0, 10))}` : ""}</div>
     ${e.invoice_id ? `<div class="small" style="margin-top:4px"><a href="/api/invoices/${e.invoice_id}/pdf" target="_blank">Rechnung (PDF)</a> – automatisch erstellt${e.payment === "PAID" ? ", als bezahlt markiert" : ", wird bezahlt gesetzt, sobald eBay die Zahlung meldet"}</div>` : ""}
     ${shipped ? `<div style="margin-top:8px">${e.carrier ? `Versand mit ${esc(cname(e.carrier))}` : "Als versendet gemeldet"}${e.tracking ? `, ${trackLink(e.carrier, e.tracking)}` : ""}${e.shipped ? ` <span class="small muted">(${dt(e.shipped)})</span>` : ""}</div>`
       : ""}
@@ -4369,6 +4369,14 @@ views.settings = async () => {
         </div>
         <div class="small muted" style="margin-top:6px">Beispiel: Bestellung über 20 € (inkl. Versand) kostet <span id="feeex"></span> Gebühren.</div>
         <div style="margin-top:8px"><label class="small"><input type="checkbox" name="fee_all_orders" ${eb.fee_all_orders ? "checked" : ""}> Alles läuft über eBay: Gebühr bei jedem Auftrag schätzen und vom Gewinn abziehen, auch bevor er bei eBay steht</label></div>
+        <h3 style="margin-top:18px">Löschmeldungen von eBay</h3>
+        <div class="small muted" style="margin-bottom:10px">Löscht ein Käufer sein eBay-Konto, meldet eBay das, und Layra entfernt seine Daten. Rechnungen bleiben. Trag beides bei developer.ebay.com unter <strong>Alerts &amp; Notifications → Marketplace Account Deletion</strong> ein. Anleitung unter Hilfe → eBay.</div>
+        ${eb.deletion.url ? `<div class="form">
+          <label class="f wide">Notification Endpoint<input readonly value="${esc(eb.deletion.url)}" data-copy></label>
+          <label class="f wide">Verification Token<input readonly value="${esc(eb.deletion.token)}" data-copy></label>
+        </div>
+        <div class="small muted" style="margin-top:8px">Zum Kopieren anklicken. ${eb.deletion.checked ? `Adresse von eBay geprüft: ${dt(eb.deletion.checked)}.` : "eBay hat die Adresse noch nicht geprüft."} ${eb.deletion.received ? `Letzte Meldung: ${dt(eb.deletion.received)}.` : "Noch keine Meldung bekommen."}</div>`
+        : `<div class="small"><span class="badge b-warn">es fehlt</span> Trag zuerst unter Shop-Anbindung die öffentliche Shop-Adresse ein (mit https://).</div>`}
         ${eb.connected ? `<div class="small muted" style="margin-top:10px">Bestellungen und Verkäufe holt Layra alle 10 Minuten von eBay${eb.orders_checked ? `, zuletzt ${dt(eb.orders_checked)}` : ""}.</div>` : ""}
         <div class="row" style="margin-top:14px"><button type="button" id="ebpol" ${eb.connected ? "" : "disabled"}>Richtlinien laden</button>${eb.connected && eb.sandbox ? `<button type="button" id="ebsbpol" title="Nur Sandbox: schaltet die Geschäftsrichtlinien frei und legt je eine Test-Richtlinie an">Sandbox-Richtlinien anlegen</button>` : ""}${eb.connected ? `<button type="button" id="ebsync">Bestellungen jetzt abrufen</button>` : ""}<span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
       </form>
@@ -4701,6 +4709,7 @@ views.settings = async () => {
   };
   $("#aidefault").onclick = () => { $("#aif").elements.prompt.value = ai.default_prompt; toast("Standard-Prompt eingesetzt, zum Übernehmen speichern"); };
   $("#ebayf").onsubmit = async (e) => { e.preventDefault(); await api("/ebay-settings", { method: "PUT", body: ebayBody() }); toast("eBay-Einstellungen gespeichert"); loadStatus(true); views.settings(); };
+  view.querySelectorAll("#ebayf [data-copy]").forEach((el) => el.onclick = async () => { el.select(); try { await navigator.clipboard.writeText(el.value); toast("Kopiert"); } catch { toast("Markiert, jetzt mit Strg+C kopieren"); } });
   if ($("#ebconn")) $("#ebconn").onclick = async () => {
     await api("/ebay-settings", { method: "PUT", body: ebayBody() });
     const { url } = await api("/ebay/consent");

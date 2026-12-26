@@ -71,9 +71,14 @@ pub struct ShopSettings {
 impl ShopSettings {
     /// Page of the shop where the customer sees how far a request is, None without an address that customers can open.
     pub fn status_url(&self, number: &str) -> Option<String> {
+        self.public_page(&format!("/status.php?nr={number}"))
+    }
+
+    /// A page of the shop under the address that everybody can open.
+    pub fn public_page(&self, path: &str) -> Option<String> {
         let url = if self.public_url.is_empty() { &self.url } else { &self.public_url };
         let url = url.trim().trim_end_matches('/');
-        url.starts_with("https://").then(|| format!("{url}/status.php?nr={number}"))
+        url.starts_with("https://").then(|| format!("{url}{path}"))
     }
 }
 

@@ -1,6 +1,6 @@
 [package]
 name = "layra"
-version = "2.66.0"
+version = "2.67.0"
 edition = "2021"
 rust-version = "1.92"
 description = "Layra - filament inventory and print cost tracking server for Snapmaker U1 (via snapmaker2mqtt)"
@@ -33,6 +33,8 @@ bytes = "1"
 hayro = "0.10"
 hayro-write = "0.11"
 pdf-writer = "0.16"
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "pem", "std"] }
+sha1 = "0.10"
 
 [profile.release]
 opt-level = 3

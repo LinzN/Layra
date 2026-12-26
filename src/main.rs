@@ -16,6 +16,7 @@ mod discounts;
 mod dryers;
 mod ebay;
 mod ebay_coupons;
+mod ebay_deletion;
 mod ebay_orders;
 mod ebay_products;
 mod etsy;

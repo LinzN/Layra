@@ -762,6 +762,7 @@ Layra holt alle 10 Minuten neue eBay-Bestellungen (sofort: Einstellungen → eBa
 - **Rechnung**: Layra schreibt zu jeder eBay-Bestellung automatisch eine Rechnung mit der Zahlungsart aus eBay (z. B. „Zahlungsart: PayPal (über eBay)“). Ist die Zahlung schon da (PayPal, Kreditkarte …), steht die Rechnung gleich auf **bezahlt**, mit dem Zahlungsdatum von eBay. Bei Überweisung bleibt sie **offen** („Die Zahlung ist noch offen“), bis eBay den Zahlungseingang meldet, dann setzt Layra sie auf bezahlt. Wird die Bestellung storniert, wird auch die Rechnung storniert. Die Karte zeigt einen Link zur Rechnung. Abschalten kannst du das unter Einstellungen → eBay. Sobald die Bestellung bezahlt ist, schickt Layra die Rechnung automatisch per Mail an den Käufer (siehe Rechnung per Mail).
 - **eBay-Gutscheine**: Hat der Käufer einen Gutschein oder Rabatt von eBay genutzt, übernimmt Layra ihn als Position „eBay-Rabatt: Name“, damit Auftrag und Rechnung zum bezahlten Betrag passen. War es ein Gutschein, den Layra aus einem Rabattcode angelegt hat, steht der Code am Auftrag und die Bestellung zählt beim Code mit (siehe Rabattcodes bei eBay).
 - **eBay-Gebühren**: Layra zieht Verkaufsprovision und Fixgebühr der Bestellung vom Gewinn ab, in der Auftragsliste unter Kosten („davon eBay“). Bis eBay die Gebühren der Bestellung meldet, sind sie mit den Werten aus Einstellungen → eBay geschätzt (mit „~“), danach nimmt Layra die echten. Bei stornierten Bestellungen rechnet Layra keine Gebühren (eBay schreibt sie gut). Die Gebühren erscheinen nie auf der Rechnung.
+- **Käuferdaten gelöscht**: Hat der Käufer sein eBay-Konto gelöscht, entfernt Layra Name und Adresse aus dem Auftrag. Die Rechnung bleibt (siehe Einstellungen → eBay, Löschmeldungen von eBay).
 - Der Auftrag bleibt bis zum Versand in **offen**, damit du siehst, was noch zu drucken und zu verschicken ist. Meldest du den Versand, geht er auf **abgerechnet** (ohne Rechnung auf **fertig**).
 
 ### Versandlabel drucken
@@ -1061,7 +1062,7 @@ Zugänge für andere Programme, zum Beispiel den Shop:
 Mit eBay verbunden verwaltest du in Layra deine Custom-Angebote, deine Artikel auf eBay (siehe Artikel) und die eBay-Bestellungen (siehe Aufträge). Damit Layra das darf, brauchst du einmalig Schlüssel aus dem eBay-Entwicklerprogramm.
 
 1. Auf **developer.ebay.com** mit deinem eBay-Konto ein Entwicklerkonto anlegen (kostenlos, die Freischaltung kann ein bis zwei Tage dauern).
-2. Unter **Application Keys** einen **Production**-Schlüsselsatz erzeugen (für Tests zuerst **Sandbox**). eBay verlangt dafür eine Einstellung zu den Benachrichtigungen bei Kontolöschungen: Da Layra keine Käuferdaten von eBay speichert, kannst du dort die Ausnahme („exempted from Marketplace Account Deletion“) beantragen.
+2. Unter **Application Keys** einen **Production**-Schlüsselsatz erzeugen (für Tests zuerst **Sandbox**). Der Production-Satz bleibt gesperrt, bis du die Löschmeldungen eingerichtet hast (siehe **Löschmeldungen von eBay** weiter unten). Beantrage dort keine Ausnahme: Sie gilt nur für Programme, die keine Daten von eBay speichern, Layra speichert aber Name und Adresse der Käufer.
 3. Notiere **App ID (Client ID)** und **Cert ID (Client Secret)**.
 4. Unter **User Tokens → Get a Token from eBay via Your Application** eine **eBay Redirect URL** anlegen. Bei **Your auth accepted URL** trägst du eine beliebige https-Seite ein, zum Beispiel deine Shop-Adresse. Der angezeigte Name (sieht aus wie `Niklas_Linz-NiklasLi-Layra-abcdefg`) ist der **RuName**.
 5. In deinem eBay-Verkäuferkonto unter **Verkaufen → Geschäftsrichtlinien** je eine Zahlungs-, Rücknahme- und Versandrichtlinie anlegen (falls noch nicht vorhanden).
@@ -1086,6 +1087,20 @@ In Layra unter **Einstellungen → eBay**:
 - **Diese Rechnung automatisch per Mail an den Käufer schicken**: siehe Rechnungen → Rechnung per Mail.
 
 Unter der Karte steht, wann Layra zuletzt Bestellungen und Verkäufe abgerufen hat (alle 10 Minuten). **Bestellungen jetzt abrufen** holt sie sofort.
+
+**Löschmeldungen von eBay**: Löscht jemand sein eBay-Konto, meldet eBay das allen Programmen, die Daten von eBay speichern. Layra entfernt dann, was es über diesen Käufer weiß. Die Meldungen kommen beim Shop an, der sie an Layra weiterreicht. Unter **Shop-Anbindung** muss deshalb die öffentliche Shop-Adresse stehen.
+
+1. In Layra unter **Einstellungen → eBay** stehen bei **Löschmeldungen von eBay** die Adresse (**Notification Endpoint**) und der **Verification Token**. Ein Klick kopiert sie.
+2. Auf developer.ebay.com unter **Application Keys** neben der App ID des Production-Satzes auf **Notifications** gehen und **Marketplace Account Deletion** wählen.
+3. Ist dort die Ausnahme eingeschaltet („Not persisting eBay data“), ausschalten.
+4. Deine E-Mail-Adresse eintragen und speichern. Dann Adresse und Token aus Layra eintragen und speichern. eBay prüft die Adresse dabei sofort.
+5. Sind App ID und Cert ID in Layra eingetragen und steht die Umgebung auf **Live**, mit **Send Test Notification** eine Testmeldung schicken. In Layra steht danach „Letzte Meldung“ mit Datum.
+
+- Gelöscht werden Name, Adresse, E-Mail, eBay-Name, Nachricht, Sendungsnummer und Versandlabel, auch im Mail-Protokoll. Was du selbst in die Notiz geschrieben hast, bleibt stehen.
+- **Rechnungen bleiben** mit Name und Anschrift, weil das Steuerrecht das verlangt. Nur die E-Mail-Adresse verschwindet.
+- Ist ein Auftrag noch offen, wartet Layra, bis er abgerechnet oder storniert ist, höchstens 30 Tage.
+- In Backups stehen die Daten, bis Layra das Backup aufräumt. Spielst du eins ein, löscht Layra sie danach gleich wieder.
+- Ist Layra gerade aus, schickt eBay die Meldung später noch einmal. Kommt länger als einen Tag nichts durch, schreibt eBay dir eine E-Mail.
 
 **eBay-Gebühren (nur intern)**: Damit der Gewinn stimmt, zieht Layra die eBay-Gebühren in Aufträgen und Artikeln ab. Sie stehen nie auf einer Rechnung.
 

@@ -181,6 +181,7 @@ pub fn router(state: AppState) -> Router {
         .route("/shop/options", get(shop_options))
         .route("/shop/estimate", post(shop_estimate))
         .route("/shop/discount", post(shop_discount))
+        .route("/shop/ebay-deletion", get(ebay_deletion_check).post(ebay_deletion_notice).layer(DefaultBodyLimit::max(64 * 1024)))
         .route("/shop/requests", post(shop_request).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
         .route("/shop/requests/{number}", get(shop_request_status))
         .route("/shop/preview", post(shop_preview).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
@@ -2981,6 +2982,30 @@ struct ShopDiscountQuery {
     subtotal: Option<f64>,
 }
 
+#[derive(Deserialize)]
+struct DeletionCheck {
+    challenge_code: String,
+}
+
+/// eBay checks the address for its account deletion notices, handed over by the shop.
+async fn ebay_deletion_check(State(st): State<AppState>, Query(q): Query<DeletionCheck>) -> ApiResult<Value> {
+    Ok(Json(json!({ "challengeResponse": crate::ebay_deletion::challenge(&st.db, &q.challenge_code)? })))
+}
+
+/// An eBay user closed the account. Anything but 2xx makes eBay send the notice again.
+async fn ebay_deletion_notice(State(st): State<AppState>, headers: HeaderMap, body: axum::body::Bytes) -> Result<StatusCode, ApiError> {
+    use crate::ebay_deletion::Refused;
+    let signature = headers.get("x-ebay-signature").and_then(|v| v.to_str().ok()).unwrap_or("");
+    match crate::ebay_deletion::receive(&st.db, signature, &body).await {
+        Ok(_) => Ok(StatusCode::NO_CONTENT),
+        Err(Refused::Forged(e)) => Err(ApiError(StatusCode::PRECONDITION_FAILED, e.into())),
+        Err(Refused::Later(e)) => {
+            tracing::warn!("eBay-Löschmeldung nicht angenommen: {e}");
+            Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, "Gerade nicht möglich".into()))
+        }
+    }
+}
+
 /// For the shop: is the discount code valid? Answers 200 in both cases.
 async fn shop_discount(State(st): State<AppState>, Json(q): Json<ShopDiscountQuery>) -> ApiResult<Value> {
     let code = crate::discounts::normalize(&q.code);
@@ -3449,6 +3474,8 @@ async fn get_ebay_settings(State(st): State<AppState>) -> ApiResult<Value> {
     // what the offers say about the manufacturer, null while the company data are not complete
     let maker = crate::ebay::regulatory(&st.db, &crate::ebay::EbaySettings { manufacturer: true, ..s });
     v["maker"] = maker.map_or(Value::Null, |m| m["manufacturer"].clone());
+    v["deletion"] = json!(st.db.ebay_deletion()?);
+    v["deletion"]["url"] = json!(st.db.ebay_deletion_url());
     Ok(Json(v))
 }
 

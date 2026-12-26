@@ -402,9 +402,13 @@ pub async fn restore(db: Arc<Db>, zip: Vec<u8>) -> Result<String, String> {
             check(&tmp)?;
             let safety = create(&db, "vor-wiederherstellung")?;
             let state = db.backup_state();
+            let deleted = db.deleted_ebay_orders();
             db.restore_from(&tmp)?;
             db.save_backup_settings(&s)?;
             db.save_backup_state(&state);
+            // what eBay users had deleted must not come back
+            db.add_deleted_ebay_orders(deleted)?;
+            crate::ebay_deletion::clean_up(&db, chrono::Utc::now())?;
             Ok(safety.name)
         })();
         let _ = std::fs::remove_file(&tmp);
@@ -587,6 +591,12 @@ mod tests {
         let inv_id = db.create_invoice(oid, &Default::default()).unwrap();
         let inv = db.invoice(inv_id).unwrap().unwrap();
 
+        let purchase = serde_json::json!({
+            "orderId": "1-1", "orderPaymentStatus": "PAID", "orderFulfillmentStatus": "NOT_STARTED", "cancelStatus": { "cancelState": "CANCELED" },
+            "buyer": { "username": "erika42" }, "lineItems": [{ "title": "Vase", "quantity": 1 }],
+        });
+        let sold = crate::ebay_orders::import(&db, &purchase).unwrap().unwrap();
+
         let file = run(db.clone(), "manuell").await.unwrap();
         assert!(file.name.ends_with("-manuell.zip"));
         let zip = std::fs::read(dir.join("backups").join(&file.name)).unwrap();
@@ -609,9 +619,12 @@ mod tests {
         db.set_setting("test", "nachher").unwrap();
         let s2 = BackupSettings { keep: 5, ..s.clone() };
         db.save_backup_settings(&s2).unwrap();
+        // the buyer closes the eBay account after the backup
+        db.add_deleted_ebay_orders(vec![("1-1".into(), crate::db::now())]).unwrap();
         let safety = restore(db.clone(), zip).await.unwrap();
         assert!(safety.contains("vor-wiederherstellung"));
         assert_eq!(db.setting("test").as_deref(), Some("vorher"));
+        assert_eq!((db.order(sold).unwrap().unwrap().customer_name.as_str(), db.ebay_order_for(sold).unwrap().buyer.as_str()), ("", ""), "the buyer's data stay deleted");
         assert_eq!(db.invoices().unwrap().len(), 1);
         assert_eq!(db.backup_settings(), s2, "this server's backup settings stay");
         assert_eq!(list(&s2).len(), 2);
