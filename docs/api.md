@@ -1,0 +1,158 @@
+# HTTP API
+
+All data is available as JSON under `/api`. API clients send an API token (*Einstellungen → API-Tokens*) as
+`Authorization: Bearer <token>`. Basic auth with a Layra user also works, as long as that user has no two-factor
+authentication.
+
+A token has one of two scopes:
+
+| Scope | Access |
+|---|---|
+| `shop` | only `/api/shop/` |
+| `admin` | the whole API except users, tokens and restoring backups |
+
+## System, login and users
+
+| Method and path | Description |
+|---|---|
+| `GET /api/health` | public, no login: `{status:"ok", app, version}` (monitoring; `version` only in the own network) |
+| `GET /api/status` | header status: `{version, started, systems:[{key, name, level: ok/warn/bad/off, text, detail}]}` for MQTT, shop (asks `<shop url>/health.php`), eBay (refresh token valid, last sync) and backup (age of the last backup, WebDAV copy); `?fresh=1` checks again |
+| `POST /api/auth/login`, `/logout`, `GET /api/auth/me` | session login (cookie): `{username, password, code?}` → `{ok, notice}`, or 401 `{error, code}` (`code: true` = the password is right, the code from the app or a recovery code is missing or wrong) |
+| `GET/POST /api/auth/confirm` | password again: requests that need it answer 428 until `{password, code?}` was sent here (counts for 15 minutes); GET asks whether it still counts |
+| `GET/POST/DELETE /api/auth/2fa`, `POST /api/auth/2fa/codes` | two-factor authentication: new secret `{secret, link, qr}` / switch on `{secret, code}` → recovery codes / switch off; new recovery codes |
+| `GET /api/auth/devices`, `DELETE /api/auth/devices/{id}` | where the user is logged in / log out there |
+| `GET/POST /api/users`, `PUT /api/users/{id}/password`, `DELETE /api/users/{id}` | user accounts |
+| `GET/POST /api/tokens`, `DELETE /api/tokens/{id}` | API tokens (`{"name","scope":"shop"\|"admin"}`, the token is returned once) |
+| `GET /api/todo` | what waits for the owner, most urgent first: `{todo:[{order_id, number, name, customer, source, key, title, hint, warn, state, due, days, tick, product_id, job_id}]}`; entries of articles have `order_id` 0, `tick` is the label of the button for steps that only need a tick |
+| `GET/PUT /api/automation` | `{link_prints, stock_prints, quote_within, ship_within, remind_after, end_quotes, delete_requests_after}` |
+| `GET /api/handbook` | user manual (Markdown) |
+| `GET/PUT /api/mail-settings`, `POST /api/mail-test` | SMTP account, notices and reminder of the owner |
+| `POST /api/reminder` | mail the owner now what is open, returns the number of `points` |
+
+## Spools, printers and prints
+
+| Method and path | Description |
+|---|---|
+| `GET /api/overview` | printers, live state, toolheads with spools |
+| `GET/POST /api/spools` | inventory incl. summary / add spools (`count`) |
+| `PUT/DELETE /api/spools/{id}` | edit / delete a spool |
+| `POST /api/spools/{id}/remaining` | `{"remaining_g": 420}` or `{"gross_g": 580}` |
+| `GET/POST /api/filament-types` | filament types (templates) with stock / add one |
+| `PUT/DELETE /api/filament-types/{id}` | edit / delete a filament type (spools stay) |
+| `POST /api/assign` | `{"printer":"u1","toolhead":0,"spool_id":3}` |
+| `GET /api/jobs?limit=200` | prints with usage and costs |
+| `POST /api/jobs/manual` | enter a print by hand (`name`, `printer`, `date`, `hours`, `filaments`, optional `order_id`) |
+| `PUT/DELETE /api/jobs/{id}` | note / delete (credits the filament back) |
+| `PUT /api/usages/{id}` | `{"spool_id": 3}`: move usage to another spool |
+| `GET/PUT /api/settings` | cost settings |
+| `GET/PUT /api/materials` | materials and densities |
+| `PUT/DELETE /api/printers/{name}` | display name, power, chamber heater power |
+| `POST /api/calculate` | quote calculator |
+| `PUT /api/jobs/{id}/order` | `{"order_id": 7}` links a print to an order without a position, `null` takes the link away |
+| `PUT /api/jobs/{id}/stock` | `{"skip": true}`: the print of an article does not go on stock |
+
+## eBay and Etsy
+
+| Method and path | Description |
+|---|---|
+| `GET/PUT /api/ebay-settings` | eBay keys, policies, category, automation (no secrets returned) |
+| `GET /api/ebay/consent`, `POST /api/ebay/connect` | eBay consent URL / exchange the code (`{"code": "<url or code>"}`) |
+| `GET /api/ebay/policies` | business policies of the connected seller |
+| `GET /api/ebay/categories?q=` | categories eBay suggests for a name: `{categories: [{id, name, path}], sandbox, error}` |
+| `POST /api/ebay/specifics` | item specifics of a category: `{category_id (empty = settings), text, filaments, varies}` → `{category, specifics: [{name, required, recommended, required_from, multi, fixed, max_len, varies, values}], known, general, sandbox, error}` |
+| `GET/POST /api/orders/{id}/ebay` | listing of an order (`?refresh=1` asks eBay) / list it |
+| `POST /api/orders/{id}/ebay/end` | end the listing |
+| `PUT/POST /api/products/{id}/ebay` | eBay settings of an article and sync / sync now |
+| `POST /api/products/ebay/refresh` | read sales / stock back from eBay |
+| `POST /api/ebay/orders/sync` | fetch eBay orders now |
+| `POST /api/orders/{id}/ebay/ship` | `{"carrier":"DHL","tracking":"…"}` report shipping to eBay |
+| `GET/PUT /api/etsy-settings` | Etsy keys, shop, defaults and fees (no secrets returned) |
+| `GET /api/etsy/consent`, `POST /api/etsy/connect` | Etsy consent URL (stores the PKCE verifier) / exchange the code (`{"code": "<callback url or code>"}`); `GET /etsy/callback` finishes it when the callback URL points at Layra |
+| `GET /api/etsy/shop-data` | shipping profiles, return policies, processing profiles of the shop |
+| `GET /api/etsy/taxonomy?q=` | search Etsy's seller categories |
+| `PUT/POST /api/products/{id}/etsy` | Etsy settings of an article and sync / sync now |
+| `POST /api/etsy/orders/sync` | fetch Etsy orders now and sync the articles |
+| `POST /api/orders/{id}/etsy/ship` | `{"carrier":"DHL","tracking":"…"}` report shipping to Etsy |
+
+## Orders, customers and invoices
+
+| Method and path | Description |
+|---|---|
+| `GET /api/files/{id}/preview` | PNG preview of an order file that is a 3D model |
+| `GET/POST /api/orders` | orders / create an order |
+| `GET/PUT/DELETE /api/orders/{id}` | order with positions and invoices |
+| `POST /api/orders/{id}/items` | `{"job_id": 7}` or `{"description":…,"unit_price":…}` |
+| `PUT/DELETE /api/items/{id}` | edit / remove a position |
+| `POST /api/items/{id}/move` | `{"dir": -1}` / `{"dir": 1}`: reorder |
+| `POST /api/orders/{id}/products` | `{"product_id": 3, "quantity": 2}` |
+| `POST /api/orders/{id}/copy` | copy an order |
+| `GET /api/orders/{id}/quote` | quote as PDF |
+| `GET /api/orders/{id}/delivery-note` | delivery note as PDF: the goods without prices, manufacturer, model numbers |
+| `POST /api/orders/{id}/steps` | tick a step of the flow off: `{"step":"packen","done":true}`; `bestand` with `book:true` puts the pieces back on stock, `nachdruck` (optional `item_id`) prints again |
+| `POST /api/orders/{id}/reopen` | take up a cancelled order again where it stood (not those bought on eBay or Etsy) |
+| `POST /api/parcel` | parcel of one piece of an article `{calc?, parts?, product_id?}` → `{parcel, known, suggested, postage, unfit}`: weight and size as text, whether both are known, the cheapest shipping method that fits, else postage of DHL, reasons by the id of the methods that do not fit |
+| `GET/POST /api/shipping-methods`, `PUT/DELETE /api/shipping-methods/{id}` | shipping methods `{name, price, cost, max_g, max_size:[l,w,h], service, …}`; the list adds `limits` (own or known by the name) and the `postage` of DHL |
+| `POST /api/orders/{id}/slice` | read print time and filament from sliced files of the order: `{files:[id], item_id?, pieces?}` |
+| `POST /api/orders/{id}/send-quote` | quote with one click `{ebay, shipping_id?}`: eBay listing, PDF and mail |
+| `GET/POST /api/orders/{id}/message` | suggested mail `?kind=angebot\|rueckfrage\|absage` / send a question or refusal `{kind, mail, to, subject, body}` |
+| `PUT /api/orders/{id}/discount` | `{"code":"DENNIS10"}` uses a discount code (empty removes it) |
+| `GET/POST /api/discount-codes`, `PUT/DELETE /api/discount-codes/{id}` | discount codes `{code, kind:"prozent"\|"betrag", value, min_total, valid_from, valid_until, max_uses, active, note, ebay}`; list adds `uses`, `given`, `revenue`, `ebay_promotion_id`, `ebay_status`, `ebay_error`. `ebay:true` keeps an eBay coded coupon (Marketing API, private, all listings) in line |
+| `POST /api/discount-codes/ebay-sync` | sync all eBay coupons now (else every 10 minutes) |
+| `GET /api/customers` | customers of earlier orders |
+| `GET /api/invoices/export.csv?year=2026` | invoices as CSV |
+| `POST /api/orders/{id}/files`, `GET/DELETE /api/files/{id}` | files of an order (multipart upload) |
+| `POST /api/orders/{id}/mail-quote`, `POST /api/invoices/{id}/mail` | send quote / invoice as PDF `{to, subject, body}` |
+| `POST /api/orders/{id}/invoice` | create an invoice `{"date","service_date","note"}` |
+| `GET /api/invoices` | all invoices |
+| `PUT /api/invoices/{id}` | `{"status":"bezahlt","paid_date":"2026-12-05"}` |
+| `GET /api/invoices/{id}/pdf` | invoice as PDF |
+| `GET/PUT /api/company` | company data for invoices |
+| `GET/PUT/DELETE /api/company/logo` | logo (PUT the raw PNG bytes) |
+| `GET/PUT /api/labels` | label sheets and design |
+| `PUT /api/labels/ship-used` | `{used:[1,2]}` printed places of the sheet with shipping labels |
+| `POST /api/labels/preview` | `{sheet, design}` → one label as SVG elements |
+| `GET /api/labels/pdf?job=…` | label sheets as PDF, `job` = JSON `{sheet, design, start, count, outline}` |
+
+## Articles and stock
+
+| Method and path | Description |
+|---|---|
+| `GET /api/inventory` | articles with stock/location/value, totals and the latest stock changes (`?product=` one article) |
+| `POST /api/products/{id}/stock` | change the stock: `{delta, reason: druck/auftrag/manuell, note, job_id or job_ids, order_id}`; eBay follows |
+| `POST /api/products/{id}/images`, `GET/DELETE /api/product-images/{id}` | article pictures for eBay |
+| `PUT /api/products/{id}/images/order` | picture order `{ids: [...]}` (first = title picture), pushed to eBay |
+| `GET/POST/DELETE /api/products/{id}/model`, `GET /api/products/{id}/model/preview` | 3D model of an article (multipart, STL/3MF/OBJ/AMF); its rendered PNG preview is the article picture while it has no own pictures |
+| `POST /api/slice/read` | what sliced files (multipart) say about an article: `{name, details, print_pieces, mode, names:[{file, name}], variants, shortage, calc, parts}`, `calc` is `null` without values of a slicer; `parts` are the sizes `{mm, count}` in the 3D models among the files; `?mode=teile\|varianten\|einzeln` for several files |
+| `POST /api/slice/calc` | calculates a print again (cost, price, fees); nothing is stored |
+| `GET/POST /api/products`, `PUT/DELETE /api/products/{id}` | catalog articles |
+
+## Shop settings, backups and reset
+
+| Method and path | Description |
+|---|---|
+| `GET/PUT /api/shop-settings` | qualities, estimate parameters |
+| `GET/PUT /api/backup-settings` | backup interval, retention, folder, WebDAV (password never returned; empty keeps, `-` deletes); GET also returns `state` and `files` |
+| `POST /api/backups` | make a backup now |
+| `GET/DELETE /api/backups/{name}` | download / delete a backup ZIP |
+| `POST /api/backups/{name}/restore` | restore a backup from the list (current state is backed up first) |
+| `POST /api/backups/restore` | restore an uploaded backup ZIP (raw body) |
+| `GET /api/reset` | areas that can be reset (`key, label, hint, on, count`) and running eBay/Etsy offers |
+| `POST /api/reset` | `{areas, confirm: "zurücksetzen", force}`: end the offers, make a backup, empty the areas; settings stay |
+| `POST /api/backup-webdav-test` | write and delete a test file in the WebDAV folder |
+
+## Shop API
+
+Used by the web shop, with a token of scope `shop` or `admin`.
+
+| Method and path | Description |
+|---|---|
+| `GET /api/shop/ping` | `{status:"ok", app, version}`: Layra reachable and token valid (shop status line) |
+| `GET /api/shop/listings` | `{sandbox, items:[{listing_id, product_id, url}], custom:[listing_id]}`: eBay listings of articles Layra keeps online (`custom` = item numbers of custom-order offers, the shop hides them); the shop loads them by item number because eBay's search misses them (always in the sandbox) |
+| `GET /api/shop/etsy` | `{connected, shop_name, shop_url, items:[{product_id, listing_id, url, title, description, price, currency, stock, attrs:[name], variants:[{values, price, stock, image}], images:[key]}]}`: articles Layra keeps online on Etsy, newest first; `description` with `## ` headings and `- ` lists; the website shows them and links to Etsy for buying |
+| `GET /api/shop/etsy/images/{product_id}/{key}` | a picture of such an article (key from `images`/`variants[].image`), 404 when the article is not on Etsy |
+| `GET /api/shop/options` | `{materials:[{name, density, colors:[{name, hex, available_g}]}], qualities:[{key, name, name_en, layer_mm, infill_pct}], max_size_mm, min_price, currency, small_business}` |
+| `POST /api/shop/estimate` | `{volume_mm3, area_mm2, size_mm:[x,y,z], material, color, colors?, quality, quantity}` → `{grams, hours, price_per_piece, price, low, high, cost_per_piece, fits, available, binding:false}` (per piece: grams, hours; total: price, low, high). `colors` is for multicolor prints: the color names, `""` for one that is not decided yet; every color after the first adds the surcharge from the settings; `color` is then only the text shown in the order and the mails |
+| `POST /api/shop/discount` | `{code, subtotal?}` → `{valid:true, code, kind:"prozent"\|"betrag", value, min_total, label, amount}` or `{valid:false, code, reason:"unknown"\|"inactive"\|"not_yet"\|"expired"\|"used_up"\|"min_total", message, min_total}` |
+| `POST /api/shop/requests` | multipart: `data` (JSON `{reference, language, customer:{name, email, phone, address}, message, discount_code?, item:{file_name, color_slots?, …estimate fields}}`) and file `stl` (≤ 64 MB) → `{order_id, number, status, estimate, mail:{customer, owner}, discount, discount_error}` (a code that does not fit is noted in the order, the request still goes through) |
+| `GET /api/shop/requests/{number}?email=…` | `{number, status, status_text, status_text_en, ebay_url, steps:[{key:"request"\|"quote"\|"purchase"\|"print"\|"shipping", state:"done"\|"current"\|"open", date, note:""\|"question"\|"payment"\|"printing"}], quote:{total, shipping, valid_until}, tracking:{carrier, number}, closed:""\|"expired"\|"declined"\|"cancelled"}` (`ebay_url` and `quote` while a listing is online, `steps` empty when closed, days as `YYYY-MM-DD`), 404 for unknown number or e-mail |
+| `POST /api/shop/preview` | multipart: one 3D file (STL, 3MF, OBJ, AMF, ≤ 64 MB) → PNG 1000×1000, drawn in the colors of the file (3MF materials, Bambu/Orca/PrusaSlicer filament colors and painted faces) |
