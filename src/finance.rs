@@ -559,17 +559,17 @@ mod tests {
 
         let v = summary(&db, "2027-01", d("2027-01-15")).unwrap();
         assert_eq!((v["revenue"].as_f64(), v["sales"].as_array().unwrap().len()), (Some(26.0), 1));
-        // 14 % of 26 € + 0.45 €
-        assert_eq!((cost(&v, "herstellung"), cost(&v, "porto"), cost(&v, "verpackung"), cost(&v, "ebay")), (4.0, 5.0, 0.8, 4.09));
+        // 14 % of 26 € + 0.45 €, plus VAT
+        assert_eq!((cost(&v, "herstellung"), cost(&v, "porto"), cost(&v, "verpackung"), cost(&v, "ebay")), (4.0, 5.0, 0.8, 4.87));
         assert_eq!(cost(&v, "eigene"), 16.45, "the server is not due yet");
         assert_eq!(v["coming"]["amount"], 5.0);
-        assert_eq!((v["costs"].as_f64(), v["profit"].as_f64()), (Some(30.34), Some(-4.34)));
+        assert_eq!((v["costs"].as_f64(), v["profit"].as_f64()), (Some(31.12), Some(-5.12)));
         assert_eq!(v["open_orders"], json!({ "count": 1, "value": 26.0 }));
         assert_eq!((v["unpaid"].as_f64(), &v["missing"]), (Some(26.0), &json!({ "cost": 0, "postage": 0 })));
 
         let y = summary(&db, "2027", d("2027-03-31")).unwrap();
-        assert_eq!(y["profit"], -14.34 - 5.0);
-        assert_eq!((&y["months"][0]["profit"], &y["months"][1]["costs"], &y["months"][3]["costs"]), (&json!(-9.34), &json!(5.0), &json!(0.0)));
+        assert_eq!(y["profit"], -20.12);
+        assert_eq!((&y["months"][0]["profit"], &y["months"][1]["costs"], &y["months"][3]["costs"]), (&json!(-10.12), &json!(5.0), &json!(0.0)));
         assert!(summary(&db, "2027-13", d("2027-01-01")).is_err() && summary(&db, "abc", d("2027-01-01")).is_err());
     }
 
@@ -592,14 +592,15 @@ mod tests {
         db.save_listing(&l).unwrap();
         db.c().execute("UPDATE ebay_listing_times SET started = '2027-01-10T10:00:00Z'", []).unwrap();
         let v = summary(&db, "2027", d("2027-03-20")).unwrap();
-        assert_eq!((cost(&v, "angebot"), &v["listings"]["running"]), (1.05, &json!(1)), "10 January, February and March");
+        assert_eq!((cost(&v, "angebot"), &v["listings"]["running"]), (1.26, &json!(1)), "10 January, February and March");
         assert_eq!(v["listings"]["next"][0]["date"], "2027-04-10");
-        assert_eq!(cost(&summary(&db, "2027-02", d("2027-03-20")).unwrap(), "angebot"), 0.35);
+        assert_eq!(cost(&summary(&db, "2027-02", d("2027-03-20")).unwrap(), "angebot"), 0.42);
 
-        // with VAT on top, and nothing for private sellers
+        // without VAT on top, and nothing for private sellers
         let mut s = db.ebay_settings();
-        s.fee_vat = 19.0;
         assert_eq!((s.listing_fee(), s.estimate_fee(20.0)), (0.42, 3.87));
+        s.fee_vat = 0.0;
+        assert_eq!((s.listing_fee(), s.estimate_fee(20.0)), (0.35, 3.25));
         s.fee_seller = "privat".into();
         assert_eq!(s.listing_fee(), 0.0);
 

@@ -108,11 +108,12 @@ pub struct EbaySettings {
     pub fee_all_orders: bool,
 }
 
-/// eBay.de fees for business sellers since 1 July 2026 (incl. German VAT, which eBay
-/// charges to sellers in Germany): 14 % for most categories (Verschiedenes, Bastel- &
+/// eBay.de fees for business sellers since 1 July 2026, without VAT: 14 % for most categories (Verschiedenes, Bastel- &
 /// Künstlerbedarf, Möbel & Wohnen …) on the total incl. shipping, plus 0.35 € per order,
 /// 0.45 € above 10 €. Private sellers in Germany pay no sales fees.
 pub const FEE_BUSINESS: (f64, f64, f64, f64) = (14.0, 0.35, 0.45, 10.0);
+/// German VAT on top of them (Niklas, 2026-12-27). eBay lists its fees without it.
+pub const FEE_VAT: f64 = 19.0;
 
 impl Default for EbaySettings {
     fn default() -> Self {
@@ -144,7 +145,7 @@ impl Default for EbaySettings {
             fee_fixed_high: FEE_BUSINESS.2,
             fee_fixed_limit: FEE_BUSINESS.3,
             fee_listing: 0.35,
-            fee_vat: 0.0,
+            fee_vat: FEE_VAT,
             fee_all_orders: true,
         }
     }

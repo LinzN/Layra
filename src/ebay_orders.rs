@@ -928,13 +928,13 @@ mod tests {
     fn fees_are_estimated_until_ebay_reports_them() {
         let db = Db::open_memory();
         let settings = db.ebay_settings();
-        // business seller defaults: 14 % + 0.45 € above 10 €, 0.35 € up to 10 €
-        assert_eq!(settings.estimate_fee(17.29), 2.87);
-        assert_eq!(settings.estimate_fee(8.0), 1.47);
+        // business seller defaults: 14 % + 0.45 € above 10 €, 0.35 € up to 10 €, plus VAT
+        assert_eq!(settings.estimate_fee(17.29), 3.42);
+        assert_eq!(settings.estimate_fee(8.0), 1.75);
         assert_eq!(settings.estimate_fee(0.0), 0.0);
         let oid = import(&db, &order("6-6", "x", "PENDING")).unwrap().unwrap();
         let f = db.order_fees(oid, &settings).unwrap();
-        assert_eq!((f.amount, f.estimated), (2.87, true));
+        assert_eq!((f.amount, f.estimated), (3.42, true));
         // eBay calculated the fee: the real one wins, and it is never on the invoice
         let mut o = order("6-6", "x", "PAID");
         o["totalMarketplaceFee"] = json!({ "value": "2.71", "currency": "EUR" });
@@ -951,7 +951,7 @@ mod tests {
         db.add_item(plain, &ItemInput { description: "Druck".into(), quantity: Some(1.0), unit_price: 15.87, ..Default::default() }).unwrap();
         db.add_item(plain, &ItemInput { description: "Versand\nDHL Päckchen M".into(), quantity: Some(1.0), unit_price: 5.49, ..Default::default() }).unwrap();
         let f = db.order_fees(plain, &db.ebay_settings()).unwrap();
-        assert_eq!((f.amount, f.estimated, f.source), (3.44, true, "auftrag"));
+        assert_eq!((f.amount, f.estimated, f.source), (4.09, true, "auftrag"));
         let off = crate::ebay::EbaySettings { fee_all_orders: false, ..db.ebay_settings() };
         assert!(db.order_fees(plain, &off).is_none(), "only eBay orders when switched off");
         // offered on eBay, the shipping comes on top of the price and costs a fee as well
@@ -961,7 +961,7 @@ mod tests {
         };
         db.save_listing(&listing).unwrap();
         let f = db.order_fees(plain, &off).unwrap();
-        assert_eq!((f.amount, f.estimated, f.source), (3.44, true, "angebot"));
+        assert_eq!((f.amount, f.estimated, f.source), (4.09, true, "angebot"));
         listing.status = "beendet".into();
         db.save_listing(&listing).unwrap();
         db.set_order_status(plain, "storniert").unwrap();
