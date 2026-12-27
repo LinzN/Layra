@@ -123,12 +123,14 @@ pub struct Flow {
     pub mail: Option<crate::customer_mails::Waiting>,
 }
 
-/// One entry of the to-do list: an order or an article.
+/// One entry of the to-do list: an order, an article or packaging material.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Todo {
-    /// 0 for an article.
+    /// 0 for an article or packaging material.
     pub order_id: i64,
     pub product_id: Option<i64>,
+    /// Packaging material that runs out.
+    pub packaging_id: Option<i64>,
     /// Print the entry is about.
     pub job_id: Option<i64>,
     pub number: String,
@@ -1531,6 +1533,7 @@ pub fn todo(db: &Db) -> DbResult<Vec<Todo>> {
         });
     }
     list.extend(article_todo(db)?);
+    list.extend(packaging_todo(db)?);
     let rank = |s: State| match s {
         State::Problem | State::Open => 0,
         State::Running => 1,
@@ -1605,6 +1608,22 @@ fn article_todo(db: &Db) -> DbResult<Vec<Todo>> {
         });
     }
     Ok(list)
+}
+
+/// Packaging material that has to be bought.
+fn packaging_todo(db: &Db) -> DbResult<Vec<Todo>> {
+    let amount = |v: f64| crate::mail::number(v, 2).trim_end_matches('0').trim_end_matches(',').to_string();
+    let low = db.packaging()?.into_iter().filter(|m| m.low);
+    Ok(low
+        .map(|m| Todo {
+            packaging_id: Some(m.id),
+            key: "nachkaufen",
+            title: "Nachkaufen",
+            hint: format!("Noch {} {} da, mindestens {} sollen es sein.", amount(m.stock), m.unit, amount(m.min_stock)),
+            name: m.name,
+            ..Default::default()
+        })
+        .collect())
 }
 
 // ---------- prints ----------

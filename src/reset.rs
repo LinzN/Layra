@@ -37,7 +37,7 @@ pub const AREAS: &[Area] = &[
         hint: "auch hochgeladene Dateien, Versandlabels, eBay- und Etsy-Bestellungen und das Mail-Protokoll",
         on: true,
         main: "orders",
-        tables: &["order_steps", "order_jobs", "order_items", "order_files", "ship_labels", "ebay_listings", "ebay_orders", "etsy_orders", "mail_log", "order_notices", "invoice_mails", "customer_mails", "invoices", "ebay_listing_times", "orders"],
+        tables: &["order_steps", "order_jobs", "order_items", "order_packaging", "order_files", "ship_labels", "ebay_listings", "ebay_orders", "etsy_orders", "mail_log", "order_notices", "invoice_mails", "customer_mails", "invoices", "ebay_listing_times", "orders"],
     },
     Area {
         key: "jobs",
@@ -54,6 +54,14 @@ pub const AREAS: &[Area] = &[
         on: true,
         main: "spools",
         tables: &["assignments", "dryer_run_spools", "spools"],
+    },
+    Area {
+        key: "packaging",
+        label: "Verpackungsmaterial",
+        hint: "Kartons, Polster und Klebeband im Lager. Aufträge behalten, womit sie verpackt wurden.",
+        on: true,
+        main: "packaging",
+        tables: &["packaging"],
     },
     Area {
         key: "dryer_runs",
@@ -202,6 +210,9 @@ impl Db {
         }
         if has("spools") {
             run("UPDATE job_usage SET spool_id = NULL")?;
+        }
+        if has("packaging") {
+            run("UPDATE order_packaging SET packaging_id = NULL")?;
         }
         if has("models") {
             run("UPDATE jobs SET model_id = NULL")?;

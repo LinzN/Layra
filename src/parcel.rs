@@ -243,6 +243,14 @@ impl<'a> Packer<'a> {
     }
 }
 
+/// Which boxes (inner size in cm, however it is turned) take a load. None if nobody knows how
+/// big the goods are.
+pub fn fits_into(load: &Load, boxes: &[Size]) -> Vec<Option<bool>> {
+    let p = Packer::new(load);
+    let known = load.measured && !load.goods.is_empty();
+    boxes.iter().map(|b| known.then(|| pack(&p.kinds, Some(sorted(*b))).is_some())).collect()
+}
+
 // ---------- what is in an order ----------
 
 /// Sizes of the parts of one piece of an article, from the file of its model. A file with several

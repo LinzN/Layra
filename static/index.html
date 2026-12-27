@@ -316,6 +316,9 @@ dialog .df { padding: 14px 22px; border-top: 1px solid var(--line); background: 
 .fin { border-top: 1px solid var(--line); } .fin summary, .finhead { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 10px 0; } .fin summary { cursor: pointer; }
 .fin summary::before, .finhead::before { content: "›"; width: 10px; color: var(--muted); transition: transform .15s; } .fin[open] summary::before { transform: rotate(90deg); } .finhead::before { visibility: hidden; }
 .fin summary > span:first-child, .finhead > span:first-child { flex: 1; min-width: 0; } .fin summary .small, .finhead .small { display: block; } .fin.none { opacity: .6; }
+.packing { display: grid; gap: 8px; margin: 4px 0 12px; max-width: 640px; } .packing p { margin: 4px 0 0; }
+.packrow { display: grid; grid-template-columns: minmax(0, 1fr) 84px 44px 32px; gap: 8px; align-items: center; } .packrow select, .packrow input { width: 100%; min-width: 0; }
+@media (max-width: 600px) { .packrow { grid-template-columns: 84px minmax(0, 1fr) 32px; } .packrow > select { grid-column: 1 / -1; } }
 .fine { display: grid; grid-template-columns: 84px minmax(0, 1fr) auto; gap: 12px; padding: 5px 0; font-size: 13.5px; overflow-wrap: anywhere; } .fin .fine { padding-left: 24px; } .fin .fine:last-child { padding-bottom: 12px; }
 .finsum { display: flex; justify-content: space-between; border-top: 2px solid var(--line); padding: 12px 0; font-weight: 700; }
 .fin .num, .fine .num, .finsum .num { white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -611,7 +614,7 @@ async function route() {
     setTimeout(() => toast(msg === "ok" ? "Mit Etsy verbunden" : "Etsy: " + msg, msg !== "ok"), 400);
   }
   const m = v.match(/^order-(\d+)$/);
-  document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.v === (m || v === "discounts" ? "orders" : v === "shipping" || v === "labels" ? "products" : v === "dryers" ? "stock" : v)));
+  document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.v === (m || v === "discounts" ? "orders" : v === "shipping" || v === "labels" ? "products" : v === "dryers" || v === "packaging" ? "stock" : v)));
   const cur = document.querySelector("#nav a.active");
   $("#menucur").textContent = cur ? cur.firstChild.textContent.trim() : "Menü";
   setMenu(false);
@@ -645,7 +648,8 @@ function showTodoCount(list) {
   };
   const mine = list.filter(myTurn);
   count("orders", "Aufträge", mine.filter((t) => t.order_id), "Ein Auftrag wartet", "Aufträge warten");
-  count("products", "Artikel", mine.filter((t) => !t.order_id), "Ein Artikel wartet", "Artikel warten");
+  count("products", "Artikel", mine.filter((t) => t.product_id), "Ein Artikel wartet", "Artikel warten");
+  count("stock", "Lager", mine.filter((t) => t.packaging_id), "Ein Verpackungsmaterial wartet", "Verpackungsmaterialien warten");
 }
 const daysTo = (iso) => Math.round((new Date(iso + "T00:00") - new Date().setHours(0, 0, 0, 0)) / 864e5);
 function dueBadge(iso) {
@@ -657,7 +661,7 @@ function dueBadge(iso) {
 // `room`: some rows have a button that ticks the step off
 function todoRow(t, room) {
   const src = { shop: "Shop", ebay: "eBay", etsy: "Etsy" }[t.source];
-  const row = `<a class="todo" href="${t.order_id ? `#order-${t.order_id}` : "#products"}"${t.order_id ? "" : ` data-article="${t.product_id}" data-key="${t.key}" data-job="${t.job_id || ""}"`}><span class="dot t-${t.state}"></span>
+  const row = `<a class="todo" href="${t.order_id ? `#order-${t.order_id}` : t.packaging_id ? "#packaging" : "#products"}"${!t.product_id ? "" : ` data-article="${t.product_id}" data-key="${t.key}" data-job="${t.job_id || ""}"`}><span class="dot t-${t.state}"></span>
     <span><strong>${esc(t.title)}</strong>${t.hint || t.warn ? `<span class="small muted">${esc(t.hint)}${t.warn ? ` <span style="color:var(--warn)">${esc(t.warn)}.</span>` : ""}</span>` : ""}</span>
     <span class="to">${esc(t.name || "ohne Titel")}<span class="small muted">${[t.number, t.customer, src].filter(Boolean).map(esc).join(" · ")}</span></span>
     ${dueBadge(t.due)}</a>`;
@@ -676,7 +680,10 @@ async function todoCard(box, quietly = false, which = () => true) {
     ${mine.map((t) => todoRow(t, room)).join("")}
     ${rest.length ? `<details ${open ? "open" : ""}><summary>${[wait ? `${wait} ${wait === 1 ? "Auftrag wartet" : "Aufträge warten"} auf den Kunden` : "", run ? `${run} ${run === 1 ? "wird" : "werden"} gerade gedruckt` : ""].filter(Boolean).join(", ")}</summary>${rest.map((t) => todoRow(t)).join("")}</details>` : ""}</div>`;
   box.querySelectorAll("[data-tick]").forEach((b) => (b.onclick = async () => {
-    const { flow } = await api(`/orders/${b.dataset.order}/steps`, { method: "POST", body: { step: b.dataset.tick } });
+    let flow = null;
+    const tick = async () => { flow = (await api(`/orders/${b.dataset.order}/steps`, { method: "POST", body: { step: b.dataset.tick } })).flow; };
+    if (b.dataset.tick !== "packen") await tick();
+    else if (!(await packFromList(+b.dataset.order, tick))) return;
     const next = flow.steps.find((s) => s.key === flow.current);
     toast(next ? `Erledigt. Als Nächstes: ${next.title}` : "Erledigt, der Auftrag ist fertig");
     todoAt = 0;
@@ -732,7 +739,7 @@ views.overview = async () => {
     r.sandbox ? "Layra arbeitet gerade mit der eBay-Sandbox. Verkäufe und Gebühren von dort sind nur Testwerte." : "",
     r.missing.cost ? `Bei ${r.missing.cost === 1 ? "einem Verkauf" : `${r.missing.cost} Verkäufen`} fehlen Herstellungskosten. Trag sie im Auftrag bei der Position ein, sonst ist der Gewinn zu hoch.` : "",
     r.missing.postage ? `Bei ${r.missing.postage === 1 ? "einem Paket" : `${r.missing.postage} Paketen`} fehlt das Porto. Trag bei den <a href="#shipping">Versandarten</a> ein, was dich der Versand kostet.` : "",
-    r.sales.length && !r.settings.packaging ? "Das Versandmaterial je Paket ist noch nicht eingetragen (unten bei „Eigene Kosten“)." : "",
+    r.missing.packaging ? `Bei ${r.missing.packaging === 1 ? "einem Paket" : `${r.missing.packaging} Paketen`} fehlt die Verpackung. Wähl im Auftrag beim Verpacken den Karton aus deinem <a href="#packaging">Lager</a> oder trag unten bei „Eigene Kosten“ einen festen Betrag ein.` : "",
   ].filter(Boolean);
   const li = r.listings, begun = r.months.findIndex((m) => m.revenue || m.costs);
   view.innerHTML = `
@@ -753,7 +760,7 @@ views.overview = async () => {
         ${r.lines.map(line).join("")}
         <div class="finsum"><span>Kosten zusammen</span><span class="num">${eur(r.costs)}</span></div>
         ${r.coming.entries.length ? `<details class="fin"><summary><span><strong>Kommt noch dazu</strong><span class="small muted">bis ${dateDe(r.to)}, noch nicht abgezogen</span></span><span class="num muted">${eur(r.coming.amount)}</span></summary>${r.coming.entries.map(entry).join("")}</details>` : ""}
-        <p class="small muted" style="margin:12px 0 0">${r.filament_bought ? `Für neue Spulen hast du ${eur(r.filament_bought)} ausgegeben. ` : ""}Filament zählt erst als Kosten, wenn es verdruckt und verkauft ist, sonst wäre es doppelt drin.</p>
+        <p class="small muted" style="margin:12px 0 0">${r.filament_bought ? `Für neue Spulen hast du ${eur(r.filament_bought)} ausgegeben. ` : ""}Filament zählt erst als Kosten, wenn es verdruckt und verkauft ist, sonst wäre es doppelt drin. Bei Kartons aus dem Lager ist es genauso.</p>
       </div>
       <div class="finside">
         <div class="card"><h3>Verkäufe</h3>
@@ -769,7 +776,7 @@ views.overview = async () => {
       <table class="nostack"><thead><tr><th>Monat</th><th class="num">Umsatz</th><th class="num">Kosten</th><th class="num">Gewinn</th></tr></thead><tbody>
       ${r.months.filter((m, i) => m.month <= now && (m.month >= r.period.slice(0, 7) && !yearly || begun >= 0 && i >= begun || m.month === now)).map((m) => `<tr data-month="${m.month}" style="cursor:pointer"><td>${m.month === r.period ? `<strong>${monthName(m.month)}</strong>` : monthName(m.month)}</td><td class="num">${eur(m.revenue)}</td><td class="num">${eur(m.costs)}</td><td class="num"${red(m.profit)}>${eur(m.profit)}</td></tr>`).join("")}</tbody></table></div>
     <div class="card tablewrap" style="margin-top:16px"><div class="row" style="padding:18px 20px 6px"><h3 style="margin:0">Eigene Kosten</h3><span class="spacer"></span>
-        <label class="small row" title="Karton, Polster, Klebeband und Etikett. Layra zieht den Betrag bei jedem verschickten Verkauf ab.">Versandmaterial je Paket (€)<input type="number" id="finpack" min="0" step="0.01" value="${r.settings.packaging || ""}" placeholder="z. B. 0,80" style="width:110px"></label></div>
+        <label class="small row" title="Karton, Polster, Klebeband und Etikett. Den Betrag zieht Layra nur bei Paketen ab, denen du kein Material aus dem Lager zugeordnet hast.">Verpackung je Paket ohne Zuordnung (€)<input type="number" id="finpack" min="0" step="0.01" value="${r.settings.packaging || ""}" placeholder="z. B. 0,80" style="width:110px"></label></div>
       ${r.expenses.length ? `<table><thead><tr><th>Bezeichnung</th><th class="num">Betrag</th><th>Wie oft</th><th>Ab</th><th>Bis</th><th></th></tr></thead><tbody>
         ${r.expenses.map((e) => `<tr><td><strong>${esc(e.name)}</strong>${e.note ? `<div class="small muted">${esc(e.note)}</div>` : ""}</td><td class="num">${eur(e.amount)}</td><td>${every[e.every]}</td><td>${dateDe(e.start)}</td><td>${e.until ? dateDe(e.until) : "–"}</td>
           <td class="num"><div class="acts"><button class="ghost" data-cost="${e.id}">Bearbeiten</button><button class="ghost danger" data-uncost="${e.id}">Löschen</button></div></td></tr>`).join("")}</tbody></table>`
@@ -798,7 +805,7 @@ function costDialog(e = {}) {
       <label class="f"><span id="costfrom"></span><input type="date" name="start" value="${e.start || today()}" required></label>
       <label class="f" id="costuntil">Letzter Tag (leer = läuft weiter)<input type="date" name="until" value="${e.until || ""}"></label>
       <label class="f wide">Notiz<input name="note" value="${esc(e.note || "")}"></label></div>
-      <p class="small muted" style="margin-bottom:0">Layra zieht den ganzen Betrag an diesem Tag ab. Filament, Porto, eBay-Gebühren und das Versandmaterial je Paket rechnet Layra schon selbst.</p>`,
+      <p class="small muted" style="margin-bottom:0">Layra zieht den ganzen Betrag an diesem Tag ab. Filament, Porto und eBay-Gebühren rechnet Layra schon selbst. Kartons und Klebeband nimmst du unter Lager → Verpackung auf, sonst zählen sie doppelt.</p>`,
     [{ label: "Abbrechen" }, { label: "Speichern", cls: "primary", submit: true, action: async () => {
       const f = $("#dlgForm").elements, once = f.every.value === "einmalig";
       const body = { name: f.name.value, amount: +f.amount.value, every: f.every.value, start: f.start.value, until: once ? "" : f.until.value, note: f.note.value };
@@ -1004,6 +1011,7 @@ views.stock = async () => {
         <input id="q" placeholder="Suchen …" value="${esc(stockFilter)}" style="width:200px">
         <label class="row small muted"><input type="checkbox" id="arch" ${showArchived ? "checked" : ""}> Archivierte</label>
         <button id="types" class="${showTypes ? "active" : ""}">Filamenttypen (${types.length})</button>
+        <button id="packaging" title="Kartons, Polster und Klebeband">Verpackung</button>
         <button id="dryers" title="Filamenttrockner und Trocknungen">Trockner</button>
         <button class="primary" id="add">+ Spule einpflegen</button>
       </div>
@@ -1039,6 +1047,7 @@ views.stock = async () => {
   $("#add").onclick = () => spoolDialog(null, null, types);
   $("#types").onclick = () => { showTypes = !showTypes; views.stock(); };
   $("#dryers").onclick = () => (location.hash = "#dryers");
+  $("#packaging").onclick = () => (location.hash = "#packaging");
   if ($("#addType")) $("#addType").onclick = () => typeDialog(null);
   view.querySelectorAll("[data-tedit]").forEach((b) => (b.onclick = () => typeDialog(types.find((t) => t.id === +b.dataset.tedit))));
   view.querySelectorAll("[data-tspool]").forEach((b) => (b.onclick = () => spoolDialog(null, types.find((t) => t.id === +b.dataset.tspool), types)));
@@ -1189,6 +1198,153 @@ function weighDialog(sp) {
     await api(`/spools/${sp.id}/remaining`, { method: "POST", body: rest ? { remaining_g: +rest } : { gross_g: +gross } });
     toast("Restgewicht aktualisiert"); route();
   }}]);
+}
+
+// ---------- packaging material ----------
+const packKinds = { karton: "Karton", tasche: "Versandtasche", polster: "Polster", klebeband: "Klebeband", sonstiges: "Sonstiges" };
+const hasSize = (kind) => kind === "karton" || kind === "tasche";
+const cmText = (s) => (s.some((x) => x > 0) ? `${s.filter((x) => x > 0).map((x) => numMax(x)).join(" × ")} cm` : "");
+const qty = (v, unit) => `${numMax(v, 2)} ${esc(unit)}`;
+// small prices like 0.0379 €/m
+const unitPrice = (v) => (v > 0 && v < 0.1 ? `${v.toLocaleString("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 4 })} €` : eur(v));
+let showOldPack = false;
+views.packaging = async () => {
+  const view = $("#view"), { materials: all } = await api("/packaging");
+  const list = all.filter((m) => showOldPack || !m.archived), old = all.filter((m) => m.archived).length;
+  const now = all.filter((m) => !m.archived), low = now.filter((m) => m.low).length;
+  view.innerHTML = `
+    <div class="head"><div class="row"><a href="#stock" class="small" style="text-decoration:none">← Lager</a><h2 style="margin-left:8px">Verpackung</h2></div>
+      <div class="row">${old ? `<label class="row small muted"><input type="checkbox" id="pkold" ${showOldPack ? "checked" : ""}> Archivierte (${old})</label>` : ""}<button class="primary" id="pknew">+ Material</button></div></div>
+    ${now.length ? `<div class="tiles">
+      <div class="tile"><div class="k">Kartons auf Lager</div><div class="v">${numMax(now.filter((m) => m.kind === "karton").reduce((a, m) => a + Math.max(0, m.stock), 0))}</div></div>
+      <div class="tile"><div class="k">Wert der Verpackung</div><div class="v">${eur(now.reduce((a, m) => a + Math.max(0, m.stock) * m.price, 0))}</div></div>
+      <div class="tile"><div class="k">Nachkaufen</div><div class="v"${low ? ` style="color:var(--warn)"` : ""}>${low}</div></div></div>` : ""}
+    <div class="card tablewrap">
+    ${list.length ? `<table><thead><tr><th>Material</th><th>Innenmaß</th><th class="num">Bestand</th><th class="num">Preis je Einheit</th><th class="num">Wert</th><th>Lagerort</th><th></th></tr></thead>
+      <tbody>${list.map((m) => `<tr style="${m.archived ? "opacity:.55" : ""}">
+        <td><strong>${esc(m.name)}</strong>${m.archived ? ` <span class="badge">archiviert</span>` : ""}<div class="small muted">${[packKinds[m.kind], m.per_parcel ? `${qty(m.per_parcel, m.unit)} je Paket` : "", esc(m.note)].filter(Boolean).join(" · ")}</div></td>
+        <td>${cmText(m.size) || `<span class="muted">–</span>`}</td>
+        <td class="num"${m.stock < 0 ? ` style="color:var(--bad)" title="Es wurde mehr verbraucht, als eingetragen war. Zähl nach und korrigier den Bestand."` : ""}>${qty(m.stock, m.unit)}${m.low ? `<div class="small" style="color:var(--warn)">unter ${numMax(m.min_stock, 2)}</div>` : ""}</td>
+        <td class="num">${unitPrice(m.price)}</td><td class="num">${eur(Math.max(0, m.stock) * m.price)}</td><td class="small muted">${esc(m.location)}</td>
+        <td class="num"><div class="acts"><button class="ghost" data-pkbuy="${m.id}">Nachgekauft</button><button class="ghost" data-pkedit="${m.id}">Bearbeiten</button></div></td></tr>`).join("")}</tbody></table>`
+      : `<div class="empty">Noch kein Verpackungsmaterial. Trag mit „+ Material“ deine Kartons mit Größe, Anzahl und Preis ein. Beim Verpacken eines Auftrags wählst du dann den Karton, und Layra zieht ihn vom Bestand ab.</div>`}</div>`;
+  $("#pknew").onclick = () => packDialog();
+  if ($("#pkold")) $("#pkold").onchange = (e) => { showOldPack = e.target.checked; views.packaging(); };
+  view.querySelectorAll("[data-pkedit]").forEach((b) => (b.onclick = () => packDialog(all.find((m) => m.id === +b.dataset.pkedit))));
+  view.querySelectorAll("[data-pkbuy]").forEach((b) => (b.onclick = () => packBuyDialog(all.find((m) => m.id === +b.dataset.pkbuy))));
+};
+// Amount, price of all and price of one: the last two follow each other. Returns what one costs.
+const packPrices = (amount) => `<label class="f">${amount}<input type="number" name="n" min="0.01" step="any" required></label>
+  <label class="f">Bezahlt zusammen (€)<input type="number" name="t" min="0" step="any" required></label>
+  <label class="f"><span data-per>Preis je Stück (€)</span><input type="number" name="p" min="0" step="any" required></label>`;
+function bindPackPrices(f) {
+  let last = f.t;
+  const show = () => {
+    const n = +f.n.value;
+    if (last === f.t && f.t.value !== "") f.p.value = n > 0 ? +(f.t.value / n).toFixed(4) : "";
+    if (last === f.p && f.p.value !== "") f.t.value = +(f.p.value * n).toFixed(2);
+  };
+  f.n.oninput = show;
+  for (const el of [f.t, f.p]) el.oninput = () => { last = el; show(); };
+  return () => (last === f.t ? f.t.value / f.n.value : +f.p.value);
+}
+function packDialog(m) {
+  const v = m || { name: "", kind: "karton", size: [0, 0, 0], unit: "Stück", stock: 0, price: 0, per_parcel: 0, min_stock: 0, location: "", note: "", archived: false };
+  const buttons = [{ label: "Abbrechen" }, { label: m ? "Speichern" : "Ins Lager", cls: "primary", submit: true, action: async () => {
+    const kind = f.kind.value;
+    const body = { name: f.name.value, kind, size: hasSize(kind) ? [0, 1, 2].map((i) => +f["s" + i].value || 0) : [0, 0, 0], unit: f.unit.value, stock: m ? +f.stock.value || 0 : +f.n.value, price: m ? (+f.price.value === shown ? m.price : +f.price.value) : price(),
+      per_parcel: kind === "karton" ? 0 : +f.per_parcel.value || 0, min_stock: +f.min_stock.value || 0, location: f.location.value, note: f.note.value, archived: m ? f.archived.checked : false };
+    await api("/packaging" + (m ? `/${m.id}` : ""), { method: m ? "PUT" : "POST", body });
+    toast(m ? "Gespeichert" : "Ins Lager aufgenommen"); todoAt = 0; route();
+  }}];
+  if (m) buttons.unshift({ label: "Löschen", cls: "danger", action: async () => {
+    if (!(await confirmDlg("Material löschen?", `„${esc(m.name)}“ verschwindet aus dem Lager. Aufträge, die damit verpackt wurden, behalten es mit seinem Preis.`))) return;
+    await api(`/packaging/${m.id}`, { method: "DELETE" }); toast("Gelöscht"); todoAt = 0; route();
+  }});
+  const shown = +v.price.toFixed(4);
+  const p = dialog(m ? `${m.name} bearbeiten` : "Verpackungsmaterial aufnehmen", `<div class="form">
+      <label class="f">Art<select name="kind">${Object.entries(packKinds).map(([k, t]) => `<option value="${k}" ${k === v.kind ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+      <label class="f">Bezeichnung *<input name="name" value="${esc(v.name)}" required></label>
+      <div class="fcol wide" id="pksize"><span>Innenmaß: Länge × Breite × Höhe (cm)</span><div class="row" style="flex-wrap:nowrap">${[0, 1, 2].map((i) => `<input type="number" name="s${i}" min="0" step="any" value="${v.size[i] || ""}" aria-label="${["Länge", "Breite", "Höhe"][i]} in cm" style="width:0;flex:1;min-width:0">`).join("<span>×</span>")}</div></div>
+      ${m ? `<label class="f">Bestand<input type="number" name="stock" step="any" value="${+v.stock.toFixed(3)}" required></label>
+        <label class="f"><span data-per></span><input type="number" name="price" min="0" step="any" value="${shown}" required title="Durchschnitt deiner Einkäufe. Ein neuer Preis gilt für künftige Aufträge."></label>` : packPrices("Anzahl")}
+      <label class="f">Einheit<input name="unit" list="pkunits" value="${esc(v.unit)}"><datalist id="pkunits"><option value="Stück"><option value="m"><option value="Blatt"><option value="Liter"><option value="g"></datalist></label>
+      <label class="f" id="pkper">Bei jedem Paket dabei<input type="number" name="per_parcel" min="0" step="any" value="${v.per_parcel || ""}" placeholder="nur bei Bedarf" title="Diese Menge ist beim Verpacken schon eingetragen, zum Beispiel 1,5 m Klebeband"></label>
+      <label class="f">Erinnern, wenn weniger als<input type="number" name="min_stock" min="0" step="any" value="${v.min_stock || ""}" placeholder="nie" title="Dann steht es unter „Zu tun“ zum Nachkaufen"></label>
+      <label class="f">Lagerort<input name="location" value="${esc(v.location)}" placeholder="z. B. Regal 2"></label>
+      <label class="f wide">Notiz<input name="note" value="${esc(v.note)}" placeholder="z. B. Händler"></label>
+      ${m ? `<label class="wide row small"><input type="checkbox" name="archived" ${m.archived ? "checked" : ""}> Archiviert, wird beim Verpacken nicht mehr angeboten</label>` : ""}</div>`, buttons);
+  const f = $("#dlgForm").elements, price = m ? null : bindPackPrices(f);
+  const names = { karton: "z. B. Karton M", tasche: "z. B. Versandtasche B5", polster: "z. B. Packpapier", klebeband: "z. B. Paketband braun", sonstiges: "z. B. Seidenpapier" };
+  const per = () => ($("#dlgForm [data-per]").textContent = `Preis je ${f.unit.value.trim() || "Stück"} (€)`);
+  const show = () => { $("#pksize").hidden = !hasSize(f.kind.value); $("#pkper").hidden = f.kind.value === "karton"; f.name.placeholder = names[f.kind.value]; per(); };
+  f.kind.onchange = () => { if (!m) f.unit.value = f.kind.value === "klebeband" ? "m" : "Stück"; show(); };
+  f.unit.oninput = per;
+  show();
+  return p;
+}
+function packBuyDialog(m) {
+  const p = dialog(`${m.name} nachgekauft`, `<p class="muted" style="margin-top:0">Im Lager: <strong>${qty(m.stock, m.unit)}</strong> zu ${unitPrice(m.price)} je ${esc(m.unit)}</p>
+    <div class="form">${packPrices(`Neu dazu (${esc(m.unit)})`)}</div><p class="small muted" style="margin-bottom:0">Kostet es jetzt mehr oder weniger, rechnet Layra mit dem Durchschnitt aus altem Bestand und neuem Einkauf.</p>`,
+    [{ label: "Abbrechen" }, { label: "Ins Lager", cls: "primary", submit: true, action: async () => {
+      await api(`/packaging/${m.id}/restock`, { method: "POST", body: { amount: +f.n.value, total: price() * f.n.value } });
+      toast("Bestand erhöht"); todoAt = 0; route();
+    }}]);
+  const f = $("#dlgForm").elements, price = bindPackPrices(f);
+  $("#dlgForm [data-per]").textContent = `Preis je ${m.unit} (€)`;
+  return p;
+}
+// What an order is packed with: rows of material and amount. Before it is packed, the carton that
+// fits and what goes into every parcel are filled in. Returns a function that saves the rows.
+const isParcel = (o) => o.flow.steps.some((s) => s.key === "label");
+function bindPacking(box, o, ships, done) {
+  const { materials, used, suggested, small } = o.packing;
+  const mat = (id) => materials.find((m) => m.id === id), was = (id) => used.find((u) => u.id === id);
+  let rows = used.filter((u) => u.id).map((u) => ({ id: u.id, amount: u.amount }));
+  if (!done && !used.length && isParcel(o)) {
+    if (suggested || materials.some((m) => m.kind === "karton")) rows.push({ id: suggested || 0, amount: 1 });
+    rows.push(...materials.filter((m) => m.per_parcel > 0 && !m.archived).map((m) => ({ id: m.id, amount: m.per_parcel })));
+  }
+  const gone = used.filter((u) => !u.id);
+  const there = (m) => m.stock + (was(m.id) ? was(m.id).amount : 0);
+  const option = (m, id) => `<option value="${m.id}" ${m.id === id ? "selected" : ""}>${esc(m.name)}${cmText(m.size) ? ` · ${cmText(m.size)}` : ""} · ${numMax(there(m), 2)} da${small.includes(m.id) ? " · zu klein" : m.id === suggested ? " · passt" : ""}</option>`;
+  const notes = () => {
+    const ship = ships.find((s) => s.id === o.shipping_id), max = ship && ship.limits.size;
+    const warn = [];
+    for (const r of rows) {
+      const m = mat(r.id);
+      if (!m || !r.amount) continue;
+      if (small.includes(m.id)) warn.push(`${m.name} ist für die Ware wahrscheinlich zu klein.`);
+      if (r.amount > there(m)) warn.push(`Von ${m.name} ${there(m) > 0 ? `sind laut Lager nur ${numMax(there(m), 2)} ${m.unit}` : "ist laut Lager nichts mehr"} da.`);
+      if (m.kind === "karton" && max && [...m.size].sort((a, b) => b - a).some((x, i) => x > max[i])) warn.push(`${m.name} ist zu groß für ${ship.name}, erlaubt sind ${cmText(max)}.`);
+    }
+    const sum = rows.reduce((a, r) => a + (mat(r.id) ? r.amount * (was(r.id) || mat(r.id)).price : 0), 0) + gone.reduce((a, u) => a + u.amount * u.price, 0);
+    box.querySelector("[data-pnote]").innerHTML = `${warn.map((w) => `<p class="warn">${esc(w)}</p>`).join("")}${rows.some((r) => r.id) || gone.length ? `<p class="small muted">Verpackung zusammen ${eur(sum)}</p>` : ""}`;
+  };
+  const draw = () => {
+    box.innerHTML = `<strong class="small">Verpackt mit</strong>
+      ${gone.map((u) => `<div class="packrow"><span>${esc(u.name)}</span><span class="small muted">${qty(u.amount, u.unit)}</span></div>`).join("")}
+      ${rows.map((r, i) => `<div class="packrow"><select data-pm="${i}" aria-label="Material"><option value="0">Karton oder Material wählen …</option>${Object.entries(packKinds).map(([k, t]) => {
+        const list = materials.filter((m) => m.kind === k); return list.length ? `<optgroup label="${t}">${list.map((m) => option(m, r.id)).join("")}</optgroup>` : ""; }).join("")}</select>
+        <input type="number" data-pa="${i}" min="0" step="any" value="${r.amount}" aria-label="Menge"><span class="small muted">${esc((mat(r.id) || {}).unit || "")}</span><button type="button" class="ghost icon" data-pd="${i}" title="Entfernen" aria-label="Entfernen">✕</button></div>`).join("")}
+      <div><button type="button" class="ghost small" data-padd>+ Material</button></div><div data-pnote></div>`;
+    box.querySelectorAll("[data-pm]").forEach((s) => (s.onchange = () => { const r = rows[+s.dataset.pm]; r.id = +s.value; r.amount = (mat(r.id) || {}).per_parcel || 1; draw(); }));
+    box.querySelectorAll("[data-pa]").forEach((el) => (el.oninput = () => { rows[+el.dataset.pa].amount = Math.max(0, +el.value || 0); notes(); }));
+    box.querySelectorAll("[data-pd]").forEach((b) => (b.onclick = () => { rows.splice(+b.dataset.pd, 1); draw(); }));
+    box.querySelector("[data-padd]").onclick = () => { rows.push({ id: 0, amount: 1 }); draw(); };
+    notes();
+  };
+  draw();
+  return () => api(`/orders/${o.order.id}/packaging`, { method: "PUT", body: rows.filter((r) => r.id) });
+}
+// "Verpackt" in the to-do list: asks for the carton first. True once the step is ticked.
+async function packFromList(id, tick) {
+  const [o, { methods }] = await Promise.all([api(`/orders/${id}`), api("/shipping-methods")]);
+  if (!o.packing.materials.length || !isParcel(o)) { await tick(); return true; }
+  const p = dialog(`${o.order.title || o.number} verpacken`, `<div id="dpack" class="packing"></div>`,
+    [{ label: "Abbrechen" }, { label: "Verpackt", cls: "primary", submit: true, value: true, action: async () => { await save(); await tick(); } }]);
+  const save = bindPacking($("#dpack"), o, methods, false);
+  return p;
 }
 
 // ---------- jobs ----------
@@ -1583,7 +1739,7 @@ views.orders = async () => {
       <tbody>${orders.map((o) => `<tr data-order="${o.order.id}" style="cursor:pointer">
         <td><strong>${o.number}</strong></td><td>${o.order.source === "shop" ? `<span class="badge" title="aus dem Shop">Shop</span> ` : o.order.source === "ebay" ? `<span class="badge b-run" title="eBay-Bestellung">eBay</span> ` : o.order.source === "etsy" ? `<span class="badge b-run" title="Etsy-Bestellung">Etsy</span> ` : ""}${esc(o.order.title) || `<span class="muted">–</span>`}${o.order.discount_code ? ` ${codeBadge(o.order.discount_code)}` : ""}</td>
         <td>${esc(o.order.customer_name) || `<span class="muted">–</span>`}</td><td>${badge(orderStatus, o.order.status)}${next[o.order.id] ? `<div class="small muted" title="${esc(next[o.order.id].hint)}">${esc(next[o.order.id].title)}</div>` : ""}</td>
-        <td class="num">${o.items}</td><td class="num">${eur(o.total)}</td><td class="num muted"${o.fees ? ` title="Herstellung ${eur(o.cost)} + ${feeName(o.fees)}-Gebühren ${eur(o.fees.amount)}${o.fees.estimated ? " (geschätzt)" : ""}"` : ""}>${eur(o.cost + (o.fees ? o.fees.amount : 0))}${o.fees && o.fees.amount ? `<div class="small">davon ${feeName(o.fees)} ${o.fees.estimated ? "~" : ""}${eur(o.fees.amount)}</div>` : ""}</td>
+        <td class="num">${o.items}</td><td class="num">${eur(o.total)}</td><td class="num muted"${o.fees || o.packaging ? ` title="Herstellung ${eur(o.cost)}${o.packaging ? ` + Verpackung ${eur(o.packaging)}` : ""}${o.fees ? ` + ${feeName(o.fees)}-Gebühren ${eur(o.fees.amount)}${o.fees.estimated ? " (geschätzt)" : ""}` : ""}"` : ""}>${eur(o.cost + o.packaging + (o.fees ? o.fees.amount : 0))}${o.fees && o.fees.amount ? `<div class="small">davon ${feeName(o.fees)} ${o.fees.estimated ? "~" : ""}${eur(o.fees.amount)}</div>` : ""}</td>
         <td class="num" style="color:${o.profit < 0 ? "var(--bad)" : "inherit"}">${eur(o.profit)}</td><td class="small">${dt(o.order.created)}</td></tr>`).join("")}</tbody></table>`
       : `<div class="empty">Noch keine Aufträge. Lege einen an oder füge unter „Drucke“ einen Druck einem neuen Auftrag hinzu.</div>`}
     </div>`;
@@ -2305,8 +2461,10 @@ function flowPanel(c, s) {
       break;
     }
     case "packen":
-      main = (done || !o.same_parcel.length ? "" : `<p class="warn">Vom selben Käufer ist noch offen: ${o.same_parcel.map((x) => `<a href="#order-${x.id}">${esc(x.number)} ${esc(x.title)}</a>`).join(", ")}. Beides passt vielleicht in ein Paket.</p>`) + goodsLines(o, "Nochmal drucken");
-      b = (done ? "" : act("ok", o.flow.steps.some((x) => x.key === "label") ? "Verpackt" : "Liegt bereit", "primary")) + act("slip", lastInvoice(o) ? "Lieferschein und Rechnung drucken" : "Lieferschein drucken", "", `Ein PDF${lastInvoice(o) ? " mit beidem" : ""} für das Paket. Der Lieferschein ist ohne Preise, mit Hersteller und Modellnummer.`) + (main.includes("data-freprint") ? "" : act("reprint", "Nicht in Ordnung, nochmal drucken", "ghost"));
+      main = (done || !o.same_parcel.length ? "" : `<p class="warn">Vom selben Käufer ist noch offen: ${o.same_parcel.map((x) => `<a href="#order-${x.id}">${esc(x.number)} ${esc(x.title)}</a>`).join(", ")}. Beides passt vielleicht in ein Paket.</p>`) + goodsLines(o, "Nochmal drucken")
+        + (o.packing.materials.length || o.packing.used.length ? (done || isParcel(o) || o.packing.used.length ? `<div id="fpack" class="packing"${done ? " data-done" : ""}></div>` : "")
+          : done || !isParcel(o) ? "" : `<p class="small muted">Nimmst du deine Kartons unter <a href="#packaging">Lager → Verpackung</a> auf, wählst du hier den passenden, und Layra rechnet ihn mit.</p>`);
+      b = (done ? (main.includes('id="fpack"') ? act("packsave", "Material speichern") : "") : act("ok", o.flow.steps.some((x) => x.key === "label") ? "Verpackt" : "Liegt bereit", "primary")) + act("slip", lastInvoice(o) ? "Lieferschein und Rechnung drucken" : "Lieferschein drucken", "", `Ein PDF${lastInvoice(o) ? " mit beidem" : ""} für das Paket. Der Lieferschein ist ohne Preise, mit Hersteller und Modellnummer.`) + (main.includes("data-freprint") ? "" : act("reprint", "Nicht in Ordnung, nochmal drucken", "ghost"));
       break;
     case "label": {
       const labels = o.ship_labels.filter((l) => !l.old);
@@ -2384,8 +2542,10 @@ function bindFlow(c) {
     const r = await api(`/orders/${id}/steps`, { method: "POST", body: { step: "nachdruck", item_id: item } });
     if (r.stock > 0) setTimeout(() => toast(`Layra führt davon noch ${num(r.stock, 0)} Stück im Bestand. Stimmt das nicht, korrigier es im Inventar.`, false, 6000), 50);
   });
+  const savePack = $("#fpack") ? bindPacking($("#fpack"), o, c.ships, "done" in $("#fpack").dataset) : null;
   const acts = {
-    ok: () => tick(step), undo: () => tick(step, { done: false }), reprint: () => reprint(),
+    ok: () => (savePack ? go(async () => { await savePack(); await api(`/orders/${id}/steps`, { method: "POST", body: { step } }); }) : tick(step)),
+    packsave: () => go(savePack, "Material gespeichert"), undo: () => tick(step, { done: false }), reprint: () => reprint(),
     book: () => go(() => api(`/orders/${id}/steps`, { method: "POST", body: { step: "bestand", book: true } }), "Zurück in den Bestand gebucht"),
     ask: async () => { await c.flush(); customerDialog(o, "rueckfrage"); },
     decline: async () => { await c.flush(); customerDialog(o, "absage"); },
@@ -2510,7 +2670,7 @@ views.order = async (id) => {
             <td class="num">${p.item.discount ? "" : `${/^versand/i.test(p.item.description) ? "" : `<button class="ghost" data-calc="${p.item.id}" title="Wie der Preis berechnet wurde, nur für dich">Kalkulation</button>`}<button class="ghost" data-edit="${p.item.id}">Bearbeiten</button>`}<button class="ghost danger" data-rm="${p.item.id}">Entfernen</button></td></tr>`).join("")}
           </tbody></table>
           <div class="row" style="justify-content:flex-end;gap:24px;margin-top:12px;font-variant-numeric:tabular-nums">
-            <span class="muted">Kosten ${eur(o.cost)}</span>${o.fees ? `<span class="muted" title="${o.fees.estimated ? (o.fees.platform === "etsy" ? "Geschätzt mit den Gebühren aus Einstellungen → Etsy (Transaktion, Zahlungsabwicklung, Einstellgebühr, USt auf Etsy-Gebühren)" : `Geschätzt mit den Gebühren aus Einstellungen → eBay${o.fees.source === "angebot" ? " auf den Angebotspreis, falls der Kunde bei eBay kauft" : o.fees.source === "auftrag" ? " auf die Summe des Auftrags (ohne Versandposition zzgl. der günstigsten Versandart), weil alles über eBay verkauft wird" : ""}. Sobald eBay die echten Gebühren meldet, nimmt Layra diese`) : "Wie von eBay berechnet"}. Nur intern, steht nicht auf der Rechnung.">${feeName(o.fees)}-Gebühren ${o.fees.estimated ? "~" : ""}${eur(o.fees.amount)}</span>` : ""}<span class="muted">Gewinn <strong style="color:${o.profit < 0 ? "var(--bad)" : "var(--ok)"}">${eur(o.profit)}</strong></span>
+            <span class="muted">Kosten ${eur(o.cost)}</span>${o.packaging ? `<span class="muted" title="Womit du das Paket verpackt hast">Verpackung ${eur(o.packaging)}</span>` : ""}${o.fees ? `<span class="muted" title="${o.fees.estimated ? (o.fees.platform === "etsy" ? "Geschätzt mit den Gebühren aus Einstellungen → Etsy (Transaktion, Zahlungsabwicklung, Einstellgebühr, USt auf Etsy-Gebühren)" : `Geschätzt mit den Gebühren aus Einstellungen → eBay${o.fees.source === "angebot" ? " auf den Angebotspreis, falls der Kunde bei eBay kauft" : o.fees.source === "auftrag" ? " auf die Summe des Auftrags (ohne Versandposition zzgl. der günstigsten Versandart), weil alles über eBay verkauft wird" : ""}. Sobald eBay die echten Gebühren meldet, nimmt Layra diese`) : "Wie von eBay berechnet"}. Nur intern, steht nicht auf der Rechnung.">${feeName(o.fees)}-Gebühren ${o.fees.estimated ? "~" : ""}${eur(o.fees.amount)}</span>` : ""}<span class="muted">Gewinn <strong style="color:${o.profit < 0 ? "var(--bad)" : "var(--ok)"}">${eur(o.profit)}</strong></span>
             <span style="font-size:16px">Summe <strong>${eur(o.total)}</strong></span></div>`
           : `<div class="empty">Noch keine Positionen. Füge einen erfassten Druck oder eine freie Position (z. B. Versand) hinzu.</div>`}
         </div>
@@ -3547,7 +3707,7 @@ views.products = async () => {
       </tbody></table>` : `<div class="empty">Noch keine Artikel. Lege Produkte aus deinem Shop oder feste Leistungen wie Versand an. Im Kalkulator kannst du ein Ergebnis direkt als Artikel speichern.</div>`}
     </div>`;
   const byId = (id) => products.find((p) => p.id === +id);
-  todoCard($("#ptodo"), true, (t) => !t.order_id);
+  todoCard($("#ptodo"), true, (t) => t.product_id);
   bindDrop($("#plist"), (files) => productDialog(null, null, ebayOn, etsyOn, files));
   $("#newprod").onclick = () => productDialog(null, null, ebayOn, etsyOn);
   $("#labels").onclick = () => (location.hash = "#labels");

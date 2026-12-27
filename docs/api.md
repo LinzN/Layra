@@ -23,7 +23,7 @@ A token has one of two scopes:
 | `GET /api/auth/devices`, `DELETE /api/auth/devices/{id}` | where the user is logged in / log out there |
 | `GET/POST /api/users`, `PUT /api/users/{id}/password`, `DELETE /api/users/{id}` | user accounts |
 | `GET/POST /api/tokens`, `DELETE /api/tokens/{id}` | API tokens (`{"name","scope":"shop"\|"admin"}`, the token is returned once) |
-| `GET /api/todo` | what waits for the owner, most urgent first: `{todo:[{order_id, number, name, customer, source, key, title, hint, warn, state, due, days, tick, product_id, job_id}]}`; entries of articles have `order_id` 0, `tick` is the label of the button for steps that only need a tick |
+| `GET /api/todo` | what waits for the owner, most urgent first: `{todo:[{order_id, number, name, customer, source, key, title, hint, warn, state, due, days, tick, product_id, job_id}]}`; entries of articles and packaging material (`packaging_id`) have `order_id` 0, `tick` is the label of the button for steps that only need a tick |
 | `GET/PUT /api/automation` | `{link_prints, stock_prints, quote_within, ship_within, remind_after, end_quotes, delete_requests_after}` |
 | `GET /api/handbook` | user manual (Markdown) |
 | `GET/PUT /api/mail-settings`, `POST /api/mail-test` | SMTP account, mails to customers, notices and reminder of the owner |
@@ -34,7 +34,9 @@ A token has one of two scopes:
 | Method and path | Description |
 |---|---|
 | `GET /api/finance?period=2027-01` | revenue, costs and profit of a month or a year (`2027`), with the entries behind every amount |
-| `PUT /api/finance-settings` | `{"packaging": 0.8}`: packaging material per parcel |
+| `PUT /api/finance-settings` | `{"packaging": 0.8}`: packaging per parcel without material from the stock |
+| `GET/POST /api/packaging`, `PUT/DELETE /api/packaging/{id}` | packaging material `{name, kind: "karton"\|"tasche"\|"polster"\|"klebeband"\|"sonstiges", size:[l,w,h], unit, stock, price, per_parcel, min_stock, location, note, archived}`, `price` is for one unit |
+| `POST /api/packaging/{id}/restock` | `{"amount": 25, "total": 14.9}`: more was bought, the price becomes the average |
 | `POST /api/expenses`, `PUT/DELETE /api/expenses/{id}` | own costs `{name, amount, every: "einmalig"\|"monatlich"\|"jaehrlich", start, until, note}`; the list is in `GET /api/finance` |
 | `GET /api/overview` | printers, live state, toolheads with spools |
 | `GET/POST /api/spools` | inventory incl. summary / add spools (`count`) |
@@ -103,6 +105,7 @@ A token has one of two scopes:
 | `GET/POST /api/orders/{id}/message` | suggested mail `?kind=angebot\|rueckfrage\|absage` / send a question or refusal `{kind, mail, to, subject, body}` |
 | `POST /api/orders/{id}/direct-sale` | the customer does not buy on eBay: `{payment:"ueberweisung"\|"paypal"\|"bar", paid, invoice, mail, address, email, shipping_id?}` ends the listing and writes the invoice (`shipping_id` 0 = picked up) |
 | `PUT /api/orders/{id}/parcel` | `{"carrier":"DHL","tracking":"…"}` of a parcel that was not sold on eBay or Etsy |
+| `PUT /api/orders/{id}/packaging` | `[{"id": 3, "amount": 1}]`: everything the order was packed with; the stock follows the difference. `GET /api/orders/{id}` has it in `packing`, with the carton that fits |
 | `PUT /api/orders/{id}/customer-mail` | send a waiting mail about the progress now or not at all: `{kind, send}`, `kind` from `flow.mail` of the order |
 | `PUT /api/orders/{id}/discount` | `{"code":"DENNIS10"}` uses a discount code (empty removes it) |
 | `GET/POST /api/discount-codes`, `PUT/DELETE /api/discount-codes/{id}` | discount codes `{code, kind:"prozent"\|"betrag", value, min_total, valid_from, valid_until, max_uses, active, note, ebay}`; list adds `uses`, `given`, `revenue`, `ebay_promotion_id`, `ebay_status`, `ebay_error`. `ebay:true` keeps an eBay coded coupon (Marketing API, private, all listings) in line |

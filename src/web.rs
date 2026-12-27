@@ -95,6 +95,9 @@ pub fn router(state: AppState) -> Router {
         .route("/assign", post(assign))
         .route("/filament-types", get(list_filament_types).post(create_filament_type))
         .route("/filament-types/{id}", put(update_filament_type).delete(delete_filament_type))
+        .route("/packaging", get(list_packaging).post(create_packaging))
+        .route("/packaging/{id}", put(update_packaging).delete(delete_packaging))
+        .route("/packaging/{id}/restock", post(restock_packaging))
         .route("/dryers", get(list_dryers).post(create_dryer))
         .route("/dryers/{id}", put(update_dryer).delete(delete_dryer))
         .route("/dryers/{id}/start", post(start_dryer))
@@ -128,6 +131,7 @@ pub fn router(state: AppState) -> Router {
         .route("/orders/{id}/invoice", post(create_invoice))
         .route("/orders/{id}/direct-sale", post(sell_direct))
         .route("/orders/{id}/parcel", put(put_parcel))
+        .route("/orders/{id}/packaging", put(put_order_packaging))
         .route("/orders/{id}/customer-mail", put(put_customer_mail))
         .route("/orders/{id}/copy", post(copy_order))
         .route("/orders/{id}/quote", get(quote_pdf))
@@ -895,6 +899,44 @@ async fn delete_expense(State(st): State<AppState>, Path(id): Path<i64>) -> ApiR
     Ok(Json(json!({ "ok": true })))
 }
 
+// ---------- packaging material ----------
+
+async fn list_packaging(State(st): State<AppState>) -> ApiResult<Value> {
+    Ok(Json(json!({ "materials": st.db.packaging()? })))
+}
+
+async fn create_packaging(State(st): State<AppState>, Json(m): Json<crate::packaging::MaterialInput>) -> ApiResult<Value> {
+    Ok(Json(json!({ "id": st.db.create_packaging(&m)? })))
+}
+
+async fn update_packaging(State(st): State<AppState>, Path(id): Path<i64>, Json(m): Json<crate::packaging::MaterialInput>) -> ApiResult<Value> {
+    st.db.update_packaging(id, &m)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn delete_packaging(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    st.db.delete_packaging(id)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct Restock {
+    amount: f64,
+    /// Paid for all of it.
+    total: f64,
+}
+
+async fn restock_packaging(State(st): State<AppState>, Path(id): Path<i64>, Json(r): Json<Restock>) -> ApiResult<Value> {
+    st.db.restock_packaging(id, r.amount, r.total)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// What an order was packed with, all of it.
+async fn put_order_packaging(State(st): State<AppState>, Path(id): Path<i64>, Json(list): Json<Vec<crate::packaging::UsedInput>>) -> ApiResult<Value> {
+    st.db.set_order_packaging(id, &list)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
 // ---------- overview ----------
 
 fn pick(v: &Value, keys: &[&str]) -> Value {
@@ -1256,12 +1298,13 @@ async fn power_stats(State(st): State<AppState>) -> ApiResult<Value> {
 
 use crate::orders::{Company, InvoiceInput, ItemInput, OrderInput, ProductInput};
 
-/// `cost` is the production cost of the positions, `fees` the eBay fees (internal only,
-/// never on an invoice); the profit is total − cost − fees.
+/// `cost` is the production cost of the positions, `fees` the eBay fees, `packaging` the material
+/// it was packed with (internal only, never on an invoice); the profit is what is left.
 fn order_summary(db: &Db, ebay: &crate::ebay::EbaySettings, o: &crate::orders::Order) -> Value {
     let items = db.items(o.id).unwrap_or_default();
     let total: f64 = items.iter().map(|i| i.total()).sum();
     let cost: f64 = items.iter().map(|i| i.cost * i.quantity).sum();
+    let packaging: f64 = db.order_packaging(o.id).unwrap_or_default().iter().map(|u| u.amount * u.price).sum();
     let fees = db.order_fees(o.id, ebay);
     let fee = fees.as_ref().map(|f| f.amount).unwrap_or(0.0);
     json!({
@@ -1271,7 +1314,8 @@ fn order_summary(db: &Db, ebay: &crate::ebay::EbaySettings, o: &crate::orders::O
         "total": total,
         "cost": cost,
         "fees": fees,
-        "profit": crate::orders::round2(total - cost - fee),
+        "packaging": crate::orders::round2(packaging),
+        "profit": crate::orders::round2(total - cost - packaging - fee),
     })
 }
 
@@ -1323,6 +1367,7 @@ async fn get_order(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult
     let (carrier, tracking) = st.db.order_parcel(id)?;
     v["shipment"] = json!({ "carrier": carrier, "tracking": tracking });
     v["parcel"] = json!(crate::parcel::advise(&st.db, &st.db.order_load(id)?, shipping)?);
+    v["packing"] = json!(crate::packaging::packing(&st.db, id)?);
     v["spools"] = json!(crate::workflow::spools_to_load(&st.db, &o)?);
     let same = crate::workflow::same_parcel(&st.db, &o)?;
     v["same_parcel"] = json!(same.iter().map(|x| json!({ "id": x.id, "number": crate::orders::order_number(x.id), "title": x.title })).collect::<Vec<_>>());

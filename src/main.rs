@@ -34,6 +34,7 @@ mod library;
 mod mail;
 mod order_notice;
 mod orders;
+mod packaging;
 mod parcel;
 mod preview;
 mod pdf;

@@ -93,7 +93,7 @@ impl ExpenseInput {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct FinanceSettings {
-    /// Carton, padding, tape, label … of one parcel (€).
+    /// Carton, padding, tape, label … of a parcel whose material was not taken from the stock (€).
     pub packaging: f64,
 }
 
@@ -279,6 +279,8 @@ struct Notes {
     /// Days of sales whose positions have no production cost, and whose shipping has no postage.
     no_cost: Vec<NaiveDate>,
     no_postage: Vec<NaiveDate>,
+    /// Days of parcels nobody knows the packaging material of.
+    no_packaging: Vec<NaiveDate>,
     /// Orders that are going on, but not sold yet: count and value.
     open_orders: usize,
     open_value: f64,
@@ -289,6 +291,7 @@ struct Notes {
 /// Sales with their costs.
 fn sales(db: &Db, ebay: &EbaySettings, notes: &mut Notes) -> DbResult<Vec<Entry>> {
     let packaging = db.finance_settings().packaging;
+    let packed = db.packaging_costs()?;
     let mut invoices: HashMap<i64, Vec<crate::orders::Invoice>> = HashMap::new();
     let mut out = Vec::new();
     let orders = db.orders()?;
@@ -343,11 +346,15 @@ fn sales(db: &Db, ebay: &EbaySettings, notes: &mut Notes) -> DbResult<Vec<Entry>
             notes.no_cost.push(date);
         }
         // a position for the shipping, or it went through a marketplace: a parcel
-        if !shipping.is_empty() || bought.is_some() || etsy.is_some() {
-            add("verpackung", packaging, false);
-            if cost(&shipping) <= 0.0 {
-                notes.no_postage.push(date);
-            }
+        let parcel = !shipping.is_empty() || bought.is_some() || etsy.is_some();
+        match packed.get(&o.id) {
+            Some(cost) => add("verpackung", *cost, false),
+            None if parcel && packaging > 0.0 => add("verpackung", packaging, true),
+            None if parcel => notes.no_packaging.push(date),
+            None => {}
+        }
+        if parcel && cost(&shipping) <= 0.0 {
+            notes.no_postage.push(date);
         }
         if let Some(f) = db.order_fees(o.id, ebay) {
             add(if f.platform == "etsy" { "etsy" } else { "ebay" }, f.amount, f.estimated);
@@ -364,7 +371,7 @@ const COSTS: &[(&str, &str, &str)] = &[
     ("angebot", "eBay-Angebotsgebühren", "je Angebot beim Einstellen und danach jeden Monat neu"),
     ("etsy", "Etsy-Gebühren", "je Verkauf"),
     ("porto", "Porto", "aus den Versandarten"),
-    ("verpackung", "Versandmaterial", "Karton, Polster und Klebeband je Paket"),
+    ("verpackung", "Versandmaterial", "Karton, Polster und Klebeband, womit du verpackt hast"),
 ];
 
 const NOT_A_COST: [&str; 2] = ["umsatz", "erstattung"];
@@ -481,7 +488,7 @@ pub fn summary(db: &Db, period: &str, today: NaiveDate) -> DbResult<Value> {
         "sandbox": ebay.sandbox,
         "filament_bought": round2(filament),
         "open_orders": { "count": notes.open_orders, "value": round2(notes.open_value) },
-        "missing": { "cost": count(&notes.no_cost), "postage": count(&notes.no_postage) },
+        "missing": { "cost": count(&notes.no_cost), "postage": count(&notes.no_postage), "packaging": count(&notes.no_packaging) },
     }))
 }
 
@@ -565,12 +572,26 @@ mod tests {
         assert_eq!(v["coming"]["amount"], 5.0);
         assert_eq!((v["costs"].as_f64(), v["profit"].as_f64()), (Some(31.12), Some(-5.12)));
         assert_eq!(v["open_orders"], json!({ "count": 1, "value": 26.0 }));
-        assert_eq!((v["unpaid"].as_f64(), &v["missing"]), (Some(26.0), &json!({ "cost": 0, "postage": 0 })));
+        assert_eq!((v["unpaid"].as_f64(), &v["missing"]), (Some(26.0), &json!({ "cost": 0, "postage": 0, "packaging": 0 })));
 
         let y = summary(&db, "2027", d("2027-03-31")).unwrap();
         assert_eq!(y["profit"], -20.12);
         assert_eq!((&y["months"][0]["profit"], &y["months"][1]["costs"], &y["months"][3]["costs"]), (&json!(-10.12), &json!(5.0), &json!(0.0)));
         assert!(summary(&db, "2027-13", d("2027-01-01")).is_err() && summary(&db, "abc", d("2027-01-01")).is_err());
+    }
+
+    #[test]
+    fn material_from_the_stock_replaces_the_fixed_amount() {
+        use crate::packaging::{MaterialInput, UsedInput};
+        let db = Db::open_memory();
+        let packed = order(&db, Some("2027-01-05"));
+        order(&db, Some("2027-01-06"));
+        let id = db.create_packaging(&MaterialInput { name: "Karton".into(), stock: 5.0, price: 0.6, ..Default::default() }).unwrap();
+        db.set_order_packaging(packed, &[UsedInput { id, amount: 1.0 }]).unwrap();
+        let month = || summary(&db, "2027-01", d("2027-01-31")).unwrap();
+        assert_eq!((cost(&month(), "verpackung"), &month()["missing"]["packaging"]), (0.6, &json!(1)));
+        db.save_finance_settings(&FinanceSettings { packaging: 0.8 }).unwrap();
+        assert_eq!((cost(&month(), "verpackung"), &month()["missing"]["packaging"]), (1.4, &json!(0)));
     }
 
     #[test]

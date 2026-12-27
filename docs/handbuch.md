@@ -180,7 +180,7 @@ Die Startseite zeigt **Umsatz**, **Kosten** und **Gewinn**. Oben schaltest du zw
 - **eBay-Verkaufsgebühren**: Provision und Fixgebühr, einmal je Verkauf.
 - **eBay-Angebotsgebühren**: Jedes Festpreisangebot kostet beim Einstellen und danach jeden Monat noch einmal, auch wenn nichts verkauft wird. Layra merkt sich, wann ein Angebot online ging, und zieht die Gebühr an jedem dieser Tage ab, bis du es beendest. Entwürfe kosten nichts. Den Betrag änderst du unter Einstellungen → eBay. Angebote, die beim Update schon online waren, zählen ab dem Update.
 - **Porto**: was dich der Versand laut Versandart kostet.
-- **Versandmaterial**: der Betrag, den du unten bei **Versandmaterial je Paket** einträgst (Karton, Polster, Klebeband, Etikett), einmal je verschicktem Verkauf. Trägst du deine Einkäufe lieber einzeln bei den eigenen Kosten ein, lass das Feld leer, sonst ist das Material doppelt drin.
+- **Versandmaterial**: womit du das Paket verpackt hast, mit dem Einkaufspreis aus **Lager → Verpackung**. Hast du einem Paket nichts zugeordnet, nimmt Layra den Betrag, den du unten bei **Verpackung je Paket ohne Zuordnung** einträgst. Beides zusammen zählt nie. Trag den Einkauf von Kartons deshalb nicht noch einmal bei den eigenen Kosten ein.
 
 **Eigene Kosten**: Alles andere trägst du mit **+ Kosten eintragen** selbst ein, zum Beispiel Verpackungslizenz, Domain oder Werkzeug. Kosten können einmalig sein, jeden Monat oder jedes Jahr kommen. Layra zieht den ganzen Betrag an dem Tag ab, an dem er fällig ist. Endet ein Vertrag, trag bei **Letzter Tag** das Ende ein, dann bleiben die vergangenen Monate richtig.
 
@@ -243,6 +243,25 @@ Jede Spule zeigt Füllstand, Restgewicht und Restwert. Spulen unter der Warngren
 Weicht der Bestand von der Wirklichkeit ab, klicke bei der Spule auf **Wiegen** und gib entweder das Gewicht **inklusive Spule** ein (das Leerspulengewicht wird abgezogen) oder direkt das Restgewicht.
 
 Leere Spulen setzt du über **Bearbeiten → Status** auf **archiviert (aufgebraucht)**. Sie verschwinden aus den Auswahllisten, die Drucke behalten aber ihre Zuordnung. Mit dem Haken **Archivierte** blendest du sie wieder ein.
+
+### Verpackung
+
+Über den Knopf **Verpackung** im Lager verwaltest du Kartons, Versandtaschen, Polster und Klebeband.
+
+**+ Material** nimmt etwas neu auf:
+
+- **Art** und **Bezeichnung**, zum Beispiel „Karton M“
+- **Innenmaß** in cm: Danach sucht Layra beim Verpacken den passenden Karton aus.
+- **Anzahl** und Preis: Trag ein, was du zusammen bezahlt hast, oder den Preis je Stück. Das andere rechnet Layra aus.
+- **Einheit**: Stück, bei Klebeband Meter. Eine Rolle mit 66 m trägst du mit der Anzahl 66 ein.
+- **Bei jedem Paket dabei**: Diese Menge ist beim Verpacken schon eingetragen, zum Beispiel 1,5 m Klebeband.
+- **Erinnern, wenn weniger als**: Dann steht das Material unter **Zu tun** zum Nachkaufen.
+
+Hast du Nachschub gekauft, klick auf **Nachgekauft** und trag Menge und Preis ein. Hat sich der Preis geändert, rechnet Layra mit dem Durchschnitt aus altem Bestand und neuem Einkauf. Stimmt der Bestand nicht, korrigierst du ihn unter **Bearbeiten**.
+
+**Beim Verpacken** wählst du im Auftrag beim Schritt **Kontrollieren und verpacken** den Karton. Kennt Layra die Größe der Teile, ist der kleinste passende Karton schon ausgewählt. Mit **+ Material** kommt weiteres dazu, auch ein zweiter Karton. Ein Klick auf **Verpackt** zieht alles vom Bestand ab und rechnet es beim Auftrag als Kosten mit. Hast du dich vertan, öffne den Schritt noch einmal, ändere die Auswahl und klick auf **Material speichern**. Der Bestand wird dann richtiggestellt. Ein Auftrag behält den Preis vom Tag des Verpackens.
+
+Schickst du zwei Aufträge in einem Karton, ordne ihn nur einem davon zu.
 
 ### Filamenttrockner
 
@@ -549,7 +568,7 @@ Oben auf der Seite **Aufträge** und auf der Seite **Drucker** steht, was gerade
 
 Die Frist kommt bei eBay-Bestellungen von eBay („Versand bis“), sonst rechnet Layra sie aus (Einstellungen → Automatik).
 
-Auch Artikel stehen dort und auf der Seite **Artikel**, wenn sie dich brauchen: **Nachdrucken**, wenn der Mindestbestand unterschritten ist, **Druck einlagern**, wenn Layra die Variante nicht erkannt hat oder nicht weiß, ob ein Druck gelungen ist, und **eBay-Angebot prüfen**, wenn eBay etwas abgelehnt hat.
+Auch Artikel stehen dort und auf der Seite **Artikel**, wenn sie dich brauchen: **Nachdrucken**, wenn der Mindestbestand unterschritten ist, **Druck einlagern**, wenn Layra die Variante nicht erkannt hat oder nicht weiß, ob ein Druck gelungen ist, und **eBay-Angebot prüfen**, wenn eBay etwas abgelehnt hat. Geht Verpackungsmaterial aus, steht dort **Nachkaufen**.
 
 ### Erinnerung per E-Mail
 
@@ -577,7 +596,7 @@ Jeder Auftrag hat oben die Karte **Ablauf** mit allen Schritten von der Anfrage 
 | Zahlungseingang | **Geld ist da**, oder **Trotzdem weiter**, wenn du nicht warten willst (nur wenn der Kunde nicht bei eBay oder Etsy zahlt) | nennt Betrag und Frist und meldet sich, wenn sie vorbei ist |
 | Ware aus dem Lager holen | Teil holen, **Geholt**. Fehlt es: **Nicht da, stattdessen drucken** | zeigt den Lagerort |
 | Drucken | Spule einlegen, Druck starten | nennt die passende Spule und wo sie steckt oder liegt, erkennt den Druck, setzt den Auftrag auf „in Arbeit“, meldet einen Fehldruck und übernimmt am Ende die echten Kosten |
-| Kontrollieren und verpacken | **Lieferschein und Rechnung drucken** und beilegen, dann **Verpackt** oder **Nicht in Ordnung, nochmal drucken** | gibt beides in einem PDF aus, den Lieferschein mit den Herstellerangaben, und sagt Bescheid, wenn derselbe Käufer noch einen offenen Auftrag hat, der mit ins Paket kann |
+| Kontrollieren und verpacken | Karton wählen, **Lieferschein und Rechnung drucken** und beilegen, dann **Verpackt** oder **Nicht in Ordnung, nochmal drucken** | schlägt einen passenden Karton vor, zieht das Material vom Bestand ab, gibt beides in einem PDF aus, den Lieferschein mit den Herstellerangaben, und sagt Bescheid, wenn derselbe Käufer noch einen offenen Auftrag hat, der mit ins Paket kann |
 | Versandlabel | Label bei eBay kaufen, PDF hineinziehen, drucken | nennt Größe und Gewicht des Pakets, bringt das Label auf deinen Etikettenbogen |
 | Paket abgeben | **Versand melden** oder, wenn das Label von eBay ist, nur **Ist abgegeben**. Bei Aufträgen ohne eBay und Etsy dazu die Sendungsnummer eintragen | holt die Sendungsnummer von eBay und schickt sie dem Kunden |
 
@@ -987,6 +1006,7 @@ Hast du Layra mit erfundenen Aufträgen und Artikeln ausprobiert, räumst du sie
 - Aufträge, Anfragen und Rechnungen
 - Drucke
 - Filamentlager
+- Verpackungsmaterial
 - Trocknungen
 - Artikel und Inventar
 - Modell-Bibliothek
@@ -1228,7 +1248,7 @@ Im Auftrag **+ Manueller Druck**, Drucker eintippen, Zeit und Gramm eintragen, S
 
 **Kalkulator** zusätzlich: Fehldruck-Puffer (Prozent auf Filament, Strom und Verschleiß), Arbeitszeit × Stundensatz und Extras, danach die Marge.
 
-**Gewinn eines Auftrags**: Summe − Kosten der Positionen − eBay-Gebühren (nur bei eBay-Bestellungen und laufenden eBay-Angeboten: Provision in % auf den Gesamtbetrag inkl. Versand + Fixgebühr je Bestellung, oder die echten Gebühren von eBay).
+**Gewinn eines Auftrags**: Summe − Kosten der Positionen − Verpackung − eBay-Gebühren (nur bei eBay-Bestellungen und laufenden eBay-Angeboten: Provision in % auf den Gesamtbetrag inkl. Versand + Fixgebühr je Bestellung, oder die echten Gebühren von eBay).
 
 Alle Preise sind ohne Umsatzsteuer (Kleinunternehmerregelung).
 

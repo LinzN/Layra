@@ -46,6 +46,7 @@ It is developed for and used at [Mirra's PrintLab](https://www.mirras-printlab.d
 - Recognises loaded spools by the RFID data of the Snapmaker U1
 - Stock of finished articles, filled up by finished prints
 - Filament dryers with their energy costs
+- Cartons and other packaging, deducted when an order is packed
 
 **Orders and invoices**
 
