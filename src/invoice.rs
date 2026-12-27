@@ -1,6 +1,7 @@
 //! Invoice PDF: A4 after DIN 5008 (form B, window envelope), black and white only so it
 //! prints cleanly on a monochrome laser printer.
 
+use crate::letter::Letter;
 use crate::orders::{Company, Invoice};
 use crate::pdf::{text_width, wrap, Font, Image, Page, Pdf};
 
@@ -77,9 +78,11 @@ struct Writer<'a> {
     pdf: &'a mut Pdf,
     page: Page,
     y: f64,
-    inv: &'a Invoice,
+    /// What the document is and its number.
+    title: &'a str,
+    number: &'a str,
     company: &'a Company,
-    kind: Kind,
+    priced: bool,
 }
 
 impl Writer<'_> {
@@ -87,11 +90,40 @@ impl Writer<'_> {
         let done = std::mem::take(&mut self.page);
         self.pdf.pages.push(done);
         // short header on follow-up pages
-        let name = if self.company.name.is_empty() { self.kind.title() } else { &self.company.name };
+        let name = if self.company.name.is_empty() { self.title } else { &self.company.name };
         self.page.text(LEFT, 18.0, 10.0, Font::Bold, name);
-        self.page.text_right(RIGHT, 18.0, 9.0, Font::Mono, &format!("{} {}", self.kind.title(), self.inv.number));
+        self.page.text_right(RIGHT, 18.0, 9.0, Font::Mono, &format!("{} {}", self.title, self.number));
         self.page.line(LEFT, 22.0, RIGHT, 22.0, 0.5);
         self.y = 32.0;
+    }
+
+    /// Logo, name and tagline left, title and number right.
+    fn letterhead(&mut self, logo: Logo) {
+        let mut x = LEFT;
+        if let Some((idx, (iw, ih))) = logo {
+            // a wide logo (with lettering) gets more room than a square icon
+            let scale = (if self.company.name.is_empty() { 80.0 } else { 45.0 } / iw).min(17.0 / ih);
+            let (lw, lh) = (iw * scale, ih * scale);
+            self.page.image(idx, LEFT, 12.0 + (17.0 - lh) / 2.0, lw, lh);
+            x = LEFT + lw + 4.0;
+        }
+        if !self.company.name.is_empty() {
+            let has_tag = !self.company.tagline.trim().is_empty();
+            let ny = if has_tag { 21.0 } else { 23.0 };
+            // "Mirra's PrintLab": first word bold, the rest regular
+            let (first, rest) = self.company.name.split_once(' ').map_or((self.company.name.as_str(), ""), |(a, b)| (a, b));
+            self.page.text(x, ny, 17.0, Font::Bold, first);
+            if !rest.is_empty() {
+                let fx = x + text_width(first, 17.0, Font::Bold) + text_width(" ", 17.0, Font::Regular);
+                self.page.text(fx, ny, 17.0, Font::Regular, rest);
+            }
+            if has_tag {
+                self.page.text_spaced(x + 0.3, ny + 5.5, 6.5, Font::Mono, &self.company.tagline.trim().to_uppercase(), 0.55);
+            }
+        }
+        self.page.text_right(RIGHT, 21.0, 21.0, Font::Bold, self.title);
+        self.page.text_right(RIGHT, 27.0, 9.0, Font::Mono, &format!("Nr. {}", self.number));
+        self.page.line(LEFT, 33.0, RIGHT, 33.0, 0.7);
     }
 
     fn ensure(&mut self, height: f64) {
@@ -100,12 +132,57 @@ impl Writer<'_> {
         }
     }
 
+    /// Ends the last page and puts the footer on every page since `first_page`.
+    fn finish(mut self, first_page: usize) {
+        let last = std::mem::take(&mut self.page);
+        self.pdf.pages.push(last);
+        let mut cols: [(String, Vec<String>); 3] = [
+            (
+                self.company.name.clone(),
+                non_empty(&[&prefixed("Inhaber: ", &self.company.owner), &self.company.street, &self.company.zip_city]),
+            ),
+            (
+                "Kontakt".into(),
+                non_empty(&[&self.company.email, &self.company.website, &prefixed("Tel. ", &self.company.phone)]),
+            ),
+            (
+                "Steuer & Bank".into(),
+                non_empty(&[
+                    &prefixed("Steuernummer: ", &self.company.tax_number),
+                    &prefixed("Bank: ", &self.company.bank),
+                    &prefixed("IBAN: ", &self.company.iban),
+                    &prefixed("BIC: ", &self.company.bic),
+                ]),
+            ),
+        ];
+        if !self.priced {
+            cols[2].1.clear(); // nobody pays with it
+        }
+        let pages = self.pdf.pages.len() - first_page;
+        for (n, page) in self.pdf.pages.iter_mut().skip(first_page).enumerate() {
+            page.line(LEFT, 266.0, RIGHT, 266.0, 0.3);
+            for (c, (head, lines)) in cols.iter().enumerate() {
+                if lines.is_empty() && c > 0 {
+                    continue;
+                }
+                let x = LEFT + c as f64 * 60.0;
+                page.text(x, 271.5, 7.5, Font::Bold, head);
+                for (i, l) in lines.iter().enumerate() {
+                    page.text(x, 275.5 + i as f64 * 3.6, 7.5, Font::Regular, l);
+                }
+            }
+            if pages > 1 {
+                page.text_right(RIGHT, 292.0, 7.0, Font::Regular, &format!("Seite {} von {pages}", n + 1));
+            }
+        }
+    }
+
     fn table_header(&mut self) {
         let y = self.y;
         let p = &mut self.page;
         p.text(LEFT, y, 9.5, Font::Bold, "Pos.");
         p.text(COL_DESC, y, 9.5, Font::Bold, "Artikel");
-        if self.kind == Kind::DeliveryNote {
+        if !self.priced {
             p.text_right(RIGHT, y, 9.5, Font::Bold, "Menge");
         } else {
             p.text_right(COL_QTY, y, 9.5, Font::Bold, "Menge");
@@ -173,12 +250,13 @@ pub fn render(inv: &Invoice, company: &Company, logo: Option<&[u8]>) -> Result<V
 
 /// Render an invoice, a quote or a delivery note.
 pub fn render_doc(inv: &Invoice, company: &Company, logo: Option<&[u8]>, kind: Kind) -> Result<Vec<u8>, String> {
-    render_docs(&[(inv, kind)], company, logo)
+    render_docs(&[(inv, kind)], None, company, logo)
 }
 
-/// Several documents in one PDF, each with its own pages.
-pub fn render_docs(docs: &[(&Invoice, Kind)], company: &Company, logo: Option<&[u8]>) -> Result<Vec<u8>, String> {
-    let titles: Vec<String> = docs.iter().map(|(inv, kind)| format!("{} {}", kind.title(), inv.number)).collect();
+/// Several documents in one PDF, each with its own pages, the letter at the end.
+pub fn render_docs(docs: &[(&Invoice, Kind)], letter: Option<&Letter>, company: &Company, logo: Option<&[u8]>) -> Result<Vec<u8>, String> {
+    let titles: Vec<String> =
+        docs.iter().map(|(inv, kind)| format!("{} {}", kind.title(), inv.number)).chain(letter.map(|l| format!("{} {}", l.title, l.number))).collect();
     let mut pdf = Pdf::new(&titles.join(", "));
     let logo = match logo {
         Some(png) => {
@@ -191,11 +269,17 @@ pub fn render_docs(docs: &[(&Invoice, Kind)], company: &Company, logo: Option<&[
     for (inv, kind) in docs {
         draw(&mut pdf, inv, company, logo, *kind);
     }
+    if let Some(l) = letter {
+        draw_letter(&mut pdf, l, company, logo);
+    }
     Ok(pdf.finish())
 }
 
-/// Adds the pages of one document. `logo`: the image in the PDF and its size in pixels.
-fn draw(pdf: &mut Pdf, inv: &Invoice, company: &Company, logo: Option<(usize, (f64, f64))>, kind: Kind) {
+/// The image in the PDF and its size in pixels.
+type Logo = Option<(usize, (f64, f64))>;
+
+/// Adds the pages of one document.
+fn draw(pdf: &mut Pdf, inv: &Invoice, company: &Company, logo: Logo, kind: Kind) {
     let quote = kind == Kind::Quote;
     let priced = kind != Kind::DeliveryNote;
     let first_page = pdf.pages.len();
@@ -203,37 +287,12 @@ fn draw(pdf: &mut Pdf, inv: &Invoice, company: &Company, logo: Option<(usize, (f
         pdf,
         page: Page::default(),
         y: 0.0,
-        inv,
+        title: kind.title(),
+        number: &inv.number,
         company,
-        kind,
+        priced,
     };
-
-    // ---- letterhead: logo, name and tagline left; "Rechnung" and number right
-    let mut x = LEFT;
-    if let Some((idx, (iw, ih))) = logo {
-        // a wide logo (with lettering) gets more room than a square icon
-        let scale = (if company.name.is_empty() { 80.0 } else { 45.0 } / iw).min(17.0 / ih);
-        let (lw, lh) = (iw * scale, ih * scale);
-        w.page.image(idx, LEFT, 12.0 + (17.0 - lh) / 2.0, lw, lh);
-        x = LEFT + lw + 4.0;
-    }
-    if !company.name.is_empty() {
-        let has_tag = !company.tagline.trim().is_empty();
-        let ny = if has_tag { 21.0 } else { 23.0 };
-        // "Mirra's PrintLab": first word bold, the rest regular
-        let (first, rest) = company.name.split_once(' ').map_or((company.name.as_str(), ""), |(a, b)| (a, b));
-        w.page.text(x, ny, 17.0, Font::Bold, first);
-        if !rest.is_empty() {
-            let fx = x + text_width(first, 17.0, Font::Bold) + text_width(" ", 17.0, Font::Regular);
-            w.page.text(fx, ny, 17.0, Font::Regular, rest);
-        }
-        if has_tag {
-            w.page.text_spaced(x + 0.3, ny + 5.5, 6.5, Font::Mono, &company.tagline.trim().to_uppercase(), 0.55);
-        }
-    }
-    w.page.text_right(RIGHT, 21.0, 21.0, Font::Bold, kind.title());
-    w.page.text_right(RIGHT, 27.0, 9.0, Font::Mono, &format!("Nr. {}", inv.number));
-    w.page.line(LEFT, 33.0, RIGHT, 33.0, 0.7);
+    w.letterhead(logo);
 
     // fold and punch marks
     w.page.line(4.0, 105.0, 8.0, 105.0, 0.2);
@@ -403,48 +462,66 @@ fn draw(pdf: &mut Pdf, inv: &Invoice, company: &Company, logo: Option<(usize, (f
         w.paragraph("", company.closing_text.trim(), BODY);
     }
 
-    // ---- footer on every page
-    let last = std::mem::take(&mut w.page);
-    w.pdf.pages.push(last);
-    let mut cols: [(String, Vec<String>); 3] = [
-        (
-            company.name.clone(),
-            non_empty(&[&prefixed("Inhaber: ", &company.owner), &company.street, &company.zip_city]),
-        ),
-        (
-            "Kontakt".into(),
-            non_empty(&[&company.email, &company.website, &prefixed("Tel. ", &company.phone)]),
-        ),
-        (
-            "Steuer & Bank".into(),
-            non_empty(&[
-                &prefixed("Steuernummer: ", &company.tax_number),
-                &prefixed("Bank: ", &company.bank),
-                &prefixed("IBAN: ", &company.iban),
-                &prefixed("BIC: ", &company.bic),
-            ]),
-        ),
-    ];
-    if !priced {
-        cols[2].1.clear(); // nobody pays with it
-    }
-    let pages = w.pdf.pages.len() - first_page;
-    for (n, page) in w.pdf.pages.iter_mut().skip(first_page).enumerate() {
-        page.line(LEFT, 266.0, RIGHT, 266.0, 0.3);
-        for (c, (head, lines)) in cols.iter().enumerate() {
-            if lines.is_empty() && c > 0 {
+    w.finish(first_page);
+}
+
+/// Adds the letter for the parcel. It gets smaller type rather than a second page.
+fn draw_letter(pdf: &mut Pdf, l: &Letter, company: &Company, logo: Logo) {
+    /// Everything as single lines with the room above them.
+    fn lines(l: &Letter, size: f64) -> Vec<(f64, f64, Font, f64, String)> {
+        let step = size * 0.5;
+        let mut out = vec![(0.0, size + 2.5, Font::Bold, 0.0, l.greeting.clone())];
+        let mut gap = step * 1.7;
+        let mut heading = false;
+        for line in l.text.lines().map(str::trim) {
+            if line.is_empty() {
+                // a heading stays close to its text
+                if !heading {
+                    gap = gap.max(step * 1.7);
+                }
                 continue;
             }
-            let x = LEFT + c as f64 * 60.0;
-            page.text(x, 271.5, 7.5, Font::Bold, head);
-            for (i, l) in lines.iter().enumerate() {
-                page.text(x, 275.5 + i as f64 * 3.6, 7.5, Font::Regular, l);
+            heading = line.starts_with('#');
+            if let Some(h) = line.strip_prefix('#') {
+                gap = gap.max(step * 2.2);
+                for t in wrap(h.trim_start_matches('#').trim(), size + 1.0, Font::Bold, RIGHT - LEFT) {
+                    out.push((std::mem::replace(&mut gap, step).max(step), size + 1.0, Font::Bold, 0.0, t));
+                }
+                gap = step * 1.3;
+            } else if let Some(t) = line.strip_prefix("- ").or_else(|| line.strip_prefix("• ")) {
+                for (n, t) in wrap(t, size, Font::Regular, RIGHT - LEFT - 5.0).into_iter().enumerate() {
+                    if n == 0 {
+                        out.push((gap, size, Font::Regular, 1.0, "•".into()));
+                        gap = 0.0;
+                    }
+                    out.push((std::mem::replace(&mut gap, step), size, Font::Regular, 5.0, t));
+                }
+                gap = step * 1.2;
+            } else {
+                for t in wrap(line, size, Font::Regular, RIGHT - LEFT) {
+                    out.push((std::mem::replace(&mut gap, step), size, Font::Regular, 0.0, t));
+                }
+                gap = step;
             }
         }
-        if pages > 1 {
-            page.text_right(RIGHT, 292.0, 7.0, Font::Regular, &format!("Seite {} von {pages}", n + 1));
+        gap = step * 2.2;
+        for t in l.closing.lines() {
+            out.push((std::mem::replace(&mut gap, step), size, Font::Regular, 0.0, t.to_string()));
         }
+        out
     }
+    const TOP: f64 = 48.0;
+    let fits = |size: &f64| TOP + lines(l, *size).iter().map(|l| l.0).sum::<f64>() <= BOTTOM;
+    let size = [11.0, 10.5, 10.0, 9.5, 9.0].into_iter().find(fits).unwrap_or(10.0);
+    let first_page = pdf.pages.len();
+    let mut w = Writer { pdf, page: Page::default(), y: TOP, title: l.title, number: &l.number, company, priced: false };
+    w.letterhead(logo);
+    for (gap, size, font, x, text) in lines(l, size) {
+        w.y += gap;
+        w.ensure(0.0);
+        w.page.text(LEFT + x, w.y, size, font, &text);
+    }
+    w.finish(first_page);
 }
 
 fn prefixed(prefix: &str, v: &str) -> String {
@@ -554,7 +631,7 @@ mod tests {
 
         // with the delivery note in one file: each counts its own pages
         let short = Invoice { items: inv.items[..1].to_vec(), ..inv.clone() };
-        let pdf = render_docs(&[(&short, Kind::DeliveryNote), (&inv, Kind::Invoice)], &company, None).unwrap();
+        let pdf = render_docs(&[(&short, Kind::DeliveryNote), (&inv, Kind::Invoice)], None, &company, None).unwrap();
         let s = String::from_utf8_lossy(&pdf);
         assert!(s.contains(&format!("/Count {} ", count + 1)) && s.contains("Lieferschein PL-2026-0001, Rechnung PL-2026-0001"));
         let pages = pages(&pdf);
@@ -562,5 +639,18 @@ mod tests {
         let expected: Vec<String> = std::iter::once(String::new()).chain((1..=count).map(|n| format!("{n} von {count}"))).collect();
         assert_eq!(numbers, expected);
         assert!(pages[0].contains("(Lieferschein)") && !pages[0].contains("12,99") && pages[1].contains("(Rechnung)"));
+    }
+
+    #[test]
+    fn letter_goes_last_and_fits_one_page() {
+        let inv = Invoice { number: "A-1".into(), items: vec![InvoiceItem { description: "Vase".into(), quantity: 1.0, unit_price: 0.0, total: 0.0 }], ..Default::default() };
+        let mut l = Letter { title: "Gut zu wissen", number: "A-1".into(), greeting: "Hallo Max,".into(), text: "danke!\n\n## Material\n- PLA\n- hart".into(), closing: "Viele Grüße\nNiklas".into() };
+        let of = |l: &Letter| pages(&render_docs(&[(&inv, Kind::DeliveryNote)], Some(l), &Company::default(), None).unwrap());
+        let p = of(&l);
+        assert!(p.len() == 2 && p[1].contains("(Hallo Max,)") && p[1].contains("(Material)") && !p[1].contains("##") && p[1].contains("(hart)"));
+        l.text = "Ein Satz, der etwas länger ist und darum eine ganze Zeile auf dem Papier braucht, mindestens.\n".repeat(40);
+        assert_eq!(of(&l).len(), 2, "smaller type");
+        l.text = l.text.repeat(3);
+        assert!(of(&l).len() > 3);
     }
 }

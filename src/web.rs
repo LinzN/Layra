@@ -138,6 +138,7 @@ pub fn router(state: AppState) -> Router {
         .route("/orders/{id}/quote", get(quote_pdf))
         .route("/orders/{id}/delivery-note", get(delivery_note_pdf))
         .route("/orders/{id}/papers", get(order_papers))
+        .route("/orders/{id}/letter", get(get_letter).put(put_letter).post(write_letter))
         .route("/orders/{id}/discount", put(put_order_discount))
         .route("/discount-codes", get(list_discount_codes).post(create_discount_code))
         .route("/discount-codes/{id}", put(update_discount_code).delete(delete_discount_code))
@@ -1389,6 +1390,7 @@ async fn get_order(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult
     let (carrier, tracking) = st.db.order_parcel(id)?;
     v["shipment"] = json!({ "carrier": carrier, "tracking": tracking });
     v["parcel"] = json!(crate::parcel::advise(&st.db, &st.db.order_load(id)?, shipping)?);
+    v["letter"] = json!(!st.db.letter_text(id)?.is_empty());
     v["packing"] = json!(crate::packaging::packing(&st.db, id)?);
     v["spools"] = json!(crate::workflow::spools_to_load(&st.db, &o)?);
     let same = crate::workflow::same_parcel(&st.db, &o)?;
@@ -2592,14 +2594,30 @@ async fn delivery_note_pdf(State(st): State<AppState>, Path(id): Path<i64>) -> R
     Ok(pdf_response(pdf, &format!("Lieferschein-{}", n.number)))
 }
 
-/// What goes into the parcel as one PDF: the delivery note and, once there is one, the invoice.
+/// What goes into the parcel as one PDF: the delivery note and, once there are some, the invoice
+/// and the letter.
 async fn order_papers(State(st): State<AppState>, Path(id): Path<i64>) -> Result<Response, ApiError> {
     use crate::invoice::Kind;
     let (note, invoice) = (st.db.delivery_note(id)?, st.db.order_invoice(id)?);
+    let letter = crate::letter::for_print(&st.db, id)?;
     let docs: Vec<_> = std::iter::once((&note, Kind::DeliveryNote)).chain(invoice.as_ref().map(|i| (i, Kind::Invoice))).collect();
-    let pdf = crate::invoice::render_docs(&docs, &st.db.company(), st.db.logo().as_deref())?;
+    let pdf = crate::invoice::render_docs(&docs, letter.as_ref(), &st.db.company(), st.db.logo().as_deref())?;
     let name = if invoice.is_some() { "Lieferschein-Rechnung" } else { "Lieferschein" };
     Ok(pdf_response(pdf, &format!("{name}-{}", note.number)))
+}
+
+async fn get_letter(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<crate::letter::View> {
+    Ok(Json(crate::letter::view(&st.db, id)?))
+}
+
+async fn put_letter(State(st): State<AppState>, Path(id): Path<i64>, Json(l): Json<crate::letter::Input>) -> ApiResult<Value> {
+    st.db.save_letter(id, &l.text)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// The AI writes the letter, saved is it with PUT.
+async fn write_letter(State(st): State<AppState>, Path(id): Path<i64>, Json(l): Json<crate::letter::Input>) -> ApiResult<Value> {
+    Ok(Json(json!({ "text": crate::letter::generate(&st.db, id, &l.hint).await.map_err(bad)? })))
 }
 
 #[derive(Deserialize)]

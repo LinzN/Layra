@@ -59,13 +59,15 @@ pub struct AiSettings {
     pub model: String,
     /// Empty = DEFAULT_PROMPT.
     pub prompt: String,
+    /// For the letter in the parcel, empty = letter::DEFAULT_PROMPT.
+    pub letter_prompt: String,
     /// Send the article pictures along.
     pub images: bool,
 }
 
 impl Default for AiSettings {
     fn default() -> Self {
-        Self { provider: OFF.into(), openai_key: String::new(), anthropic_key: String::new(), model: String::new(), prompt: String::new(), images: true }
+        Self { provider: OFF.into(), openai_key: String::new(), anthropic_key: String::new(), model: String::new(), prompt: String::new(), letter_prompt: String::new(), images: true }
     }
 }
 
@@ -89,17 +91,32 @@ impl AiSettings {
     pub fn prompt(&self) -> &str {
         if self.prompt.trim().is_empty() { DEFAULT_PROMPT } else { self.prompt.trim() }
     }
+    pub fn letter_prompt(&self) -> &str {
+        if self.letter_prompt.trim().is_empty() { crate::letter::DEFAULT_PROMPT } else { self.letter_prompt.trim() }
+    }
+    /// Tells what is missing before a text can be written.
+    pub fn check(&self) -> DbResult<()> {
+        if self.provider == OFF {
+            return Err("Wähle zuerst unter Einstellungen → KI-Texte einen Anbieter".into());
+        }
+        if !self.ready() {
+            return Err("Trage zuerst unter Einstellungen → KI-Texte einen API-Schlüssel ein".into());
+        }
+        Ok(())
+    }
     /// For the browser: without keys.
     pub fn public(&self) -> Value {
         json!({
             "provider": self.provider,
             "model": self.model,
             "prompt": self.prompt(),
+            "letter_prompt": self.letter_prompt(),
             "images": self.images,
             "has_openai_key": !self.openai_key.trim().is_empty(),
             "has_anthropic_key": !self.anthropic_key.trim().is_empty(),
             "ready": self.ready(),
             "default_prompt": DEFAULT_PROMPT,
+            "default_letter_prompt": crate::letter::DEFAULT_PROMPT,
             "default_models": { OPENAI: DEFAULT_OPENAI_MODEL, ANTHROPIC: DEFAULT_ANTHROPIC_MODEL },
         })
     }
@@ -127,6 +144,9 @@ impl Db {
         }
         if s.prompt.trim() == DEFAULT_PROMPT.trim() {
             s.prompt.clear();
+        }
+        if s.letter_prompt.trim() == crate::letter::DEFAULT_PROMPT.trim() {
+            s.letter_prompt.clear();
         }
         self.set_setting("ai", &serde_json::to_string(&s).map_err(|e| e.to_string())?)
     }
@@ -293,7 +313,7 @@ fn client() -> reqwest::Client {
 }
 
 /// Reads the model's JSON answer (tolerates a ```json fence).
-fn json_answer(text: &str) -> DbResult<Value> {
+pub(crate) fn json_answer(text: &str) -> DbResult<Value> {
     let t = text.trim();
     let t = t.strip_prefix("```json").or_else(|| t.strip_prefix("```")).unwrap_or(t);
     let t = t.strip_suffix("```").unwrap_or(t).trim();
@@ -398,7 +418,7 @@ async fn openai(s: &AiSettings, system: &str, text: &str, imgs: &[(String, Strin
     Ok(out)
 }
 
-async fn ask(s: &AiSettings, system: &str, text: &str, imgs: &[(String, String)], schema: Value) -> DbResult<String> {
+pub(crate) async fn ask(s: &AiSettings, system: &str, text: &str, imgs: &[(String, String)], schema: Value) -> DbResult<String> {
     if s.provider == OPENAI { openai(s, system, text, imgs, schema).await } else { anthropic(s, system, text, imgs, schema).await }
 }
 
@@ -422,12 +442,7 @@ async fn find_category(db: &Db, s: &AiSettings, r: &GenerateRequest, imgs: &[(St
 
 pub async fn generate(db: &Db, r: &GenerateRequest) -> DbResult<Generated> {
     let s = db.ai_settings();
-    if s.provider == OFF {
-        return Err("Wähle zuerst unter Einstellungen → KI-Texte einen Anbieter".into());
-    }
-    if !s.ready() {
-        return Err("Trage zuerst unter Einstellungen → KI-Texte einen API-Schlüssel ein".into());
-    }
+    s.check()?;
     if r.name.trim().is_empty() && r.details.trim().is_empty() && r.description.trim().is_empty() {
         return Err("Gib zuerst wenigstens einen Namen ein".into());
     }

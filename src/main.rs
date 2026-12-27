@@ -30,6 +30,7 @@ mod invoice;
 mod invoice_mail;
 mod item_calc;
 mod labels;
+mod letter;
 mod library;
 mod mail;
 mod order_notice;

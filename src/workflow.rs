@@ -721,7 +721,7 @@ impl<'a> Facts<'a> {
 
     fn pack(&self, parcel: bool) -> Step {
         let hint = if parcel {
-            "Teil prüfen, mit Lieferschein und Rechnung einpacken, Siegel aufkleben.".to_string()
+            "Teil prüfen, mit Lieferschein, Rechnung und Infobrief einpacken, Siegel aufkleben.".to_string()
         } else {
             let s = self.db.mail_settings();
             let told = s.configured() && s.tell_shipped && !self.o.customer_email.trim().is_empty();

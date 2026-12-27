@@ -271,7 +271,7 @@ fn erase(db: &Db, ebay_id: &str, order_id: i64) -> DbResult<()> {
     }
     if current {
         for sql in [
-            "UPDATE orders SET customer_name = '', customer_address = '', customer_email = '', message = '', tracking = '' WHERE id = ?1",
+            "UPDATE orders SET customer_name = '', customer_address = '', customer_email = '', message = '', tracking = '', letter = '' WHERE id = ?1",
             "UPDATE invoices SET customer_email = '' WHERE order_id = ?1",
             "UPDATE mail_log SET recipient = '', error = CASE WHEN error IS NULL THEN NULL ELSE 'nicht zugestellt' END,
                subject = CASE WHEN kind = 'benachrichtigung' THEN '' ELSE subject END WHERE order_id = ?1",

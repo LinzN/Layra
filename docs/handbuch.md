@@ -597,7 +597,7 @@ Jeder Auftrag hat oben die Karte **Ablauf** mit allen Schritten von der Anfrage 
 | Zahlungseingang | **Geld ist da**, oder **Trotzdem weiter**, wenn du nicht warten willst (nur wenn der Kunde nicht bei eBay oder Etsy zahlt) | nennt Betrag und Frist und meldet sich, wenn sie vorbei ist |
 | Ware aus dem Lager holen | Teil holen, **Geholt**. Fehlt es: **Nicht da, stattdessen drucken** | zeigt den Lagerort |
 | Drucken | Spule einlegen, Druck starten | nennt die passende Spule und wo sie steckt oder liegt, erkennt den Druck, setzt den Auftrag auf „in Arbeit“, meldet einen Fehldruck und übernimmt am Ende die echten Kosten |
-| Kontrollieren und verpacken | Karton wählen, **Lieferschein und Rechnung drucken** und beilegen, dann **Verpackt** oder **Nicht in Ordnung, nochmal drucken** | schlägt einen passenden Karton vor, zieht das Material vom Bestand ab, gibt beides in einem PDF aus, den Lieferschein mit den Herstellerangaben, und sagt Bescheid, wenn derselbe Käufer noch einen offenen Auftrag hat, der mit ins Paket kann |
+| Kontrollieren und verpacken | Karton wählen, **Lieferschein, Rechnung und Infobrief drucken** und beilegen, dann **Verpackt** oder **Nicht in Ordnung, nochmal drucken** | schlägt einen passenden Karton vor, zieht das Material vom Bestand ab, schreibt den Infobrief, gibt alles in einem PDF aus, den Lieferschein mit den Herstellerangaben, und sagt Bescheid, wenn derselbe Käufer noch einen offenen Auftrag hat, der mit ins Paket kann |
 | Versandlabel | Label bei eBay kaufen, PDF hineinziehen, drucken | nennt Größe und Gewicht des Pakets, bringt das Label auf deinen Etikettenbogen |
 | Paket abgeben | **Versand melden** oder, wenn das Label von eBay ist, nur **Ist abgegeben**. Bei Aufträgen ohne eBay und Etsy dazu die Sendungsnummer eintragen | holt die Sendungsnummer von eBay und schickt sie dem Kunden |
 
@@ -627,11 +627,20 @@ Bestellte Artikel, die gedruckt werden müssen, kennt Layra schon: Im Schritt **
 
 Im Schritt **Drucken** stehen alle Drucke des Auftrags. Mit **Lösen** nimmst du einen falschen heraus, unter **Druck von Hand zuordnen** wählst du einen anderen. Sind alle Drucke fertig, ersetzt Layra bei Aufträgen mit einer Position die geschätzten Kosten durch die echten, Fehldrucke eingerechnet. Der Preis für den Kunden ändert sich dadurch nie.
 
-### Lieferschein und Rechnung
+### Lieferschein, Rechnung und Infobrief
 
-Im Schritt **Kontrollieren und verpacken** öffnet **Lieferschein und Rechnung drucken** ein PDF mit beidem für das Paket. Gibt es noch keine Rechnung, ist nur der Lieferschein darin. Auf dem Lieferschein steht, was drin ist (ohne Preise), dazu die Nummer der eBay-Bestellung, dein Name mit Anschrift und E-Mail als Hersteller und zu jedem Artikel eine Modellnummer. Bei Sonderanfertigungen ist das die Auftragsnummer.
+Im Schritt **Kontrollieren und verpacken** öffnet **Lieferschein, Rechnung und Infobrief drucken** ein PDF mit allen Papieren für das Paket. Gibt es noch keine Rechnung, fehlt sie darin. Auf dem Lieferschein steht, was drin ist (ohne Preise), dazu die Nummer der eBay-Bestellung, dein Name mit Anschrift und E-Mail als Hersteller und zu jedem Artikel eine Modellnummer. Bei Sonderanfertigungen ist das die Auftragsnummer.
 
 Die Angaben zum Hersteller und eine Nummer, an der man das Produkt erkennt, verlangt die EU-Verordnung zur Produktsicherheit. Sie gehören auf das Produkt oder, wo das nicht geht, auf die Verpackung oder einen beigelegten Zettel. Firma, Anschrift und E-Mail kommen aus Einstellungen → Firma & Rechnung.
+
+Der **Infobrief** ist eine eigene Seite für den Kunden: Dank für den Kauf, woraus die Teile sind, worauf man achten muss, die Bitte um eine Bewertung und an wen man sich bei Fragen wendet.
+
+- Beim ersten Drucken schreibt die KI den Text passend zum Auftrag. Du liest ihn durch, änderst ihn, wenn du willst, und nimmst **Speichern und drucken**. Danach druckt der Knopf sofort. Über **Infobrief ansehen** kommst du wieder an den Text.
+- **✨ Neu schreiben** erstellt einen neuen Text, im Feld daneben kannst du Wünsche angeben. **Standardtext** setzt den Text von Layra ein. Den nimmt Layra auch, wenn keine KI eingerichtet ist oder sie nicht antwortet.
+- Das Material kennt Layra von den Spulen der Drucke, aus der Druckdatei oder aus der Beschreibung der Position. Bekannt sind PLA, PETG, ABS, ASA, TPU, Nylon und PC. Ist es nicht bekannt, fehlt der Abschnitt dazu.
+- An die KI gehen nur Artikel, Menge, Material, Marktplatz, deine Wünsche und dein Firmenname. Anrede, Kontakt und Unterschrift setzt Layra selbst ein. E-Mail und Telefon kommen aus Einstellungen → Firma & Rechnung.
+- Mit **Ohne Infobrief drucken** bleibt er weg.
+- Zwischenüberschriften beginnen mit `## `, Listenpunkte mit `- `. Hat ein Kunde auf Englisch angefragt, ist der Brief englisch.
 
 ### Auftrag anlegen
 
@@ -1187,10 +1196,11 @@ Hier richtest du die Texterstellung für Artikel ein (siehe Artikel → Texte mi
 - **Anbieter**: *OpenAI* (ChatGPT) oder *Anthropic* (Claude), bei *aus* meldet der Knopf nur, dass noch nichts eingerichtet ist.
 - **API-Schlüssel**: Du brauchst einen API-Zugang, ein ChatGPT- oder Claude-Abo reicht nicht. OpenAI: auf **platform.openai.com** anmelden, Guthaben aufladen, unter **API keys** einen Schlüssel erzeugen. Claude: auf **console.anthropic.com** anmelden, Guthaben aufladen, unter **API Keys** einen Schlüssel erzeugen. Abgerechnet wird pro Text, typisch sind wenige Cent. Layra speichert beide Schlüssel, du kannst also jederzeit wechseln. Gespeicherte Schlüssel werden nie wieder angezeigt; leer lassen behält sie, `-` eintragen und speichern löscht einen.
 - **Modell**: leer = Standard (OpenAI `gpt-6.2-sol`, Claude `claude-opus-5-5`). Günstiger geht es zum Beispiel mit `gpt-6-luna` oder `claude-haiku-5-5`.
-- **Vor-Prompt**: die Anweisungen an die KI. Der Standard schreibt sachlich für eBay.de, mit Du-Ansprache, Eckdaten, Hinweisen zum 3D-Druck und Lieferumfang, ohne Links, Preise, Versandangaben, Emojis und Gedankenstriche. `{firma}` wird durch deinen Firmennamen ersetzt. Den Hinweis nach § 19 UStG und deinen Firmennamen hängt Layra beim Einstellen selbst an. **Standard-Prompt** setzt den mitgelieferten Text wieder ein. Das Antwortformat (Titel höchstens 80 Zeichen, `## ` und `- `) gibt Layra immer selbst vor.
+- **Vor-Prompt**: die Anweisungen an die KI. Der Standard schreibt sachlich für eBay.de, mit Du-Ansprache, Eckdaten, Hinweisen zum 3D-Druck und Lieferumfang, ohne Links, Preise, Versandangaben, Emojis und Gedankenstriche. `{firma}` wird durch deinen Firmennamen ersetzt. Den Hinweis nach § 19 UStG und deinen Firmennamen hängt Layra beim Einstellen selbst an. **Standard-Prompts** setzt die mitgelieferten Texte wieder ein. Das Antwortformat (Titel höchstens 80 Zeichen, `## ` und `- `) gibt Layra immer selbst vor.
+- **Vor-Prompt für den Infobrief**: die Anweisungen für den Brief im Paket (siehe Aufträge → Lieferschein, Rechnung und Infobrief).
 - **Artikelbilder mitschicken**: bis zu vier Bilder je Text gehen an den Anbieter. Das macht die Texte genauer, kostet aber etwas mehr.
 
-Was du an den Anbieter schickst: Name, Details, eBay-Texte, Merkmale, deine Wünsche, den Firmennamen und (wenn eingeschaltet) die Bilder. Kundendaten gehen nie mit.
+Was du an den Anbieter schickst: Name, Details, eBay-Texte, Merkmale, deine Wünsche, den Firmennamen und (wenn eingeschaltet) die Bilder, beim Infobrief Artikel, Menge und Material. Name, Anschrift und Nachricht des Kunden gehen nie mit.
 
 ## Typische Abläufe
 
@@ -1199,7 +1209,7 @@ Was du an den Anbieter schickst: Name, Details, eBay-Texte, Merkmale, deine Wün
 1. **Aufträge → + Neuer Auftrag**, Kunde eintragen (oder früheren Kunden wählen), speichern.
 2. **+ Artikel …** für jedes Produkt, Menge über **Bearbeiten** anpassen, **+ Versand**.
 3. Drucken. Die Drucke kannst du zusätzlich über **+ Druck hinzufügen** verknüpfen, wenn du die echten Kosten sehen willst, oder den Artikelpreis stehen lassen.
-4. **Rechnung schreiben**. Beim Verpacken druckst du sie mit dem Lieferschein zusammen aus und legst beides bei.
+4. **Rechnung schreiben**. Beim Verpacken druckst du sie mit Lieferschein und Infobrief zusammen aus und legst alles bei.
 5. Ist die Zahlung da, im Ablauf **Geld ist da**.
 
 ### Kundenauftrag mit Angebot
@@ -1208,7 +1218,7 @@ Was du an den Anbieter schickst: Name, Details, eBay-Texte, Merkmale, deine Wün
 2. Die Druckdatei aus dem Slicer in den Ablauf ziehen. Layra legt die Position mit Preis und Kosten an. Oder du rechnest im **Kalkulator** und nimmst **Zu Auftrag hinzufügen**.
 3. Preis prüfen, **Angebot senden**. Kauft der Kunde nicht bei eBay, **Kunde zahlt anders**.
 4. Drucken. Layra ordnet den Druck zu und trägt die echten Kosten ein.
-5. Verpacken, Lieferschein und Rechnung beilegen, übergeben oder verschicken. Rechnung und Nachrichten an den Kunden verschickt Layra.
+5. Verpacken, Lieferschein, Rechnung und Infobrief beilegen, übergeben oder verschicken. Rechnung und Nachrichten an den Kunden verschickt Layra.
 
 ### Anfrage aus dem Shop
 

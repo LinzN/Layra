@@ -2475,7 +2475,7 @@ function flowPanel(c, s) {
       main = (done || !o.same_parcel.length ? "" : `<p class="warn">Vom selben Käufer ist noch offen: ${o.same_parcel.map((x) => `<a href="#order-${x.id}">${esc(x.number)} ${esc(x.title)}</a>`).join(", ")}. Beides passt vielleicht in ein Paket.</p>`) + goodsLines(o, "Nochmal drucken")
         + (o.packing.materials.length || o.packing.used.length ? (done || isParcel(o) || o.packing.used.length ? `<div id="fpack" class="packing"${done ? " data-done" : ""}></div>` : "")
           : done || !isParcel(o) ? "" : `<p class="small muted">Nimmst du deine Kartons unter <a href="#packaging">Lager → Verpackung</a> auf, wählst du hier den passenden, und Layra rechnet ihn mit.</p>`);
-      b = (done ? (main.includes('id="fpack"') ? act("packsave", "Material speichern") : "") : act("ok", o.flow.steps.some((x) => x.key === "label") ? "Verpackt" : "Liegt bereit", "primary")) + act("slip", lastInvoice(o) ? "Lieferschein und Rechnung drucken" : "Lieferschein drucken", "", `Ein PDF${lastInvoice(o) ? " mit beidem" : ""} für das Paket. Der Lieferschein ist ohne Preise, mit Hersteller und Modellnummer.`) + (main.includes("data-freprint") ? "" : act("reprint", "Nicht in Ordnung, nochmal drucken", "ghost"));
+      b = (done ? (main.includes('id="fpack"') ? act("packsave", "Material speichern") : "") : act("ok", o.flow.steps.some((x) => x.key === "label") ? "Verpackt" : "Liegt bereit", "primary")) + act("slip", lastInvoice(o) ? "Lieferschein, Rechnung und Infobrief drucken" : "Lieferschein und Infobrief drucken", "", "Ein PDF für das Paket. Der Lieferschein ist ohne Preise, mit Hersteller und Modellnummer.") + act("letter", "Infobrief ansehen", "ghost", "Dank, Material, Pflege, Bitte um eine Bewertung und Kontakt") + (main.includes("data-freprint") ? "" : act("reprint", "Nicht in Ordnung, nochmal drucken", "ghost"));
       break;
     case "label": {
       const labels = o.ship_labels.filter((l) => !l.old);
@@ -2560,7 +2560,7 @@ function bindFlow(c) {
     book: () => go(() => api(`/orders/${id}/steps`, { method: "POST", body: { step: "bestand", book: true } }), "Zurück in den Bestand gebucht"),
     ask: async () => { await c.flush(); customerDialog(o, "rueckfrage"); },
     decline: async () => { await c.flush(); customerDialog(o, "absage"); },
-    calc: () => itemCalcDialog(c.calcItem), item: () => itemDialog(id, null), invoice: () => invoiceDialog(o, c.flush), mailinv: async () => { await c.flush(); mailInvoice(lastInvoice(o).id); }, pdf: () => $("#oquote").click(), slip: () => openFile(`/api/orders/${id}/papers`),
+    calc: () => itemCalcDialog(c.calcItem), item: () => itemDialog(id, null), invoice: () => invoiceDialog(o, c.flush), mailinv: async () => { await c.flush(); mailInvoice(lastInvoice(o).id); }, pdf: () => $("#oquote").click(), slip: async () => { await c.flush(); if (o.letter) openFile(`/api/orders/${id}/papers`); else letterDialog(o); }, letter: async () => { await c.flush(); letterDialog(o); },
     direct: () => directSaleDialog(o, shipping(), c.flush), later: () => tick("spaeter"),
     parcel: () => go(sentWith, "Sendungsnummer gespeichert"),
     handed: () => go(async () => { await sentWith(); await api(`/orders/${id}/steps`, { method: "POST", body: { step } }); }),
@@ -2614,6 +2614,42 @@ function bindFlow(c) {
     route();
   };
 }
+// The letter in the parcel: the AI writes it when it is opened for the first time, here it can be changed.
+async function letterDialog(o) {
+  const id = o.order.id, url = `/orders/${id}/letter`, d = await api(url);
+  const papers = () => openFile(`/api/orders/${id}/papers`);
+  const save = async (text) => { await api(url, { method: "PUT", body: { text } }); o.letter = !!text.trim(); };
+  const mayPrint = () => { if (!t.disabled) return true; toast("Der Text wird gerade noch geschrieben", true); return false; };
+  const p = dialog("Infobrief zum Paket", `
+      <p class="muted" style="margin-top:0">Liegt als eigene Seite hinter Lieferschein und Rechnung. Anrede und Gruß setzt Layra dazu.</p>
+      <div style="font-weight:600;margin-bottom:6px">${esc(d.greeting)}</div>
+      <textarea name="letter" rows="17" maxlength="6000" aria-label="Text des Infobriefs" style="width:100%"></textarea>
+      <div class="small muted" style="white-space:pre-line;margin:6px 0 12px">${esc(d.closing)}</div>
+      <div class="row">${d.ai_ready ? `<input name="hint" aria-label="Wünsche an die KI" placeholder="Wünsche (optional), z. B. kürzer" style="flex:1;min-width:180px"><button type="button" id="lwrite">✨ Neu schreiben</button>` : `<span class="small muted" style="flex:1;min-width:180px">Mit einem KI-Schlüssel unter Einstellungen → KI-Texte schreibt die KI den Text passend zum Auftrag.</span>`}<button type="button" class="ghost" id="lstd">Standardtext</button></div>
+      <p class="small muted" id="lnote" role="status"></p>`,
+    [{ label: "Abbrechen" }, { label: "Ohne Infobrief drucken", action: async () => { if (o.letter) await save(""); papers(); } },
+      { label: "Speichern", action: async () => { if (!mayPrint()) return false; await save(t.value); toast(o.letter ? "Infobrief gespeichert" : "Infobrief entfernt"); } },
+      { label: "Speichern und drucken", cls: "primary", action: async () => { if (!mayPrint()) return false; await save(t.value); papers(); } }]);
+  const t = $("#dlgForm").elements.letter, note = $("#lnote"), hint = $("#dlgForm").elements.hint;
+  t.value = d.text || d.standard;
+  const write = async () => {
+    const old = t.value;
+    t.disabled = true; t.value = ""; t.placeholder = "Die KI schreibt den Text …"; note.textContent = "";
+    try {
+      t.value = (await api(url, { method: "POST", body: { hint: hint.value } })).text;
+      note.textContent = "Von der KI geschrieben. Lies ihn vor dem Drucken einmal durch.";
+    } catch (e) {
+      t.value = old;
+      note.textContent = `${e.message}. ${old === d.standard ? "Hier steht darum der Standardtext." : "Der bisherige Text steht noch da."}`;
+    } finally { t.disabled = false; t.placeholder = ""; }
+  };
+  $("#lstd").onclick = () => { if (!t.disabled) t.value = d.standard; };
+  if ($("#lwrite")) $("#lwrite").onclick = write;
+  if (hint) hint.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); if (!t.disabled) write(); } };
+  if (!d.text && d.ai_ready) write();
+  return p;
+}
+
 async function uploadLabel(id, files) {
   const j = await uploadTo(`/orders/${id}/ship-labels`, files.slice(0, 1));
   if (!j) return;
@@ -4721,10 +4757,11 @@ views.settings = async () => {
           <label class="f">OpenAI-API-Schlüssel<input type="password" name="openai_key" value="" autocomplete="new-password" placeholder="${ai.has_openai_key ? "gespeichert – leer lassen zum Behalten" : "sk-…"}" title="„-“ eintragen und speichern löscht den Schlüssel"></label>
           <label class="f">Claude-API-Schlüssel<input type="password" name="anthropic_key" value="" autocomplete="new-password" placeholder="${ai.has_anthropic_key ? "gespeichert – leer lassen zum Behalten" : "sk-ant-…"}" title="„-“ eintragen und speichern löscht den Schlüssel"></label>
           <label class="f wide">Vor-Prompt (Anweisungen an die KI; {firma} wird zu deinem Firmennamen)<textarea name="prompt" rows="12">${esc(ai.prompt)}</textarea></label>
+          <label class="f wide">Vor-Prompt für den Infobrief im Paket<textarea name="letter_prompt" rows="8">${esc(ai.letter_prompt)}</textarea></label>
         </div>
         <div style="margin-top:10px"><label class="small"><input type="checkbox" name="images" ${ai.images ? "checked" : ""}> Artikelbilder mitschicken (bis zu 4, die KI beschreibt dann auch, was darauf zu sehen ist)</label></div>
         <div class="small muted" style="margin-top:8px">Das Antwortformat (Titel max. 80 Zeichen, Zwischenüberschriften mit „## “, Listen mit „- “) gibt Layra immer selbst vor.</div>
-        <div class="row" style="margin-top:14px"><button type="button" id="aidefault">Standard-Prompt</button><span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
+        <div class="row" style="margin-top:14px"><button type="button" id="aidefault">Standard-Prompts</button><span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
       </form>
       <div class="card"><h3>Benutzer</h3>
         <div class="small muted" style="margin-bottom:10px">Wer sich an Layra anmelden darf. Ändert jemand sein Passwort, wird er überall sonst abgemeldet.</div>
@@ -4994,7 +5031,7 @@ views.settings = async () => {
   $("#aif").onsubmit = async (e) => {
     e.preventDefault();
     const o = {};
-    for (const el of $("#aif").elements) { if (!el.name) continue; o[el.name] = el.type === "checkbox" ? el.checked : el.name === "prompt" ? el.value : el.value.trim(); }
+    for (const el of $("#aif").elements) { if (!el.name) continue; o[el.name] = el.type === "checkbox" ? el.checked : el.name.endsWith("prompt") ? el.value : el.value.trim(); }
     await api("/ai-settings", { method: "PUT", body: o }); toast("KI-Einstellungen gespeichert"); views.settings();
   };
   $("#aif").elements.provider.onchange = (e) => {
@@ -5002,7 +5039,7 @@ views.settings = async () => {
     f.model.placeholder = "leer = " + (ai.default_models[p] || ai.default_models.openai);
     $("#aimodels").innerHTML = (p === "anthropic" ? ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"] : ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-luna"]).map((m) => `<option value="${m}">`).join("");
   };
-  $("#aidefault").onclick = () => { $("#aif").elements.prompt.value = ai.default_prompt; toast("Standard-Prompt eingesetzt, zum Übernehmen speichern"); };
+  $("#aidefault").onclick = () => { const f = $("#aif").elements; f.prompt.value = ai.default_prompt; f.letter_prompt.value = ai.default_letter_prompt; toast("Standard-Prompts eingesetzt, zum Übernehmen speichern"); };
   $("#ebayf").onsubmit = async (e) => { e.preventDefault(); await api("/ebay-settings", { method: "PUT", body: ebayBody() }); toast("eBay-Einstellungen gespeichert"); loadStatus(true); views.settings(); };
   view.querySelectorAll("#ebayf [data-copy]").forEach((el) => el.onclick = async () => { el.select(); try { await navigator.clipboard.writeText(el.value); toast("Kopiert"); } catch { toast("Markiert, jetzt mit Strg+C kopieren"); } });
   if ($("#ebconn")) $("#ebconn").onclick = async () => {

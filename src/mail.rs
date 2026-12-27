@@ -419,12 +419,12 @@ pub struct Draft {
     pub body: String,
 }
 
-fn hello(o: &Order) -> String {
+pub(crate) fn hello(o: &Order) -> String {
     let name = plain_name(&o.customer_name).map(|n| format!(" {n}")).unwrap_or_default();
     if o.language == "en" { format!("Hello{name},") } else { format!("Hallo{name},") }
 }
 
-fn bye(c: &Company, o: &Order) -> String {
+pub(crate) fn bye(c: &Company, o: &Order) -> String {
     format!("{}\n{}", if o.language == "en" { "Best regards" } else { "Viele Grüße" }, signature(c))
 }
 

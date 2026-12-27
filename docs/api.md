@@ -96,7 +96,8 @@ A token has one of two scopes:
 | `POST /api/orders/{id}/copy` | copy an order |
 | `GET /api/orders/{id}/quote` | quote as PDF |
 | `GET /api/orders/{id}/delivery-note` | delivery note as PDF: the goods without prices, manufacturer, model numbers |
-| `GET /api/orders/{id}/papers` | delivery note and, once there is one, the invoice in one PDF |
+| `GET /api/orders/{id}/papers` | delivery note and, once there are some, the invoice and the letter in one PDF |
+| `GET/PUT/POST /api/orders/{id}/letter` | letter in the parcel: `{text, standard, greeting, closing, ai_ready}` / save `{text}`, an empty one takes it out / have the AI write one `{hint}` → `{text}`, not saved yet |
 | `POST /api/orders/{id}/steps` | tick a step of the flow off: `{"step":"packen","done":true}`; `bestand` with `book:true` puts the pieces back on stock, `nachdruck` (optional `item_id`) prints again, `zahlung` marks the invoice as paid, with `spaeter` the work goes on before that |
 | `POST /api/orders/{id}/reopen` | take up a cancelled order again where it stood (not those bought on eBay or Etsy) |
 | `POST /api/parcel` | parcel of one piece of an article `{calc?, parts?, product_id?}` → `{parcel, known, suggested, postage, unfit}`: weight and size as text, whether both are known, the cheapest shipping method that fits, else postage of DHL, reasons by the id of the methods that do not fit |
