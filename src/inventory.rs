@@ -119,6 +119,22 @@ impl Db {
         self.set_product_stock(id, (now + delta).max(0), m)
     }
 
+    /// All finished pieces on stock: count, production cost and selling price (€).
+    pub fn parts_on_stock(&self) -> DbResult<(i64, f64, f64)> {
+        let (mut pieces, mut cost, mut value) = (0, 0.0, 0.0);
+        for p in self.products()?.into_iter().filter(|p| p.stock > 0) {
+            let variants = self.variants(p.id)?;
+            pieces += p.stock;
+            cost += p.cost * p.stock as f64;
+            value += if variants.is_empty() {
+                p.price * p.stock as f64
+            } else {
+                variants.iter().map(|x| x.price_or(p.price) * x.stock as f64).sum()
+            };
+        }
+        Ok((pieces, crate::orders::round2(cost), crate::orders::round2(value)))
+    }
+
     /// The latest stock changes, newest first; optionally of one article.
     pub fn stock_moves(&self, product_id: Option<i64>, limit: i64) -> DbResult<Vec<StockMove>> {
         let c = self.c();

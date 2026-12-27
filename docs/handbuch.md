@@ -8,7 +8,7 @@ Die Oberfläche hat diese Bereiche (oben in der Leiste):
 
 | Bereich | Wofür |
 | --- | --- |
-| Übersicht | Umsatz, Kosten und Gewinn im Monat oder Jahr |
+| Übersicht | Umsatz, Kosten und Gewinn im Monat oder Jahr, aktueller Lagerwert |
 | Drucker | was gerade zu tun ist, Drucker live, geladene Spulen, Kennzahlen des Monats |
 | Lager | Spulen anlegen, Restmengen sehen, nachwiegen |
 | Inventar | fertig gedruckte Teile auf Lager, Wert, Verlauf |
@@ -186,13 +186,21 @@ Die Startseite zeigt **Umsatz**, **Kosten** und **Gewinn**. Oben schaltest du zw
 
 **Kommt noch dazu** zeigt, was bis zum Ende des Zeitraums noch fällig wird. Das ist noch nicht vom Gewinn abgezogen.
 
+**Lagerwert** zeigt, was gerade auf Lager liegt, immer mit dem Stand von jetzt, egal welchen Monat du ansiehst. Unter **Jetzt auf Lager** steht, woraus er besteht. Ein Klick auf eine Zeile öffnet die Seite dazu.
+
+- **Filament**: was auf den Spulen noch übrig ist, zum Kaufpreis der Spule. Archivierte Spulen zählen nicht mit.
+- **Fertige Teile**: der Bestand im Inventar zu Herstellungskosten. Darunter steht, was sie zum Verkaufspreis bringen.
+- **Verpackung**: Kartons und Material zum durchschnittlichen Einkaufspreis.
+
+Steht dort „ohne Preis“, fehlt bei einer Spule, einem Artikel oder einem Material der Preis, und der Lagerwert ist in Wirklichkeit höher. Der Lagerwert ist nicht vom Gewinn abgezogen.
+
 Neue Spulen zählen nicht als Kosten, wenn du sie kaufst, sondern erst mit dem Teil, das daraus gedruckt und verkauft wurde. Für die Steuer (EÜR) gilt das nicht: Dort zählt, wann du bezahlt hast.
 
 ## Drucker
 
 Ganz oben steht **Zu tun**: alles, was bei deinen Aufträgen gerade auf dich wartet, das Dringendste zuerst (siehe Aufträge → Zu tun). Ist nichts offen, fehlt die Karte.
 
-Darunter siehst du Kennzahlen: Spulen im Lager, verfügbares Filament, Lagerwert, fast leere Spulen sowie Drucke und Kosten des laufenden Monats.
+Darunter siehst du Kennzahlen: Spulen im Lager, verfügbares Filament, Wert des Filaments, fast leere Spulen sowie Drucke und Kosten des laufenden Monats.
 
 Danach hat jeder Drucker eine Karte mit Status (druckt, pausiert, bereit, aus), Fortschritt, Temperaturen und den Druckköpfen. Bei jedem Druckkopf steht die geladene Spule.
 

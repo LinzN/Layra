@@ -320,6 +320,7 @@ dialog .df { padding: 14px 22px; border-top: 1px solid var(--line); background: 
 .packrow { display: grid; grid-template-columns: minmax(0, 1fr) 84px 44px 32px; gap: 8px; align-items: center; } .packrow select, .packrow input { width: 100%; min-width: 0; }
 @media (max-width: 600px) { .packrow { grid-template-columns: 84px minmax(0, 1fr) 32px; } .packrow > select { grid-column: 1 / -1; } }
 .fine { display: grid; grid-template-columns: 84px minmax(0, 1fr) auto; gap: 12px; padding: 5px 0; font-size: 13.5px; overflow-wrap: anywhere; } .fin .fine { padding-left: 24px; } .fin .fine:last-child { padding-bottom: 12px; }
+a.fin { color: inherit; text-decoration: none; } a.fin::before { display: none; } a.fin:hover strong { text-decoration: underline; }
 .finsum { display: flex; justify-content: space-between; border-top: 2px solid var(--line); padding: 12px 0; font-weight: 700; }
 .fin .num, .fine .num, .finsum .num { white-space: nowrap; font-variant-numeric: tabular-nums; }
 @media (max-width: 900px) { .fincols { grid-template-columns: minmax(0, 1fr); } }
@@ -741,6 +742,8 @@ views.overview = async () => {
     r.missing.postage ? `Bei ${r.missing.postage === 1 ? "einem Paket" : `${r.missing.postage} Paketen`} fehlt das Porto. Trag bei den <a href="#shipping">Versandarten</a> ein, was dich der Versand kostet.` : "",
     r.missing.packaging ? `Bei ${r.missing.packaging === 1 ? "einem Paket" : `${r.missing.packaging} Paketen`} fehlt die Verpackung. Wähl im Auftrag beim Verpacken den Karton aus deinem <a href="#packaging">Lager</a> oder trag unten bei „Eigene Kosten“ einen festen Betrag ein.` : "",
   ].filter(Boolean);
+  const st = r.stock, noPrice = (n, one, many) => (n ? `, ${n === 1 ? one : `${n} ${many}`} ohne Preis` : "");
+  const stockLine = (href, title, hint, v) => `<a class="fin finhead" href="#${href}"><span><strong>${title}</strong><span class="small muted">${hint}</span></span><span class="num">${eur(v)}</span></a>`;
   const li = r.listings, begun = r.months.findIndex((m) => m.revenue || m.costs);
   view.innerHTML = `
     <div class="head"><h2>Übersicht</h2>
@@ -753,6 +756,7 @@ views.overview = async () => {
       <div class="tile"><div class="k">Umsatz</div><div class="v">${eur(r.revenue)}</div><div class="small muted">${r.sales.length === 1 ? "1 Verkauf" : `${r.sales.length} Verkäufe`}${r.refunds ? `, ${eur(r.refunds)} erstattet` : ""}${r.unpaid ? `, ${eur(r.unpaid)} noch offen` : ""}</div></div>
       <div class="tile"><div class="k">Kosten</div><div class="v">${eur(r.costs)}</div><div class="small muted">${r.coming.amount ? `bis Ende ${yearly ? "des Jahres" : "des Monats"} kommen noch ${eur(r.coming.amount)} dazu` : "alles zusammen"}</div></div>
       <div class="tile"><div class="k">Gewinn</div><div class="v"${red(r.profit)}>${eur(r.profit)}</div><div class="small muted">${r.revenue > 0 ? `${num(r.profit / r.revenue * 100, 0)} % vom Umsatz` : "Umsatz minus Kosten"}</div></div>
+      <div class="tile"><div class="k">Lagerwert</div><div class="v">${eur(st.total)}</div><div class="small muted">Stand jetzt, zu deinen Kosten</div></div>
     </div>
     ${hints.map((h) => `<div class="small finhint">${h}</div>`).join("")}
     <div class="fincols">
@@ -763,6 +767,12 @@ views.overview = async () => {
         <p class="small muted" style="margin:12px 0 0">${r.filament_bought ? `Für neue Spulen hast du ${eur(r.filament_bought)} ausgegeben. ` : ""}Filament zählt erst als Kosten, wenn es verdruckt und verkauft ist, sonst wäre es doppelt drin. Bei Kartons aus dem Lager ist es genauso.</p>
       </div>
       <div class="finside">
+        <div class="card"><h3>Jetzt auf Lager</h3>
+          ${stockLine("stock", "Filament", `${st.filament.spools === 1 ? "1 Spule" : `${st.filament.spools} Spulen`}, noch ${grams(st.filament.grams)}${noPrice(st.filament.no_price, "eine", "davon")}`, st.filament.value)}
+          ${stockLine("inventory", "Fertige Teile", `${st.parts.pieces} Stück zu Herstellungskosten${noPrice(st.parts.no_price, "ein Artikel", "Artikel")}`, st.parts.value)}
+          ${stockLine("packaging", "Verpackung", `${st.packaging.materials === 1 ? "1 Material" : `${st.packaging.materials} Materialien`}${noPrice(st.packaging.no_price, "eins", "davon")}`, st.packaging.value)}
+          <div class="finsum"><span>Lagerwert</span><span class="num">${eur(st.total)}</span></div>
+          <div class="small muted">Das ist noch nicht als Kosten abgezogen.${st.parts.selling ? ` Verkaufst du alle fertigen Teile, bringen sie ${eur(st.parts.selling)}.` : ""}</div></div>
         <div class="card"><h3>Verkäufe</h3>
           ${r.sales.length ? r.sales.slice(0, 8).map(entry).join("") + (r.sales.length > 8 ? `<details class="fin"><summary><span class="small muted">${r.sales.length - 8} weitere</span></summary>${r.sales.slice(8).map(entry).join("")}</details>` : "") : `<div class="muted small">Noch kein Verkauf in diesem Zeitraum.</div>`}
           ${r.open_orders.count ? `<p class="small muted" style="margin:12px 0 0">${r.open_orders.count === 1 ? "Ein laufender Auftrag" : `${r.open_orders.count} laufende Aufträge`} über ${eur(r.open_orders.value)} ${r.open_orders.count === 1 ? "zählt" : "zählen"} erst, wenn die Rechnung geschrieben ist.</p>` : ""}</div>
@@ -849,7 +859,7 @@ views.printers = async () => {
       <div class="tiles">
         <div class="tile"><div class="k">Spulen im Lager</div><div class="v">${s.count}</div></div>
         <div class="tile"><div class="k">Filament verfügbar</div><div class="v">${grams(s.remaining_g)}</div></div>
-        <div class="tile"><div class="k">Lagerwert</div><div class="v">${eur(s.value)}</div></div>
+        <div class="tile"><div class="k">Wert des Filaments</div><div class="v">${eur(s.value)}</div></div>
         <div class="tile"><div class="k">Fast leer</div><div class="v" style="color:${s.low ? "var(--warn)" : "inherit"}">${s.low}</div></div>
         <div class="tile"><div class="k">Drucke diesen Monat</div><div class="v">${month.length}</div></div>
         <div class="tile"><div class="k">Kosten diesen Monat</div><div class="v">${eur(month.reduce((a, j) => a + j.cost.total, 0))}</div></div>

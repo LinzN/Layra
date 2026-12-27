@@ -57,6 +57,7 @@ It is developed for and used at [Mirra's PrintLab](https://www.mirras-printlab.d
 - Discount codes, shipping methods by size and weight, label printing
 - CSV export of the invoices per year
 - Revenue, costs and profit per month and year, including marketplace fees and your own running costs
+- Current value of the stock: filament, finished parts and packaging
 
 **Selling**
 

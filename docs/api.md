@@ -33,7 +33,7 @@ A token has one of two scopes:
 
 | Method and path | Description |
 |---|---|
-| `GET /api/finance?period=2027-01` | revenue, costs and profit of a month or a year (`2027`), with the entries behind every amount |
+| `GET /api/finance?period=2027-01` | revenue, costs and profit of a month or a year (`2027`), with the entries behind every amount; `stock` is the value of filament, finished pieces and packaging right now |
 | `PUT /api/finance-settings` | `{"packaging": 0.8}`: packaging per parcel without material from the stock |
 | `GET/POST /api/packaging`, `PUT/DELETE /api/packaging/{id}` | packaging material `{name, kind: "karton"\|"tasche"\|"polster"\|"klebeband"\|"sonstiges", size:[l,w,h], unit, stock, price, per_parcel, min_stock, location, note, archived}`, `price` is for one unit |
 | `POST /api/packaging/{id}/restock` | `{"amount": 25, "total": 14.9}`: more was bought, the price becomes the average |

@@ -386,6 +386,36 @@ fn totals(list: &[&Entry]) -> (f64, f64) {
     (round2(of(&|k| k == "umsatz") - of(&|k| k == "erstattung")), of(&|k| !NOT_A_COST.contains(&k)))
 }
 
+/// What is on stock right now, at what it cost: filament left on the spools, finished pieces and
+/// packaging. `no_price` counts what is there without a price, so the value is too low.
+fn stock(db: &Db) -> DbResult<Value> {
+    let spools: Vec<_> = db.spools(false)?.into_iter().filter(|s| !s.archived && s.remaining_g() > 0.0).collect();
+    let filament = round2(spools.iter().map(|s| s.remaining_g() * s.purchase_per_g()).sum());
+    let (pieces, parts, selling) = db.parts_on_stock()?;
+    let materials: Vec<_> = db.packaging()?.into_iter().filter(|m| !m.archived && m.stock > 0.0).collect();
+    let packaging = round2(materials.iter().map(|m| m.stock * m.price).sum());
+    Ok(json!({
+        "total": round2(filament + parts + packaging),
+        "filament": {
+            "value": filament,
+            "spools": spools.len(),
+            "grams": spools.iter().map(|s| s.remaining_g()).sum::<f64>(),
+            "no_price": spools.iter().filter(|s| s.price <= 0.0).count(),
+        },
+        "parts": {
+            "value": parts,
+            "pieces": pieces,
+            "selling": selling,
+            "no_price": db.products()?.iter().filter(|p| p.stock > 0 && p.cost <= 0.0).count(),
+        },
+        "packaging": {
+            "value": packaging,
+            "materials": materials.len(),
+            "no_price": materials.iter().filter(|m| m.price <= 0.0).count(),
+        },
+    }))
+}
+
 /// Revenue, costs and profit of a month ("2027-01") or a year ("2027").
 pub fn summary(db: &Db, period: &str, today: NaiveDate) -> DbResult<Value> {
     let bad = || "Ungültiger Zeitraum".to_string();
@@ -487,6 +517,7 @@ pub fn summary(db: &Db, period: &str, today: NaiveDate) -> DbResult<Value> {
         "settings": db.finance_settings(),
         "sandbox": ebay.sandbox,
         "filament_bought": round2(filament),
+        "stock": stock(db)?,
         "open_orders": { "count": notes.open_orders, "value": round2(notes.open_value) },
         "missing": { "cost": count(&notes.no_cost), "postage": count(&notes.no_postage), "packaging": count(&notes.no_packaging) },
     }))
@@ -592,6 +623,33 @@ mod tests {
         assert_eq!((cost(&month(), "verpackung"), &month()["missing"]["packaging"]), (0.6, &json!(1)));
         db.save_finance_settings(&FinanceSettings { packaging: 0.8 }).unwrap();
         assert_eq!((cost(&month(), "verpackung"), &month()["missing"]["packaging"]), (1.4, &json!(0)));
+    }
+
+    #[test]
+    fn value_of_the_stock() {
+        use crate::db::SpoolInput;
+        use crate::orders::ProductInput;
+        use crate::packaging::MaterialInput;
+        let db = Db::open_memory();
+        assert_eq!(stock(&db).unwrap()["total"], 0.0);
+        db.create_spools(&SpoolInput { price: 20.0, ..Default::default() }).unwrap();
+        let half = db.create_spools(&SpoolInput { price: 30.0, ..Default::default() }).unwrap()[0];
+        db.c().execute("UPDATE spools SET used_g = 500, dry_cost_g = 0.01 WHERE id = ?1", params![half]).unwrap();
+        db.create_spools(&SpoolInput::default()).unwrap();
+        let old = db.create_spools(&SpoolInput { price: 99.0, ..Default::default() }).unwrap()[0];
+        db.c().execute("UPDATE spools SET archived = 1 WHERE id = ?1", params![old]).unwrap();
+        db.create_product(&ProductInput { name: "Vase".into(), price: 12.0, cost: 2.5, stock: Some(4), ..Default::default() }).unwrap();
+        db.create_product(&ProductInput { name: "Ausverkauft".into(), price: 12.0, cost: 2.5, ..Default::default() }).unwrap();
+        db.create_packaging(&MaterialInput { name: "Karton".into(), stock: 10.0, price: 0.6, ..Default::default() }).unwrap();
+        db.create_packaging(&MaterialInput { name: "Klebeband".into(), stock: -3.0, price: 1.0, ..Default::default() }).unwrap();
+
+        let v = stock(&db).unwrap();
+        assert_eq!(v["filament"], json!({ "value": 35.0, "spools": 3, "grams": 2500.0, "no_price": 1 }));
+        assert_eq!(v["parts"], json!({ "value": 10.0, "pieces": 4, "selling": 48.0, "no_price": 0 }));
+        assert_eq!(v["packaging"], json!({ "value": 6.0, "materials": 1, "no_price": 0 }));
+        assert_eq!(v["total"], 51.0);
+        // what is on stock is not a cost
+        assert_eq!(summary(&db, "2027-01", d("2027-01-31")).unwrap()["costs"], 0.0);
     }
 
     #[test]

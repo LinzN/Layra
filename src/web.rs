@@ -2472,18 +2472,9 @@ async fn inventory(State(st): State<AppState>, Query(q): Query<InventoryQuery>) 
     let ebay = st.db.ebay_products()?;
     let etsy = st.db.etsy_products()?;
     let mut items = Vec::new();
-    let (mut pieces, mut cost, mut value) = (0, 0.0, 0.0);
+    let (pieces, cost, value) = st.db.parts_on_stock()?;
     for p in st.db.products()? {
         let variants = st.db.variants(p.id)?;
-        if p.stock > 0 {
-            pieces += p.stock;
-            cost += p.cost * p.stock as f64;
-            value += if variants.is_empty() {
-                p.price * p.stock as f64
-            } else {
-                variants.iter().map(|x| x.price_or(p.price) * x.stock as f64).sum()
-            };
-        }
         let mut v = json!(p);
         v["variant_attrs"] = json!(st.db.variant_attrs(p.id));
         v["variants"] = json!(variants);
@@ -2496,8 +2487,8 @@ async fn inventory(State(st): State<AppState>, Query(q): Query<InventoryQuery>) 
     Ok(Json(json!({
         "items": items,
         "pieces": pieces,
-        "cost": (cost * 100.0).round() / 100.0,
-        "value": (value * 100.0).round() / 100.0,
+        "cost": cost,
+        "value": value,
         "moves": st.db.stock_moves(q.product, if q.product.is_some() { 500 } else { 100 })?,
     })))
 }
