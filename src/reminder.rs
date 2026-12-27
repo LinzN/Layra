@@ -60,6 +60,8 @@ impl Point {
             (t.order_id.to_string(), format!("#order-{}", t.order_id))
         } else if let Some(m) = t.packaging_id {
             (format!("verpackung-{m}"), "#packaging".to_string())
+        } else if t.material.is_some() {
+            ("material".to_string(), "#settings".to_string())
         } else {
             (format!("artikel-{}-{}", t.product_id.unwrap_or(0), t.job_id.unwrap_or(0)), "#products".to_string())
         };

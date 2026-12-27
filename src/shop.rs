@@ -317,7 +317,8 @@ pub fn estimate(
             labor_minutes: shop.labor_minutes,
             extras: 0.0,
             quantity: qty,
-            // learned from measured prints of this material, else the settings
+            // learned from measured prints of this material, else the settings (the heater: its
+            // rated power if the material needs it)
             power_w: learned.printer_w,
             heater_w: None,
             learned_heater_w: learned.heater_w,

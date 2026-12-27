@@ -352,7 +352,7 @@ Unter **Modelle** liegt deine Modell-Bibliothek: alle STL-, 3MF-, OBJ- und AMF-D
 
 Mit dem Kalkulator rechnest du einen Preis für einen Druck aus, **bevor** du druckst, z. B. für eine Kundenanfrage.
 
-1. **Bezeichnung**, Druckdauer aus dem Slicer, **Stück pro Druck**, Arbeitszeit (Nacharbeit, Verpacken), Extras (Magnete, Schrauben …), auf welchem **Drucker**, mit welchem **Material** und ob mit **aktivem Cover** gedruckt wird (Standard: wie beim Drucker eingestellt) (ohne Auswahl gilt das Material der ersten gewählten Spule). Das Feld **Bauraumheizung Ø (W)** bleibt leer, dann rechnet Layra mit dem gelernten Wert. 0 heißt ohne Heizung, eine Zahl gilt fest.
+1. **Bezeichnung**, Druckdauer aus dem Slicer, **Stück pro Druck**, Arbeitszeit (Nacharbeit, Verpacken), Extras (Magnete, Schrauben …), auf welchem **Drucker**, mit welchem **Material** und ob mit **aktivem Cover** gedruckt wird (Standard: wie beim Drucker eingestellt) (ohne Auswahl gilt das Material der ersten gewählten Spule). Das Feld **Bauraumheizung Ø (W)** bleibt leer, dann rechnet Layra mit dem gelernten Wert, oder mit der Nennleistung, solange für ein Material wie ABS noch nichts gelernt ist. 0 heißt ohne Heizung, eine Zahl gilt fest.
 2. **Filament**: Spule wählen (dann gilt ihr Preis) oder frei mit Preis pro kg, dazu die Grammzahl aus dem Slicer.
 3. **Verkauf über**: *eBay* (Standard), *Etsy* oder *direkt*. Bei eBay und Etsy schlägt Layra die Gebühren auf den Preis auf, damit deine Marge nach Abzug der Gebühren gleich bleibt. Die Plattformen berechnen ihre Gebühren auch auf den Versand, deshalb wählst du darunter die **Versandart** (Standard: die günstigste) oder trägst den **Versandpreis** ein, den der Käufer zahlt. Jedes Stück zählt als ein Verkauf. Die Gebührensätze kommen aus Einstellungen → eBay bzw. Etsy.
 
@@ -375,6 +375,8 @@ Ab **3 Drucken** nimmt Layra den Durchschnitt (Wattstunden ÷ Druckstunden der l
 4. die eingetragene Leistung des Druckers, sonst die Ø Leistung aus den Einstellungen
 
 Drucke mit und ohne aktives Cover lernt Layra getrennt, weil das Cover mehr Strom braucht. Gibt es mit Cover noch keine 3 gemessenen Drucke, nimmt Layra die eingetragene Leistung plus die Cover-Leistung. Die Heizung lernt Layra nur pro Material (Schritt 1 und 2), weil sie bei PLA meist aus ist und bei PETG oder ABS läuft. Eine Spule muss dem Druck nicht zugeordnet sein: Das Material nimmt Layra dann aus der Meldung des Druckers (RFID oder Touchscreen) oder aus dem Dateinamen, etwa „Platte_PLA_4h18m.gcode“. Ohne erkennbares Material zählt der Druck nur für den Drucker, in der Tabelle in der Zeile „alle“. Unter dem Strom im Ergebnis steht, welche Leistung verwendet wurde und woher sie kommt, z. B. „Drucker Ø 140 W (gelernt: Snapmaker U1, PETG, 3 Drucke)“. Die Tabelle **Gelernter Stromverbrauch** unten im Kalkulator zeigt alle gelernten Werte.
+
+Braucht ein Material die Bauraumheizung (Haken unter **Einstellungen → Materialien**, bei ABS und ASA schon gesetzt), rechnet Layra ihre **Nennleistung** ein, solange für das Material noch nichts gelernt ist. Danach gilt nur noch der gelernte Wert. Die Nennleistung steht unter **Einstellungen → Drucker**. Ohne gewählten Drucker, also auch im Shop, nimmt Layra die höchste. Fehlt sie, warnt Layra im Kalkulator und in der Kalkulation des Auftrags, und unter **Zu tun** steht „Nennleistung der Bauraumheizung eintragen“, sobald du so ein Filament im Lager hast.
 
 Die Preisschätzung im Shop (Druckservice) nutzt dieselben Werte für das gewählte Material, über alle Drucker.
 
@@ -597,7 +599,7 @@ Oben auf der Seite **Aufträge** und auf der Seite **Drucker** steht, was gerade
 
 Die Frist kommt bei eBay-Bestellungen von eBay („Versand bis“), sonst rechnet Layra sie aus (Einstellungen → Automatik).
 
-Auch Artikel stehen dort und auf der Seite **Artikel**, wenn sie dich brauchen: **Nachdrucken**, wenn der Mindestbestand unterschritten ist, **Druck einlagern**, wenn Layra die Variante nicht erkannt hat oder nicht weiß, ob ein Druck gelungen ist, und **eBay-Angebot prüfen**, wenn eBay etwas abgelehnt hat. Geht Verpackungsmaterial aus, steht dort **Nachkaufen**.
+Auch Artikel stehen dort und auf der Seite **Artikel**, wenn sie dich brauchen: **Nachdrucken**, wenn der Mindestbestand unterschritten ist, **Druck einlagern**, wenn Layra die Variante nicht erkannt hat oder nicht weiß, ob ein Druck gelungen ist, und **eBay-Angebot prüfen**, wenn eBay etwas abgelehnt hat. Geht Verpackungsmaterial aus, steht dort **Nachkaufen**. Fehlt die Nennleistung der Bauraumheizung für ABS oder ASA, steht auch das dort.
 
 ### Erinnerung per E-Mail
 
@@ -1001,6 +1003,8 @@ Bei Shellys ab Gen2 (auch dem PM Mini Gen3) ist `GERÄT` das MQTT-Präfix aus de
 ### Materialien
 
 Dichten für die Umrechnung von Millimetern in Gramm (PLA 1,24 g/cm³ …). Neue Materialien kannst du hinzufügen.
+
+**Bauraumheizung nötig**: Mit diesem Haken rechnen Kalkulator und Shop die Heizung ein, auch wenn Layra ihren Verbrauch für das Material noch nicht gelernt hat (siehe Kalkulator → Gelernter Stromverbrauch). Bei ABS und ASA und ihren Varianten (z. B. ABS+, ASA-CF) ist er schon gesetzt.
 
 ### Firma & Rechnung
 

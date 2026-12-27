@@ -111,6 +111,9 @@ pub struct ItemCalcResult {
     pub printer_w: f64,
     pub heater_w: f64,
     pub printer_basis: String,
+    pub heater_basis: String,
+    /// The material needs the chamber heater, but its power is not known.
+    pub heater_missing: bool,
     pub wear: f64,
     pub failure: f64,
     pub labor: f64,
@@ -148,6 +151,11 @@ impl ItemCalc {
     }
 }
 
+/// Material with the most grams.
+fn main_material(filaments: &[Filament]) -> Option<String> {
+    filaments.iter().filter(|f| !f.material.is_empty()).max_by(|a, b| a.grams.total_cmp(&b.grams)).map(|f| f.material.clone())
+}
+
 /// Calculation of a tracked print from its real data.
 pub fn from_job(db: &Db, job: &crate::db::Job, quantity: u32) -> DbResult<ItemCalc> {
     let mut filaments = Vec::new();
@@ -161,6 +169,15 @@ pub fn from_job(db: &Db, job: &crate::db::Job, quantity: u32) -> DbResult<ItemCa
             color: spool.map(|s| s.color_hex).unwrap_or_default(),
         });
     }
+    // without a spool: what the printer reported, else the file name
+    let material = match (main_material(&filaments), db.job_material(job.id)?) {
+        (Some(m), _) => m,
+        (None, m) if !m.is_empty() => m,
+        _ => {
+            let known: Vec<String> = db.materials()?.into_iter().map(|m| m.name.to_uppercase()).collect();
+            crate::power_stats::material_from_name(&job.filename, &known).unwrap_or_default()
+        }
+    };
     let channel = if db.ebay_settings().fee_all_orders { "ebay" } else { "direkt" };
     Ok(ItemCalc {
         source: "druck".into(),
@@ -168,6 +185,7 @@ pub fn from_job(db: &Db, job: &crate::db::Job, quantity: u32) -> DbResult<ItemCa
         quantity,
         filaments,
         printer: job.printer.clone(),
+        material,
         cover: Some(job.cover),
         channel: channel.into(),
         shipping: if channel == "ebay" { db.cheapest_shipping() } else { 0.0 },
@@ -189,7 +207,7 @@ pub fn compute(db: &Db, c: &ItemCalc) -> ItemCalcResult {
         power_w: None,
         heater_w: c.heater_w,
         printer: Some(c.printer.clone()).filter(|p| !p.is_empty()),
-        material: Some(c.material.clone()).filter(|m| !m.is_empty()),
+        material: Some(c.material.clone()).filter(|m| !m.is_empty()).or_else(|| main_material(&c.filaments)),
         cover: c.cover,
         ..CalcRequest::default()
     };
@@ -223,6 +241,8 @@ pub fn compute(db: &Db, c: &ItemCalc) -> ItemCalcResult {
         printer_w: r.printer_w,
         heater_w: r.heater_w,
         printer_basis: r.printer_basis,
+        heater_basis: r.heater_basis,
+        heater_missing: r.heater_missing,
         wear: r.wear,
         failure: r.failure,
         labor: r.labor,

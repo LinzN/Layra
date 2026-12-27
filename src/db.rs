@@ -40,7 +40,9 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 CREATE TABLE IF NOT EXISTS materials (
     name    TEXT PRIMARY KEY COLLATE NOCASE,
-    density REAL NOT NULL
+    density REAL NOT NULL,
+    -- needs a heated chamber, empty = from the name (ABS, ASA)
+    heater  INTEGER
 );
 CREATE TABLE IF NOT EXISTS spools (
     id            INTEGER PRIMARY KEY,
@@ -225,6 +227,13 @@ impl SpoolInput {
 pub struct Material {
     pub name: String,
     pub density: f64,
+    /// Only prints well in a heated chamber.
+    pub heater: bool,
+}
+
+/// ABS and ASA with all their variants ("ABS+", "ASA-CF", "PC-ABS") need a heated chamber.
+fn heater_by_name(material: &str) -> bool {
+    material.split(|c: char| !c.is_alphanumeric()).any(|w| w.eq_ignore_ascii_case("ABS") || w.eq_ignore_ascii_case("ASA"))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -638,6 +647,7 @@ impl Db {
         // Migrations for databases created by older versions.
         for (table, column, def) in [
             ("printers", "heater_w", "REAL"),
+            ("materials", "heater", "INTEGER"),
             ("jobs", "heater_wh", "REAL NOT NULL DEFAULT 0"),
             ("jobs", "last_sample", "REAL"),
             ("printers", "meter_topic", "TEXT NOT NULL DEFAULT ''"),
@@ -739,22 +749,38 @@ impl Db {
 
     pub fn materials(&self) -> DbResult<Vec<Material>> {
         let c = self.c();
-        let mut st = c.prepare("SELECT name, density FROM materials ORDER BY name").map_err(err)?;
+        let mut st = c.prepare("SELECT name, density, heater FROM materials ORDER BY name").map_err(err)?;
         let rows = st
-            .query_map([], |r| Ok(Material { name: r.get(0)?, density: r.get(1)? }))
+            .query_map([], |r| {
+                let name: String = r.get(0)?;
+                let heater = r.get::<_, Option<i64>>(2)?.map_or_else(|| heater_by_name(&name), |h| h != 0);
+                Ok(Material { name, density: r.get(1)?, heater })
+            })
             .map_err(err)?;
         rows.collect::<Result<_, _>>().map_err(err)
     }
 
-    pub fn upsert_material(&self, m: &Material) -> DbResult<()> {
-        if m.name.trim().is_empty() || m.density <= 0.0 {
+    /// Whether a material needs a heated chamber (set in the settings, else from its name).
+    pub fn needs_heater(&self, material: &str) -> DbResult<bool> {
+        let set: Option<i64> = self
+            .c()
+            .query_row("SELECT heater FROM materials WHERE name = ?1", params![material.trim()], |r| r.get(0))
+            .optional()
+            .map_err(err)?
+            .flatten();
+        Ok(set.map_or_else(|| heater_by_name(material), |h| h != 0))
+    }
+
+    /// `heater`: `None` = leave it as it is.
+    pub fn upsert_material(&self, name: &str, density: f64, heater: Option<bool>) -> DbResult<()> {
+        if name.trim().is_empty() || density <= 0.0 {
             return Err("Ungültiges Material".into());
         }
         self.c()
             .execute(
-                "INSERT INTO materials (name, density) VALUES (?1, ?2)
-                 ON CONFLICT(name) DO UPDATE SET density = excluded.density",
-                params![m.name.trim(), m.density],
+                "INSERT INTO materials (name, density, heater) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(name) DO UPDATE SET density = excluded.density, heater = COALESCE(excluded.heater, materials.heater)",
+                params![name.trim(), density, heater.map(i64::from)],
             )
             .map_err(err)?;
         Ok(())
@@ -1044,6 +1070,11 @@ impl Db {
             .execute("UPDATE jobs SET material = ?2 WHERE id = ?1 AND material = ''", params![id, material])
             .map_err(err)?;
         Ok(())
+    }
+
+    /// Material the printer reported for a print (empty = unknown).
+    pub fn job_material(&self, id: i64) -> DbResult<String> {
+        self.c().query_row("SELECT material FROM jobs WHERE id = ?1", params![id], |r| r.get(0)).map_err(err)
     }
 
     /// Finished prints of at least `min_seconds` (for the learned power hint).

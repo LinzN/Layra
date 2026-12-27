@@ -8,9 +8,10 @@
 //!
 //! Averages are weighted by print time (total Wh ÷ total hours). Fallback order:
 //! printer + material → material (all printers) → printer → configured power. The chamber
-//! heater is learned per material only (printer + material → material).
+//! heater is learned per material only (printer + material → material); until then a material
+//! that needs it (ABS, ASA) counts with the heater's rated power.
 
-use crate::db::{Db, DbResult};
+use crate::db::{Db, DbResult, Printer};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -181,6 +182,8 @@ pub struct Guess {
     pub printer_basis: String,
     pub heater_w: Option<f64>,
     pub heater_basis: String,
+    /// The material needs the heater, but nothing is learned and no rated power is set.
+    pub heater_missing: bool,
 }
 
 /// Measured prints from the database.
@@ -238,6 +241,51 @@ pub fn material_from_name(filename: &str, known: &[String]) -> Option<String> {
     found.cloned()
 }
 
+/// Highest rated power of the chamber heaters: on the given printer, else on any.
+fn rated_heater(db: &Db, printer: Option<&Printer>) -> DbResult<Option<f64>> {
+    let rated = |p: &Printer| p.heater_w.filter(|w| *w > 0.0);
+    Ok(match printer {
+        Some(p) => rated(p),
+        None => db.printers()?.iter().filter_map(rated).max_by(f64::total_cmp),
+    })
+}
+
+/// Learned values for a print. While nothing is learned about the heater, a material that
+/// needs it counts with the rated power.
+pub fn guess(db: &Db, printer: Option<&str>, material: Option<&str>, cover: Option<bool>) -> Guess {
+    let mut g = stats(db).lookup(printer, material, cover);
+    let Some(m) = material.map(str::trim).filter(|m| !m.is_empty() && g.heater_w.is_none()) else { return g };
+    let known = printer.and_then(|p| db.printer(p).ok().flatten());
+    match db.needs_heater(m).and_then(|needed| Ok((needed, rated_heater(db, known.as_ref())?))) {
+        Ok((true, Some(w))) => {
+            g.heater_w = Some(w);
+            g.heater_basis = format!("Nennleistung, für {m} noch nichts gelernt");
+        }
+        Ok((true, None)) => g.heater_missing = true,
+        Ok((false, _)) => {}
+        Err(e) => tracing::error!("chamber heater: {e}"),
+    }
+    g
+}
+
+/// Materials on the shelf that need the heater while nobody knows its power.
+pub fn heater_gaps(db: &Db) -> DbResult<Vec<String>> {
+    if db.printers()?.is_empty() || rated_heater(db, None)?.is_some() {
+        return Ok(Vec::new());
+    }
+    let mut found: Vec<String> = Vec::new();
+    for s in db.spools(false)?.iter().filter(|s| s.remaining_g() > 0.0) {
+        if !found.iter().any(|m| m.eq_ignore_ascii_case(&s.material)) && db.needs_heater(&s.material)? {
+            found.push(s.material.clone());
+        }
+    }
+    if !found.is_empty() {
+        let st = stats(db);
+        found.retain(|m| st.lookup(None, Some(m), None).heater_w.is_none());
+    }
+    Ok(found)
+}
+
 /// Calculator request with learned power filled in, and the result with its basis.
 /// A power given in the request wins; the printer's own configured power comes next only
 /// when nothing was learned.
@@ -245,7 +293,7 @@ pub fn calculate(db: &Db, req: &crate::calc::CalcRequest, settings: &crate::calc
     let printer = req.printer.as_deref().and_then(|p| db.printer(p).ok().flatten());
     // with a printer chosen and no answer, its current cover setting counts
     let cover = req.cover.or(printer.as_ref().map(|p| p.cover));
-    let g = stats(db).lookup(req.printer.as_deref(), req.material.as_deref(), cover);
+    let g = guess(db, req.printer.as_deref(), req.material.as_deref(), cover);
     let mut r = req.clone();
     let mut printer_basis = String::new();
     if r.power_w.is_none() {
@@ -279,6 +327,7 @@ pub fn calculate(db: &Db, req: &crate::calc::CalcRequest, settings: &crate::calc
     };
     res.printer_basis = shown(printer_basis);
     res.heater_basis = shown(heater_basis);
+    res.heater_missing = req.heater_w.is_none() && g.heater_missing;
     res
 }
 
@@ -344,6 +393,53 @@ mod tests {
         // a heater power given by hand wins
         let r = calculate(&db, &crate::calc::CalcRequest { heater_w: Some(0.0), ..req }, &crate::calc::Settings::default());
         assert!((r.energy_kwh - 0.45).abs() < 1e-6, "{r:?}");
+    }
+
+    #[test]
+    fn rated_heater_until_learned() {
+        use crate::db::{MeterConfig, SpoolInput};
+        let db = Db::open_memory();
+        let panda = MeterConfig { topic: "panda".into(), energy_unit: "Wh".into(), ..MeterConfig::default() };
+        let set = |w: Option<f64>| db.update_printer("u1", "U1", Some(100.0), w, &MeterConfig::default(), &panda).unwrap();
+        let calc = |material: &str, heater_w: Option<f64>| {
+            let req = crate::calc::CalcRequest { hours: 1.0, material: Some(material.into()), heater_w, ..Default::default() };
+            calculate(&db, &req, &crate::calc::Settings::default())
+        };
+        set(None);
+        db.create_spools(&SpoolInput { material: "asa".into(), initial_g: 1000.0, ..SpoolInput::default() }).unwrap();
+        // needed, but nobody knows the power
+        let r = calc("ASA", None);
+        assert!(r.heater_missing && r.heater_w == 0.0, "{r:?}");
+        assert!(!calc("ASA", Some(0.0)).heater_missing && !calc("PLA", None).heater_missing);
+        assert_eq!(heater_gaps(&db).unwrap(), ["asa"]);
+        set(Some(300.0));
+        assert!(heater_gaps(&db).unwrap().is_empty());
+        for m in ["ABS", "asa", "ABS+", "PC-ABS"] {
+            let r = calc(m, None);
+            assert_eq!((r.heater_w, r.heater_missing), (300.0, false), "{m}");
+        }
+        assert_eq!((calc("PLA", None).heater_w, calc("ABS", Some(50.0)).heater_w), (0.0, 50.0));
+        // a printer without a heater
+        db.update_printer("m5", "M5", None, None, &MeterConfig::default(), &MeterConfig::default()).unwrap();
+        assert!(guess(&db, Some("m5"), Some("ABS"), None).heater_missing);
+        // set per material, saving only the density keeps it
+        db.upsert_material("PC", 1.2, Some(true)).unwrap();
+        db.upsert_material("abs", 1.04, Some(false)).unwrap();
+        db.upsert_material("PC", 1.21, None).unwrap();
+        assert_eq!((calc("PC", None).heater_w, calc("ABS", None).heater_w), (300.0, 0.0));
+        // from the third measured print on only the learned value counts
+        for n in 1..=3 {
+            assert_eq!(calc("ASA", None).heater_w, 300.0, "{n}");
+            let id = db.create_job("u1", "box_ASA_1h.gcode", Some(0)).unwrap();
+            db.update_job_progress(id, 0.0, 3600.0, Some(0)).unwrap();
+            db.add_heater_meter_energy(id, 120.0).unwrap();
+            db.finish_job(id, "finished").unwrap();
+        }
+        let r = calc("ASA", None);
+        assert!((r.heater_w - 120.0).abs() < 1e-9, "{r:?}");
+        assert_eq!(r.heater_basis, "ASA, 3 Drucke");
+        set(None);
+        assert!(heater_gaps(&db).unwrap().is_empty());
     }
 
     #[test]

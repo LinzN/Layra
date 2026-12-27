@@ -675,7 +675,7 @@ function dueBadge(iso) {
 // `room`: some rows have a button that ticks the step off
 function todoRow(t, room) {
   const src = { shop: "Shop", ebay: "eBay", etsy: "Etsy" }[t.source];
-  const row = `<a class="todo" href="${t.order_id ? `#order-${t.order_id}` : t.packaging_id ? "#packaging" : "#products"}"${!t.product_id ? "" : ` data-article="${t.product_id}" data-key="${t.key}" data-job="${t.job_id || ""}"`}><span class="dot t-${t.state}"></span>
+  const row = `<a class="todo" href="${t.order_id ? `#order-${t.order_id}` : t.packaging_id ? "#packaging" : t.material ? "#settings" : "#products"}"${!t.product_id ? "" : ` data-article="${t.product_id}" data-key="${t.key}" data-job="${t.job_id || ""}"`}><span class="dot t-${t.state}"></span>
     <span><strong>${esc(t.title)}</strong>${t.hint || t.warn ? `<span class="small muted">${esc(t.hint)}${t.warn ? ` <span style="color:var(--warn)">${esc(t.warn)}.</span>` : ""}</span>` : ""}</span>
     <span class="to">${esc(t.name || "ohne Titel")}<span class="small muted">${[t.number, t.customer, src].filter(Boolean).map(esc).join(" · ")}</span></span>
     ${dueBadge(t.due)}</a>`;
@@ -2427,6 +2427,10 @@ function itemDialog(orderId, it) {
     }}]);
 }
 
+// The power of the chamber heater is a guess or not known at all.
+const heaterNote = (r) => r.heater_missing ? `<p class="small" style="color:var(--warn);margin:0 0 6px">Dieses Material braucht die Bauraumheizung, ihr Strom fehlt aber im Preis. Trag unter <a href="#settings">Einstellungen</a> → Drucker ihre Nennleistung ein.</p>`
+  : (r.heater_basis || "").startsWith("Nennleistung") ? `<div class="small muted" style="margin:-2px 0 6px">Heizung: ${esc(r.heater_basis)}</div>` : "";
+
 // Internal calculation of a position: shows how the price came about and lets you put in the
 // real values from the slicer. Never shown on quotes, invoices or eBay.
 async function itemCalcDialog(itemId) {
@@ -2484,6 +2488,7 @@ async function itemCalcDialog(itemId) {
         ${row(`Druckzeit`, hm(c.hours))}
         ${row(`Filament (${grams(n.filament_grams)})`, eur(n.filament))}
         ${row(`Strom (${num(n.energy_kwh, 2)} kWh, Drucker Ø ${num(n.printer_w, 0)} W${n.heater_w > 0 ? `, Heizung ${num(n.heater_w, 0)} W` : ""})`, eur(n.electricity))}
+        ${heaterNote(n)}
         ${row("Verschleiß", eur(n.wear))}
         ${row("Fehldruck-Puffer", eur(n.failure))}
         ${row("Arbeitszeit", eur(n.labor))}
@@ -4752,7 +4757,7 @@ views.calc = async () => {
           <label class="f">Drucker<select data-s="printer"><option value="">beliebig</option>${cprinters.map((p) => `<option value="${esc(p.name)}" ${p.name === c.printer ? "selected" : ""}>${esc(p.display_name || p.name)}</option>`).join("")}</select></label>
           <label class="f">Material<select data-s="material"><option value="">${autoMat() ? "aus Spule (" + esc(autoMat()) + ")" : "–"}</option>${cmats.map((m) => `<option ${m.name === c.material ? "selected" : ""}>${esc(m.name)}</option>`).join("")}</select></label>
           <label class="f">Aktives Cover<select data-cv><option value="">${(() => { const pr = cprinters.find((p) => p.name === c.printer); return pr ? "wie Drucker (" + (pr.cover ? "mit" : "ohne") + ")" : "egal"; })()}</option><option value="1" ${c.cover === true ? "selected" : ""}>mit Cover</option><option value="0" ${c.cover === false ? "selected" : ""}>ohne Cover</option></select></label>
-          <label class="f">Bauraumheizung Ø (W)<input type="number" min="0" step="10" data-h value="${c.heater_w}" placeholder="automatisch" title="leer = aus früheren Drucken gelernt, 0 = ohne Heizung"></label>
+          <label class="f">Bauraumheizung Ø (W)<input type="number" min="0" step="10" data-h value="${c.heater_w}" placeholder="automatisch" title="leer = aus früheren Drucken gelernt, sonst bei ABS, ASA usw. die Nennleistung, 0 = ohne Heizung"></label>
           <label class="f" title="eBay und Etsy berechnen ihre Gebühren auf Preis + Versand. Layra schlägt sie auf, damit deine Marge bleibt.">Verkauf über<select data-ch>${[["ebay", "eBay"], ["etsy", "Etsy"], ["direkt", "direkt (ohne Gebühren)"]].map(([k, t]) => `<option value="${k}" ${c.channel === k ? "selected" : ""}>${t}</option>`).join("")}</select></label>
           ${c.channel !== "direkt" ? `<label class="f" title="Was der Käufer für den Versand zahlt. Die Gebühren fallen auch darauf an.">Versand${smethods.length ? `<select data-shm><option value="">eigener Betrag</option>${smethods.map((m) => `<option value="${m.id}" ${String(m.id) === String(c.shipping_id) ? "selected" : ""}>${esc(m.name)} (${eur(m.price)})</option>`).join("")}</select>` : ""}</label>
           <label class="f">Versandpreis (€)<input type="number" min="0" step="0.01" data-shp value="${c.shipping}" ${c.shipping_id ? "disabled" : ""}></label>` : ""}
@@ -4775,7 +4780,7 @@ views.calc = async () => {
           <td class="num">${x.printer_w != null ? num(x.printer_w, 0) + " W" : `<span class="muted">–</span>`} <span class="small muted">(${x.printer_prints} Drucke)</span></td>
           <td class="num">${!x.material ? `<span class="muted" title="Die Heizung lernt Layra nur pro Material">–</span>` : x.heater_w != null ? num(x.heater_w, 0) + " W" + ` <span class="small muted">(${x.heater_prints} Drucke)</span>` : `<span class="muted">–</span> <span class="small muted">(${x.heater_prints} Drucke)</span>`}</td></tr>`).join("")}</tbody></table>`
         : `<div class="muted small">${pstats.finished ? `${pstats.finished} fertige Drucke ab 15 Minuten, aber keiner davon mit Messwerten. Richte unter Einstellungen → Strommessgeräte ein Messgerät ein, dann lernt Layra ab dem nächsten Druck.` : "Noch keine fertigen Drucke ab 15 Minuten."}</div>`}
-      <div class="small muted" style="margin-top:10px">Layra lernt aus fertigen Drucken ab 15 Minuten, deren Strom ein Messgerät gemessen hat (Drucker bzw. eigenes Messgerät der Bauraumheizung). Ab ${pstats.min_prints} Drucken nimmt der Kalkulator und die Preisschätzung im Shop den Durchschnitt statt der eingetragenen Leistung: erst für Drucker und Material, dann für das Material auf allen Druckern, dann für den Drucker. Die Heizung wird nur pro Material gelernt. Drucke mit und ohne aktives Cover zählen getrennt. Eine Spule muss nicht zugeordnet sein: Das Material kommt dann vom Drucker oder aus dem Dateinamen (z. B. „Box_PLA_1h.gcode“), sonst zählt der Druck nur in der Zeile „alle“.</div>
+      <div class="small muted" style="margin-top:10px">Layra lernt aus fertigen Drucken ab 15 Minuten, deren Strom ein Messgerät gemessen hat (Drucker bzw. eigenes Messgerät der Bauraumheizung). Ab ${pstats.min_prints} Drucken nimmt der Kalkulator und die Preisschätzung im Shop den Durchschnitt statt der eingetragenen Leistung: erst für Drucker und Material, dann für das Material auf allen Druckern, dann für den Drucker. Die Heizung wird nur pro Material gelernt. Bis dahin zählt bei Materialien, die sie brauchen (Einstellungen → Materialien), ihre Nennleistung. Drucke mit und ohne aktives Cover zählen getrennt. Eine Spule muss nicht zugeordnet sein: Das Material kommt dann vom Drucker oder aus dem Dateinamen (z. B. „Box_PLA_1h.gcode“), sonst zählt der Druck nur in der Zeile „alle“.</div>
     </div>`;
   const recalc = async () => {
     const body = { ...c, shipping: c.channel === "direkt" ? 0 : +c.shipping || 0, heater_w: c.heater_w === "" ? null : +c.heater_w, printer: c.printer || null, material: c.material || autoMat() || null,
@@ -4785,7 +4790,8 @@ views.calc = async () => {
     $("#result").innerHTML = `<h3>Ergebnis</h3>
       ${row("Filament (" + grams(r.filament_grams) + ")", eur(r.filament))}
       ${row("Strom (" + num(r.energy_kwh, 2) + " kWh" + (r.heater_w > 0 ? " inkl. Heizung" : "") + ")", eur(r.electricity))}
-      <div class="small muted" style="margin:-2px 0 6px">Drucker Ø ${num(r.printer_w, 0)} W ${r.printer_basis.startsWith("Einstellungen") ? `(${esc(r.printer_basis)})` : r.printer_basis ? `<span title="Durchschnitt gemessener Drucke">(gelernt: ${esc(r.printer_basis)})</span>` : "(Einstellungen)"}${r.heater_w > 0 || r.heater_basis ? ` · Heizung Ø ${num(r.heater_w, 0)} W ${r.heater_basis ? `<span title="Durchschnitt gemessener Drucke">(gelernt: ${esc(r.heater_basis)})</span>` : "(eingegeben)"}` : ""}</div>
+      <div class="small muted" style="margin:-2px 0 6px">Drucker Ø ${num(r.printer_w, 0)} W ${r.printer_basis.startsWith("Einstellungen") ? `(${esc(r.printer_basis)})` : r.printer_basis ? `<span title="Durchschnitt gemessener Drucke">(gelernt: ${esc(r.printer_basis)})</span>` : "(Einstellungen)"}${r.heater_w > 0 || r.heater_basis ? ` · Heizung Ø ${num(r.heater_w, 0)} W ${r.heater_basis.startsWith("Nennleistung") ? `(${esc(r.heater_basis)})` : r.heater_basis ? `<span title="Durchschnitt gemessener Drucke">(gelernt: ${esc(r.heater_basis)})</span>` : "(eingegeben)"}` : ""}</div>
+      ${r.heater_missing ? heaterNote(r) : ""}
       ${row("Verschleiß Drucker", eur(r.wear))}
       ${row("Fehldruck-Puffer", eur(r.failure), "Aufschlag auf Filament, Strom und Verschleiß")}
       ${row("Arbeitszeit", eur(r.labor))}
@@ -4863,7 +4869,7 @@ function showCodes(codes) {
 views.settings = async () => {
   loadStatus();
   const view = $("#view");
-  const [{ settings: s, printers }, mats, comp, shop, ms, tp] = await Promise.all([api("/settings"), api("/materials"), api("/company"), api("/shop-settings"), api("/mail-settings"), api("/throughput")]);
+  const [{ settings: s, printers }, mats, comp, shop, ms, tp, pstats] = await Promise.all([api("/settings"), api("/materials"), api("/company"), api("/shop-settings"), api("/mail-settings"), api("/throughput"), api("/power-stats")]);
   const tl = tp.learned;
   const [eb, ai, et, au] = await Promise.all([api("/ebay-settings"), api("/ai-settings"), api("/etsy-settings"), api("/automation")]);
   const [{ users }, { tokens }, bk, { devices }] = await Promise.all([api("/users"), api("/tokens"), api("/backup-settings"), api("/auth/devices"), loadMe()]);
@@ -5194,12 +5200,15 @@ views.settings = async () => {
         </tbody></table>
         <div class="small muted" style="margin-top:10px">Mit einem Strommessgerät (z. B. Smart-Steckdose mit Tasmota, Shelly oder Zigbee2MQTT) rechnet Layra mit dem gemessenen Verbrauch statt mit der geschätzten Leistung. Gezählt wird nur, solange ein Druck läuft. Ist ein Zähler-Feld angegeben, nimmt Layra dessen Differenz, sonst die Leistung über die Zeit. Die Vorlage füllt die Felder aus, im Topic musst du nur noch den Gerätenamen ersetzen. Hängt die Bauraumheizung an derselben Steckdose, setze den Haken, damit sie nicht doppelt zählt. Hat die Heizung ein eigenes Messgerät, trag es in der Zeile „Bauraumheizung“ ein: dann zählt ihr gemessener Verbrauch statt der Nennleistung.</div>
       </div>` : ""}
-      <div class="card"><h3>Materialien (Dichte für die Umrechnung mm → g)</h3>
-        <table><thead><tr><th>Material</th><th class="num">Dichte (g/cm³)</th><th></th></tr></thead><tbody>
+      <div class="card"><h3>Materialien</h3>
+        ${pstats.heater_missing.length ? `<p class="small" style="color:var(--warn);margin:0 0 10px">${esc(pstats.heater_missing.join(", "))}: Die Bauraumheizung ist nötig, aber bei keinem Drucker steht ihre Nennleistung. Ihr Strom fehlt deshalb im Preis. Trag sie oben bei „Drucker“ ein.</p>` : ""}
+        <table><thead><tr><th>Material</th><th class="num" title="Für die Umrechnung von mm in g">Dichte (g/cm³)</th><th title="Ohne beheizten Bauraum gelingt der Druck nicht">Bauraumheizung nötig</th><th></th></tr></thead><tbody>
         ${mats.map((m) => `<tr data-m="${esc(m.name)}"><td>${esc(m.name)}</td><td class="num"><input type="number" min="0.1" step="0.01" style="width:100px" value="${m.density}"></td>
+          <td style="text-align:center"><input type="checkbox" name="mheat" ${m.heater ? "checked" : ""}></td>
           <td class="num"><button class="ghost" data-msave>Speichern</button><button class="ghost danger" data-mdel>Entfernen</button></td></tr>`).join("")}
-        <tr><td><input id="mn" placeholder="Neues Material"></td><td class="num"><input id="md" type="number" min="0.1" step="0.01" style="width:100px" value="1.24"></td><td class="num"><button id="madd">Hinzufügen</button></td></tr>
+        <tr><td><input id="mn" placeholder="Neues Material"></td><td class="num"><input id="md" type="number" min="0.1" step="0.01" style="width:100px" value="1.24"></td><td style="text-align:center"><input id="mheat" type="checkbox"></td><td class="num"><button id="madd">Hinzufügen</button></td></tr>
         </tbody></table>
+        <div class="small muted" style="margin-top:10px">Die Dichte rechnet Millimeter in Gramm um. Mit dem Haken bei <strong>Bauraumheizung nötig</strong> rechnen Kalkulator und Shop die Heizung ein: mit ihrer Nennleistung (oben bei „Drucker“), solange für das Material noch nichts gelernt ist, danach nur noch mit dem gelernten Wert.</div>
       </div>
       <div class="card"><h3>Daten zurücksetzen</h3>
         <div class="small muted">Löscht Aufträge, Drucke, Artikel und andere Daten, z. B. nach dem Ausprobieren. Du wählst aus, was weg soll. Einstellungen, Benutzer, Drucker und Verbindungen bleiben. Vorher macht Layra ein Backup.</div>
@@ -5571,12 +5580,12 @@ views.settings = async () => {
   }
   view.querySelectorAll("tr[data-m]").forEach((tr) => {
     const name = tr.dataset.m;
-    $("[data-msave]", tr).onclick = async () => { await api("/materials", { method: "PUT", body: { name, density: +$("input", tr).value } }); toast("Gespeichert"); };
+    $("[data-msave]", tr).onclick = async () => { await api("/materials", { method: "PUT", body: { name, density: +$("input", tr).value, heater: $("[name=mheat]", tr).checked } }); toast("Gespeichert"); };
     $("[data-mdel]", tr).onclick = async () => { await api(`/materials/${encodeURIComponent(name)}`, { method: "DELETE" }); views.settings(); };
   });
   $("#madd").onclick = async () => {
     const name = $("#mn").value.trim(); if (!name) return;
-    await api("/materials", { method: "PUT", body: { name, density: +$("#md").value } }); views.settings();
+    await api("/materials", { method: "PUT", body: { name, density: +$("#md").value, heater: $("#mheat").checked || null } }); views.settings();
   };
 };
 

@@ -1247,8 +1247,17 @@ async fn list_materials(State(st): State<AppState>) -> ApiResult<Vec<Material>> 
     Ok(Json(st.db.materials()?))
 }
 
-async fn put_material(State(st): State<AppState>, Json(m): Json<Material>) -> ApiResult<Value> {
-    st.db.upsert_material(&m)?;
+#[derive(Deserialize)]
+struct MaterialInput {
+    name: String,
+    density: f64,
+    /// Needs a heated chamber (left out = unchanged).
+    #[serde(default)]
+    heater: Option<bool>,
+}
+
+async fn put_material(State(st): State<AppState>, Json(m): Json<MaterialInput>) -> ApiResult<Value> {
+    st.db.upsert_material(&m.name, m.density, m.heater)?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -1321,7 +1330,7 @@ async fn power_stats(State(st): State<AppState>) -> ApiResult<Value> {
     let s = crate::power_stats::stats(&st.db);
     let finished = st.db.finished_jobs_count(900.0).unwrap_or(0);
     let measured = crate::power_stats::samples(&st.db).map(|v| v.len()).unwrap_or(0);
-    Ok(Json(json!({ "rows": s.rows, "min_prints": crate::power_stats::MIN_PRINTS, "finished": finished, "measured": measured })))
+    Ok(Json(json!({ "rows": s.rows, "min_prints": crate::power_stats::MIN_PRINTS, "finished": finished, "measured": measured, "heater_missing": crate::power_stats::heater_gaps(&st.db)? })))
 }
 
 // ---------- orders & invoices ----------
@@ -3156,7 +3165,7 @@ fn request_load(r: &crate::shop::EstimateRequest, e: &crate::shop::Estimate) -> 
 }
 
 fn run_estimate(db: &Db, r: &crate::shop::EstimateRequest) -> Result<crate::shop::Estimate, String> {
-    let learned = crate::power_stats::stats(db).lookup(None, Some(&r.material), None);
+    let learned = crate::power_stats::guess(db, None, Some(&r.material), None);
     // print time with the throughput learned from finished prints, where the quality follows it
     let shop = db.shop_settings();
     let shop = crate::throughput::apply(&shop, &crate::throughput::learned(db, &shop));
@@ -4014,6 +4023,31 @@ mod slice_tests {
         assert_eq!(files.len(), names.len());
         assert!(db.files(order).unwrap().iter().filter(|f| ids.contains(&f.id)).all(|f| f.sliced.is_some()), "kept with the file");
         take_slice(db, order, &files, None, None).await.unwrap_or_else(|e| panic!("{}", e.1))
+    }
+
+    #[test]
+    fn shop_price_counts_the_heater() {
+        let db = Db::open_memory();
+        let price = |material: &str| {
+            let r = crate::shop::EstimateRequest { volume_mm3: 200_000.0, area_mm2: 24_000.0, size_mm: [60.0; 3], material: material.into(), quantity: 1, ..Default::default() };
+            run_estimate(&db, &r).unwrap()
+        };
+        let printer = |heater_w| db.update_printer("u1", "U1", None, heater_w, &MeterConfig::default(), &MeterConfig::default()).unwrap();
+        printer(None);
+        let (abs, pla) = (price("ABS"), price("PLA"));
+        assert!(crate::workflow::todo(&db).unwrap().is_empty(), "no ABS on the shelf");
+        db.create_spools(&SpoolInput { material: "ABS".into(), initial_g: 1000.0, price: 20.0, ..SpoolInput::default() }).unwrap();
+        assert_eq!(crate::workflow::todo(&db).unwrap()[0].key, "heizung");
+        printer(Some(300.0));
+        assert!(crate::workflow::todo(&db).unwrap().is_empty());
+        let hot = price("ABS");
+        assert!(hot.cost_per_piece > abs.cost_per_piece, "{hot:?} {abs:?}");
+        assert_eq!(crate::item_calc::compute(&db, &hot.calc.unwrap()).heater_w, 300.0, "the order calculates the same");
+        assert_eq!(price("PLA").cost_per_piece, pla.cost_per_piece);
+        // a print without a spool: the file name tells the material
+        let id = db.create_job("u1", "box_ABS_1h.gcode", Some(0)).unwrap();
+        let c = crate::item_calc::from_job(&db, &db.job(id).unwrap().unwrap(), 1).unwrap();
+        assert_eq!((c.material.as_str(), crate::item_calc::compute(&db, &c).heater_w), ("ABS", 300.0));
     }
 
     #[tokio::test]

@@ -23,7 +23,7 @@ A token has one of two scopes:
 | `GET /api/auth/devices`, `DELETE /api/auth/devices/{id}` | where the user is logged in / log out there |
 | `GET/POST /api/users`, `PUT /api/users/{id}/password`, `DELETE /api/users/{id}` | user accounts |
 | `GET/POST /api/tokens`, `DELETE /api/tokens/{id}` | API tokens (`{"name","scope":"shop"\|"admin"}`, the token is returned once) |
-| `GET /api/todo` | what waits for the owner, most urgent first: `{todo:[{order_id, number, name, customer, source, key, title, hint, warn, state, due, days, tick, product_id, job_id}]}`; entries of articles and packaging material (`packaging_id`) have `order_id` 0, `tick` is the label of the button for steps that only need a tick |
+| `GET /api/todo` | what waits for the owner, most urgent first: `{todo:[{order_id, number, name, customer, source, key, title, hint, warn, state, due, days, tick, product_id, job_id}]}`; entries of articles, packaging material (`packaging_id`) and settings (`material`) have `order_id` 0, `tick` is the label of the button for steps that only need a tick |
 | `GET/PUT /api/automation` | `{link_prints, stock_prints, quote_within, ship_within, remind_after, end_quotes, delete_requests_after}` |
 | `GET /api/handbook` | user manual (Markdown) |
 | `GET/PUT /api/mail-settings`, `POST /api/mail-test` | SMTP account, mails to customers, notices and reminder of the owner |
@@ -52,7 +52,7 @@ A token has one of two scopes:
 | `PUT/DELETE /api/jobs/{id}` | note / delete (credits the filament back) |
 | `PUT /api/usages/{id}` | `{"spool_id": 3}`: move usage to another spool |
 | `GET/PUT /api/settings` | cost settings |
-| `GET/PUT /api/materials` | materials and densities |
+| `GET/PUT /api/materials` | materials: `{name, density, heater}`, `heater` = needs a heated chamber (left out in a PUT = unchanged) |
 | `PUT/DELETE /api/printers/{name}` | display name, power, chamber heater power |
 | `POST /api/calculate` | quote calculator |
 | `PUT /api/jobs/{id}/order` | `{"order_id": 7}` links a print to an order without a position, `null` takes the link away |

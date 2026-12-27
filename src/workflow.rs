@@ -123,14 +123,16 @@ pub struct Flow {
     pub mail: Option<crate::customer_mails::Waiting>,
 }
 
-/// One entry of the to-do list: an order, an article or packaging material.
+/// One entry of the to-do list: an order, an article, packaging material or a setting.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Todo {
-    /// 0 for an article or packaging material.
+    /// 0 for an article, packaging material or a setting.
     pub order_id: i64,
     pub product_id: Option<i64>,
     /// Packaging material that runs out.
     pub packaging_id: Option<i64>,
+    /// Filament materials something in the settings is missing for.
+    pub material: Option<String>,
     /// Print the entry is about.
     pub job_id: Option<i64>,
     pub number: String,
@@ -1538,6 +1540,7 @@ pub fn todo(db: &Db) -> DbResult<Vec<Todo>> {
     }
     list.extend(article_todo(db)?);
     list.extend(packaging_todo(db)?);
+    list.extend(heater_todo(db)?);
     let rank = |s: State| match s {
         State::Problem | State::Open => 0,
         State::Running => 1,
@@ -1628,6 +1631,19 @@ fn packaging_todo(db: &Db) -> DbResult<Vec<Todo>> {
             ..Default::default()
         })
         .collect())
+}
+
+/// The power of the chamber heater is missing, so prices of ABS and ASA are too low.
+fn heater_todo(db: &Db) -> DbResult<Option<Todo>> {
+    let materials = crate::power_stats::heater_gaps(db)?.join(", ");
+    Ok((!materials.is_empty()).then(|| Todo {
+        key: "heizung",
+        title: "Nennleistung der Bauraumheizung eintragen",
+        hint: "Bis dahin fehlt ihr Strom im Preis, auch im Shop. Einstellungen → Drucker, Spalte Bauraumheizung (W).".into(),
+        name: materials.clone(),
+        material: Some(materials),
+        ..Default::default()
+    }))
 }
 
 // ---------- prints ----------

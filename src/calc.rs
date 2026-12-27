@@ -193,7 +193,7 @@ pub struct CalcRequest {
     pub material: Option<String>,
     /// Printed with the active cover (`None` = as the printer is set up).
     pub cover: Option<bool>,
-    /// Heater power learned from earlier prints, used when `heater_w` is none.
+    /// Heater power learned from earlier prints (else its rated power), used when `heater_w` is none.
     #[serde(skip)]
     pub learned_heater_w: Option<f64>,
     /// Sales channel: "direkt" (default), "ebay" or "etsy".
@@ -249,6 +249,8 @@ pub struct CalcResult {
     /// Where the printer power comes from (empty = settings, else learned basis).
     pub printer_basis: String,
     pub heater_basis: String,
+    /// The material needs the heater, but its power is not known: it is missing in the price.
+    pub heater_missing: bool,
     /// Sales channel the price is for ("direkt", "ebay", "etsy").
     pub channel: String,
     /// Price per piece before the channel's fees (= selling directly).
@@ -308,6 +310,7 @@ pub fn calculate(req: &CalcRequest, s: &Settings) -> CalcResult {
         heater_w,
         printer_basis: String::new(),
         heater_basis: String::new(),
+        heater_missing: false,
         channel: channel.to_string(),
         price_direct_per_piece: direct / qty,
         fee_per_piece,
