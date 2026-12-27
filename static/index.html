@@ -421,12 +421,21 @@ a.fin { color: inherit; text-decoration: none; } a.fin::before { display: none; 
   <div class="df"><button type="button" id="pwCancel">Abbrechen</button><button class="primary">Bestätigen</button></div></form></dialog>
 <dialog id="filedlg"><div class="dh" id="filename"></div><div id="filebody"></div>
   <div class="df"><button type="button" id="fileshare" hidden>Teilen, drucken, sichern</button><button type="button" class="primary" id="fileclose">Schließen</button></div></dialog>
-<div id="toast" popover="manual"></div>
+<div id="toast"></div>
 
 <script>
 "use strict";
 // ---------- helpers ----------
-const $ = (s, el = document) => el.querySelector(s);
+// Closed dialogs are kept out of the page: with several of them in it, Bitwarden takes the page for
+// one that covers its menu and switches the menu off. $ finds them all the same.
+const parked = document.createDocumentFragment();
+const $ = (s, el) => (el || document).querySelector(s) || (el ? null : parked.querySelector(s));
+for (const d of document.querySelectorAll("dialog")) {
+  parked.append(d);
+  // the event comes late, the dialog may be open again
+  d.addEventListener("close", () => { if (!d.open) parked.append(d); });
+}
+const openDialog = (d) => { if (!d.isConnected) document.body.append(d); d.showModal(); };
 const nf = (d) => new Intl.NumberFormat("de-DE", { minimumFractionDigits: d, maximumFractionDigits: d });
 // Order number as customers see it, same as orders::order_number: 2026122548213 is "A-20261225-48213"
 const onr = (id) => (id >= 1e5 ? `A-${Math.floor(id / 1e5)}-${String(id % 1e5).padStart(5, "0")}` : id >= 1e4 ? `${id}` : `A-${id}`);
@@ -442,8 +451,10 @@ const colorOf = (c) => { if (!c) return "#888"; const h = String(c).replace("#",
 function toast(msg, err = false, ms = err ? 4500 : 2200) {
   const t = $("#toast"); t.textContent = msg; t.className = "show" + (err ? " err" : "");
   // shown again it lies on top of a dialog that was opened after it
-  if (t.showPopover) { if (t.matches(":popover-open")) t.hidePopover(); t.showPopover(); }
-  clearTimeout(toast._t); toast._t = setTimeout(() => (t.className = ""), ms);
+  if (t.showPopover) { t.popover = "manual"; if (t.matches(":popover-open")) t.hidePopover(); t.showPopover(); }
+  clearTimeout(toast._t);
+  // no popover once it has faded out, see `parked`
+  toast._t = setTimeout(() => { t.className = ""; toast._t = setTimeout(() => t.removeAttribute("popover"), 300); }, ms);
 }
 // While a button's API calls run, it shows a spinner and cannot be clicked again.
 let clickBtn = null, clickAt = 0, busyBtn = null, busyWas = false, inflight = 0, idleTimer = 0;
@@ -472,7 +483,7 @@ const askPassword = () => (asking ??= new Promise((done) => {
   };
   $("#pwCancel").onclick = () => d.close();
   d.onclose = () => { if (!d.open) done(false); };
-  d.showModal();
+  openDialog(d);
 }).finally(() => (asking = null)));
 const send = async (url, opts) => {
   const r = await rawFetch(url, opts);
@@ -526,7 +537,7 @@ async function showFile(name, load) {
   const mine = (showFile.run = (showFile.run || 0) + 1);
   d.onclose = () => { if (d.open) return; showFile.run++; if (url) URL.revokeObjectURL(url); box.replaceChildren(); };
   $("#fileclose").onclick = () => d.close();
-  if (!d.open) d.showModal();
+  if (!d.open) openDialog(d);
   try {
     const file = await load();
     if (mine !== showFile.run) return;
@@ -589,7 +600,7 @@ function dialog(title, body, buttons) {
     }
     // the event comes late: a dialog opened right after another one must not take it for its own
     d.onclose = () => { if (!d.open) resolve(undefined); };
-    d.showModal();
+    openDialog(d);
   });
 }
 const confirmDlg = (title, text, label = "Löschen") =>
@@ -1816,7 +1827,7 @@ async function pictureDialog(title, sources, use) {
   };
   $("#picuse").onclick = async () => { if ((await use.run(await file())) !== false) d.close(); };
   d.onclose = () => { if (d.open) return; run++; for (const r of reals) URL.revokeObjectURL(r.img.src); $("#picbody").innerHTML = ""; };
-  drawBgs(); setBrush(""); d.showModal();
+  drawBgs(); setBrush(""); openDialog(d);
   if (sources.length) load(sources[0]); else { drawSources(); say("Wähle ein Foto"); }
 }
 
