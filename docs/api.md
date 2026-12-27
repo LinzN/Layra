@@ -47,7 +47,7 @@ A token has one of two scopes:
 | `PUT/DELETE /api/spools/{id}` | edit / delete a spool (`sealed`, `remaining_g` left out = unchanged) |
 | `POST /api/spools/{id}/remaining` | `{"remaining_g": 420}` or `{"gross_g": 580}`, optional `empty_spool_g` |
 | `POST /api/spools/{id}/full-weight` | `{"initial_g": 1000}`: correct the weight of the full spool, the rest stays |
-| `GET/POST /api/filament-types` | filament types (templates) with stock / add one |
+| `GET/POST /api/filament-types` | filament types (templates) with stock / add one, without `color_name` for all colors |
 | `PUT/DELETE /api/filament-types/{id}` | edit / delete a filament type (spools stay) |
 | `POST /api/assign` | `{"printer":"u1","toolhead":0,"spool_id":3}`, opens a sealed spool |
 | `GET /api/jobs?limit=200` | prints with usage and costs, archived ones included; `archived=true` or `false` gives only those |

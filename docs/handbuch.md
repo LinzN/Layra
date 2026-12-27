@@ -253,8 +253,9 @@ Neue Spulen sind **geschlossen**, also noch verpackt. Layra ordnet eine geschlos
 Filamenttypen sind Vorlagen für Sorten, die du immer wieder kaufst, zum Beispiel „Elegoo PLA+ Schwarz“. Du öffnest sie im Lager mit dem Knopf **Filamenttypen**.
 
 - **+ Typ anlegen**: Hersteller, Material, Variante, Farbname und Farbe, Gewicht, Preis, Leerrolle und Durchmesser einmal eintragen.
+- **Typ für alle Farben**: Lass den **Farbname** leer, zum Beispiel bei „Snapmaker PLA SnapSpeed“. Die Farbe wählst du dann bei jeder Spule selbst. Der Typ zeigt darunter, welche Farben du im Lager hast.
 - **+ Spule**: legt eine neue Spule dieses Typs an. Das Formular ist schon ausgefüllt, du änderst nur noch Kaufdatum, Lagerort oder Anzahl.
-- **Im Lager** zeigt, wie viele aktive Spulen des Typs du hast und wie viel Filament noch drauf ist. Dazu zählen alle Spulen mit gleichem Hersteller, Material, Variante, Farbname und Farbe, auch ältere.
+- **Im Lager** zeigt, wie viele aktive Spulen des Typs du hast und wie viel Filament noch drauf ist. Dazu zählen alle Spulen mit gleichem Hersteller, Material, Variante, Farbname und Farbe, auch ältere. Bei einem Typ für alle Farben zählt jede Farbe mit, außer es gibt für sie einen eigenen Typ.
 - Ändert sich der Preis, passt du ihn beim Typ an. Bestehende Spulen behalten ihren Kaufpreis.
 - Löschst du einen Typ, bleiben seine Spulen im Lager.
 
@@ -266,7 +267,7 @@ Jede angebrochene Spule zeigt Füllstand, Restgewicht und Restwert. Spulen unter
 
 Weicht der Bestand von der Wirklichkeit ab, klicke bei der Spule auf **Wiegen** und gib entweder das **Gesamtgewicht mit Rolle** ein (die **Leerrolle** daneben wird abgezogen und gespeichert) oder direkt das Restgewicht.
 
-Steht bei einer angebrochenen Spule der Rest als Gewicht der vollen Spule (z. B. „23 g von 23 g“), sind €/kg, Restwert und Druckkosten zu hoch. Hat ihr Filamenttyp denselben Preis, aber mehr Gewicht, zeigt das Lager einen Hinweis. Mit **Richtigstellen** übernimmt Layra das volle Gewicht aus dem Typ, der Rest bleibt gleich, und die Kosten der Drucke mit dieser Spule werden neu gerechnet.
+Steht bei einer angebrochenen Spule ein falsches Gewicht der vollen Spule, zum Beispiel der Rest („23 g von 23 g“), stimmen €/kg, Restwert und Druckkosten nicht. Hat ihr Filamenttyp denselben Preis, aber ein anderes Gewicht, zeigt das Lager einen Hinweis. Mit **Richtigstellen** übernimmt Layra das volle Gewicht aus dem Typ, der Rest bleibt gleich, und die Kosten der Drucke mit dieser Spule werden neu gerechnet.
 
 Leere Spulen setzt du über **Bearbeiten → Status** auf **archiviert (aufgebraucht)**. Sie verschwinden aus den Auswahllisten, die Drucke behalten aber ihre Zuordnung. Mit dem Haken **Archivierte** blendest du sie wieder ein.
 

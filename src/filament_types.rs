@@ -1,7 +1,8 @@
 //! Filament types: templates such as "Elegoo PLA+ Schwarz" (vendor, material, variant, color,
 //! net weight, price). New spools are created from a type with one click, and the stock view
 //! shows how much of each type is left. A spool belongs to a type when vendor, material,
-//! variant and color are the same, so spools created before the type existed count too.
+//! variant and color are the same, so spools created before the type existed count too. A type
+//! without a color name stands for all colors, the color is chosen for each spool.
 
 use crate::db::{normalize_color, now, Db, DbResult, Spool};
 use crate::sql::{params, Row};
@@ -60,6 +61,13 @@ impl Default for FilamentTypeInput {
     }
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct StockColor {
+    pub name: String,
+    pub hex: String,
+    pub count: i64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct FilamentType {
     pub id: i64,
@@ -68,12 +76,15 @@ pub struct FilamentType {
     pub subtype: String,
     pub vendor: String,
     pub color_name: String,
+    /// Empty for a type of all colors.
     pub color_hex: String,
     pub diameter: f64,
     pub initial_g: f64,
     pub price: f64,
     pub empty_spool_g: f64,
     pub note: String,
+    /// Colors of its spools in stock.
+    pub colors: Vec<StockColor>,
     /// Active spools of this type in stock and their remaining filament.
     pub spools: i64,
     /// How many of them are still sealed.
@@ -89,14 +100,23 @@ fn same(a: &str, b: &str) -> bool {
     a.trim().eq_ignore_ascii_case(b.trim())
 }
 
+/// The type a spool belongs to: the one with its color, else the one for all colors.
+pub fn type_of<'a>(types: &'a [FilamentType], s: &Spool) -> Option<&'a FilamentType> {
+    let mine = || types.iter().filter(|t| t.matches(s));
+    mine().find(|t| !t.any_color()).or_else(|| mine().next())
+}
+
 impl FilamentType {
+    pub fn any_color(&self) -> bool {
+        self.color_name.is_empty()
+    }
+
     /// Whether a spool is of this type (vendor, material, variant and color are the same).
-    pub fn matches(&self, s: &Spool) -> bool {
+    fn matches(&self, s: &Spool) -> bool {
         same(&self.material, &s.material)
             && same(&self.subtype, &s.subtype)
             && same(&self.vendor, &s.vendor)
-            && same(&self.color_hex, &s.color_hex)
-            && same(&self.color_name, &s.color_name)
+            && (self.any_color() || (same(&self.color_hex, &s.color_hex) && same(&self.color_name, &s.color_name)))
     }
 }
 
@@ -110,13 +130,15 @@ fn row(r: &Row) -> crate::sql::Result<FilamentType> {
         material,
         subtype,
         vendor,
+        // up to 2.84 types without a color name had one from the color field
+        color_hex: if color_name.is_empty() { String::new() } else { r.get(5)? },
         color_name,
-        color_hex: r.get(5)?,
         diameter: r.get(6)?,
         initial_g: r.get(7)?,
         price: r.get(8)?,
         empty_spool_g: r.get(9)?,
         note: r.get(10)?,
+        colors: Vec::new(),
         spools: 0,
         sealed: 0,
         remaining_g: 0.0,
@@ -129,6 +151,9 @@ fn check(t: &FilamentTypeInput) -> DbResult<String> {
     }
     if t.initial_g <= 0.0 || t.price < 0.0 || t.diameter <= 0.0 || t.empty_spool_g < 0.0 {
         return Err("Ungültige Werte".into());
+    }
+    if t.color_name.trim().is_empty() {
+        return Ok(String::new());
     }
     normalize_color(&t.color_hex).ok_or_else(|| "Ungültige Farbe".to_string())
 }
@@ -144,8 +169,15 @@ impl Db {
             rows.collect::<Result<_, _>>().map_err(err)?
         };
         let spools = self.spools(false)?;
+        let owner: Vec<Option<i64>> = spools.iter().map(|s| type_of(&list, s).map(|t| t.id)).collect();
         for t in &mut list {
-            let mine: Vec<&Spool> = spools.iter().filter(|s| t.matches(s)).collect();
+            let mine: Vec<&Spool> = spools.iter().zip(&owner).filter(|(_, o)| **o == Some(t.id)).map(|(s, _)| s).collect();
+            for s in &mine {
+                match t.colors.iter_mut().find(|c| same(&c.name, &s.color_name) && same(&c.hex, &s.color_hex)) {
+                    Some(c) => c.count += 1,
+                    None => t.colors.push(StockColor { name: s.color_name.clone(), hex: s.color_hex.clone(), count: 1 }),
+                }
+            }
             t.spools = mine.len() as i64;
             t.sealed = mine.iter().filter(|s| s.sealed).count() as i64;
             t.remaining_g = mine.iter().map(|s| s.remaining_g()).sum();
@@ -159,7 +191,7 @@ impl Db {
         let dup: i64 = c
             .query_row(
                 "SELECT COUNT(*) FROM filament_types WHERE material = ?1 COLLATE NOCASE AND subtype = ?2 COLLATE NOCASE
-                 AND vendor = ?3 COLLATE NOCASE AND color_name = ?4 COLLATE NOCASE AND color_hex = ?5",
+                 AND vendor = ?3 COLLATE NOCASE AND color_name = ?4 COLLATE NOCASE AND (color_name = '' OR color_hex = ?5)",
                 params![t.material.trim(), t.subtype.trim(), t.vendor.trim(), t.color_name.trim(), hex],
                 |r| r.get(0),
             )
@@ -239,5 +271,35 @@ mod tests {
         db.delete_filament_type(id).unwrap();
         assert!(db.filament_types().unwrap().is_empty());
         assert_eq!(db.spools(false).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn type_without_color_takes_all_colors() {
+        let db = Db::open_memory();
+        let t = FilamentTypeInput { vendor: "Elegoo".into(), subtype: "Plus".into(), color_hex: "#000000".into(), price: 13.0, ..Default::default() };
+        let any = db.create_filament_type(&t).unwrap();
+        // saved by an older version, with the color of the empty field
+        db.c().execute("UPDATE filament_types SET color_hex = '#000000' WHERE id = ?1", params![any]).unwrap();
+        assert!(db.create_filament_type(&FilamentTypeInput { color_hex: "#FFFFFF".into(), ..t.clone() }).is_err(), "no duplicates");
+        let spool = |name: &str, hex: &str, count| SpoolInput {
+            vendor: "Elegoo".into(),
+            subtype: "Plus".into(),
+            color_name: name.into(),
+            color_hex: hex.into(),
+            count,
+            ..Default::default()
+        };
+        db.create_spools(&spool("Schwarz", "#000000", 2)).unwrap();
+        db.create_spools(&spool("Weiß", "#FFFFFF", 1)).unwrap();
+        db.create_spools(&SpoolInput { subtype: "Matte".into(), ..spool("Rot", "#FF0000", 1) }).unwrap();
+        let list = db.filament_types().unwrap();
+        assert_eq!((list[0].label.as_str(), list[0].color_hex.as_str(), list[0].spools), ("Elegoo PLA Plus", "", 3));
+        let color = |name: &str, hex: &str, count| StockColor { name: name.into(), hex: hex.into(), count };
+        assert_eq!(list[0].colors, [color("Schwarz", "#000000", 2), color("Weiß", "#FFFFFF", 1)]);
+        // a type with the color comes first, no spool counts twice
+        let white = db.create_filament_type(&FilamentTypeInput { color_name: "Weiß".into(), color_hex: "#FFFFFF".into(), ..t }).unwrap();
+        let list = db.filament_types().unwrap();
+        let count = |id: i64| list.iter().find(|t| t.id == id).unwrap().spools;
+        assert_eq!((count(any), count(white)), (2, 1));
     }
 }

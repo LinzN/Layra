@@ -739,8 +739,8 @@ struct SpoolView {
     remaining_value: f64,
     low: bool,
     assigned: Option<AssignedTo>,
-    /// Weight of a full spool according to the filament type, if the spool has less at the same
-    /// price: most likely the rest was entered as its weight.
+    /// Weight of a full spool according to the filament type, if the spool has another one at the
+    /// same price: most likely the rest was entered as its weight.
     full_g: Option<f64>,
 }
 
@@ -797,8 +797,8 @@ async fn list_spools(State(st): State<AppState>, Query(q): Query<SpoolQuery>) ->
     let names = printer_names(&st.db);
     let types = st.db.filament_types()?;
     let full = |s: &Spool| {
-        let t = types.iter().find(|t| t.matches(s))?;
-        let wrong = !s.archived && !s.sealed && s.price > 0.0 && s.initial_g < t.initial_g && (s.price - t.price).abs() < 0.005;
+        let t = crate::filament_types::type_of(&types, s)?;
+        let wrong = !s.archived && !s.sealed && s.price > 0.0 && (s.initial_g - t.initial_g).abs() > 0.5 && t.initial_g >= s.remaining_g() && (s.price - t.price).abs() < 0.005;
         wrong.then_some(t.initial_g)
     };
     let spools: Vec<SpoolView> = st

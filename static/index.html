@@ -1154,8 +1154,8 @@ views.stock = async () => {
       <span class="chip"><strong>${s.count}</strong> Spulen · <strong>${grams(s.remaining_g)}</strong> · <strong>${eur(s.value)}</strong></span>
       ${s.by_material.map((m) => `<span class="chip">${esc(m.material)}: ${grams(m.remaining_g)} (${m.count})</span>`).join("")}
     </div>
-    ${wrong.length ? `<div class="card" style="margin-bottom:14px"><strong>${wrong.length === 1 ? "Bei einer Spule" : `Bei ${wrong.length} Spulen`} steht der Rest als Gewicht der vollen Spule</strong>
-      <p class="small muted" style="margin:4px 0 10px">Der volle Kaufpreis verteilt sich dort nur auf den Rest, deshalb sind €/kg, Restwert und Druckkosten zu hoch. Layra kann das Gewicht aus dem Filamenttyp übernehmen. Der Rest bleibt gleich.</p>
+    ${wrong.length ? `<div class="card" style="margin-bottom:14px"><strong>${wrong.length === 1 ? "Bei einer Spule" : `Bei ${wrong.length} Spulen`} passt das volle Gewicht nicht zum Filamenttyp</strong>
+      <p class="small muted" style="margin:4px 0 10px">Der Kaufpreis ist gleich, das Gewicht der vollen Spule aber ein anderes. Dann stimmen €/kg, Restwert und Druckkosten nicht, zum Beispiel wenn dort der Rest eingetragen ist. Layra kann das Gewicht aus dem Filamenttyp übernehmen. Der Rest bleibt gleich.</p>
       <button id="fixfull">Richtigstellen …</button></div>` : ""}
     ${list.length ? section("Angebrochen", open, openTable) + section("Geschlossen", list.filter((x) => !x.archived && x.sealed), sealedTable) + section("Archiviert", list.filter((x) => x.archived), openTable)
       : `<div class="card empty">Keine Spulen${f ? " gefunden" : ". Lege deine erste Spule mit „+ Spule einpflegen“ an"}.</div>`}`;
@@ -1191,12 +1191,12 @@ function fullWeightDialog(list) {
 function typesCard(types) {
   return `<div class="card tablewrap" style="margin-bottom:14px">
     <div class="head" style="margin:0;padding:14px 20px 4px"><h3 style="margin:0">Filamenttypen</h3><button id="addType">+ Typ anlegen</button></div>
-    <p class="small muted" style="margin:0;padding:0 20px 10px">Vorlagen wie „Elegoo PLA+ Schwarz“. Mit „+ Spule“ legst du eine neue Spule dieses Typs mit einem Klick an.</p>
+    <p class="small muted" style="margin:0;padding:0 20px 10px">Vorlagen wie „Elegoo PLA+ Schwarz“. Mit „+ Spule“ legst du eine neue Spule dieses Typs mit einem Klick an. Ohne Farbname gilt ein Typ für alle Farben.</p>
     ${types.length ? `<table>
       <thead><tr><th></th><th>Typ</th><th class="num">Spule</th><th class="num">Preis</th><th class="num">€/kg</th><th class="num">Im Lager</th><th></th></tr></thead>
       <tbody>${types.map((t) => `<tr>
-        <td><span class="sw" style="background:${esc(t.color_hex)}"></span></td>
-        <td><strong>${esc(t.label)}</strong>${t.note ? `<div class="small muted">${esc(t.note)}</div>` : ""}</td>
+        <td><span class="sw" ${t.color_hex ? `style="background:${esc(t.color_hex)}"` : `style="background:conic-gradient(#e53935,#fdd835,#43a047,#1e88e5,#8e24aa,#e53935)" title="alle Farben"`}></span></td>
+        <td><strong>${esc(t.label)}</strong>${t.color_hex ? "" : ` <span class="small muted">alle Farben</span>${t.colors.length ? `<div class="row small muted" style="flex-wrap:wrap;gap:4px 12px;margin-top:3px">${t.colors.map((c) => `<span class="row" style="gap:5px"><span class="sw" style="background:${esc(c.hex)};width:11px;height:11px"></span>${esc(c.name) || "ohne Name"}${c.count > 1 ? ` × ${c.count}` : ""}</span>`).join("")}</div>` : ""}`}${t.note ? `<div class="small muted">${esc(t.note)}</div>` : ""}</td>
         <td class="num">${grams(t.initial_g)}<div class="small muted">Ø ${String(t.diameter).replace(".", ",")} mm</div></td>
         <td class="num">${eur(t.price)}</td>
         <td class="num">${eur(t.initial_g > 0 ? t.price / t.initial_g * 1000 : 0)}</td>
@@ -1212,8 +1212,8 @@ const typeFields = (v, mats) => `
     <label class="f">Material *<input name="material" list="mats" required value="${esc(v.material)}"></label>
     <datalist id="mats">${mats.map((m) => `<option value="${esc(m.name)}">`).join("")}</datalist>
     <label class="f">Typ / Variante<input name="subtype" placeholder="Basic, Plus, Matte, Silk …" value="${esc(v.subtype)}"></label>
-    <label class="f">Farbname<input name="color_name" placeholder="z. B. Schwarz" value="${esc(v.color_name)}"></label>
-    <label class="f">Farbe<span class="row"><input type="color" name="color_hex" value="${esc(v.color_hex)}"><input name="color_hex_txt" value="${esc(v.color_hex)}" style="width:100px" pattern="#?[0-9a-fA-F]{6}"></span></label>
+    <label class="f">Farbname<input name="color_name" placeholder="leer = alle Farben" value="${esc(v.color_name)}"></label>
+    <label class="f" id="typeColor">Farbe<span class="row"><input type="color" name="color_hex" value="${esc(v.color_hex || "#000000")}"><input name="color_hex_txt" value="${esc(v.color_hex || "#000000")}" style="width:100px" pattern="#?[0-9a-fA-F]{6}"></span></label>
     <label class="f">Filament netto (g) *<input type="number" name="initial_g" min="1" step="1" required value="${v.initial_g}"></label>
     <label class="f">Kaufpreis (€) *<input type="number" name="price" min="0" step="0.01" required value="${v.price}"></label>
     <label class="f">Leerrolle (g)<input type="number" name="empty_spool_g" min="0" step="1" value="${v.empty_spool_g}" title="Für das Nachwiegen"></label>
@@ -1249,6 +1249,10 @@ async function typeDialog(t) {
   }});
   const p = dialog(t ? `${t.label} bearbeiten` : "Neuer Filamenttyp", body, buttons);
   bindColor($("#dlgForm"));
+  const name = $("#dlgForm").elements.color_name;
+  const showColor = () => ($("#typeColor").style.visibility = name.value.trim() ? "" : "hidden");
+  name.addEventListener("input", showColor);
+  showColor();
   return p;
 }
 
@@ -1257,7 +1261,7 @@ async function spoolDialog(sp, preset = null, types = null) {
   if (!sp && !types) types = await api("/filament-types");
   const today = new Date().toISOString().slice(0, 10);
   const base = { material: "PLA", subtype: "", vendor: "", color_name: "", color_hex: "#ffffff", diameter: 1.75, initial_g: 1000, price: 20, empty_spool_g: 0, purchased: today, location: "", note: "" };
-  const fromType = (t) => ({ ...base, material: t.material, subtype: t.subtype, vendor: t.vendor, color_name: t.color_name, color_hex: t.color_hex, diameter: t.diameter, initial_g: t.initial_g, price: t.price, empty_spool_g: t.empty_spool_g });
+  const fromType = (t) => ({ ...base, material: t.material, subtype: t.subtype, vendor: t.vendor, color_name: t.color_name, color_hex: t.color_hex || base.color_hex, diameter: t.diameter, initial_g: t.initial_g, price: t.price, empty_spool_g: t.empty_spool_g });
   const v = sp || (preset ? fromType(preset) : base);
   const rest = sp ? String(Math.round(sp.remaining_g * 10) / 10) : "";
   const restField = `<label class="f" id="restRow">Noch drauf (g)${sp ? "" : " *"}<input type="number" name="rest" min="0" step="any" value="${rest}" placeholder="aktueller Rest"></label>`;
@@ -1270,7 +1274,7 @@ async function spoolDialog(sp, preset = null, types = null) {
     <datalist id="mats">${mats.map((m) => `<option value="${esc(m.name)}">`).join("")}</datalist>
     <label class="f">Typ / Variante<input name="subtype" placeholder="Basic, Matte, Silk …" value="${esc(v.subtype)}"></label>
     <label class="f">Hersteller<input name="vendor" placeholder="z. B. Snapmaker" value="${esc(v.vendor)}"></label>
-    <label class="f">Farbname<input name="color_name" placeholder="z. B. Rot" value="${esc(v.color_name)}"></label>
+    <label class="f"><span id="colorName">Farbname</span><input name="color_name" placeholder="z. B. Rot" value="${esc(v.color_name)}"></label>
     <label class="f">Farbe<span class="row"><input type="color" name="color_hex" value="${esc(v.color_hex)}"><input name="color_hex_txt" value="${esc(v.color_hex)}" style="width:100px" pattern="#?[0-9a-fA-F]{6}"></span></label>
     <label class="f">Volle Spule, Filament (g) *<input type="number" name="initial_g" min="1" step="any" required value="${v.initial_g}" title="So viel ist auf der neuen, vollen Spule. Danach rechnet Layra den Preis pro kg"></label>
     <label class="f">Kaufpreis volle Spule (€) *<input type="number" name="price" min="0" step="0.01" required value="${v.price}"></label>
@@ -1340,13 +1344,21 @@ async function spoolDialog(sp, preset = null, types = null) {
   }
   f.elements.status.onchange = showRest;
   showRest();
+  const askColor = (t) => {
+    const ask = !!t && !t.color_hex;
+    f.elements.color_name.required = ask;
+    $("#colorName").textContent = ask ? "Farbname *" : "Farbname";
+  };
+  if (!sp) askColor(preset);
   if (f.elements.ftype) f.elements.ftype.onchange = () => {
     const t = types.find((x) => x.id === +f.elements.ftype.value);
     $("#saveTypeRow").style.display = t ? "none" : "";
+    askColor(t);
     if (!t) return;
     const w = fromType(t);
-    for (const k of ["material", "subtype", "vendor", "color_name", "initial_g", "price", "empty_spool_g", "diameter"]) f.elements[k].value = w[k];
-    f.elements.color_hex.value = w.color_hex; f.elements.color_hex_txt.value = w.color_hex;
+    // a type for all colors leaves the color of the form alone
+    if (t.color_hex) { f.elements.color_name.value = w.color_name; f.elements.color_hex.value = w.color_hex; f.elements.color_hex_txt.value = w.color_hex; }
+    for (const k of ["material", "subtype", "vendor", "initial_g", "price", "empty_spool_g", "diameter"]) f.elements[k].value = w[k];
     calcRest();
   };
   return p;
