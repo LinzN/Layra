@@ -1801,7 +1801,7 @@ pub fn print_ended(db: &Db, job_id: i64) {
         for p in f.prints.iter().filter(|p| !p.position && p.status != "running") {
             let Some(job) = db.job(p.job_id)? else { continue };
             let filament: f64 = db.usages(job.id)?.iter().map(|u| if u.spool_id.is_none() && u.cost <= 0.0 { u.grams * per_g } else { u.cost }).sum();
-            cost += crate::web::cost_of(db, &job, filament, &settings).total;
+            cost += crate::web::cost_of(db, &job, filament, &settings).total * (1.0 - db.split_off(job.id)?);
         }
         if cost <= 0.0 {
             return Ok(None);

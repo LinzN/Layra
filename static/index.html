@@ -364,6 +364,10 @@ dialog .df { padding: 14px 22px; border-top: 1px solid var(--line); background: 
 .fin { border-top: 1px solid var(--line); } .fin summary, .finhead { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 10px 0; } .fin summary { cursor: pointer; }
 .fin summary::before, .finhead::before { content: "›"; width: 10px; color: var(--muted); transition: transform .15s; } .fin[open] summary::before { transform: rotate(90deg); } .finhead::before { visibility: hidden; }
 .fin summary > span:first-child, .finhead > span:first-child { flex: 1; min-width: 0; } .fin summary .small, .finhead .small { display: block; } .fin.none { opacity: .6; }
+.splitrows { display: grid; gap: 10px; }
+.splitrow { display: grid; grid-template-columns: minmax(0, 1fr) 84px 84px auto; gap: 8px 10px; align-items: end; padding: 12px; border: 1px solid var(--line); border-radius: 12px; }
+.splitrow > * { min-width: 0; } .splitrow > .all { grid-column: 1 / -1; } .splitrow > .all:empty { display: none; }
+@media (max-width: 600px) { .splitrow { grid-template-columns: 1fr 1fr auto; } .splitrow > .art { grid-column: 1 / -1; } }
 .packing { display: grid; gap: 8px; margin: 4px 0 12px; max-width: 640px; } .packing p { margin: 4px 0 0; }
 .packrow { display: grid; grid-template-columns: minmax(0, 1fr) 84px 44px 32px; gap: 8px; align-items: center; } .packrow select, .packrow input { width: 100%; min-width: 0; }
 @media (max-width: 600px) { .packrow { grid-template-columns: 84px minmax(0, 1fr) 32px; } .packrow > select { grid-column: 1 / -1; } }
@@ -1612,7 +1616,7 @@ views.jobs = async () => {
         <td><input type="checkbox" data-jsel="${j.id}" ${jobSel.has(j.id) ? "checked" : ""} title="Auswählen"></td>
         <td class="small">${dt(j.started)}</td>
         <td>${esc(j.printer_name)}</td>
-        <td class="jfile" style="max-width:260px"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(j.filename)}">${j.private ? `<span class="badge b-run" title="Zählt nicht bei den Kosten">privat</span> ` : ""}${j.manual ? `<span class="badge" title="von Hand eingetragen">manuell</span> ` : ""}${j.cover ? `<span class="badge" title="mit aktivem Cover gedruckt">Cover</span> ` : ""}${esc(j.filename) || "–"}</div>${j.model_id ? `<a class="mchip" href="#models" data-jmodel="${j.id}" title="Modell aus der Bibliothek – klicken zum Ändern">${j.model_preview ? `<img src="/api/models/${j.model_id}/preview" alt="" loading="lazy">` : "▣"}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(j.model_name)}</span></a>` : ""}${j.note ? `<div class="small muted">${esc(j.note)}</div>` : ""}</td>
+        <td class="jfile" style="max-width:260px"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(j.filename)}">${j.private ? `<span class="badge b-run" title="Zählt nicht bei den Kosten">privat</span> ` : ""}${j.manual ? `<span class="badge" title="von Hand eingetragen">manuell</span> ` : ""}${j.cover ? `<span class="badge" title="mit aktivem Cover gedruckt">Cover</span> ` : ""}${esc(j.filename) || "–"}</div>${j.model_id ? `<a class="mchip" href="#models" data-jmodel="${j.id}" title="Modell aus der Bibliothek – klicken zum Ändern">${j.model_preview ? `<img src="/api/models/${j.model_id}/preview" alt="" loading="lazy">` : "▣"}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(j.model_name)}</span></a>` : ""}${j.split ? `<div class="small muted">${j.split.map((x) => `${x.pieces}× ${esc(x.name)} (${num(x.share, 0)} %)`).join(", ")}</div>` : ""}${j.note ? `<div class="small muted">${esc(j.note)}</div>` : ""}</td>
         <td>${badge(statusBadge, j.status)}</td>
         <td class="num">${dur(j.print_duration)}</td>
         <td>${j.usages.map((u) => `<div class="usage">
@@ -1625,7 +1629,7 @@ views.jobs = async () => {
           <div class="small muted parts"><span>F ${eur(j.cost.filament)} ·</span> <span>S ${eur(j.cost.electricity)}${j.cost.measured ? " ⚡" : ""} ·</span> <span>V ${eur(j.cost.wear)}</span></div>${j.cost.heater_kwh >= 0.005 ? `<div class="small muted parts">inkl. Heizung ${num(j.cost.heater_kwh, 2)} kWh</div>` : ""}</td>
         <td class="num">${eur(j.cost.suggested_price)}</td>
         <td>${j.order_id ? `<a class="badge b-run" href="#order-${j.order_id}" style="text-decoration:none">${onr(j.order_id)}</a>` : j.private ? `<span class="muted">–</span>` : `<button class="ghost" data-toorder="${j.id}" style="white-space:nowrap">+ Auftrag</button>`}</td>
-        <td><div class="acts">${j.stocked ? `<a class="badge b-ok" href="#inventory" style="text-decoration:none" title="Ins Inventar gebucht">Inventar ${j.stocked}×</a>` : ""}${j.private ? "" : `<button class="ghost" data-stockjob="${j.id}" title="Fertige Teile aus diesem Druck ins Inventar buchen">Ins Inventar</button>`}${j.model_id ? "" : `<button class="ghost" data-jmodel="${j.id}" title="Mit einem Modell aus der Bibliothek verknüpfen">Modell</button>`}<button class="ghost" data-note="${j.id}">Notiz</button>${j.order_id ? "" : `<button class="ghost" data-jpriv="${j.id}" title="${j.private ? "Wieder bei den Kosten mitzählen" : "Privat gedruckt: zählt nicht bei den Kosten. Filament wird abgebucht, gelernte Werte zählen mit."}">${j.private ? "Nicht privat" : "Privat"}</button>`}${j.status === "running" ? "" : `<button class="ghost" data-jarch="${j.id}" title="${j.archived ? "Wieder in der normalen Liste zeigen" : "Aus der Liste nehmen. Kosten, Lager und gelernte Werte bleiben gleich."}">${j.archived ? "Zurückholen" : "Archivieren"}</button>`}<button class="ghost danger" data-del="${j.id}">Löschen</button></div></td>
+        <td><div class="acts">${j.stocked ? `<a class="badge b-ok" href="#inventory" style="text-decoration:none" title="Ins Inventar gebucht">Inventar ${j.stocked}×</a>` : ""}${j.private ? "" : `<button class="ghost" data-stockjob="${j.id}" title="Fertige Teile aus diesem Druck ins Inventar buchen, auch mehrere Artikel">${j.split ? "Aufteilung" : "Ins Inventar"}</button>`}${j.model_id ? "" : `<button class="ghost" data-jmodel="${j.id}" title="Mit einem Modell aus der Bibliothek verknüpfen">Modell</button>`}<button class="ghost" data-note="${j.id}">Notiz</button>${j.order_id ? "" : `<button class="ghost" data-jpriv="${j.id}" title="${j.private ? "Wieder bei den Kosten mitzählen" : "Privat gedruckt: zählt nicht bei den Kosten. Filament wird abgebucht, gelernte Werte zählen mit."}">${j.private ? "Nicht privat" : "Privat"}</button>`}${j.status === "running" ? "" : `<button class="ghost" data-jarch="${j.id}" title="${j.archived ? "Wieder in der normalen Liste zeigen" : "Aus der Liste nehmen. Kosten, Lager und gelernte Werte bleiben gleich."}">${j.archived ? "Zurückholen" : "Archivieren"}</button>`}<button class="ghost danger" data-del="${j.id}">Löschen</button></div></td>
       </tr>`).join("")}</tbody></table>`
       : `<div class="empty">${jobArchive ? "Das Archiv ist leer." : r.archived_count ? "Alle Drucke sind im Archiv." : "Noch keine Drucke erfasst."}</div>`}
     </div>`;
@@ -4351,6 +4355,7 @@ function removeStockDialog(p) {
 
 // Book finished pieces of a print into the inventory: existing article or a new one.
 async function stockJobDialog(jobs) {
+  if (jobs.length === 1 && (jobs[0].split || (jobs[0].split_file && !jobs[0].stocked && jobs[0].status !== "running"))) return splitJobDialog(jobs[0]);
   const { products } = await api("/products");
   const act = products.filter((p) => !p.archived);
   const j = jobs[0], multi = jobs.length > 1;
@@ -4369,7 +4374,7 @@ async function stockJobDialog(jobs) {
       </div>
       <label class="f">${multi ? "Fertige Objekte" : "Stück aus diesem Druck"}<input type="number" name="n" min="1" step="1" value="1" required></label>
       <label class="f">Notiz<input name="note" placeholder="optional"></label>
-    </div>`, [{ label: "Abbrechen" }, { label: "Einlagern", cls: "primary", submit: true, action: async () => {
+    </div>`, [...(multi || j.status === "running" ? [] : [{ label: "Mehrere Artikel …", value: "split" }]), { label: "Abbrechen" }, { label: "Einlagern", cls: "primary", submit: true, action: async () => {
       const f = $("#dlgForm").elements;
       const n = Math.max(1, Math.round(+f.n.value || 1));
       let pid = f.pid.value;
@@ -4392,7 +4397,90 @@ async function stockJobDialog(jobs) {
     if (p && !multi) f.n.value = Math.max(1, p.print_pieces);
   };
   f.pid.onchange();
-  return done;
+  if ((await done) === "split") await splitJobDialog(j);
+}
+
+// Several articles on one plate: how many pieces of each, and which part of the print they take.
+async function splitJobDialog(j) {
+  const [{ products }, start] = await Promise.all([api("/products"), api(`/jobs/${j.id}/split`)]);
+  const act = products.filter((p) => !p.archived || start.parts.some((x) => x.product_id === p.id));
+  const byId = (id) => act.find((p) => p.id === id);
+  const fresh = () => ({ product_id: act.length ? 0 : null, variant_id: null, pieces: 1, share: null, name: "", price: "", location: "" });
+  const rows = start.parts.map((x) => ({ ...fresh(), ...x }));
+  while (rows.length < (start.order_id || start.from === "druck" ? 1 : 2)) rows.push(fresh());
+  const hint = { lager: "Vorausgefüllt ist, was von diesem Druck schon eingelagert ist.", datei: "Vorausgefüllt wie beim letzten Druck dieser Datei." }[start.from];
+  const p = dialog("Druck auf Artikel aufteilen", `
+      <p class="small muted" style="margin:0 0 10px">${esc(j.filename || "Druck")} · ${dt(j.started)} · ${grams(j.grams)} · ${dur(j.print_duration)} · ${eur(j.cost.total)}</p>
+      ${hint ? `<p class="small" style="margin:0 0 10px">${hint}</p>` : ""}
+      ${start.order_id ? `<p class="small" style="margin:0 0 10px">Der Druck gehört zu Auftrag ${onr(start.order_id)}. Trag nur ein, was zusätzlich ins Lager kommt. Den Rest der Kosten trägt der Auftrag.</p>` : ""}
+      <div id="splitrows" class="splitrows"></div>
+      <div class="row" style="margin-top:10px"><button type="button" class="ghost" id="splitadd">+ Artikel</button></div>
+      <p class="small" id="splitsum" style="margin:10px 0 0" aria-live="polite"></p>
+      <p class="small muted" style="margin:6px 0 0">Den Anteil berechnet Layra aus dem Filament der Artikel, sonst nach Stückzahl. Weißt du es genauer, trag ihn ein.</p>`,
+    [...(start.from === "druck" ? [{ label: "Aufteilung aufheben", cls: "danger", action: async () => {
+      await api(`/jobs/${j.id}/split`, { method: "POST", body: { parts: [] } });
+      toast("Aufteilung aufgehoben, die Stück sind wieder ausgebucht"); route();
+    } }] : []), { label: "Abbrechen" }, { label: "Einlagern", cls: "primary", submit: true, action: async () => {
+      if (rows.some((r) => r.product_id === 0)) { toast("Wähle in jeder Zeile den Artikel", true); return false; }
+      const r = await api(`/jobs/${j.id}/split`, { method: "POST", body: { parts: parts() } });
+      const to = r.orders.length ? ` ${r.orders.length > 1 ? "Für die Aufträge" : "Für Auftrag"} ${r.orders.join(", ")} ist die Ware jetzt da.` : "";
+      jobSel.clear(); todoAt = 0;
+      toast(`Druck aufgeteilt und eingelagert.${to}`); route();
+    } }]);
+  const box = $("#splitrows"), sum = $("#splitsum");
+  const parts = () => rows.map((r) => ({ product_id: r.product_id, variant_id: r.variant_id, pieces: r.pieces, share: r.share, name: r.name, price: r.price === "" ? Math.round((r.hint || 0) * 100) / 100 : +r.price || 0, location: r.location }));
+  const pct = (n) => num(n, Math.abs(n - Math.round(n)) < 0.05 ? 0 : 1);
+  let timer, asked = 0;
+  const calc = async () => {
+    const nr = ++asked;
+    const clear = (text) => { box.querySelectorAll("[data-sinfo]").forEach((el) => (el.textContent = "")); box.querySelectorAll("[data-sshare]").forEach((el) => (el.placeholder = "")); sum.textContent = text; };
+    if (rows.some((r) => r.product_id === 0)) return clear("Wähle in jeder Zeile den Artikel, dann siehst du die Kosten.");
+    if (rows.some((r) => r.product_id === null && !r.name.trim())) return clear("Gib dem neuen Artikel einen Namen.");
+    const r = await api(`/jobs/${j.id}/split`, { method: "POST", body: { parts: parts(), preview: true } }).catch(() => null);
+    if (!r || nr !== asked || !box.isConnected) return;
+    if (r.error) return clear(r.error);
+    r.parts.forEach((x, i) => {
+      box.querySelector(`[data-sinfo="${i}"]`).textContent = `${grams(x.grams)} · ${dur(x.seconds)} · ${eur(x.cost)}, je Stück ${eur(x.cost_per_piece)}`;
+      box.querySelector(`[data-sshare="${i}"]`).placeholder = pct(x.share);
+      const price = box.querySelector(`[data-sprice="${i}"]`);
+      rows[i].hint = x.price_per_piece;
+      if (price) price.placeholder = `Vorschlag ${num(x.price_per_piece, 2)}`;
+    });
+    sum.textContent = r.order ? `Für den Auftrag bleiben ${pct(r.order.share)} %: ${grams(r.order.grams)} · ${dur(r.order.seconds)} · ${eur(r.order.cost)}` : "";
+  };
+  const soon = () => { clearTimeout(timer); timer = setTimeout(calc, 250); };
+  const draw = () => {
+    box.innerHTML = rows.map((r, i) => {
+      const a = byId(r.product_id);
+      return `<div class="splitrow">
+        <label class="f art">Artikel<select data-sart="${i}"><option value="" ${r.product_id === 0 ? "selected" : ""} disabled>Artikel wählen …</option>${act.map((x) => `<option value="${x.id}" ${x.id === r.product_id ? "selected" : ""}>${esc(x.name)} (${x.stock} auf Lager)</option>`).join("")}<option value="new" ${r.product_id === null ? "selected" : ""}>+ Neuer Artikel …</option></select></label>
+        <label class="f">Stück<input type="number" data-spieces="${i}" min="1" step="1" value="${r.pieces}" required></label>
+        <label class="f">Anteil %<input type="number" data-sshare="${i}" min="0" max="100" step="any" value="${r.share == null ? "" : +r.share.toFixed(1)}"></label>
+        <button type="button" class="ghost icon" data-sdel="${i}" title="Zeile entfernen" aria-label="Zeile entfernen" ${rows.length < 2 ? "disabled" : ""}>✕</button>
+        ${hasVar(a) ? `<label class="f all">Variante<select data-svar="${i}">${a.variants.map((v) => `<option value="${v.id}" ${v.id === r.variant_id ? "selected" : ""}>${esc(varName(v))} (${v.stock} auf Lager)</option>`).join("")}</select></label>` : ""}
+        ${r.product_id === null ? `<div class="form all"><label class="f wide">Name<input data-sname="${i}" value="${esc(r.name)}" required></label>
+          <label class="f">Verkaufspreis (€)<input type="number" data-sprice="${i}" min="0" step="0.01" value="${esc(r.price)}"></label>
+          <label class="f">Lagerort<input data-sloc="${i}" value="${esc(r.location)}" placeholder="z. B. Regal 2"></label></div>` : ""}
+        <div class="small muted all" data-sinfo="${i}"></div></div>`;
+    }).join("");
+    const on = (key, ev, fn) => box.querySelectorAll(`[data-${key}]`).forEach((el) => (el[ev] = () => { fn(rows[+el.dataset[key]], el, +el.dataset[key]); soon(); }));
+    on("sart", "onchange", (r, el) => {
+      r.product_id = el.value === "new" ? null : +el.value;
+      const a = byId(r.product_id);
+      r.variant_id = hasVar(a) ? a.variants[0].id : null;
+      draw();
+    });
+    on("svar", "onchange", (r, el) => (r.variant_id = +el.value));
+    on("spieces", "oninput", (r, el) => (r.pieces = Math.max(0, Math.round(+el.value || 0))));
+    on("sshare", "oninput", (r, el) => (r.share = el.value === "" ? null : +el.value));
+    on("sname", "oninput", (r, el) => (r.name = el.value));
+    on("sprice", "oninput", (r, el) => (r.price = el.value));
+    on("sloc", "oninput", (r, el) => (r.location = el.value));
+    on("sdel", "onclick", (r, el, i) => { rows.splice(i, 1); draw(); });
+  };
+  $("#splitadd").onclick = () => { rows.push(fresh()); draw(); soon(); };
+  draw(); calc();
+  return p;
 }
 
 let invAll = false, invFilter = "";

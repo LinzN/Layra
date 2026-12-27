@@ -139,6 +139,7 @@ A token has one of two scopes:
 |---|---|
 | `GET /api/inventory` | articles with stock/location/value, totals and the latest stock changes (`?product=` one article) |
 | `POST /api/products/{id}/stock` | change the stock: `{delta, reason: druck/auftrag/manuell, note, job_id or job_ids, order_id}`; eBay follows |
+| `GET/POST /api/jobs/{id}/split` | divide a print among several articles: `{parts:[{product_id, variant_id?, pieces, share?}], preview?}`, `share` in percent, left out it is worked out; without `product_id` a new article `{name, price, location}`. The pieces replace what was on stock from the print, no parts take it back. `preview` only returns share, grams, time and cost of each part. GET is the split so far or a proposal |
 | `POST /api/products/{id}/images`, `GET/DELETE /api/product-images/{id}` | article pictures for eBay |
 | `PUT /api/products/{id}/images/order` | picture order `{ids: [...]}` (first = title picture), pushed to eBay |
 | `GET/POST/DELETE /api/products/{id}/model`, `GET /api/products/{id}/model/preview` | 3D model of an article (multipart, STL/3MF/OBJ/AMF); its rendered PNG preview is the article picture while it has no own pictures |

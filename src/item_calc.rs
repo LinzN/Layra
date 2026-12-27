@@ -156,6 +156,11 @@ fn main_material(filaments: &[Filament]) -> Option<String> {
     filaments.iter().filter(|f| !f.material.is_empty()).max_by(|a, b| a.grams.total_cmp(&b.grams)).map(|f| f.material.clone())
 }
 
+/// Says which print a calculation is from.
+pub fn job_note(job: &crate::db::Job) -> String {
+    format!("Aus dem erfassten Druck „{}“ vom {}.", job.filename, crate::invoice::date_de(job.started.get(..10).unwrap_or("")))
+}
+
 /// Calculation of a tracked print from its real data.
 pub fn from_job(db: &Db, job: &crate::db::Job, quantity: u32) -> DbResult<ItemCalc> {
     let mut filaments = Vec::new();
@@ -189,7 +194,7 @@ pub fn from_job(db: &Db, job: &crate::db::Job, quantity: u32) -> DbResult<ItemCa
         cover: Some(job.cover),
         channel: channel.into(),
         shipping: if channel == "ebay" { db.cheapest_shipping() } else { 0.0 },
-        note: format!("Aus dem erfassten Druck „{}“ vom {}.", job.filename, crate::invoice::date_de(job.started.get(..10).unwrap_or(""))),
+        note: job_note(job),
         ..Default::default()
     })
 }

@@ -411,6 +411,7 @@ Unter **Inventar** siehst du alle fertig gedruckten Teile, die gerade auf Lager 
 
 - **Von selbst nach dem Druck**: Erkennt Layra am Dateinamen oder am verknüpften Modell, dass ein fertiger Druck ein Artikel ist, bucht es die Stück gleich ein (siehe „Drucke von Artikeln“).
 - **Einbuchen aus einem Druck**: Unter **Drucke** hat jeder Druck den Knopf **Ins Inventar**. Wähle den Artikel (oder lege mit „+ Neuer Artikel …“ gleich einen an: Name aus dem Dateinamen, Preis aus dem VK-Vorschlag, Kosten = Druckkosten ÷ Stückzahl) und wie viele Stück der Druck ergeben hat. Danach steht beim Druck „Inventar 3×“.
+- **Mehrere Artikel in einem Druck**: Klick beim Druck auf **Ins Inventar** und dann auf **Mehrere Artikel …** (siehe „Einen Druck aufteilen“).
 - **Objekt aus mehreren Drucken** (z. B. Körper und Sockel getrennt gedruckt): Hake unter **Drucke** links alle Teildrucke an und klicke oben auf **Zusammen ins Inventar**. Du gibst an, wie viele fertige Objekte es sind. Bei einem neuen Artikel sind die Kosten die Summe aller Teildrucke ÷ Anzahl. Jeder Teildruck zeigt danach „Inventar 1×“, das Objekt zählt aber nur einmal.
 - **+** und **−** öffnen ein Fenster, in dem du Stück und eine Notiz eingibst (z. B. „Messe“, „Ausschuss“).
 - **Verlauf** zeigt jede Änderung des Artikels: wann, wie viel, Bestand danach und warum (Druck eingelagert, von Hand, für Auftrag, eBay-Verkauf, Bestand geändert). Die letzten Bewegungen aller Artikel stehen unten auf der Seite.
@@ -465,6 +466,22 @@ Ist ein Druck fertig und erkennt Layra den Artikel, bucht es **Stück je Druck**
 - **Stück je Druck auf 0** schaltet das Einbuchen für einen Artikel ab, zum Beispiel wenn ein Stück aus mehreren Drucken besteht. Ganz abschalten kannst du es unter Einstellungen → Automatik.
 
 Eine falsche Buchung nimmst du im Inventar mit **−** zurück. Ordnest du den Druck danach einem Auftrag zu, rechnet Layra den Bestand von selbst neu.
+
+### Einen Druck aufteilen
+
+Liegen verschiedene Artikel auf einer Platte, teilst du den Druck auf, sobald er fertig ist:
+
+1. Klick unter **Drucke** beim Druck auf **Ins Inventar** und dann auf **Mehrere Artikel …**.
+2. Wähle in jeder Zeile den Artikel und trag die Stückzahl ein. **+ Artikel** fügt eine Zeile hinzu, mit „+ Neuer Artikel …“ legst du einen gleich an. Ohne Verkaufspreis nimmt Layra den Vorschlag.
+3. Der **Anteil** sagt, welcher Teil des Drucks auf den Artikel entfällt. Danach teilt Layra Filament, Druckzeit und Kosten auf. Lässt du das Feld leer, rechnet Layra ihn aus dem Filament der Artikel aus. Ist das nicht bekannt, zählt jedes Stück gleich viel. Bei sehr verschieden großen Teilen trägst du den Anteil besser selbst ein, zum Beispiel nach den Gramm im Slicer.
+4. **Einlagern**.
+
+Hat ein Artikel noch keine Kosten, bekommt er die aus seinem Anteil. Eigene Werte beim Artikel ändert Layra nicht.
+
+- **Ändern**: Beim Druck steht jetzt **Aufteilung**. Was du dort einträgst, ersetzt die erste Buchung. Das gilt auch, wenn Layra den Druck vorher ganz einem Artikel zugerechnet hat. **Aufteilung aufheben** bucht alles wieder aus.
+- **Beim nächsten Mal von selbst**: Druckst du dieselbe Datei noch einmal und dauert sie etwa gleich lang, bucht Layra sie wieder so ein. Das hängt am selben Schalter wie das Einlagern fertiger Drucke (Einstellungen → Automatik).
+- **Druck für einen Auftrag**: Trag nur ein, was zusätzlich ins Lager kommt. Der Auftrag trägt die Kosten, die übrig bleiben.
+- **Nicht aufteilen** lassen sich laufende und private Drucke, Drucke, die eine eigene Position in einem Auftrag sind, und Teildrucke eines Objekts.
 
 ### Varianten
 

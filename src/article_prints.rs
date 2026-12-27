@@ -28,7 +28,7 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
 pub(crate) type Ware = (i64, Option<i64>);
 
 /// Note of the bookings Layra makes itself.
-const AUTO: &str = "automatisch";
+pub(crate) const AUTO: &str = "automatisch";
 const LABOR_MINUTES: f64 = 10.0;
 /// Days a finished print waits on the to-do list for the owner to say what it was.
 const ASK_DAYS: i64 = 3;
@@ -216,23 +216,27 @@ fn left_from(db: &Db, job: &Job) -> DbResult<Option<Booking>> {
     Ok(Some(Booking { article, pieces, order: Some(order) }))
 }
 
-/// Books the pieces of a finished print. Returns the article if its stock changed.
-fn book(db: &Db, job_id: i64) -> DbResult<Option<i64>> {
-    let Some(job) = db.job(job_id)?.filter(|j| j.status == "finished" && !j.private) else { return Ok(None) };
+/// Books the pieces of a finished print. Returns the articles whose stock changed.
+fn book(db: &Db, job_id: i64) -> DbResult<Vec<i64>> {
+    let Some(job) = db.job(job_id)?.filter(|j| j.status == "finished" && !j.private) else { return Ok(Vec::new()) };
     if !db.automation().stock_prints || db.stock_skipped(job_id)? || db.is_stocked(job_id)? {
-        return Ok(None);
+        return Ok(Vec::new());
     }
-    let Some(b) = left_from(db, &job)? else { return Ok(None) };
+    let split = crate::job_split::book_again(db, &job)?;
+    if !split.is_empty() {
+        return Ok(split);
+    }
+    let Some(b) = left_from(db, &job)? else { return Ok(Vec::new()) };
     learn(db, b.article.0, &job)?;
     if b.pieces == 0 {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     let m = Move { job_id: Some(job_id), order_id: b.order, note: AUTO, ..Move::new("druck") };
     let stock = db.book_pieces(b.article, b.pieces, &m)?;
     tracing::info!("Druck #{job_id}: {} Stück von Artikel {} eingelagert, jetzt {stock}", b.pieces, b.article.0);
     crate::workflow::serve_waiting(db, b.article.0, b.article.1)?;
     crate::ebay_products::STOCK_CHANGED.notify_one();
-    Ok(Some(b.article.0))
+    Ok(vec![b.article.0])
 }
 
 /// Fills in what the first print of an article shows: print time, filament and cost.
@@ -249,6 +253,37 @@ pub fn learn(db: &Db, product_id: i64, job: &Job) -> DbResult<()> {
         db.c().execute("UPDATE products SET cost = ?2 WHERE id = ?1", params![p.id, r.cost_per_piece]).map_err(err)?;
     }
     c.result = Some(r);
+    db.set_product_calc(p.id, &c)
+}
+
+/// Whether the values of an article come from this print and nobody changed them since.
+pub(crate) fn learned_from(c: &ItemCalc, job: &Job) -> bool {
+    c.source == "druck" && !c.edited && c.note.starts_with(&crate::item_calc::job_note(job))
+}
+
+/// Like [`learn`] for an article that is only a part of the print: `pieces` with this share of it
+/// and this cost of one. What the article learned from the same print before is put right, also
+/// its cost if that is still what the print said (`was`).
+pub(crate) fn learn_part(db: &Db, product_id: i64, job: &Job, share: f64, pieces: i64, cost: f64, was: Option<f64>) -> DbResult<()> {
+    let Some(p) = db.product(product_id)? else { return Ok(()) };
+    let before = db.product_calc(p.id)?;
+    let own = before.as_ref().is_some_and(|c| learned_from(c, job));
+    let same = |x: Option<f64>| x.is_some_and(|x| (x - p.cost).abs() < 0.006);
+    let learned = before.as_ref().filter(|_| own).and_then(|c| c.result.as_ref()).map(|r| r.cost_per_piece);
+    if cost > 0.0 && (p.cost <= 0.0 || same(was) || same(learned)) {
+        db.c().execute("UPDATE products SET cost = ?2 WHERE id = ?1", params![p.id, cost]).map_err(err)?;
+    }
+    if (before.is_some() && !own) || job.print_duration <= 0.0 {
+        return Ok(());
+    }
+    let quantity = p.print_pieces.max(1);
+    let part = share * quantity as f64 / pieces.max(1) as f64;
+    let mut c = crate::item_calc::from_job(db, job, quantity as u32)?;
+    c.hours *= part;
+    c.filaments.iter_mut().for_each(|f| f.grams *= part);
+    c.per_piece_sale = true;
+    c.note += &format!(" {pieces} Stück waren {} % des Drucks.", (share * 100.0).round());
+    c.result = Some(crate::item_calc::compute(db, &c));
     db.set_product_calc(p.id, &c)
 }
 
@@ -310,6 +345,9 @@ pub fn rebook(db: &Db, job_id: i64) -> DbResult<Vec<i64>> {
         let (order_id, n): (Option<i64>, i64) = (r.get(2).map_err(err)?, r.get(3).map_err(err)?);
         db.book_pieces((product, variant), -n, &Move { job_id: Some(job_id), order_id, note: AUTO, ..Move::new("druck") })?;
         articles.push(product);
+    }
+    if !articles.is_empty() {
+        db.set_job_split(job_id, &[])?;
     }
     articles.extend(book(db, job_id)?);
     articles.sort();

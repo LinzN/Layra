@@ -192,6 +192,7 @@ pub fn router(state: AppState) -> Router {
         .route("/jobs/{id}/model", put(put_job_model))
         .route("/jobs/{id}/order", put(put_job_order))
         .route("/jobs/{id}/stock", put(put_job_stock))
+        .route("/jobs/{id}/split", get(get_job_split).post(split_job))
         .route("/files/{id}/library", post(file_to_library))
         .route("/products/ebay/refresh", post(refresh_product_ebay))
         .route("/shop/ping", get(shop_ping))
@@ -1137,6 +1138,16 @@ async fn list_jobs(State(st): State<AppState>, Query(q): Query<JobQuery>) -> Api
     let spools: BTreeMap<i64, Spool> = st.db.spools(true)?.into_iter().map(|s| (s.id, s)).collect();
     let job_orders: BTreeMap<i64, i64> = st.db.job_orders()?.into_iter().collect();
     let stocked: BTreeMap<i64, i64> = st.db.stocked_jobs()?.into_iter().collect();
+    let splits = st.db.job_splits()?;
+    let articles: BTreeMap<i64, String> = st.db.products()?.into_iter().map(|p| (p.id, p.name)).collect();
+    let split_files: std::collections::HashSet<&str> = splits.iter().map(|s| s.1.as_str()).filter(|f| !f.is_empty()).collect();
+    let splits: BTreeMap<i64, Vec<Value>> = splits
+        .iter()
+        .map(|(id, _, parts)| {
+            let named = parts.iter().filter_map(|p| Some(json!({ "name": articles.get(&p.product_id)?, "pieces": p.pieces, "share": p.share * 100.0 })));
+            (*id, named.collect())
+        })
+        .collect();
     let job_models = st.db.job_models()?;
     let models: BTreeMap<i64, crate::library::Model> = st.db.models()?.into_iter().map(|m| (m.id, m)).collect();
     let mut jobs = Vec::new();
@@ -1177,6 +1188,8 @@ async fn list_jobs(State(st): State<AppState>, Query(q): Query<JobQuery>) -> Api
         jobs.push(json!({
             "order_id": job_orders.get(&j.id),
             "stocked": stocked.get(&j.id).copied().unwrap_or(0),
+            "split": splits.get(&j.id),
+            "split_file": split_files.contains(j.filename.as_str()),
             "model_id": job_models.get(&j.id),
             "model_name": job_models.get(&j.id).and_then(|m| models.get(m)).map(|m| m.name.clone()),
             "model_preview": job_models.get(&j.id).and_then(|m| models.get(m)).is_some_and(|m| m.has_preview),
@@ -1546,6 +1559,27 @@ struct JobStock {
 async fn put_job_stock(State(st): State<AppState>, Path(id): Path<i64>, Json(j): Json<JobStock>) -> ApiResult<Value> {
     st.db.skip_stock(id, j.skip)?;
     Ok(Json(json!({ "ok": true })))
+}
+
+async fn get_job_split(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    Ok(Json(crate::job_split::proposal(&st.db, id)?))
+}
+
+#[derive(Deserialize)]
+struct JobSplit {
+    parts: Vec<crate::job_split::PartInput>,
+    /// Only work out the shares.
+    #[serde(default)]
+    preview: bool,
+}
+
+/// Divides a print among several articles; eBay follows in the background.
+async fn split_job(State(st): State<AppState>, Path(id): Path<i64>, Json(s): Json<JobSplit>) -> ApiResult<Value> {
+    if s.preview {
+        return Ok(Json(crate::job_split::preview(&st.db, id, &s.parts)?));
+    }
+    let orders: Vec<String> = crate::job_split::split(&st.db, id, &s.parts)?.into_iter().map(crate::orders::order_number).collect();
+    Ok(Json(json!({ "orders": orders })))
 }
 
 // ---------- sliced files ----------

@@ -32,6 +32,7 @@ mod inventory;
 mod invoice;
 mod invoice_mail;
 mod item_calc;
+mod job_split;
 mod labels;
 mod letter;
 mod library;
