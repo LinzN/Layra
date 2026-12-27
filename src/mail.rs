@@ -39,6 +39,9 @@ pub struct MailSettings {
     pub notify_owner: bool,
     /// Tell the owner about new eBay and Etsy orders.
     pub notify_orders: bool,
+    /// Tell the owner when a print runs on a spool with at most this many grams left.
+    pub notify_spool: bool,
+    pub notify_spool_g: f64,
     /// Read the inbox and show what customers answer. Empty = off.
     pub imap_host: String,
     pub imap_port: u16,
@@ -78,6 +81,8 @@ impl Default for MailSettings {
             tell_shipped: true,
             notify_owner: true,
             notify_orders: true,
+            notify_spool: true,
+            notify_spool_g: 80.0,
             imap_host: String::new(),
             imap_port: 993,
             imap_security: "tls".into(),
@@ -133,6 +138,7 @@ impl MailSettings {
         if !matches!(self.imap_security.as_str(), "tls" | "starttls" | "none") {
             return Err("Unbekannte Verschlüsselung für das Postfach".into());
         }
+        self.notify_spool_g = self.notify_spool_g.clamp(1.0, 5000.0);
         self.remind_days = self.remind_days.clamp(1, 60);
         self.remind_hour = self.remind_hour.min(crate::reminder::LAST_HOUR);
         Ok(())

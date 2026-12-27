@@ -45,7 +45,7 @@ pub const AREAS: &[Area] = &[
         hint: "Druckverlauf mit Verbrauch und Kosten. Ein gerade laufender Druck bleibt.",
         on: true,
         main: "jobs",
-        tables: &["job_usage", "jobs"],
+        tables: &["spool_notices", "job_usage", "jobs"],
     },
     Area {
         key: "spools",
@@ -187,6 +187,7 @@ impl Db {
                 match (a.key, *t) {
                     // running prints and drying runs go on
                     ("jobs", "job_usage") => run("DELETE FROM job_usage WHERE job_id NOT IN (SELECT id FROM jobs WHERE status = 'running')")?,
+                    ("jobs", "spool_notices") => run("DELETE FROM spool_notices WHERE job_id NOT IN (SELECT id FROM jobs WHERE status = 'running')")?,
                     ("jobs", "jobs") => run("DELETE FROM jobs WHERE status != 'running'")?,
                     ("dryer_runs", "dryer_run_spools") => run("DELETE FROM dryer_run_spools WHERE run_id NOT IN (SELECT id FROM dryer_runs WHERE ended IS NULL)")?,
                     ("dryer_runs", "dryer_runs") => run("DELETE FROM dryer_runs WHERE ended IS NOT NULL")?,

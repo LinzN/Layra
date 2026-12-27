@@ -545,6 +545,10 @@ function meter(pct, low) {
   const cls = pct <= 0.5 ? "zero" : low ? "low" : "";
   return `<div class="meter ${cls}"><div style="width:${Math.max(0, Math.min(100, pct))}%"></div></div>`;
 }
+// Mark of a spool that runs low, empty if it does not.
+function lowBadge(s) {
+  return !s.low || s.archived ? "" : s.remaining_g < 0.5 ? `<span class="badge b-bad">leer</span>` : `<span class="badge b-warn">fast leer</span>`;
+}
 const statusBadge = {
   running: ["läuft", "b-run"], finished: ["fertig", "b-ok"], cancelled: ["abgebrochen", "b-warn"],
   failed: ["Fehler", "b-bad"], interrupted: ["unterbrochen", "b-warn"], ended: ["beendet", ""],
@@ -935,7 +939,7 @@ views.printers = async () => {
     const box = $("#ovlive"); if (!box) return;
     const now = new Date();
     const month = jobs.jobs.filter((j) => { const d = new Date(j.started); return d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear(); });
-    const s = st.summary;
+    const s = st.summary, low = st.spools.filter((x) => x.low && !x.archived).sort((a, b) => a.remaining_g - b.remaining_g);
     box.innerHTML = `
       <div class="tiles">
         <div class="tile"><div class="k">Spulen im Lager</div><div class="v">${s.count}</div></div>
@@ -945,6 +949,9 @@ views.printers = async () => {
         <div class="tile"><div class="k">Drucke diesen Monat</div><div class="v">${month.length}</div></div>
         <div class="tile"><div class="k">Kosten diesen Monat</div><div class="v">${eur(month.reduce((a, j) => a + j.cost.total, 0))}</div></div>
       </div>
+      ${low.length ? `<div class="card" id="lowspools" style="margin-bottom:16px"><div class="row" style="flex-wrap:wrap;gap:8px 16px"><strong>Fast leere Spulen</strong>
+        ${low.map((x) => `<span class="small row" style="gap:6px"><span class="sw" style="background:${esc(x.color_hex)}"></span>${esc(x.label)} ${x.remaining_g < 0.5 ? lowBadge(x) : `<strong>${grams(x.remaining_g)}</strong>`}</span>`).join("")}
+        <span class="spacer"></span><a class="small" href="#stock">Zum Lager</a></div></div>` : ""}
       ${ov.printers.length ? `<div class="printers">${printerCards(ov.printers)}</div>`
         : `<div class="card empty">Noch kein Drucker gesehen.<br><span class="small">Layra wartet auf Nachrichten von snapmaker2mqtt – prüfe die MQTT-Einstellungen in <code>config.yml</code>.</span></div>`}
       ${dry.dryers.length ? `<div class="printers" style="margin-top:16px">${dry.dryers.map((d) => `<a href="#dryers" style="color:inherit;text-decoration:none">${dryerCard(d, false)}</a>`).join("")}</div>` : ""}`;
@@ -1089,7 +1096,7 @@ function headCard(p, t, activeTh) {
   const rfid = anker ? "Spule von Hand wählen" : t.loaded ? [[t.vendor, t.type, t.subtype].filter(Boolean).join(" ") || "unbekanntes Filament", t.type && t.color_name].filter(Boolean).join(" · ") : "leer";
   return `<div class="head-card ${activeTh === t.index && p.state.printState === "printing" ? "active" : ""}">
     <div class="th-row">
-      <strong>T${t.index + 1}</strong>${dryerBadge(p.name, t.index)}<span class="spacer"></span>
+      <strong>T${t.index + 1}</strong>${dryerBadge(p.name, t.index)}<span class="spacer"></span>${sp ? lowBadge(sp) : ""}
       ${!sp ? "" : t.manual ? `<span class="badge" title="manuell zugeordnet">manuell</span>` : `<span class="badge" title="automatisch über RFID">auto</span>`}
     </div>
     <div class="th-row">
@@ -1131,7 +1138,7 @@ views.stock = async () => {
         ${perKg(x)}
         <td class="num">${eur(x.remaining_value)}</td>
         <td>${x.assigned ? `<span class="badge b-run">${esc(x.assigned.printer_name)} · T${x.assigned.toolhead + 1}</span>` : ""}
-            ${inDryer[x.id] ? `<span class="badge b-run" title="trocknet gerade">${esc(inDryer[x.id])}</span>` : ""}${x.low && !x.archived ? ` <span class="badge b-warn">fast leer</span>` : ""}
+            ${inDryer[x.id] ? `<span class="badge b-run" title="trocknet gerade">${esc(inDryer[x.id])}</span>` : ""} ${lowBadge(x)}
             <div class="small muted">${esc(x.location)}</div>${dry.spools_dried[x.id] && !inDryer[x.id] ? `<div class="small muted">getrocknet ${agoDays(dry.spools_dried[x.id])}</div>` : ""}</td>
         ${buttons(x)}</tr>`).join("")}</tbody></table>`;
   const sealedTable = (l) => `<table>
@@ -5299,7 +5306,7 @@ views.settings = async () => {
         <div class="row" style="margin-top:14px"><span class="small muted">0 schaltet das Erinnern oder das Löschen aus. Deine eigene Erinnerung stellst du unter E-Mail ein.</span><span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
       </form>
       <form class="card" id="mailf"><h3>E-Mail</h3>
-        <div class="small muted" style="margin-bottom:10px">Damit verschickt Layra alle E-Mails an deine Kunden: Eingangsbestätigung, Angebot, Rechnung und wie weit der Auftrag ist. Außerdem sagt Layra dir Bescheid, wenn eine Anfrage oder Bestellung eingeht, und erinnert dich an Offenes. Die Zugangsdaten bekommst du von deinem Mail-Anbieter (SMTP).</div>
+        <div class="small muted" style="margin-bottom:10px">Damit verschickt Layra alle E-Mails an deine Kunden: Eingangsbestätigung, Angebot, Rechnung und wie weit der Auftrag ist. Außerdem sagt Layra dir Bescheid, wenn eine Anfrage oder Bestellung eingeht oder beim Drucken eine Spule fast leer wird, und erinnert dich an Offenes. Die Zugangsdaten bekommst du von deinem Mail-Anbieter (SMTP).</div>
         <div class="form">
           <label class="f">SMTP-Server<input name="host" value="${esc(ml.host)}" placeholder="z. B. smtp.strato.de"></label>
           <label class="f">Port<input type="number" name="port" min="1" max="65535" value="${ml.port}"></label>
@@ -5321,11 +5328,13 @@ views.settings = async () => {
           <strong class="small" style="margin-top:8px">E-Mails an dich</strong>
           <label class="small"><input type="checkbox" name="notify_owner" ${ml.notify_owner ? "checked" : ""}> Mich über neue Shop-Anfragen benachrichtigen (mit 3D-Datei im Anhang)</label>
           <label class="small"><input type="checkbox" name="notify_orders" ${ml.notify_orders ? "checked" : ""}> Mich über neue eBay- und Etsy-Bestellungen benachrichtigen</label>
+          <label class="small"><input type="checkbox" name="notify_spool" ${ml.notify_spool ? "checked" : ""}> Mich benachrichtigen, wenn beim Drucken eine Spule fast leer wird</label>
           <label class="small"><input type="checkbox" name="notify_replies" ${ml.notify_replies ? "checked" : ""}> Mich benachrichtigen, wenn ein Kunde antwortet (an die Adresse unter „Benachrichtigungen an“)</label>
           <label class="small"><input type="checkbox" name="bcc_self" ${ml.bcc_self ? "checked" : ""}> Kopie (BCC) jeder Mail an Kunden an mich</label>
           <label class="small"><input type="checkbox" name="remind_owner" ${ml.remind_owner ? "checked" : ""}> Mich erinnern, wenn unter „Zu tun“ noch etwas auf mich wartet</label>
         </div>
         <div class="form" id="remindf" style="margin-top:12px">
+          <label class="f">Mail bei fast leerer Spule ab (g)<input type="number" name="notify_spool_g" min="1" max="5000" step="1" value="${ml.notify_spool_g}"></label>
           <label class="f">Erinnern alle (Tage)<input type="number" name="remind_days" min="1" max="60" step="1" value="${ml.remind_days}"></label>
           <label class="f">Frühestens um (Uhr)<input type="number" name="remind_hour" min="0" max="21" step="1" value="${ml.remind_hour}"></label>
           <label class="f wide">Adresse von Layra für Links in den Mails an dich<input name="layra_url" value="${esc(ml.layra_url ?? location.origin)}" placeholder="leer = keine Links"></label>

@@ -53,6 +53,7 @@ mod ship_labels;
 mod shipping;
 mod shop;
 mod slicer;
+mod spool_notice;
 mod sql;
 mod status;
 mod taxonomy;
@@ -183,6 +184,7 @@ async fn main() {
     tokio::spawn(invoice_mail::run(db.clone()));
     tokio::spawn(customer_mails::run(db.clone()));
     tokio::spawn(order_notice::run(db.clone()));
+    tokio::spawn(spool_notice::run(db.clone()));
     tokio::spawn(inbox::run(db.clone()));
     tokio::spawn(quotes::run(db.clone()));
     tokio::spawn(reminder::run(db.clone()));

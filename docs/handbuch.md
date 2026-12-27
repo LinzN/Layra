@@ -201,7 +201,7 @@ Neue Spulen zählen nicht als Kosten, wenn du sie kaufst, sondern erst mit dem T
 
 Ganz oben steht **Zu tun**: alles, was bei deinen Aufträgen gerade auf dich wartet, das Dringendste zuerst (siehe Aufträge → Zu tun). Ist nichts offen, fehlt die Karte.
 
-Darunter siehst du Kennzahlen: Spulen im Lager, verfügbares Filament, Wert des Filaments, fast leere Spulen sowie Drucke und Kosten des laufenden Monats.
+Darunter siehst du Kennzahlen: Spulen im Lager, verfügbares Filament, Wert des Filaments, fast leere Spulen sowie Drucke und Kosten des laufenden Monats. Sind Spulen fast leer, stehen sie darunter mit ihrem Rest, die leerste zuerst.
 
 Danach hat jeder Drucker eine Karte mit Status (druckt, pausiert, bereit, aus), Fortschritt, Temperaturen und den Druckköpfen. Bei jedem Druckkopf steht die geladene Spule.
 
@@ -265,7 +265,9 @@ Filamenttypen sind Vorlagen für Sorten, die du immer wieder kaufst, zum Beispie
 
 Das Lager ist aufgeteilt in **Angebrochen** und **Geschlossen**, jeweils mit Anzahl, Gewicht und Wert. Archivierte Spulen stehen darunter, wenn du sie einblendest.
 
-Jede angebrochene Spule zeigt Füllstand, Restgewicht und Restwert. Spulen unter der Warngrenze (Einstellungen → „Warnung fast leer“) werden markiert.
+Jede angebrochene Spule zeigt Füllstand, Restgewicht und Restwert. Spulen unter der Warngrenze (Einstellungen → „Warnung fast leer“) werden markiert, im Lager und beim Druckkopf: **fast leer** oder **leer**.
+
+Läuft gerade ein Druck mit einer Spule, auf der höchstens noch 80 g sind, schickt dir Layra eine Mail, je Druck und Spule nur eine. Das gilt auch, wenn ein Druck schon mit so wenig Rest anfängt. Für Spulen, die nur im Lager liegen, kommt keine Mail. Die Spule muss dafür dem Druckkopf zugeordnet sein. Grenze und Schalter findest du unter Einstellungen → E-Mail.
 
 Weicht der Bestand von der Wirklichkeit ab, klicke bei der Spule auf **Wiegen** und gib entweder das **Gesamtgewicht mit Rolle** ein (die **Leerrolle** daneben wird abgezogen und gespeichert) oder direkt das Restgewicht.
 
@@ -1112,11 +1114,13 @@ Die Daten bekommst du von deinem Mail-Anbieter (SMTP-Server, Port, Benutzername,
 | SMTP-Server, Port, Verschlüsselung | z. B. Port 587 mit STARTTLS oder Port 465 mit SSL/TLS |
 | Benutzername, Passwort | Zugang zum Postfach. Das gespeicherte Passwort wird nicht angezeigt, ein leeres Feld behält es |
 | Absendername, Absenderadresse | so erscheinen die Mails beim Kunden |
-| Benachrichtigungen an | wohin Hinweise auf neue Anfragen und Bestellungen und die Erinnerungen gehen (leer = Absenderadresse) |
+| Benachrichtigungen an | wohin Hinweise auf neue Anfragen, Bestellungen und fast leere Spulen gehen, dazu die Erinnerungen (leer = Absenderadresse) |
 | Shop-Anfrage ist eingegangen | Eingangsbestätigung mit unverbindlichem Preis an den Kunden |
 | Zahlung ist da, Druck läuft, Druck ist fertig, Paket ist unterwegs | E-Mails an den Kunden zum Stand des Auftrags (Standard: alle an, siehe Aufträge → E-Mails) |
 | Über neue Anfragen benachrichtigen | Mail an dich, mit der 3D-Datei im Anhang (bis 20 MB; lehnt der Mailserver sie ab, kommt die Mail ohne Datei) |
 | Über neue eBay- und Etsy-Bestellungen benachrichtigen | Mail an dich mit Artikeln, Betrag, Zahlungsstand und Lieferadresse, spätestens gut 10 Minuten nach der Bestellung (so oft fragt Layra eBay und Etsy ab). Klappt der Versand nicht, versucht Layra es mehrmals erneut |
+| Benachrichtigen, wenn beim Drucken eine Spule fast leer wird | Mail an dich mit Spule, Rest, Druck und Drucker, etwa eine Minute nachdem der Rest die Grenze erreicht (siehe Lager → Restmenge und Nachwiegen) |
+| Mail bei fast leerer Spule ab (g) | ab welchem Rest diese Mail kommt (Standard: 80) |
 | Benachrichtigen, wenn ein Kunde antwortet | Mail an dich mit seinem Text. Geht nur raus, wenn unter **Benachrichtigungen an** eine andere Adresse steht als die des Postfachs |
 | Kopie (BCC) an mich | jede Mail an Kunden auch an dich |
 | Mich erinnern, wenn unter „Zu tun“ noch etwas auf mich wartet | Mail mit allem, was offen ist, höchstens einmal am Tag (Standard: an, siehe Aufträge → Erinnerung per E-Mail) |
