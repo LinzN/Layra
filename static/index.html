@@ -5140,11 +5140,13 @@ views.settings = async () => {
           <label class="f">Modell für Hintergründe von Bildern (immer OpenAI)<input name="image_model" value="${esc(ai.image_model)}" autocomplete="off" placeholder="leer = ${esc(ai.default_image_model)}"></label>
           <label class="f">Qualität der Hintergründe<select name="image_quality">${[["low", "niedrig, am günstigsten"], ["medium", "mittel"], ["high", "hoch"]].map(([k, t]) => `<option value="${k}" ${ai.image_quality === k ? "selected" : ""}>${t}</option>`).join("")}</select></label>
           <label class="f wide">Vor-Prompt (Anweisungen an die KI; {firma} wird zu deinem Firmennamen)<textarea name="prompt" rows="12">${esc(ai.prompt)}</textarea></label>
+          <div class="row wide"><button type="button" class="ghost" data-aireset="prompt">Auf Standard-Prompt zurücksetzen</button></div>
           <label class="f wide">Vor-Prompt für den Infobrief im Paket<textarea name="letter_prompt" rows="8">${esc(ai.letter_prompt)}</textarea></label>
+          <div class="row wide"><button type="button" class="ghost" data-aireset="letter_prompt">Auf Standard-Prompt zurücksetzen</button></div>
         </div>
         <div style="margin-top:10px"><label class="small"><input type="checkbox" name="images" ${ai.images ? "checked" : ""}> Artikelbilder mitschicken (bis zu 4, die KI beschreibt dann auch, was darauf zu sehen ist)</label></div>
         <div class="small muted" style="margin-top:8px">Das Antwortformat (Titel max. 80 Zeichen, Zwischenüberschriften mit „## “, Listen mit „- “) gibt Layra immer selbst vor.</div>
-        <div class="row" style="margin-top:14px"><button type="button" id="aidefault">Standard-Prompts</button><span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
+        <div class="row" style="margin-top:14px"><span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
       </form>
       <div class="card"><h3>Benutzer</h3>
         <div class="small muted" style="margin-bottom:10px">Wer sich an Layra anmelden darf. Ändert jemand sein Passwort, wird er überall sonst abgemeldet.</div>
@@ -5422,7 +5424,14 @@ views.settings = async () => {
     f.model.placeholder = "leer = " + (ai.default_models[p] || ai.default_models.openai);
     $("#aimodels").innerHTML = (p === "anthropic" ? ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"] : ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-luna"]).map((m) => `<option value="${m}">`).join("");
   };
-  $("#aidefault").onclick = () => { const f = $("#aif").elements; f.prompt.value = ai.default_prompt; f.letter_prompt.value = ai.default_letter_prompt; toast("Standard-Prompts eingesetzt, zum Übernehmen speichern"); };
+  // saves only this prompt, other unsaved changes in the form stay as they are
+  view.querySelectorAll("[data-aireset]").forEach((b) => (b.onclick = async () => {
+    const name = b.dataset.aireset, field = $("#aif").elements[name];
+    if (field.value.trim() !== ai["default_" + name].trim() && !(await confirmDlg("Prompt zurücksetzen?", "Dein geänderter Text wird durch den Standard-Prompt ersetzt.", "Zurücksetzen"))) return;
+    const saved = await api("/ai-settings", { method: "PUT", body: { ...ai, [name]: "" } });
+    ai[name] = field.value = saved[name];
+    toast("Standard-Prompt gespeichert");
+  }));
   $("#ebayf").onsubmit = async (e) => { e.preventDefault(); await api("/ebay-settings", { method: "PUT", body: ebayBody() }); toast("eBay-Einstellungen gespeichert"); loadStatus(true); views.settings(); };
   view.querySelectorAll("#ebayf [data-copy]").forEach((el) => el.onclick = async () => { el.select(); try { await navigator.clipboard.writeText(el.value); toast("Kopiert"); } catch { toast("Markiert, jetzt mit Strg+C kopieren"); } });
   if ($("#ebconn")) $("#ebconn").onclick = async () => {

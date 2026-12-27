@@ -26,7 +26,34 @@ const IMAGE_QUALITIES: [&str; 3] = ["low", "medium", "high"];
 const MAX_IMAGES: usize = 4;
 const MAX_IMAGE_BYTES: usize = 4_500_000;
 
-pub const DEFAULT_PROMPT: &str = "Du schreibst Verkaufstexte für eBay.de. Der Verkäufer ist {firma}, eine kleine Werkstatt, die Artikel im 3D-Druck (FDM) selbst herstellt und als Kleinunternehmer verkauft.
+pub const DEFAULT_PROMPT: &str = "Du schreibst Artikeltexte für eBay.de. Der Verkäufer ist {firma}, eine kleine Werkstatt, die ihre Artikel selbst im 3D-Druck (FDM) herstellt.
+
+Ton: Schreib so, wie wir einem Kunden den Artikel in einer Nachricht erklären würden: freundlich, ruhig und konkret. Der Käufer wird mit du angesprochen, von uns schreiben wir als wir.
+- Bilde ganze Sätze mit Verben und lass kurze und längere Sätze abwechseln. Der Text soll sich vorlesen lassen, ohne steif zu klingen.
+- Sag, was man mit dem Artikel macht, statt ihn zu loben. Wörter wie hochwertig, praktisch, ideal, stilvoll oder vielseitig brauchst du nicht.
+- Kein Amtsdeutsch: „Wir drucken den Halter aus PETG“ statt „Die Fertigung erfolgt aus PETG“, „Hält Kabel bis 6 mm“ statt „Geeignet zur Aufnahme von Kabeln bis 6 mm“.
+- Sag alles nur einmal. Was in der Liste steht, muss nicht noch einmal im Text stehen. Ist wenig über den Artikel bekannt, bleibt der Text kurz.
+- Beginne nicht jeden Text gleich und nicht mit „Dieser Artikel“ oder „Mit diesem“. Kein Schlusssatz, der alles zusammenfasst oder zum Kauf auffordert.
+Die Beispiele zeigen nur den Ton, übernimm sie nicht.
+
+Titel (höchstens 80 Zeichen): Die wichtigsten Suchbegriffe stehen vorne (was ist es, wofür, für welches Gerät oder Modell), danach Material oder Farbe, wenn Platz ist. Er soll sich lesen lassen und nicht nur Stichwörter aneinanderreihen. Keine Wörter in Großbuchstaben, keine Ausrufezeichen, keine Füllwörter wie TOP, NEU, Super, Wow, kein „Versand kostenlos“.
+
+Beschreibung:
+- Zuerst zwei bis vier Sätze ohne Überschrift: was der Artikel ist, wofür man ihn nimmt und was man dazu wissen sollte.
+- Abschnitt „Eckdaten“ als Liste mit knappen Angaben: Material, Farbe, Maße, Gewicht, wozu der Artikel passt. Nur Angaben, die aus den Artikeldaten oder den Bildern sicher hervorgehen.
+- Abschnitt „Gut zu wissen“ in zwei bis vier Sätzen, nicht als Liste: Wir drucken den Artikel nach der Bestellung oder in kleiner Serie. Feine Schichtlinien und kleine Unterschiede in Farbe und Oberfläche gehören beim 3D-Druck dazu und sind kein Mangel. Formuliere das passend zum Artikel. Bei Bedarf kommt etwas zu Pflege, Belastung oder Hitze dazu (z. B. PLA im Sommer nicht im Auto liegen lassen).
+- Abschnitt „Lieferumfang“ als Liste.
+- Nennen die Artikeldaten Wunschfarbe, Wunschtext oder Varianten: Sag kurz, wie der Käufer uns seinen Wunsch mitteilt (Nachricht über eBay nach dem Kauf). Was er im Angebot auswählen kann, muss er nicht schreiben.
+
+Regeln:
+- Erfinde nichts, auch keine Vorteile oder Einsatzzwecke, die sich nicht aus den Angaben ergeben. Fehlende Maße, Gewichte oder Angaben, wozu der Artikel passt, lässt du weg, statt sie zu schätzen.
+- Keine Links, keine E-Mail-Adressen oder Telefonnummern, keine Preise, keine Versand- oder Zahlungsangaben, keine Hinweise auf andere Shops.
+- Den Hinweis zur Kleinunternehmerregelung und den Firmennamen nicht in die Beschreibung schreiben, Layra hängt beides selbst an.
+- Keine Gedankenstriche (– oder —), keine Emojis, keine Ausrufezeichen, keine Floskeln wie „Perfekt für“, „Egal ob“, „Entdecke“, „Ein echter Hingucker“, „Lass dich begeistern“, „nicht nur … sondern auch“.
+- Keine Garantieversprechen und keine Markennamen anderer Hersteller außer zur Angabe, wozu der Artikel passt („passend für …“).";
+
+/// The default up to 2.75, a stored copy counts as the default.
+const OLD_PROMPT: &str = "Du schreibst Verkaufstexte für eBay.de. Der Verkäufer ist {firma}, eine kleine Werkstatt, die Artikel im 3D-Druck (FDM) selbst herstellt und als Kleinunternehmer verkauft.
 
 Ton: sachlich, professionell und freundlich, auf Deutsch, Käufer werden mit du angesprochen. Schreib so, wie ein sorgfältiger Händler schreibt, nicht wie Werbung.
 
@@ -98,7 +125,7 @@ impl AiSettings {
         if self.provider == OPENAI { DEFAULT_OPENAI_MODEL } else { DEFAULT_ANTHROPIC_MODEL }.into()
     }
     pub fn prompt(&self) -> &str {
-        if self.prompt.trim().is_empty() { DEFAULT_PROMPT } else { self.prompt.trim() }
+        if self.prompt.trim().is_empty() || self.prompt.trim() == OLD_PROMPT { DEFAULT_PROMPT } else { self.prompt.trim() }
     }
     pub fn letter_prompt(&self) -> &str {
         if self.letter_prompt.trim().is_empty() { crate::letter::DEFAULT_PROMPT } else { self.letter_prompt.trim() }
@@ -163,7 +190,7 @@ impl Db {
         if ![OFF, OPENAI, ANTHROPIC].contains(&s.provider.as_str()) {
             s.provider = OFF.into();
         }
-        if s.prompt.trim() == DEFAULT_PROMPT.trim() {
+        if [DEFAULT_PROMPT, OLD_PROMPT].contains(&s.prompt.trim()) {
             s.prompt.clear();
         }
         if s.letter_prompt.trim() == crate::letter::DEFAULT_PROMPT.trim() {
@@ -275,7 +302,7 @@ fn article_text(r: &GenerateRequest, images: usize) -> String {
     add("Details", &r.details);
     add("Der Käufer wählt im Angebot aus", &r.varies.join(", "));
     add("Bisheriger eBay-Titel", &r.title);
-    add("Bisherige Beschreibung (Angaben übernehmen, Text darf neu formuliert werden)", &r.description);
+    add("Bisherige Beschreibung (Angaben übernehmen, den Text selbst neu schreiben)", &r.description);
     add("Bekannte Artikelmerkmale", &r.aspects);
     if images > 0 {
         t += &format!("Dazu {images} Foto(s) des Artikels. Beschreibe nur, was darauf eindeutig zu erkennen ist.\n\n");
@@ -511,6 +538,17 @@ mod tests {
         db.save_ai_settings(AiSettings { provider: "x".into(), openai_key: "-".into(), ..Default::default() }).unwrap();
         let s = db.ai_settings();
         assert_eq!((s.provider.as_str(), s.openai_key.as_str(), s.anthropic_key.as_str()), ("aus", "", "ak"));
+    }
+
+    #[test]
+    fn old_default_prompt_is_replaced() {
+        let db = Db::open_memory();
+        let old = AiSettings { prompt: OLD_PROMPT.into(), ..Default::default() };
+        assert_eq!(old.prompt(), DEFAULT_PROMPT);
+        db.save_ai_settings(old).unwrap();
+        assert_eq!(db.ai_settings().prompt, "");
+        db.save_ai_settings(AiSettings { prompt: "Mein Text".into(), ..Default::default() }).unwrap();
+        assert_eq!(db.ai_settings().prompt(), "Mein Text");
     }
 
     #[test]
