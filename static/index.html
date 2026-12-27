@@ -1095,7 +1095,7 @@ views.stock = async () => {
         <td class="num">${eur(x.remaining_value)}</td>
         <td>${x.assigned ? `<span class="badge b-run">${esc(x.assigned.printer_name)} · T${x.assigned.toolhead + 1}</span>` : ""}
             ${inDryer[x.id] ? `<span class="badge b-run" title="trocknet gerade">${esc(inDryer[x.id])}</span>` : ""}
-            ${x.archived ? `<span class="badge">archiviert</span>` : x.sealed ? `<span class="badge" title="Noch verpackt. Layra öffnet sie erst, wenn sie im Drucker steckt und keine angebrochene passt">geschlossen</span>` : ""}${x.low && !x.archived ? ` <span class="badge b-warn">fast leer</span>` : ""}
+            ${x.archived ? `<span class="badge">archiviert</span>` : x.sealed ? `<span class="badge" title="Noch verpackt. Layra ordnet sie nie von selbst zu, nur du am Druckkopf">geschlossen</span>` : ""}${x.low && !x.archived ? ` <span class="badge b-warn">fast leer</span>` : ""}
             <div class="small muted">${esc(x.location)}</div>${dry.spools_dried[x.id] && !inDryer[x.id] ? `<div class="small muted">getrocknet ${agoDays(dry.spools_dried[x.id])}</div>` : ""}</td>
         <td class="num">
           <button class="ghost" data-weigh="${x.id}" title="Restgewicht korrigieren">Wiegen</button>

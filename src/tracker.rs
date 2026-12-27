@@ -244,8 +244,8 @@ fn spool_matches(db: &Db, spool_id: i64, ftype: &str, color: Option<&str>) -> bo
 /// Auto-assign spools from the filament the printer reports (RFID or touchscreen).
 ///
 /// - nothing loaded → assignment removed
-/// - loaded, no assignment → best matching spool from the inventory; a sealed one only if no
-///   opened one fits, it counts as opened then
+/// - loaded, no assignment → best matching opened spool from the inventory; a sealed one is
+///   only assigned by hand
 /// - automatic assignment that no longer matches (spool swapped) → re-matched
 /// - manual assignments are kept until the filament is unloaded
 fn sync_assignments(db: &Db, printer: &str, v: &Value) {
@@ -698,6 +698,7 @@ mod tests {
             vendor: "Snapmaker".into(),
             initial_g: 1000.0,
             price: 20.0,
+            sealed: Some(false),
             ..SpoolInput::default()
         })
         .unwrap()[0]
@@ -862,9 +863,11 @@ mod tests {
     }
 
     #[test]
-    fn sealed_spool_is_only_opened_without_an_opened_one() {
+    fn sealed_spool_is_never_assigned_automatically() {
         let db = Db::open_memory();
-        let sealed = spool(&db, "#ff0000", "Rot");
+        let sealed = db
+            .create_spools(&SpoolInput { color_hex: "#ff0000".into(), vendor: "Snapmaker".into(), price: 20.0, ..SpoolInput::default() })
+            .unwrap()[0];
         let open = spool(&db, "#ff0000", "Rot");
         db.set_remaining(open, 600.0).unwrap();
         process_state(&db, "u1", &state("printing", 0.0, 0));
@@ -877,9 +880,17 @@ mod tests {
         empty["toolhead0FilamentLoaded"] = json!(false);
         process_state(&db, "u1", &empty);
         db.set_remaining(open, 0.0).unwrap();
-        process_state(&db, "u1", &state("standby", 0.0, 0));
+        process_state(&db, "u1", &state("printing", 0.0, 0));
+        process_state(&db, "u1", &state("printing", 1000.0, 0));
+        assert!(db.assignment("u1", 0).unwrap().is_none());
+        assert_eq!(db.spool(sealed).unwrap().unwrap(), s);
+        // chosen by hand it is opened and stays, and gets what was printed so far
+        db.assign("u1", 0, Some(sealed), true).unwrap();
+        backfill(&db, "u1", 0, sealed);
+        process_state(&db, "u1", &state("printing", 1500.0, 0));
         assert_eq!(db.assignment("u1", 0).unwrap().unwrap().spool_id, sealed);
-        assert!(!db.spool(sealed).unwrap().unwrap().sealed);
+        let s = db.spool(sealed).unwrap().unwrap();
+        assert!(!s.sealed && s.used_g > 4.0, "{}", s.used_g);
     }
 
     #[test]

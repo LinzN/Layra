@@ -1205,9 +1205,12 @@ impl Db {
     /// Material must match. The color may differ slightly (colors typed on the touchscreen or
     /// picked by hand are rarely identical to the RFID value): the closest color within a
     /// tolerance wins. Then the reported variant (Matte, Silk …) and vendor narrow it down.
-    /// An opened spool always comes before a sealed one, and of the opened ones the spool that
-    /// was last used on this toolhead. Unless a sealed spool has exactly the reported color, an
-    /// opened one with a similar color is preferred to it.
+    /// The spool that was last used on this toolhead is preferred.
+    ///
+    /// Only opened spools are returned, a sealed one has to be chosen by hand. If a sealed spool
+    /// has exactly the reported color or is the only one of the reported variant, nothing is
+    /// returned: most likely it was just unpacked, and an opened one with a similar color would
+    /// be wrong.
     #[cfg(test)]
     pub fn find_matching_spool(&self, ftype: &str, color: Option<&str>, vendor: Option<&str>) -> DbResult<Option<i64>> {
         self.match_spool(&SpoolQuery { ftype, color, vendor, ..SpoolQuery::default() })
@@ -1270,13 +1273,16 @@ impl Db {
             Some((first.id, first.sealed, dist(first)))
         };
         let Some((id, sealed, d)) = pick(candidates.iter().collect()) else { return Ok(None) };
-        if sealed && d > 1.0 {
+        if !sealed {
+            return Ok(Some(id));
+        }
+        if d > 1.0 {
             let same_kind = |s: &&Spool| !s.sealed && subtype.is_none_or(|st| s.subtype.eq_ignore_ascii_case(st));
             if let Some((open, ..)) = pick(candidates.iter().filter(same_kind).collect()) {
                 return Ok(Some(open));
             }
         }
-        Ok(Some(id))
+        Ok(None)
     }
 
     /// Spool that was last used on this printer's toolhead (from the print history).
@@ -1844,7 +1850,7 @@ mod tests {
     #[test]
     fn matching_prefers_opened_and_skips_assigned() {
         let db = Db::open_memory();
-        let ids = db.create_spools(&SpoolInput { count: 3, ..pla_red() }).unwrap();
+        let ids = db.create_spools(&SpoolInput { count: 3, sealed: Some(false), ..pla_red() }).unwrap();
         db.set_remaining(ids[2], 400.0).unwrap();
         assert_eq!(db.find_matching_spool("pla", Some("FF0000"), Some("Snapmaker")).unwrap(), Some(ids[2]));
         db.assign("u1", 0, Some(ids[2]), false).unwrap();
@@ -1858,9 +1864,9 @@ mod tests {
     #[test]
     fn matching_tolerates_close_colors_and_prefers_last_spool() {
         let db = Db::open_memory();
-        let red = db.create_spools(&SpoolInput { color_hex: "#D32F2F".into(), ..pla_red() }).unwrap()[0];
-        let orange = db.create_spools(&SpoolInput { color_hex: "#FF8C00".into(), color_name: "Orange".into(), ..pla_red() }).unwrap()[0];
-        let matte = db.create_spools(&SpoolInput { color_hex: "#F02020".into(), subtype: "Matte".into(), ..pla_red() }).unwrap()[0];
+        let red = db.create_spools(&SpoolInput { color_hex: "#D32F2F".into(), sealed: Some(false), ..pla_red() }).unwrap()[0];
+        let orange = db.create_spools(&SpoolInput { color_hex: "#FF8C00".into(), color_name: "Orange".into(), sealed: Some(false), ..pla_red() }).unwrap()[0];
+        let matte = db.create_spools(&SpoolInput { color_hex: "#F02020".into(), subtype: "Matte".into(), sealed: Some(false), ..pla_red() }).unwrap()[0];
         // touchscreen red is close to both reds, never to orange
         assert!(color_distance("#FF0000", "#D32F2F") < COLOR_TOLERANCE);
         assert!(color_distance("#FF0000", "#FF8C00") > COLOR_TOLERANCE);
@@ -1870,7 +1876,6 @@ mod tests {
         assert_eq!(db.match_spool(&SpoolQuery { color: Some("#FF8800"), ..q(None, None) }).unwrap(), Some(orange));
         assert_eq!(db.match_spool(&SpoolQuery { color: Some("#0000FF"), ..q(None, None) }).unwrap(), None);
         // without color the spool last used on this toolhead is taken
-        db.update_spool(red, &SpoolInput { color_hex: "#D32F2F".into(), sealed: Some(false), ..pla_red() }).unwrap();
         assert_eq!(db.match_spool(&SpoolQuery { color: None, ..q(None, Some(red)) }).unwrap(), Some(red));
 
         // backfill: a print ran without spool, then the spool is assigned
@@ -1913,7 +1918,7 @@ mod tests {
     }
 
     #[test]
-    fn sealed_spools_are_opened_only_when_needed() {
+    fn sealed_spools_are_opened_only_by_hand() {
         let db = Db::open_memory();
         let sealed = |id: i64| db.spool(id).unwrap().unwrap().sealed;
         let ids = db.create_spools(&SpoolInput { count: 2, ..pla_red() }).unwrap();
@@ -1922,9 +1927,9 @@ mod tests {
         // the opened one first, even if nothing was printed from it yet
         assert_eq!(db.find_matching_spool("PLA", Some("#FF0000"), None).unwrap(), Some(open));
         db.assign("u1", 0, Some(open), false).unwrap();
-        // the opened one is in another toolhead: a sealed one is taken and opened
-        assert_eq!(db.find_matching_spool("PLA", Some("#FF0000"), None).unwrap(), Some(ids[0]));
-        db.assign("u1", 1, Some(ids[0]), false).unwrap();
+        // the opened one is in another toolhead: the sealed ones stay on the shelf
+        assert_eq!(db.find_matching_spool("PLA", Some("#FF0000"), None).unwrap(), None);
+        db.assign("u1", 1, Some(ids[0]), true).unwrap();
         assert!(!sealed(ids[0]) && sealed(ids[1]));
         // not sealed while it is in a printer; without the field nothing changes
         assert!(db.update_spool(ids[0], &SpoolInput { sealed: Some(true), ..pla_red() }).is_err());
@@ -1945,14 +1950,14 @@ mod tests {
     }
 
     #[test]
-    fn opened_spool_with_a_similar_color_comes_before_a_sealed_one() {
+    fn no_similar_spool_if_a_sealed_one_fits_exactly() {
         let db = Db::open_memory();
         let near = db.create_spools(&SpoolInput { color_hex: "#D32F2F".into(), sealed: Some(false), ..pla_red() }).unwrap()[0];
-        let sealed = db.create_spools(&SpoolInput { color_hex: "#F02020".into(), subtype: "Matte".into(), ..pla_red() }).unwrap()[0];
+        db.create_spools(&SpoolInput { color_hex: "#F02020".into(), subtype: "Matte".into(), ..pla_red() }).unwrap();
         let q = |color, subtype| db.match_spool(&SpoolQuery { ftype: "PLA", color: Some(color), subtype, ..Default::default() }).unwrap();
         assert_eq!(q("#FF0000", None), Some(near));
-        assert_eq!(q("#F02020", None), Some(sealed), "exactly its color");
-        assert_eq!(q("#FF0000", Some("Matte")), Some(sealed), "another variant");
+        assert_eq!(q("#F02020", None), None, "exactly its color");
+        assert_eq!(q("#FF0000", Some("Matte")), None, "another variant");
     }
 
     #[test]
