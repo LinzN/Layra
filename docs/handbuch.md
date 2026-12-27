@@ -303,7 +303,7 @@ Schickst du zwei Aufträge in einem Karton, ordne ihn nur einem davon zu.
 - Der Platz zeigt immer, was am Drucker eingestellt ist: die zugeordnete Spule, oder, wenn keine zugeordnet ist, das Filament, das der Drucker meldet (mit „keine Spule zugeordnet“). Am Platz steht ↔ mit Drucker und Druckkopf.
 - Die Spule eines gekoppelten Platzes änderst du auf der Seite Drucker, nicht im Trockner. Im Dialog der Trocknung sind diese Plätze deshalb gesperrt.
 - Jede Trocknung übernimmt die Spulen der gekoppelten Druckköpfe. Wird während einer Trocknung am Drucker eine andere Spule eingestellt, kommt sie zur Trocknung dazu.
-- Auf der Seite Drucker zeigt der Druckkopf, mit welchem Trocknerplatz er gekoppelt ist und ob der Trockner gerade trocknet.
+- Auf der Seite Drucker zeigt der Druckkopf, mit welchem Trocknerplatz er gekoppelt ist und ob der Trockner gerade trocknet (das Abzeichen ist dann blau).
 - Ein Druckkopf kann nur mit einem Trocknerplatz gekoppelt sein.
 
 **Trocknung ohne Messgerät**: Beim Trockner auf **Trocknung starten**, die Spulen auf die Plätze verteilen, Temperatur und Dauer eintragen. Layra schlägt beim Auswählen der Spulen Temperatur und Dauer passend zum Material vor (z. B. PLA 50 °C, PETG 65 °C, je 6 Stunden; bei gemischten Spulen die niedrigste Temperatur, und nie mehr, als der Trockner schafft). Nach der Dauer endet die Trocknung von selbst, mit **Beenden** auch früher. Ohne Dauer läuft sie, bis du sie beendest.

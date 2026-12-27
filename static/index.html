@@ -125,6 +125,26 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-sp
 .meter > div { height: 100%; background: var(--ok); border-radius: 99px; }
 .meter.low > div { background: #d97706; } .meter.zero > div { background: var(--bad); }
 .printers { display: grid; grid-template-columns: repeat(auto-fit, minmax(480px, 1fr)); gap: 10px; }
+/* printer cards share their rows, so the toolheads start at the same height in every card */
+#ovlive { container-type: inline-size; }
+.pcard { display: grid; grid-template-columns: minmax(0, 1fr); grid-row: span 3; grid-template-rows: subgrid; row-gap: 0; }
+.pcard .heads { align-self: start; }
+.pcard .heads:has(> :only-child) { grid-template-columns: 1fr; }
+.pcard > .phead { flex-wrap: nowrap; align-self: start; }
+.phead h3 { white-space: nowrap; }
+.phead .pid { flex: 0 1 auto; }
+.phead > .badge { flex: none; }
+.pinfo { font-variant-numeric: tabular-nums; }
+.pinfo > .row { margin-top: 8px; min-height: 24px; }
+.cut { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pstack { display: contents; }
+/* three columns: two printers with a single toolhead share one column */
+@container (min-width: 1460px) {
+  .printers:has(> .pstack) { grid-auto-rows: auto auto 1fr; }
+  .printers:has(> .pstack) > .pcard .heads:not(:has(> :only-child)) { align-self: stretch; }
+  .pstack { display: flex; flex-direction: column; gap: 10px; grid-row: span 3; }
+  .pstack > .pcard { flex: 1; grid-template-rows: auto auto 1fr; }
+}
 .dot { width: 8px; height: 8px; border-radius: 50%; background: #94a3b8; display: inline-block; box-shadow: 0 0 0 3px rgba(148,163,184,.22); }
 .dot.on { background: #16a34a; box-shadow: 0 0 0 3px rgba(22,163,74,.2); }
 .sys { position: relative; display: flex; align-items: center; margin-right: 6px; }
@@ -209,11 +229,14 @@ button.primary.busy::after { border-color: #fff; border-right-color: transparent
 .thumb { width: 40px; height: 40px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); vertical-align: middle; margin-right: 8px; background: var(--panel2); }
 .progress { height: 8px; background: rgba(21,34,99,.1); border-radius: 99px; overflow: hidden; margin: 10px 0 6px; }
 .progress > div { height: 100%; border-radius: 99px; background: linear-gradient(90deg, #40b1fe, #3167ed); }
-.heads { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-top: 16px; }
-.head-card { border-radius: var(--radius-in); padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; background: var(--panel2); }
+.heads { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 16px; }
+.head-card { border-radius: var(--radius-in); padding: 12px 14px; display: flex; flex-direction: column; justify-content: space-between; gap: 6px; background: var(--panel2); }
 .head-card.active { background: rgba(255,255,255,.85); box-shadow: 0 0 0 2px var(--accent), 0 10px 24px -12px rgba(21,34,99,.35); }
 button.active { border-color: var(--accent); color: var(--accent); background: #fff; }
 .head-card select { width: 100%; font-size: 13px; }
+.th-row { display: flex; align-items: center; gap: 8px; min-height: 24px; }
+.th-row > .sw, .th-row > strong { flex: none; }
+.th-row .grams { min-width: 46px; text-align: right; font-variant-numeric: tabular-nums; }
 .empty { text-align: center; padding: 48px 20px; color: var(--muted); }
 .mgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 14px; }
 .mcard { background: var(--pane); border: 0; border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; cursor: pointer; display: flex; flex-direction: column; text-align: left; padding: 0; font-weight: 400; }
@@ -356,7 +379,7 @@ a.fin { color: inherit; text-decoration: none; } a.fin::before { display: none; 
 .parts { white-space: normal; min-width: 128px; } .parts span { white-space: nowrap; }
 .usage .uhead { min-width: 5.5em; font-variant-numeric: tabular-nums; }
 @media (max-width: 900px) { .calc { grid-template-columns: 1fr; } .printers { grid-template-columns: 1fr; } .logo .sub { display: none; } }
-@media (max-width: 520px) { .heads { grid-template-columns: 1fr; } .bar { gap: 12px; } }
+@media (max-width: 520px) { .heads { grid-template-columns: 1fr; } .pcard > .phead { flex-wrap: wrap; } .bar { gap: 12px; } }
 @media (max-width: 440px) { .bar { gap: 8px; } .sys { margin-right: 0; gap: 3px; } .sysbtn { padding: 8px 9px; } .sysbtn .lbl { display: none; } .menubtn #menucur { max-width: 84px; } }
 /* iPhones zoom into smaller fields and do not zoom back */
 @media (pointer: coarse) and (max-width: 1000px) { input:not([type=checkbox]):not([type=radio]), select, textarea { font-size: 16px !important; } }
@@ -915,7 +938,7 @@ views.printers = async () => {
         <div class="tile"><div class="k">Drucke diesen Monat</div><div class="v">${month.length}</div></div>
         <div class="tile"><div class="k">Kosten diesen Monat</div><div class="v">${eur(month.reduce((a, j) => a + j.cost.total, 0))}</div></div>
       </div>
-      ${ov.printers.length ? `<div class="printers">${ov.printers.map(printerCard).join("")}</div>`
+      ${ov.printers.length ? `<div class="printers">${printerCards(ov.printers)}</div>`
         : `<div class="card empty">Noch kein Drucker gesehen.<br><span class="small">Layra wartet auf Nachrichten von snapmaker2mqtt – prüfe die MQTT-Einstellungen in <code>config.yml</code>.</span></div>`}
       ${dry.dryers.length ? `<div class="printers" style="margin-top:16px">${dry.dryers.map((d) => `<a href="#dryers" style="color:inherit;text-decoration:none">${dryerCard(d, false)}</a>`).join("")}</div>` : ""}`;
     view.querySelectorAll("select[data-assign]").forEach((sel) => sel.addEventListener("change", async () => {
@@ -931,21 +954,33 @@ views.printers = async () => {
   timer = setInterval(() => { render().catch(() => {}); if (++round % 10 === 0) todoCard($("#ovtodo"), true); }, 3000);
 };
 
+// Two single-toolhead printers in a row are paired next to bigger ones (.pstack).
+function printerCards(list) {
+  const single = (p) => p && p.toolheads.length === 1;
+  const pair = list.some((p) => !single(p));
+  let html = "";
+  for (let i = 0; i < list.length; i++) {
+    if (pair && single(list[i]) && single(list[i + 1])) html += `<div class="pstack">${printerCard(list[i])}${printerCard(list[++i])}</div>`;
+    else html += printerCard(list[i]);
+  }
+  return html;
+}
+
 function printerCard(p) {
   const s = p.state || {};
   const active = s.printState === "printing" || s.printState === "paused";
   const job = p.job;
-  return `<div class="card">
-    <div class="row">
+  const off = !p.online && p.source === "ankermake" ? "ausgeschaltet" + (p.seconds_since_update != null ? " · zuletzt vor " + dur(p.seconds_since_update) : "") : "";
+  return `<div class="card pcard">
+    <div class="row phead">
       <span class="dot ${p.online ? "on" : ""}" title="${p.online ? "online" : "offline"}"></span>
       <h3 style="margin:0">${esc(p.display_name)}</h3>
-      ${p.display_name !== p.name ? `<span class="muted small">${esc(p.name)}</span>` : ""}
+      ${p.display_name !== p.name ? `<span class="muted small cut pid" title="${esc(p.name)}">${esc(p.name)}</span>` : ""}
       ${p.source === "ankermake" ? `<span class="badge" title="über eufymake2mqtt">AnkerMake</span>` : p.source === "snapmaker" ? `<span class="badge" title="über snapmaker2mqtt">Snapmaker</span>` : ""}
       ${p.cover ? `<span class="badge" title="aktives Cover eingebaut (Einstellungen → Drucker)">Cover</span>` : ""}
-      ${!p.online && p.source === "ankermake" ? `<span class="small muted">ausgeschaltet${p.seconds_since_update != null ? " · zuletzt vor " + dur(p.seconds_since_update) : ""}</span>` : ""}
       <span class="spacer"></span>${badge(printStateBadge, s.printState)}
     </div>
-    ${active ? `
+    <div class="pinfo">${active ? `
       <div class="row" style="margin-top:10px"><strong style="overflow:hidden;text-overflow:ellipsis">${esc(s.filename)}</strong></div>
       <div class="progress"><div style="width:${Number(s.progress) || 0}%"></div></div>
       <div class="row small muted">
@@ -954,23 +989,25 @@ function printerCard(p) {
         ${s.remaining != null ? `<span>· noch ${dur(s.remaining)}</span>` : ""}
         <span class="spacer"></span>
         ${job ? `<span>${grams(job.grams)} · bisher ${eur(job.cost.total)}</span>` : ""}
-      </div>` : `<div class="small muted" style="margin-top:6px">${[s.toolhead0Temperature != null && p.source === "ankermake" ? `Düse ${num(s.toolhead0Temperature, 0)} °C` : "", s.bedTemperature != null ? `Bett ${num(s.bedTemperature, 0)} °C` : "", p.last_job ? "letzter Druck " + (p.last_job === "complete" ? "fertig" : "abgebrochen") : ""].filter(Boolean).join(" · ")}</div>`}
-    ${heaterLine(s, p)}
-    ${powerLine(s, p)}
+      </div>${heaterLine(s, p)}` : `<div class="row small"><span class="muted">${[off, s.toolhead0Temperature != null && p.source === "ankermake" ? `Düse ${num(s.toolhead0Temperature, 0)} °C` : "", s.bedTemperature != null ? `Bett ${num(s.bedTemperature, 0)} °C` : "", p.last_job ? "letzter Druck " + (p.last_job === "complete" ? "fertig" : "abgebrochen") : ""].filter(Boolean).join(" · ")}</span>${heaterParts(s, p)}</div>`}
+    ${powerLine(s, p)}</div>
     <div class="heads">${p.toolheads.map((t) => headCard(p, t, s.activeToolhead)).join("")}</div>
   </div>`;
 }
 
-function heaterLine(s, p) {
+function heaterParts(s, p) {
   const hm = p.heater_meter;
   if (s.chamberHeaterOn == null && s.chamberHeaterPower == null && !hm) return "";
   const on = s.chamberHeaterOn ?? (s.chamberHeaterPower != null ? s.chamberHeaterPower > 0 : (hm.power_w || 0) > 5);
   const temp = s.chamberHeaterTemperature ?? s.cavityTemperature;
-  return `<div class="row small" style="margin-top:8px">
+  return `
     <span class="badge ${on ? "b-warn" : ""}">Bauraumheizung ${on ? "an" : "aus"}</span>
     ${temp != null ? `<span>${num(temp, 0)} °C${s.chamberHeaterTarget ? " / " + num(s.chamberHeaterTarget, 0) + " °C" : ""}</span>` : ""}
-    ${s.chamberHeaterPower == null && !p.heater_w && !p.meter_includes_heater && !p.heater_metered ? `<a class="small" href="#settings" title="Ohne Nennleistung zählt die Heizung nicht zu den Stromkosten">Nennleistung eintragen</a>` : ""}
-  </div>`;
+    ${s.chamberHeaterPower == null && !p.heater_w && !p.meter_includes_heater && !p.heater_metered ? `<a class="small" href="#settings" title="Ohne Nennleistung zählt die Heizung nicht zu den Stromkosten">Nennleistung eintragen</a>` : ""}`;
+}
+function heaterLine(s, p) {
+  const x = heaterParts(s, p);
+  return x ? `<div class="row small">${x}</div>` : "";
 }
 
 const meterPresets = {
@@ -1036,7 +1073,7 @@ function dryerBadge(printer, th) {
   const d = ((dryerData && dryerData.dryers) || []).find((x) => x.links.some((l) => l.printer === printer && l.toolhead === th));
   if (!d) return "";
   const l = d.links.find((x) => x.printer === printer && x.toolhead === th);
-  return `<div class="small"><span class="badge ${d.running ? "b-run" : ""}" title="gekoppelt mit Platz ${l.slot + 1} von ${esc(d.name)}">${esc(d.name)} · Platz ${l.slot + 1}${d.running ? " · trocknet" : ""}</span></div>`;
+  return `<span class="badge cut ${d.running ? "b-run" : ""}" title="gekoppelt mit Platz ${l.slot + 1} von ${esc(d.name)}${d.running ? ", trocknet gerade" : ""}">${esc(d.name)} · Platz ${l.slot + 1}</span>`;
 }
 
 function headCard(p, t, activeTh) {
@@ -1044,15 +1081,19 @@ function headCard(p, t, activeTh) {
   const anker = p.source === "ankermake";
   const rfid = anker ? "Spule von Hand wählen" : t.loaded ? [t.vendor, t.type, t.subtype].filter(Boolean).join(" ") || "unbekanntes Filament" : "leer";
   return `<div class="head-card ${activeTh === t.index && p.state.printState === "printing" ? "active" : ""}">
-    <div class="row">
+    <div class="th-row">
+      <strong>T${t.index + 1}</strong>${dryerBadge(p.name, t.index)}<span class="spacer"></span>
+      ${!sp ? "" : t.manual ? `<span class="badge" title="manuell zugeordnet">manuell</span>` : `<span class="badge" title="automatisch über RFID">auto</span>`}
+    </div>
+    <div class="th-row">
       <span class="sw lg" style="background:${t.loaded ? colorOf(t.color) : anker && sp ? esc(sp.color_hex) : "transparent"};${t.loaded || (anker && sp) ? "" : "border-style:dashed"}"></span>
       <div style="min-width:0">
-        <div><strong>T${t.index + 1}</strong> <span class="muted small">${esc(rfid)}</span></div>
-        ${sp ? `<div class="small" title="${esc(sp.label)}">${esc(sp.label)}</div>` : `<div class="small muted">${t.loaded || anker ? "keine Spule zugeordnet" : "–"}</div>`}
+        <div class="small muted cut" title="${esc(rfid)}">${esc(rfid)}</div>
+        ${sp ? `<div class="small" style="display:flex;gap:4px" title="${esc(sp.label)}"><span class="cut">${esc(sp.label.replace(/ #\d+$/, ""))}</span><span>${esc((sp.label.match(/#\d+$/) || [""])[0])}</span></div>` : `<div class="small muted cut">${t.loaded || anker ? "keine Spule zugeordnet" : "–"}</div>`}
       </div>
     </div>
-    ${sp ? `<div class="row small"><div style="flex:1">${meter(sp.remaining_pct, sp.low)}</div><span>${grams(sp.remaining_g)}</span>${t.manual ? `<span class="badge" title="manuell zugeordnet">manuell</span>` : `<span class="badge" title="automatisch über RFID">auto</span>`}</div>` : ""}
-    ${dryerBadge(p.name, t.index)}<select data-assign="${esc(p.name)}|${t.index}">${spoolOptions(sp ? sp.id : null, t.type, true)}</select>
+    <div class="th-row small"><div style="flex:1">${sp ? meter(sp.remaining_pct, sp.low) : `<div class="meter"></div>`}</div><span class="grams">${sp ? grams(sp.remaining_g) : "–"}</span></div>
+    <select data-assign="${esc(p.name)}|${t.index}">${spoolOptions(sp ? sp.id : null, t.type, true)}</select>
   </div>`;
 }
 
