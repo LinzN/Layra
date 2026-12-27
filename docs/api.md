@@ -47,7 +47,7 @@ A token has one of two scopes:
 | `PUT/DELETE /api/spools/{id}` | edit / delete a spool (`sealed`, `remaining_g` left out = unchanged) |
 | `POST /api/spools/{id}/remaining` | `{"remaining_g": 420}` or `{"gross_g": 580}`, optional `empty_spool_g` |
 | `POST /api/spools/{id}/full-weight` | `{"initial_g": 1000}`: correct the weight of the full spool, the rest stays |
-| `GET/POST /api/filament-types` | filament types (templates) with stock / add one, without `color_name` for all colors |
+| `GET/POST /api/filament-types` | filament types (templates) with stock / add one, without `color_name` for all colors, `price` 0 = entered for each spool |
 | `PUT/DELETE /api/filament-types/{id}` | edit / delete a filament type (spools stay) |
 | `POST /api/assign` | `{"printer":"u1","toolhead":0,"spool_id":3}`, opens a sealed spool |
 | `GET /api/jobs?limit=200` | prints with usage and costs, archived ones included; `archived=true` or `false` gives only those |
@@ -57,6 +57,7 @@ A token has one of two scopes:
 | `PUT/DELETE /api/jobs/{id}` | note / delete (credits the filament back) |
 | `PUT /api/usages/{id}` | `{"spool_id": 3}`: move usage to another spool |
 | `GET/PUT /api/settings` | cost settings |
+| `GET /api/filament-colors` | colors to choose from, common ones and those of Bambu Lab: `[{vendor, material, subtype, colors:[{name, hex, family}]}]` |
 | `GET/PUT /api/materials` | materials: `{name, density, heater}`, `heater` = needs a heated chamber (left out in a PUT = unchanged) |
 | `PUT/DELETE /api/printers/{name}` | display name, power, chamber heater power |
 | `POST /api/calculate` | quote calculator |

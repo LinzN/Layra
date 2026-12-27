@@ -116,6 +116,13 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-sp
 .card.tablewrap { padding: 0 !important; overflow-x: auto; }
 .card.tablewrap th:first-child, .card.tablewrap td:first-child, .card:has(> table:only-child) td:first-child { padding-left: 20px; }
 .sw { display: inline-block; width: 18px; height: 18px; border-radius: 50%; border: 1px solid rgba(15,23,42,.18); vertical-align: middle; flex: none; }
+.colorbox { position: relative; display: block; }
+.colorbox .sw { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); }
+.colorbox input { width: 100%; padding-left: 37px; font-size: 14px; font-weight: 400; }
+.colorlist { max-height: 264px; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--line); border-radius: var(--radius-ctl); padding: 10px; }
+.colors { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 2px 6px; margin: 4px 0 12px; }
+.colors button { display: flex; align-items: center; gap: 8px; text-align: left; font-size: 13px; font-weight: 500; padding: 5px 7px; background: transparent; box-shadow: none; }
+.colors button:hover, .colors button:focus-visible { background: var(--accent-soft); }
 .sw.lg { width: 32px; height: 32px; }
 .badge.code { background: rgba(16,150,100,.13); color: #04603f; }
 .badge { display: inline-block; padding: 2px 9px; border-radius: 7px; font-size: 12px; font-weight: 620; background: rgba(21,34,99,.07); color: #465069; white-space: nowrap; border: 1px solid transparent; }
@@ -1079,7 +1086,7 @@ function dryerBadge(printer, th) {
 function headCard(p, t, activeTh) {
   const sp = t.spool;
   const anker = p.source === "ankermake";
-  const rfid = anker ? "Spule von Hand wählen" : t.loaded ? [t.vendor, t.type, t.subtype].filter(Boolean).join(" ") || "unbekanntes Filament" : "leer";
+  const rfid = anker ? "Spule von Hand wählen" : t.loaded ? [[t.vendor, t.type, t.subtype].filter(Boolean).join(" ") || "unbekanntes Filament", t.type && t.color_name].filter(Boolean).join(" · ") : "leer";
   return `<div class="head-card ${activeTh === t.index && p.state.printState === "printing" ? "active" : ""}">
     <div class="th-row">
       <strong>T${t.index + 1}</strong>${dryerBadge(p.name, t.index)}<span class="spacer"></span>
@@ -1191,15 +1198,15 @@ function fullWeightDialog(list) {
 function typesCard(types) {
   return `<div class="card tablewrap" style="margin-bottom:14px">
     <div class="head" style="margin:0;padding:14px 20px 4px"><h3 style="margin:0">Filamenttypen</h3><button id="addType">+ Typ anlegen</button></div>
-    <p class="small muted" style="margin:0;padding:0 20px 10px">Vorlagen wie „Elegoo PLA+ Schwarz“. Mit „+ Spule“ legst du eine neue Spule dieses Typs mit einem Klick an. Ohne Farbname gilt ein Typ für alle Farben.</p>
+    <p class="small muted" style="margin:0;padding:0 20px 10px">Vorlagen wie „Elegoo PLA+ Schwarz“. Farbe und Preis sind freiwillig, bei der Spule kannst du beides ändern. Ohne Farbe gilt ein Typ für alle Farben.</p>
     ${types.length ? `<table>
       <thead><tr><th></th><th>Typ</th><th class="num">Spule</th><th class="num">Preis</th><th class="num">€/kg</th><th class="num">Im Lager</th><th></th></tr></thead>
       <tbody>${types.map((t) => `<tr>
         <td><span class="sw" ${t.color_hex ? `style="background:${esc(t.color_hex)}"` : `style="background:conic-gradient(#e53935,#fdd835,#43a047,#1e88e5,#8e24aa,#e53935)" title="alle Farben"`}></span></td>
-        <td><strong>${esc(t.label)}</strong>${t.color_hex ? "" : ` <span class="small muted">alle Farben</span>${t.colors.length ? `<div class="row small muted" style="flex-wrap:wrap;gap:4px 12px;margin-top:3px">${t.colors.map((c) => `<span class="row" style="gap:5px"><span class="sw" style="background:${esc(c.hex)};width:11px;height:11px"></span>${esc(c.name) || "ohne Name"}${c.count > 1 ? ` × ${c.count}` : ""}</span>`).join("")}</div>` : ""}`}${t.note ? `<div class="small muted">${esc(t.note)}</div>` : ""}</td>
+        <td><strong>${esc(t.label)}</strong>${t.color_hex ? "" : ` <span class="small muted">alle Farben</span>`}${t.colors.some((c) => c.name !== t.color_name || c.hex !== t.color_hex) ? `<div class="row small muted" style="flex-wrap:wrap;gap:4px 12px;margin-top:3px">${t.colors.map((c) => `<span class="row" style="gap:5px"><span class="sw" style="background:${esc(c.hex)};width:11px;height:11px"></span>${esc(c.name) || "ohne Name"}${c.count > 1 ? ` × ${c.count}` : ""}</span>`).join("")}</div>` : ""}${t.note ? `<div class="small muted">${esc(t.note)}</div>` : ""}</td>
         <td class="num">${grams(t.initial_g)}<div class="small muted">Ø ${String(t.diameter).replace(".", ",")} mm</div></td>
-        <td class="num">${eur(t.price)}</td>
-        <td class="num">${eur(t.initial_g > 0 ? t.price / t.initial_g * 1000 : 0)}</td>
+        <td class="num">${t.price ? eur(t.price) : `<span class="muted" title="trägst du bei der Spule ein">–</span>`}</td>
+        <td class="num">${t.price && t.initial_g > 0 ? eur(t.price / t.initial_g * 1000) : `<span class="muted">–</span>`}</td>
         <td class="num">${t.spools ? `${t.spools} × · ${grams(t.remaining_g)}${t.sealed ? `<div class="small muted">${t.sealed} geschlossen</div>` : ""}` : `<span class="muted">keine</span>`}</td>
         <td class="num"><button class="ghost" data-tspool="${t.id}">+ Spule</button> <button class="ghost" data-tedit="${t.id}">Bearbeiten</button></td>
       </tr>`).join("")}</tbody></table>`
@@ -1212,28 +1219,71 @@ const typeFields = (v, mats) => `
     <label class="f">Material *<input name="material" list="mats" required value="${esc(v.material)}"></label>
     <datalist id="mats">${mats.map((m) => `<option value="${esc(m.name)}">`).join("")}</datalist>
     <label class="f">Typ / Variante<input name="subtype" placeholder="Basic, Plus, Matte, Silk …" value="${esc(v.subtype)}"></label>
-    <label class="f">Farbname<input name="color_name" placeholder="leer = alle Farben" value="${esc(v.color_name)}"></label>
-    <label class="f" id="typeColor">Farbe<span class="row"><input type="color" name="color_hex" value="${esc(v.color_hex || "#000000")}"><input name="color_hex_txt" value="${esc(v.color_hex || "#000000")}" style="width:100px" pattern="#?[0-9a-fA-F]{6}"></span></label>
+    ${colorField(v, "leer = alle Farben")}
     <label class="f">Filament netto (g) *<input type="number" name="initial_g" min="1" step="1" required value="${v.initial_g}"></label>
-    <label class="f">Kaufpreis (€) *<input type="number" name="price" min="0" step="0.01" required value="${v.price}"></label>
+    <label class="f">Kaufpreis (€)<input type="number" name="price" min="0" step="0.01" placeholder="je Spule eintragen" value="${v.price || ""}"></label>
     <label class="f">Leerrolle (g)<input type="number" name="empty_spool_g" min="0" step="1" value="${v.empty_spool_g}" title="Für das Nachwiegen"></label>
     <label class="f">Durchmesser (mm)<input type="number" name="diameter" min="0.5" step="0.05" value="${v.diameter}"></label>`;
 
-function bindColor(f) {
-  f.elements.color_hex.oninput = () => (f.elements.color_hex_txt.value = f.elements.color_hex.value);
-  f.elements.color_hex_txt.oninput = () => { const t = f.elements.color_hex_txt.value; if (/^#?[0-9a-f]{6}$/i.test(t)) f.elements.color_hex.value = t.startsWith("#") ? t : "#" + t; };
+// Color by name: a field that opens the list of colors, the shade can still be set by hand.
+const colorField = (v, placeholder) => `
+    <label class="f"><span id="colorName">Farbe</span><span class="colorbox"><span class="sw"></span><input name="color_name" autocomplete="off" placeholder="${placeholder}" value="${esc(v.color_name)}"></span></label>
+    <div class="wide colorpick" hidden>
+      <div class="colorlist"></div>
+      <label class="row small" style="margin-top:8px">Farbton selbst einstellen <input type="color" name="color_hex" value="${esc(v.color_hex || "#ffffff")}"></label>
+    </div>`;
+
+function bindColor(f, groups) {
+  const { color_name: name, color_hex: hex, vendor, material } = f.elements;
+  const box = f.querySelector(".colorpick"), list = box.querySelector(".colorlist"), sw = f.querySelector(".colorbox .sw");
+  const low = (x) => x.trim().toLowerCase();
+  const paint = () => { sw.style.background = name.value.trim() ? hex.value : "transparent"; sw.style.borderStyle = name.value.trim() ? "" : "dashed"; };
+  // the colors of the chosen filament first
+  const sorted = () => {
+    const bambu = low(vendor.value).startsWith("bambu"), mat = low(material.value), sub = low(f.elements.subtype.value);
+    const rank = (g) => !g.vendor ? (bambu ? 2 : 0) : low(g.material) !== mat ? 3 : bambu && sub && low(g.subtype) === sub ? 0 : 1;
+    return groups.map((g) => [rank(g), g]).sort((a, b) => a[0] - b[0]).map((x) => x[1]);
+  };
+  const show = (all) => {
+    const words = all ? [] : low(name.value).split(/\s+/).filter(Boolean);
+    list.innerHTML = sorted().map((g) => {
+      const title = g.vendor ? [g.vendor, g.material, g.subtype].filter(Boolean).join(" ") : "Allgemein";
+      const hits = g.colors.filter((c) => words.every((w) => low(`${c.name} ${c.family} ${title}`).includes(w)));
+      return hits.length ? `<div class="small muted">${esc(title)}</div><div class="colors">${hits.map((c) => `<button type="button" data-hex="${esc(c.hex)}" data-name="${esc(c.name)}"><span class="sw" style="background:${esc(c.hex)}"></span>${esc(c.name)}</button>`).join("")}</div>` : "";
+    }).join("") || `<div class="small muted">Kein Treffer. Der Name bleibt so, stell den Farbton unten selbst ein.</div>`;
+    box.hidden = false;
+  };
+  const pick = (n, h) => { name.value = n; hex.value = h.toLowerCase(); box.hidden = true; paint(); };
+  name.onfocus = name.onclick = () => { if (box.hidden) { show(true); list.scrollTop = 0; } };
+  name.oninput = () => {
+    const c = sorted().flatMap((g) => g.colors).find((c) => low(c.name) === low(name.value));
+    if (c) hex.value = c.hex.toLowerCase();
+    show(false); paint();
+  };
+  name.onkeydown = (e) => {
+    if (box.hidden) return;
+    if (e.key === "Tab") box.hidden = true;
+    if (e.key !== "Enter" && e.key !== "Escape") return;
+    e.preventDefault(); e.stopPropagation();
+    const first = e.key === "Enter" && name.value.trim() && list.querySelector("button");
+    if (first) pick(first.dataset.name, first.dataset.hex); else box.hidden = true;
+  };
+  hex.oninput = paint;
+  list.onclick = (e) => { const b = e.target.closest("button"); if (b) pick(b.dataset.name, b.dataset.hex); };
+  f.addEventListener("focusin", (e) => { if (e.target !== name && !box.contains(e.target)) box.hidden = true; });
+  paint();
+  return paint;
 }
 
 function readType(f) {
   const g = (n) => f.elements[n] && f.elements[n].value;
-  let hex = g("color_hex_txt") || g("color_hex"); if (!hex.startsWith("#")) hex = "#" + hex;
-  return { material: g("material").trim(), subtype: g("subtype"), vendor: g("vendor"), color_name: g("color_name"), color_hex: hex,
+  return { material: g("material").trim(), subtype: g("subtype"), vendor: g("vendor"), color_name: g("color_name"), color_hex: g("color_hex"),
     initial_g: +g("initial_g"), price: +g("price"), empty_spool_g: +g("empty_spool_g") || 0, diameter: +g("diameter") || 1.75 };
 }
 
 async function typeDialog(t) {
-  const mats = await api("/materials");
-  const v = t || { material: "PLA", subtype: "", vendor: "", color_name: "", color_hex: "#000000", diameter: 1.75, initial_g: 1000, price: 20, empty_spool_g: 0, note: "" };
+  const [mats, colors] = await Promise.all([api("/materials"), api("/filament-colors")]);
+  const v = t || { material: "PLA", subtype: "", vendor: "", color_name: "", color_hex: "", diameter: 1.75, initial_g: 1000, price: 0, empty_spool_g: 0, note: "" };
   const body = `<div class="form">${typeFields(v, mats)}
     <label class="f wide">Notiz<input name="note" placeholder="z. B. Bezugsquelle" value="${esc(v.note)}"></label></div>`;
   const read = () => ({ ...readType($("#dlgForm")), note: $("#dlgForm").elements.note.value });
@@ -1248,20 +1298,16 @@ async function typeDialog(t) {
     toast("Filamenttyp gespeichert"); route();
   }});
   const p = dialog(t ? `${t.label} bearbeiten` : "Neuer Filamenttyp", body, buttons);
-  bindColor($("#dlgForm"));
-  const name = $("#dlgForm").elements.color_name;
-  const showColor = () => ($("#typeColor").style.visibility = name.value.trim() ? "" : "hidden");
-  name.addEventListener("input", showColor);
-  showColor();
+  bindColor($("#dlgForm"), colors);
   return p;
 }
 
 async function spoolDialog(sp, preset = null, types = null) {
-  const mats = await api("/materials");
+  const [mats, colors] = await Promise.all([api("/materials"), api("/filament-colors")]);
   if (!sp && !types) types = await api("/filament-types");
   const today = new Date().toISOString().slice(0, 10);
   const base = { material: "PLA", subtype: "", vendor: "", color_name: "", color_hex: "#ffffff", diameter: 1.75, initial_g: 1000, price: 20, empty_spool_g: 0, purchased: today, location: "", note: "" };
-  const fromType = (t) => ({ ...base, material: t.material, subtype: t.subtype, vendor: t.vendor, color_name: t.color_name, color_hex: t.color_hex || base.color_hex, diameter: t.diameter, initial_g: t.initial_g, price: t.price, empty_spool_g: t.empty_spool_g });
+  const fromType = (t) => ({ ...base, material: t.material, subtype: t.subtype, vendor: t.vendor, color_name: t.color_name, color_hex: t.color_hex || base.color_hex, diameter: t.diameter, initial_g: t.initial_g, price: t.price || "", empty_spool_g: t.empty_spool_g });
   const v = sp || (preset ? fromType(preset) : base);
   const rest = sp ? String(Math.round(sp.remaining_g * 10) / 10) : "";
   const restField = `<label class="f" id="restRow">Noch drauf (g)${sp ? "" : " *"}<input type="number" name="rest" min="0" step="any" value="${rest}" placeholder="aktueller Rest"></label>`;
@@ -1269,13 +1315,12 @@ async function spoolDialog(sp, preset = null, types = null) {
     ${!sp ? `<label class="f">Zustand<select name="status"><option value="sealed">neu, geschlossen</option><option value="open">gebraucht, angebrochen</option></select></label>
       <label class="f" id="grossRow">Gesamtgewicht mit Rolle (g)<input type="number" name="gross" min="0" step="any" placeholder="von der Waage"></label>${restField}
       <div class="wide small muted" id="usedHint">Wieg die Rolle und trag das Gesamtgewicht ein, Layra zieht die Leerrolle ab. Du kannst den Rest auch direkt eintragen. Gewicht und Kaufpreis unten gelten für die volle, neue Spule.</div>` : ""}
-    ${!sp && types.length ? `<label class="f wide">Filamenttyp<select name="ftype"><option value="">— ohne Vorlage —</option>${types.map((t) => `<option value="${t.id}" ${preset && preset.id === t.id ? "selected" : ""}>${esc(t.label)} · ${grams(t.initial_g)} · ${eur(t.price)}</option>`).join("")}</select></label>` : ""}
+    ${!sp && types.length ? `<label class="f wide">Filamenttyp<select name="ftype"><option value="">— ohne Vorlage —</option>${types.map((t) => `<option value="${t.id}" ${preset && preset.id === t.id ? "selected" : ""}>${esc(t.label)} · ${grams(t.initial_g)}${t.price ? " · " + eur(t.price) : ""}</option>`).join("")}</select></label>` : ""}
     <label class="f">Material *<input name="material" list="mats" required value="${esc(v.material)}"></label>
     <datalist id="mats">${mats.map((m) => `<option value="${esc(m.name)}">`).join("")}</datalist>
     <label class="f">Typ / Variante<input name="subtype" placeholder="Basic, Matte, Silk …" value="${esc(v.subtype)}"></label>
     <label class="f">Hersteller<input name="vendor" placeholder="z. B. Snapmaker" value="${esc(v.vendor)}"></label>
-    <label class="f"><span id="colorName">Farbname</span><input name="color_name" placeholder="z. B. Rot" value="${esc(v.color_name)}"></label>
-    <label class="f">Farbe<span class="row"><input type="color" name="color_hex" value="${esc(v.color_hex)}"><input name="color_hex_txt" value="${esc(v.color_hex)}" style="width:100px" pattern="#?[0-9a-fA-F]{6}"></span></label>
+    ${colorField(v, "aus der Liste wählen")}
     <label class="f">Volle Spule, Filament (g) *<input type="number" name="initial_g" min="1" step="any" required value="${v.initial_g}" title="So viel ist auf der neuen, vollen Spule. Danach rechnet Layra den Preis pro kg"></label>
     <label class="f">Kaufpreis volle Spule (€) *<input type="number" name="price" min="0" step="0.01" required value="${v.price}"></label>
     <label class="f" id="emptyRow">Leerrolle (g)<input type="number" name="empty_spool_g" min="0" step="1" value="${v.empty_spool_g}" title="Für das Nachwiegen"></label>
@@ -1292,9 +1337,8 @@ async function spoolDialog(sp, preset = null, types = null) {
   const read = () => {
     const f = $("#dlgForm");
     const g = (n) => f.elements[n] && f.elements[n].value;
-    let hex = g("color_hex_txt") || g("color_hex"); if (!hex.startsWith("#")) hex = "#" + hex;
     const o = {
-      material: g("material").trim(), subtype: g("subtype"), vendor: g("vendor"), color_name: g("color_name"), color_hex: hex,
+      material: g("material").trim(), subtype: g("subtype"), vendor: g("vendor"), color_name: g("color_name"), color_hex: g("color_hex"),
       initial_g: +g("initial_g"), price: +g("price"), empty_spool_g: +g("empty_spool_g") || 0, diameter: +g("diameter") || 1.75,
       purchased: g("purchased") || null, location: g("location"), note: g("note"),
     };
@@ -1324,7 +1368,7 @@ async function spoolDialog(sp, preset = null, types = null) {
   }});
   const p = dialog(sp ? `Spule #${sp.id} bearbeiten` : "Neue Spule einpflegen", body, buttons);
   const f = $("#dlgForm");
-  bindColor(f);
+  const paintColor = bindColor(f, colors);
   const showRest = () => {
     const used = f.elements.status.value !== "sealed";
     $("#restRow").style.display = used ? "" : "none";
@@ -1347,7 +1391,7 @@ async function spoolDialog(sp, preset = null, types = null) {
   const askColor = (t) => {
     const ask = !!t && !t.color_hex;
     f.elements.color_name.required = ask;
-    $("#colorName").textContent = ask ? "Farbname *" : "Farbname";
+    $("#colorName").textContent = ask ? "Farbe *" : "Farbe";
   };
   if (!sp) askColor(preset);
   if (f.elements.ftype) f.elements.ftype.onchange = () => {
@@ -1357,7 +1401,7 @@ async function spoolDialog(sp, preset = null, types = null) {
     if (!t) return;
     const w = fromType(t);
     // a type for all colors leaves the color of the form alone
-    if (t.color_hex) { f.elements.color_name.value = w.color_name; f.elements.color_hex.value = w.color_hex; f.elements.color_hex_txt.value = w.color_hex; }
+    if (t.color_hex) { f.elements.color_name.value = w.color_name; f.elements.color_hex.value = w.color_hex; paintColor(); }
     for (const k of ["material", "subtype", "vendor", "initial_g", "price", "empty_spool_g", "diameter"]) f.elements[k].value = w[k];
     calcRest();
   };

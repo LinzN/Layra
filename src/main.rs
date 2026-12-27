@@ -9,6 +9,7 @@ mod article_prints;
 mod backup;
 mod auth;
 mod calc;
+mod colors;
 mod config;
 mod customer_mails;
 mod db;

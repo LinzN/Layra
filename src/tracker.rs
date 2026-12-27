@@ -264,10 +264,17 @@ fn sync_assignments(db: &Db, printer: &str, v: &Value) {
         let subtype = v.get(key("FilamentSubType")).and_then(Value::as_str);
         let color = v.get(key("FilamentColor")).and_then(Value::as_str);
         let vendor = v.get(key("FilamentVendor")).and_then(Value::as_str);
+        let mut q = crate::db::SpoolQuery { ftype, subtype, color, vendor, last_spool: db.last_spool_on(printer, t), current: None };
         if let Some(a) = &current {
             if a.manual || ftype.is_empty() || spool_matches(db, a.spool_id, ftype, color) {
                 continue;
             }
+            // a similar shade is still the same spool as long as no other one fits better
+            q.current = Some(a.spool_id);
+            if db.match_spool(&q) == Ok(q.current) {
+                continue;
+            }
+            q.current = None;
             tracing::info!("{printer} T{t}: loaded filament changed, re-matching");
             log_err(db.assign(printer, t, None, false));
         }
@@ -275,7 +282,6 @@ fn sync_assignments(db: &Db, printer: &str, v: &Value) {
             // unknown spool (no RFID, "NONE"): the spool has to be chosen by hand
             continue;
         }
-        let q = crate::db::SpoolQuery { ftype, subtype, color, vendor, last_spool: db.last_spool_on(printer, t) };
         match db.match_spool(&q) {
             Ok(Some(id)) => {
                 tracing::info!("{printer} T{t}: auto-assigned spool #{id} ({ftype} {})", color.unwrap_or("-"));
@@ -891,6 +897,21 @@ mod tests {
         assert_eq!(db.assignment("u1", 0).unwrap().unwrap().spool_id, sealed);
         let s = db.spool(sealed).unwrap().unwrap();
         assert!(!s.sealed && s.used_g > 4.0, "{}", s.used_g);
+    }
+
+    #[test]
+    fn similar_shade_keeps_its_spool() {
+        let db = Db::open_memory();
+        let first = spool(&db, "#C12E1F", "Rot");
+        process_state(&db, "u1", &state("standby", 0.0, 0));
+        assert_eq!(db.assignment("u1", 0).unwrap().unwrap().spool_id, first);
+        // an equal one is no reason to switch, a better one is
+        spool(&db, "#C12E1F", "Rot");
+        process_state(&db, "u1", &state("standby", 0.0, 0));
+        assert_eq!(db.assignment("u1", 0).unwrap().unwrap().spool_id, first);
+        let exact = spool(&db, "#FF0000", "Rot");
+        process_state(&db, "u1", &state("standby", 0.0, 0));
+        assert_eq!(db.assignment("u1", 0).unwrap().unwrap().spool_id, exact);
     }
 
     #[test]

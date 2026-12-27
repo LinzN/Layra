@@ -2,7 +2,7 @@
 //! PrusaSlicer and Cura, or a project (3MF) that was saved after slicing.
 
 use crate::calc::mm_to_grams;
-use crate::db::{color_distance, Spool, COLOR_TOLERANCE};
+use crate::db::Spool;
 use crate::item_calc::ItemCalc;
 use crate::preview::{attr, Ev, Xml};
 use serde::{Deserialize, Serialize};
@@ -278,9 +278,9 @@ pub fn describe(files: &[(String, Sliced)], spools: &[Spool]) -> String {
 
 /// Spools with this filament, the closest color first. Without a color all of the material.
 fn spools_for<'a>(spools: &'a [Spool], material: &str, color: &str) -> Vec<&'a Spool> {
-    let distance = |s: &Spool| if color.is_empty() { 0.0 } else { color_distance(&s.color_hex, color) };
+    let distance = |s: &Spool| if color.is_empty() { 0.0 } else { crate::colors::distance(&s.color_name, &s.color_hex, color) };
     let mut list: Vec<&Spool> =
-        spools.iter().filter(|s| !s.archived && s.material.eq_ignore_ascii_case(material.trim()) && distance(s) <= COLOR_TOLERANCE).collect();
+        spools.iter().filter(|s| !s.archived && s.material.eq_ignore_ascii_case(material.trim()) && distance(s) < f64::MAX).collect();
     list.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
     let best = list.first().map_or(0.0, |s| distance(s));
     list.retain(|s| distance(s) <= best + 1.0);

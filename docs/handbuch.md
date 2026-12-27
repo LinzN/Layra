@@ -207,7 +207,8 @@ Danach hat jeder Drucker eine Karte mit Status (druckt, pausiert, bereit, aus), 
 
 - **Snapmaker U1** meldet, welches Filament geladen ist (über RFID oder was du am Touchscreen eingestellt hast). Layra sucht dann im Lager die passende Spule und ordnet sie automatisch zu:
   - Das **Material** muss stimmen (PLA, PETG …).
-  - Die **Farbe** muss nicht exakt gleich sein. Layra nimmt die Spule mit der ähnlichsten Farbe, solange sie nah genug dran ist (ein Rot vom Touchscreen findet also auch deine „Rot #D32F2F“-Spule, aber nie die orange).
+  - Die **Farbe** muss nicht exakt gleich sein. Layra erkennt den Grundton (Rot, Blau, Grün …) und nimmt darin die ähnlichste Spule. Ein Blau vom Touchscreen findet also auch deine dunklere blaue Spule, ein Rot aber nie die orange oder braune. Der erkannte Grundton steht beim Druckkopf neben dem Material.
+  - Heißt eine Spule zum Beispiel „Rot“ und ihr Farbton passt nicht dazu, zählt der Name.
   - Meldet der Drucker eine Variante (Matte, Silk …) oder einen Hersteller, werden passende Spulen bevorzugt.
   - Layra nimmt nur **angebrochene Spulen**, zuerst die, die **zuletzt in diesem Druckkopf** war. Eine **geschlossene Spule** ordnest du von Hand zu.
 - **AnkerMake-Drucker** (kein RFID) und **Fremdspulen** ordnest du einmal von Hand zu: im Auswahlfeld beim Druckkopf die Spule wählen. Danach merkt sich Layra die Spule: Startet ein Druck auf einem AnkerMake ohne Zuordnung, nimmt Layra automatisch wieder die zuletzt benutzte Spule (wenn sie noch Rest hat und nicht in einem anderen Drucker steckt).
@@ -228,7 +229,8 @@ Klicke auf **+ Spule einpflegen** und fülle aus:
 
 - **Zustand**: **neu, geschlossen** (Standard) oder **gebraucht, angebrochen**, siehe unten
 - Nur bei gebrauchten Spulen: Wieg die Rolle und trag das **Gesamtgewicht mit Rolle** und das Gewicht der **Leerrolle** ein, Layra rechnet daraus **Noch drauf (g)**. Den Rest kannst du dort auch direkt eintragen. Hat der gewählte Filamenttyp noch kein Leerrollengewicht, merkt Layra es sich dort für die nächste Spule.
-- **Material** (PLA, PETG …), **Typ / Variante** (Basic, Matte, Silk), **Hersteller**, **Farbname** und Farbe
+- **Material** (PLA, PETG …), **Typ / Variante** (Basic, Matte, Silk) und **Hersteller**
+- **Farbe**: Klick ins Feld und wähle aus der Liste. Oben stehen allgemeine Farben wie Schwarz, Weiß und Rot, darunter die Farben von Bambu Lab, sortiert nach Sorte. Beim Hersteller Bambu Lab stehen dessen Farben oben. Tippst du etwas ein, wird die Liste kürzer, zum Beispiel mit „blau“ oder „matte“. Fehlt deine Farbe, schreib einfach den Namen und stell unter der Liste den Farbton ein.
 - **Volle Spule, Filament (g)**: was auf der neuen Spule war, z. B. 1000 für eine 1-kg-Spule, auch wenn sie schon angebrochen ist
 - **Kaufpreis volle Spule (€)**: daraus rechnet Layra den Preis pro Gramm
 - **Leerrolle (g)**: Gewicht der leeren Spule, nötig fürs Wiegen
@@ -252,10 +254,10 @@ Neue Spulen sind **geschlossen**, also noch verpackt. Layra ordnet eine geschlos
 
 Filamenttypen sind Vorlagen für Sorten, die du immer wieder kaufst, zum Beispiel „Elegoo PLA+ Schwarz“. Du öffnest sie im Lager mit dem Knopf **Filamenttypen**.
 
-- **+ Typ anlegen**: Hersteller, Material, Variante, Farbname und Farbe, Gewicht, Preis, Leerrolle und Durchmesser einmal eintragen.
-- **Typ für alle Farben**: Lass den **Farbname** leer, zum Beispiel bei „Snapmaker PLA SnapSpeed“. Die Farbe wählst du dann bei jeder Spule selbst. Der Typ zeigt darunter, welche Farben du im Lager hast.
+- **+ Typ anlegen**: Hersteller, Material, Variante und Gewicht eintragen. **Farbe** und **Preis** sind freiwillig. Was du einträgst, steht später bei jeder neuen Spule schon da, und du kannst es dort ändern. Einen fehlenden Preis trägst du bei der Spule ein.
+- **Typ für alle Farben**: Lass die **Farbe** leer, zum Beispiel bei „Snapmaker PLA SnapSpeed“. Die Farbe wählst du dann bei jeder Spule selbst. Der Typ zeigt darunter, welche Farben du im Lager hast.
 - **+ Spule**: legt eine neue Spule dieses Typs an. Das Formular ist schon ausgefüllt, du änderst nur noch Kaufdatum, Lagerort oder Anzahl.
-- **Im Lager** zeigt, wie viele aktive Spulen des Typs du hast und wie viel Filament noch drauf ist. Dazu zählen alle Spulen mit gleichem Hersteller, Material, Variante, Farbname und Farbe, auch ältere. Bei einem Typ für alle Farben zählt jede Farbe mit, außer es gibt für sie einen eigenen Typ.
+- **Im Lager** zeigt, wie viele aktive Spulen des Typs du hast und wie viel Filament noch drauf ist. Dazu zählen alle Spulen mit gleichem Hersteller, Material und Variante, auch ältere und solche mit anderem Preis. Gibt es von einer Sorte mehrere Typen, zählt eine Spule zu dem mit ihrer Farbe, sonst zu dem für alle Farben.
 - Ändert sich der Preis, passt du ihn beim Typ an. Bestehende Spulen behalten ihren Kaufpreis.
 - Löschst du einen Typ, bleiben seine Spulen im Lager.
 

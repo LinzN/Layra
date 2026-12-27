@@ -513,12 +513,6 @@ fn row_usage(r: &crate::sql::Row) -> crate::sql::Result<Usage> {
     })
 }
 
-/// Normalize a color to "#RRGGBB" (upper case). Accepts "#rgb", "rrggbb", "#RRGGBBAA".
-/// Largest color difference that still counts as the same filament color (redmean RGB
-/// distance, 0 … ~765). Catches touchscreen presets and hand-picked colors, but not e.g.
-/// red vs. orange.
-pub const COLOR_TOLERANCE: f64 = 150.0;
-
 /// Prints that ended up to this many hours ago get filament booked onto a spool that is
 /// assigned afterwards.
 pub const BACKFILL_HOURS: i64 = 6;
@@ -532,6 +526,8 @@ pub struct SpoolQuery<'a> {
     pub vendor: Option<&'a str>,
     /// Spool last used on this toolhead (preferred).
     pub last_spool: Option<i64>,
+    /// Spool that is assigned to this toolhead right now, a candidate as well.
+    pub current: Option<i64>,
 }
 
 /// Perceptual distance of two "#RRGGBB" colors ("redmean" weighted RGB).
@@ -546,6 +542,7 @@ pub fn color_distance(a: &str, b: &str) -> f64 {
     ((2.0 + rm / 256.0) * dr * dr + 4.0 * dg * dg + (2.0 + (255.0 - rm) / 256.0) * db * db).sqrt()
 }
 
+/// Normalize a color to "#RRGGBB" (upper case). Accepts "#rgb", "rrggbb", "#RRGGBBAA".
 pub fn normalize_color(c: &str) -> Option<String> {
     let h = c.trim().trim_start_matches('#');
     if !h.is_ascii() {
@@ -1243,8 +1240,8 @@ impl Db {
     /// Best spool in the inventory for the filament a printer reports.
     ///
     /// Material must match. The color may differ slightly (colors typed on the touchscreen or
-    /// picked by hand are rarely identical to the RFID value): the closest color within a
-    /// tolerance wins. Then the reported variant (Matte, Silk …) and vendor narrow it down.
+    /// picked by hand are rarely identical to the RFID value): the closest shade
+    /// of the same basic color wins, see `colors::distance`. Then the reported variant (Matte, Silk …) and vendor narrow it down.
     /// The spool that was last used on this toolhead is preferred.
     ///
     /// Only opened spools are returned, a sealed one has to be chosen by hand. If a sealed spool
@@ -1267,21 +1264,21 @@ impl Db {
             .prepare(&format!(
                 "SELECT {SPOOL_COLS} FROM spools
                  WHERE archived = 0 AND used_g < initial_g AND material = ?1 COLLATE NOCASE
-                   AND id NOT IN (SELECT spool_id FROM assignments)
+                   AND (id = ?2 OR id NOT IN (SELECT spool_id FROM assignments))
                  ORDER BY id"
             ))
             .map_err(err)?;
         let mut candidates: Vec<Spool> = st
-            .query_map(params![ftype.trim()], row_spool)
+            .query_map(params![ftype.trim(), q.current.unwrap_or(0)], row_spool)
             .map_err(err)?
             .collect::<Result<_, _>>()
             .map_err(err)?;
         drop(st);
         drop(c);
-        let last = q.last_spool;
+        let last = q.current.or(q.last_spool);
         let subtype = q.subtype.map(str::trim).filter(|v| !v.is_empty());
         let dist = |s: &Spool| match &color {
-            Some(col) => normalize_color(&s.color_hex).map_or(f64::MAX, |h| color_distance(&h, col)),
+            Some(col) => crate::colors::distance(&s.color_name, &s.color_hex, col),
             None => 0.0,
         };
         // Without color information only an unambiguous match (or the spool that was last on
@@ -1294,7 +1291,7 @@ impl Db {
                 return Ok(None);
             }
         }
-        candidates.retain(|s| dist(s) <= COLOR_TOLERANCE);
+        candidates.retain(|s| dist(s) < f64::MAX);
         let pick = |mut list: Vec<&Spool>| -> Option<(i64, bool, f64)> {
             // all spools with the closest color stay candidates
             let best = list.iter().map(|s| dist(s)).fold(f64::MAX, f64::min);
@@ -1318,7 +1315,8 @@ impl Db {
         }
         if d > 1.0 {
             let same_kind = |s: &&Spool| !s.sealed && subtype.is_none_or(|st| s.subtype.eq_ignore_ascii_case(st));
-            if let Some((open, ..)) = pick(candidates.iter().filter(same_kind).collect()) {
+            // a sealed one that is clearly closer is most likely the one that was loaded
+            if let Some((open, ..)) = pick(candidates.iter().filter(same_kind).collect()).filter(|o| o.2 <= d + crate::colors::NEAR) {
                 return Ok(Some(open));
             }
         }
@@ -1908,12 +1906,16 @@ mod tests {
         let orange = db.create_spools(&SpoolInput { color_hex: "#FF8C00".into(), color_name: "Orange".into(), sealed: Some(false), ..pla_red() }).unwrap()[0];
         let matte = db.create_spools(&SpoolInput { color_hex: "#F02020".into(), subtype: "Matte".into(), sealed: Some(false), ..pla_red() }).unwrap()[0];
         // touchscreen red is close to both reds, never to orange
-        assert!(color_distance("#FF0000", "#D32F2F") < COLOR_TOLERANCE);
-        assert!(color_distance("#FF0000", "#FF8C00") > COLOR_TOLERANCE);
-        let q = |sub: Option<&'static str>, last: Option<i64>| SpoolQuery { ftype: "PLA", subtype: sub, color: Some("#FF0000"), vendor: None, last_spool: last };
+        let q = |sub: Option<&'static str>, last: Option<i64>| SpoolQuery { ftype: "PLA", subtype: sub, color: Some("#FF0000"), last_spool: last, ..Default::default() };
         assert_eq!(db.match_spool(&q(Some("Matte"), None)).unwrap(), Some(matte));
         assert_eq!(db.match_spool(&q(None, None)).unwrap(), Some(matte), "closest color wins");
         assert_eq!(db.match_spool(&SpoolQuery { color: Some("#FF8800"), ..q(None, None) }).unwrap(), Some(orange));
+        assert_eq!(db.match_spool(&SpoolQuery { color: Some("#0000FF"), ..q(None, None) }).unwrap(), None);
+        // the only blue one, much darker than the preset, until a sealed one is clearly closer
+        let blue = |hex: &str, sealed| SpoolInput { color_hex: hex.into(), color_name: String::new(), sealed: Some(sealed), ..pla_red() };
+        let dark = db.create_spools(&blue("#0A2989", false)).unwrap()[0];
+        assert_eq!(db.match_spool(&SpoolQuery { color: Some("#0000FF"), ..q(None, None) }).unwrap(), Some(dark));
+        db.create_spools(&blue("#0808F0", true)).unwrap();
         assert_eq!(db.match_spool(&SpoolQuery { color: Some("#0000FF"), ..q(None, None) }).unwrap(), None);
         // without color the spool last used on this toolhead is taken
         assert_eq!(db.match_spool(&SpoolQuery { color: None, ..q(None, Some(red)) }).unwrap(), Some(red));

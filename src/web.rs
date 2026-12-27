@@ -113,6 +113,7 @@ pub fn router(state: AppState) -> Router {
         .route("/jobs/{id}", put(update_job).delete(delete_job))
         .route("/usages/{id}", put(reassign_usage))
         .route("/settings", get(get_settings).put(put_settings))
+        .route("/filament-colors", get(|| async { Json(crate::colors::list()) }))
         .route("/materials", get(list_materials).put(put_material))
         .route("/materials/{name}", axum::routing::delete(delete_material))
         .route("/printers/{name}", put(update_printer).delete(delete_printer))
@@ -1050,6 +1051,7 @@ async fn overview(State(st): State<AppState>) -> ApiResult<Value> {
                 "type": g("FilamentType"),
                 "subtype": g("FilamentSubType"),
                 "color": g("FilamentColor"),
+                "color_name": g("FilamentColor").as_str().and_then(crate::db::normalize_color).map(|c| crate::colors::family(&c)),
                 "vendor": g("FilamentVendor"),
                 "temperature": g("Temperature"),
                 "target": g("Target"),
