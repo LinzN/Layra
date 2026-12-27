@@ -37,6 +37,7 @@ mod order_notice;
 mod orders;
 mod packaging;
 mod parcel;
+mod pictures;
 mod preview;
 mod pdf;
 mod power_stats;

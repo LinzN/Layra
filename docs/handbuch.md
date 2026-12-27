@@ -340,6 +340,7 @@ Unter **Modelle** liegt deine Modell-Bibliothek: alle STL-, 3MF-, OBJ- und AMF-D
   - **Neue Version hochladen**: ersetzt die Datei. Artikel, die das Modell nutzen, bekommen die neue Datei und das neue Vorschaubild gleich mit (auch bei eBay, solange der Artikel keine eigenen Fotos hat).
   - **Druck erfassen**: öffnet den manuellen Druck mit diesem Modell.
   - **Zu Auftrag**: kopiert die Datei in einen bestehenden oder neuen Auftrag.
+  - **✨ Bild erstellen**: zeigt das Modell vor einem schönen Hintergrund, zum Herunterladen oder für einen Artikel (siehe Artikel → Bilder mit neuem Hintergrund).
   - **Als 3D-Modell für Artikel …**: der gewählte Artikel bekommt dieses Modell (und damit sein Vorschaubild).
   - **Löschen**: entfernt das Modell. Drucke verlieren nur die Verknüpfung, Artikel und Aufträge behalten ihre Kopie der Datei.
 
@@ -542,7 +543,7 @@ Angebote, die du früher direkt bei Etsy angelegt hast, sieht Layra nicht. Lege 
 
 ### Texte mit KI erstellen
 
-Ist unter **Einstellungen → KI-Texte** ein Anbieter eingerichtet, füllt Layra die eBay-Felder auf Knopfdruck aus:
+Ist unter **Einstellungen → KI-Texte und Bilder** ein Anbieter eingerichtet, füllt Layra die eBay-Felder auf Knopfdruck aus:
 
 - **✨ Mit KI ausfüllen** (über den eBay-Feldern) schreibt **eBay-Titel** und **eBay-Beschreibung**, dazu die **Details**, wenn noch keine da sind. Hast du die Kategorie nicht selbst gewählt, sucht die KI eine passende aus den Vorschlägen von eBay aus. Danach füllt sie die Artikelmerkmale dieser Kategorie aus. Grundlage sind Name, Details, die bisherigen eBay-Texte und, wenn eingeschaltet, bis zu vier Bilder, auch noch nicht gespeicherte. Ohne Bilder nimmt sie die Vorschau des 3D-Modells.
 - Ins Feld **Wünsche** kannst du für diesen einen Text etwas mitgeben, zum Beispiel „kürzer“ oder „für Modellbahner“.
@@ -552,6 +553,21 @@ Ist unter **Einstellungen → KI-Texte** ein Anbieter eingerichtet, füllt Layra
 Die KI erfindet keine Maße oder Gewichte, sie lässt fehlende Angaben weg. Trage Maße deshalb in die Details ein, wenn sie in der Beschreibung stehen sollen.
 
 Beim **Speichern** stellt Layra den Artikel ein oder aktualisiert das laufende Angebot sofort: Preis, Titel, Beschreibung, Bilder und Bestand. In der Liste zeigt die Spalte **eBay**, ob das Angebot online ist (Klick öffnet es) und wie oft verkauft wurde.
+
+### Bilder mit neuem Hintergrund
+
+**✨ Bild mit neuem Hintergrund** im Artikel stellt ein Foto oder das 3D-Modell vor einen anderen Hintergrund. Das Objekt selbst bleibt, wie es ist: Layra schneidet es aus und legt es unverändert vor den neuen Hintergrund. Die KI bekommt weder dein Foto noch dein Modell, sie erzeugt nur die leere Szene dahinter.
+
+1. **Objekt**: Wähle eines der Bilder des Artikels, das 3D-Modell oder **Anderes Foto …**.
+   - Bei einem Foto erkennt Layra das Objekt von selbst. Fehlt etwas oder ist zu viel dabei, malst du es mit **Zurückholen** oder **Wegradieren** im Bild nach. Am besten klappt es mit einem Foto, auf dem das Objekt ganz zu sehen ist und sich vom Untergrund abhebt.
+   - Das 3D-Modell kannst du **drehen**, von weiter oben oder unten zeigen und mit **Kippen** auf eine andere Seite stellen. Hat die Datei keine eigenen Farben (STL), wählst du die **Farbe des Filaments**.
+2. **Hintergrund**: Weiß, Hellgrau, Sand und Dunkel sind sofort da und kosten nichts. Für eine Szene nimmst du einen Vorschlag wie **Holztisch** oder beschreibst sie selbst und klickst **✨ Hintergrund erzeugen**. Das dauert bis zu zwei Minuten und kostet bei OpenAI etwa 5 Cent. Erzeugte Hintergründe bleiben zur Auswahl, bis du Layra neu lädst, auch für andere Artikel.
+3. **Feinschliff**: Zieh das Objekt im Bild an die richtige Stelle, stell **Größe** und **Schatten** ein.
+4. **Zum Artikel hinzufügen** legt das Bild (1600 × 1600 px) zu den neuen Bildern, hochgeladen wird es beim **Speichern**. **Herunterladen** speichert es als Datei.
+
+Bei einem Modell in der Bibliothek macht **✨ Bild erstellen** dasselbe, auch ohne Artikel.
+
+Den Blick von oben stellst du am besten vor dem Erzeugen ein, die KI richtet die Szene danach aus. Für das Titelbild empfiehlt eBay einen neutralen, am besten weißen Hintergrund, Szenen passen gut als weitere Bilder. Das Bild muss den Artikel zeigen, wie er ist: Nimm die richtige Farbe, und zeig neben einem Bild aus dem 3D-Modell möglichst auch ein echtes Foto, auf dem man die Schichtlinien sieht.
 
 ### Abgleich mit eBay
 
@@ -1198,18 +1214,19 @@ In Layra unter **Einstellungen → Etsy**:
 
 Unter der Karte steht, wann Layra zuletzt Bestellungen abgeholt hat. **Bestellungen jetzt abrufen** holt sie sofort und gleicht die Artikel ab.
 
-### KI-Texte
+### KI-Texte und Bilder
 
 Hier richtest du die Texterstellung für Artikel ein (siehe Artikel → Texte mit KI erstellen).
 
 - **Anbieter**: *OpenAI* (ChatGPT) oder *Anthropic* (Claude), bei *aus* meldet der Knopf nur, dass noch nichts eingerichtet ist.
 - **API-Schlüssel**: Du brauchst einen API-Zugang, ein ChatGPT- oder Claude-Abo reicht nicht. OpenAI: auf **platform.openai.com** anmelden, Guthaben aufladen, unter **API keys** einen Schlüssel erzeugen. Claude: auf **console.anthropic.com** anmelden, Guthaben aufladen, unter **API Keys** einen Schlüssel erzeugen. Abgerechnet wird pro Text, typisch sind wenige Cent. Layra speichert beide Schlüssel, du kannst also jederzeit wechseln. Gespeicherte Schlüssel werden nie wieder angezeigt; leer lassen behält sie, `-` eintragen und speichern löscht einen.
 - **Modell**: leer = Standard (OpenAI `gpt-6.2-sol`, Claude `claude-opus-5-5`). Günstiger geht es zum Beispiel mit `gpt-6-luna` oder `claude-haiku-5-5`.
+- **Modell für Hintergründe von Bildern** und **Qualität**: für Artikel → Bilder mit neuem Hintergrund. Bilder erzeugt nur OpenAI, der OpenAI-Schlüssel wird dafür also auch gebraucht, wenn die Texte von Claude kommen. Leer = `gpt-image-2.6-flare`. Verlangt OpenAI eine bestätigte Organisation, erledigst du das auf **platform.openai.com** unter **Settings → Organization**.
 - **Vor-Prompt**: die Anweisungen an die KI. Der Standard schreibt sachlich für eBay.de, mit Du-Ansprache, Eckdaten, Hinweisen zum 3D-Druck und Lieferumfang, ohne Links, Preise, Versandangaben, Emojis und Gedankenstriche. `{firma}` wird durch deinen Firmennamen ersetzt. Den Hinweis nach § 19 UStG und deinen Firmennamen hängt Layra beim Einstellen selbst an. **Standard-Prompts** setzt die mitgelieferten Texte wieder ein. Das Antwortformat (Titel höchstens 80 Zeichen, `## ` und `- `) gibt Layra immer selbst vor.
 - **Vor-Prompt für den Infobrief**: die Anweisungen für den Brief im Paket (siehe Aufträge → Lieferschein, Rechnung und Infobrief).
 - **Artikelbilder mitschicken**: bis zu vier Bilder je Text gehen an den Anbieter. Das macht die Texte genauer, kostet aber etwas mehr.
 
-Was du an den Anbieter schickst: Name, Details, eBay-Texte, Merkmale, deine Wünsche, den Firmennamen und (wenn eingeschaltet) die Bilder, beim Infobrief Artikel, Menge und Material. Name, Anschrift und Nachricht des Kunden gehen nie mit.
+Was du an den Anbieter schickst: Name, Details, eBay-Texte, Merkmale, deine Wünsche, den Firmennamen und (wenn eingeschaltet) die Bilder, beim Infobrief Artikel, Menge und Material, bei Hintergründen nur die Beschreibung der Szene, den Blickwinkel und die Größe des Objekts. Name, Anschrift und Nachricht des Kunden gehen nie mit.
 
 ## Typische Abläufe
 

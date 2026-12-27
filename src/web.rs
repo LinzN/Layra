@@ -174,6 +174,12 @@ pub fn router(state: AppState) -> Router {
                 .layer(DefaultBodyLimit::max(UPLOAD_LIMIT)),
         )
         .route("/products/{id}/model/preview", get(get_product_model_preview))
+        .route("/products/{id}/model/cutout", get(product_model_cutout))
+        .route("/models/{id}/cutout", get(model_cutout))
+        .route("/pictures/model", post(file_cutout).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
+        .route("/pictures/mask", post(picture_mask))
+        .route("/pictures/background", post(start_background))
+        .route("/pictures/background/{id}", get(get_background))
         .route("/products/{id}/model/library", post(product_model_from_library).put(product_model_to_library))
         .route("/models", get(list_models).post(upload_models).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
         .route("/models/{id}", put(update_model).delete(delete_model))
@@ -2088,6 +2094,51 @@ async fn get_product_model(State(st): State<AppState>, Path(id): Path<i64>, Quer
 async fn get_product_model_preview(State(st): State<AppState>, Path(id): Path<i64>) -> Result<Response, ApiError> {
     let (data, _) = st.db.product_model_preview(id)?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Kein 3D-Modell".into()))?;
     Ok(png(data))
+}
+
+// ---------- pictures with another background ----------
+
+/// The 3D model without background: PNG with the model on top and its shadow below, the size and
+/// whether it has colors in the headers.
+async fn cutout(name: String, data: Vec<u8>, view: crate::preview::View) -> Result<Response, ApiError> {
+    let c = crate::preview::cutout_async(name, data, view).await.map_err(bad)?;
+    let head = [(header::CONTENT_TYPE, "image/png".to_string()), (header::CACHE_CONTROL, "no-store".into())];
+    let own = [("x-size-mm", format!("{:.1}", c.size_mm)), ("x-plain", (c.plain as u8).to_string())];
+    Ok((head, own, c.png).into_response())
+}
+
+async fn product_model_cutout(State(st): State<AppState>, Path(id): Path<i64>, Query(v): Query<crate::preview::View>) -> Result<Response, ApiError> {
+    let (name, _, data) = st.db.product_model_file(id)?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Kein 3D-Modell".into()))?;
+    cutout(name, data, v).await
+}
+
+async fn model_cutout(State(st): State<AppState>, Path(id): Path<i64>, Query(v): Query<crate::preview::View>) -> Result<Response, ApiError> {
+    let (name, _, data) = st.db.model_file(id)?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Modell nicht gefunden".into()))?;
+    cutout(name, data, v).await
+}
+
+async fn file_cutout(Query(v): Query<crate::preview::View>, mut mp: Multipart) -> Result<Response, ApiError> {
+    let (name, _, data) = first_file(&mut mp).await?;
+    if !crate::preview::is_model(&name) {
+        return Err(bad(format!("{name} ist kein 3D-Modell (STL, 3MF, OBJ, AMF)")));
+    }
+    cutout(name, data, v).await
+}
+
+async fn picture_mask(body: axum::body::Bytes) -> Result<Response, ApiError> {
+    Ok(png(crate::pictures::mask_async(body.to_vec()).await.map_err(bad)?))
+}
+
+async fn start_background(State(st): State<AppState>, Json(s): Json<crate::pictures::Scene>) -> ApiResult<Value> {
+    Ok(Json(json!({ "id": crate::pictures::start(&st.db, s).map_err(bad)? })))
+}
+
+/// The picture, or 202 while it is still being made.
+async fn get_background(Path(id): Path<String>) -> Result<Response, ApiError> {
+    Ok(match crate::pictures::result(&id).map_err(bad)? {
+        Some(d) => ([(header::CONTENT_TYPE, crate::ebay::picture_type(&d).unwrap_or("image/jpeg"))], d).into_response(),
+        None => StatusCode::ACCEPTED.into_response(),
+    })
 }
 
 async fn delete_product_model(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {

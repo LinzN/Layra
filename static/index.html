@@ -342,6 +342,17 @@ a.fin { color: inherit; text-decoration: none; } a.fin::before { display: none; 
 @media (max-width: 440px) { .bar { gap: 8px; } .sys { margin-right: 0; gap: 3px; } .sysbtn { padding: 8px 9px; } .sysbtn .lbl { display: none; } .menubtn #menucur { max-width: 84px; } }
 /* iPhones zoom into smaller fields and do not zoom back */
 @media (pointer: coarse) and (max-width: 1000px) { input:not([type=checkbox]):not([type=radio]), select, textarea { font-size: 16px !important; } }
+#picdlg { width: min(1120px, calc(100vw - 12px)); } #picdlg .df { position: sticky; bottom: 0; z-index: 2; background: #f3f5fb; }
+.picgrid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 22px; align-items: start; }
+.picleft { position: sticky; top: 0; z-index: 1; }
+.picleft canvas { display: block; width: 100%; aspect-ratio: 1; border-radius: 12px; border: 1px solid var(--line); touch-action: none; cursor: move; margin-bottom: 6px; }
+#picwait { position: absolute; top: 12px; left: 12px; padding: 5px 12px; border-radius: 99px; background: rgba(11,18,48,.72); color: #fff; }
+.picopts section { display: grid; gap: 10px; padding-bottom: 14px; margin-bottom: 14px; border-bottom: 1px solid var(--line); }
+.picopts section:last-child { border: 0; margin: 0; padding: 0; } .picopts h3 { margin: 0; }
+.picopts [id^=pic]:not([hidden]) > .f { margin-bottom: 8px; } .picopts input[type=range] { padding: 0; accent-color: var(--accent); }
+.pictile { width: 56px; height: 56px; padding: 0; overflow: hidden; border: 1px solid var(--line2); border-radius: 10px; font-size: 11px; }
+.pictile img { width: 100%; height: 100%; object-fit: cover; display: block; } .pictile.on { outline: 3px solid var(--accent); outline-offset: 1px; }
+@media (max-width: 760px) { .picgrid { grid-template-columns: minmax(0, 1fr); } .picleft canvas { max-width: 44dvh; margin: 0 auto 6px; } .picleft { position: relative; } }
 #filedlg { width: calc(100vw - 12px); max-width: 1000px; height: calc(100dvh - 12px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); max-height: none; }
 #filedlg[open] { display: flex; flex-direction: column; }
 #filedlg .dh { font-size: 15px; overflow-wrap: anywhere; } #filedlg .df { align-items: center; }
@@ -379,6 +390,8 @@ a.fin { color: inherit; text-decoration: none; } a.fin::before { display: none; 
 <main id="view"></main>
 
 <dialog id="dlg"><form method="dialog" id="dlgForm"><div class="dh" id="dlgTitle"></div><div class="db" id="dlgBody"></div><div class="df" id="dlgFoot"></div></form></dialog>
+<dialog id="picdlg"><div class="dh" id="pictitle"></div><div class="db" id="picbody"></div>
+  <div class="df"><button type="button" id="piccancel">Abbrechen</button><span class="spacer"></span><span id="picpick"></span><button type="button" id="picsave">Herunterladen</button><button type="button" class="primary" id="picuse"></button></div></dialog>
 <dialog id="pwdlg"><form method="dialog" id="pwForm"><div class="dh">Bitte bestätigen</div><div class="db">
   <p>Dafür braucht Layra noch einmal dein Passwort.</p>
   <div class="form"><input name="username" autocomplete="username" hidden><label class="f wide">Dein Passwort<input type="password" name="password" autocomplete="current-password" required></label>
@@ -1459,6 +1472,257 @@ views.jobs = async () => {
   }));
 };
 
+// ---------- pictures with another background ----------
+// The object is cut out and laid over the background here in the browser, the AI only ever makes
+// the background. So the object looks exactly as in the photo or the 3D file.
+const PIC = 1600;
+const picScenes = []; // AI backgrounds since the page was opened: { img, text }
+const PIC_IDEAS = [
+  ["Holztisch", "Heller Holztisch in einer Wohnung, im Hintergrund unscharf ein Fenster mit Tageslicht"],
+  ["Schreibtisch", "Aufgeräumter Schreibtisch im Arbeitszimmer, im Hintergrund unscharf Bücher und eine Pflanze"],
+  ["Küche", "Arbeitsplatte in einer modernen hellen Küche"],
+  ["Werkstatt", "Werkbank aus Holz in einer ordentlichen Werkstatt, Werkzeug unscharf im Hintergrund"],
+  ["Stein", "Glatte helle Steinplatte vor einer ruhigen beigen Wand"],
+  ["Garten", "Terrassentisch aus Holz, im Hintergrund unscharf ein grüner Garten"],
+];
+const PIC_PLAIN = [["Weiß", "#ffffff", "#ffffff"], ["Hellgrau", "#f3f5f7", "#d9dee4"], ["Sand", "#f6f0e6", "#e0d2bd"], ["Dunkel", "#4a4f58", "#23262c"]];
+const newCanvas = (w, h) => Object.assign(document.createElement("canvas"), { width: Math.max(1, Math.round(w)), height: Math.max(1, Math.round(h)) });
+const loadImg = (src) => new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => no(new Error("Das Bild ließ sich nicht laden")); i.src = src; });
+const blobImg = async (b) => { const u = URL.createObjectURL(b); try { const i = await loadImg(u); await i.decode().catch(() => {}); return i; } finally { setTimeout(() => URL.revokeObjectURL(u), 60000); } };
+// Mean of the square around each value
+function boxMean(a, w, h, r) {
+  const t = new Float32Array(a.length), out = new Float32Array(a.length);
+  const run = (from, to, n, step, start) => {
+    let sum = 0, cnt = 0;
+    for (let i = 0; i < Math.min(r, n); i++) { sum += from[start + i * step]; cnt++; }
+    for (let i = 0; i < n; i++) {
+      if (i + r < n) { sum += from[start + (i + r) * step]; cnt++; }
+      if (i - r - 1 >= 0) { sum -= from[start + (i - r - 1) * step]; cnt--; }
+      to[start + i * step] = sum / cnt;
+    }
+  };
+  for (let y = 0; y < h; y++) run(a, t, w, 1, y * w);
+  for (let x = 0; x < w; x++) run(t, out, h, w, x);
+  return out;
+}
+// The rough mask follows the edges in the photo (guided filter)
+function refineMask(photo, mask) {
+  const k = Math.min(1, 800 / Math.max(photo.width, photo.height)), w = Math.round(photo.width * k), h = Math.round(photo.height * k), n = w * h;
+  const read = (im) => { const c = newCanvas(w, h), g = c.getContext("2d", { willReadFrequently: true }); g.imageSmoothingQuality = "high"; g.drawImage(im, 0, 0, w, h); return g.getImageData(0, 0, w, h); };
+  const ph = read(photo).data, m = read(mask).data, I = new Float32Array(n), p = new Float32Array(n), Ip = new Float32Array(n), II = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    I[i] = (0.3 * ph[i * 4] + 0.59 * ph[i * 4 + 1] + 0.11 * ph[i * 4 + 2]) / 255; p[i] = m[i * 4] / 255;
+    Ip[i] = I[i] * p[i]; II[i] = I[i] * I[i];
+  }
+  const r = Math.max(2, Math.round(Math.max(w, h) / 110)), mI = boxMean(I, w, h, r), mp = boxMean(p, w, h, r), mIp = boxMean(Ip, w, h, r), mII = boxMean(II, w, h, r);
+  const a = new Float32Array(n), b = new Float32Array(n);
+  for (let i = 0; i < n; i++) { a[i] = (mIp[i] - mI[i] * mp[i]) / (mII[i] - mI[i] * mI[i] + 1e-4); b[i] = mp[i] - a[i] * mI[i]; }
+  const ma = boxMean(a, w, h, r), mb = boxMean(b, w, h, r), c = newCanvas(w, h), g = c.getContext("2d"), out = g.createImageData(w, h);
+  for (let i = 0; i < n; i++) {
+    // away from the edge the object is never see-through and nothing of the old background is left
+    const v = mp[i] < 0.03 ? 0 : Math.max((ma[i] * I[i] + mb[i] - 0.35) / 0.45, (mp[i] - 0.9) / 0.07);
+    out.data[i * 4 + 3] = 255 * Math.min(1, Math.max(0, v));
+  }
+  g.putImageData(out, 0, 0);
+  return c;
+}
+// Black copy of what is not transparent, out of focus. Not every browser has filters for canvases.
+function blurred(src, x, y, w, h, r) {
+  const k = Math.min(1, 400 / Math.max(w, h)), pad = Math.ceil(r * k * 3) + 1, W = Math.ceil(w * k) + 2 * pad, H = Math.ceil(h * k) + 2 * pad;
+  const c = newCanvas(W, H), g = c.getContext("2d", { willReadFrequently: true });
+  g.drawImage(src, x, y, w, h, pad, pad, w * k, h * k);
+  const d = g.getImageData(0, 0, W, H);
+  let a = new Float32Array(W * H);
+  for (let i = 0; i < a.length; i++) a[i] = d.data[i * 4 + 3];
+  for (let i = 0; i < 3; i++) a = boxMean(a, W, H, Math.max(1, Math.round(r * k)));
+  for (let i = 0; i < a.length; i++) { d.data[i * 4] = d.data[i * 4 + 1] = d.data[i * 4 + 2] = 0; d.data[i * 4 + 3] = a[i]; }
+  g.putImageData(d, 0, 0);
+  return { c, x: x - pad / k, y: y - pad / k, w: W / k, h: H / k };
+}
+// Box around what is visible
+function seenBox(c) {
+  const k = Math.min(1, 300 / Math.max(c.width, c.height)), s = newCanvas(c.width * k, c.height * k), g = s.getContext("2d", { willReadFrequently: true });
+  g.drawImage(c, 0, 0, s.width, s.height);
+  const d = g.getImageData(0, 0, s.width, s.height).data;
+  let x0 = 1e9, y0 = 1e9, x1 = -1, y1 = -1;
+  for (let y = 0; y < s.height; y++) for (let x = 0; x < s.width; x++) if (d[(y * s.width + x) * 4 + 3] > 60) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+  return x1 < 0 ? null : { x: x0 / k, y: y0 / k, w: (x1 - x0 + 1) / k, h: (y1 - y0 + 1) / k };
+}
+
+/// `sources`: { name, img } a photo, { name, model } the address of a cutout or { name, file } a file.
+/// `use`: { label, run(file), pick? } takes the finished picture.
+async function pictureDialog(title, sources, use) {
+  const ai = await api("/ai-settings"), d = $("#picdlg"), S = (x) => d.querySelector(x);
+  let src = null, obj = null, bg = { plain: 0 }, run = 0, pos = { x: PIC / 2, y: PIC * 0.82 }, brush = "", side = 0, size = null;
+  $("#pictitle").textContent = title;
+  $("#picbody").innerHTML = `<div class="picgrid">
+    <div class="picleft"><canvas id="pcv" width="${PIC}" height="${PIC}" aria-label="Vorschau"></canvas><div id="picwait" class="small" hidden></div><div class="small muted" id="pichint"></div></div>
+    <div class="picopts">
+      <section><h3>Objekt</h3><div class="row" id="picsrc"></div>
+        <div id="picmodel" hidden><label class="f">Drehen<input type="range" name="turn" min="0" max="355" step="5" value="30"></label>
+          <label class="f">Blick von oben<input type="range" name="down" min="5" max="80" step="1" value="25"></label>
+          <div class="row"><button type="button" id="picside" title="Stellt das Modell auf eine andere Seite">Kippen</button><label class="small row" id="piccolor" style="gap:8px"><input type="color" name="color" value="#9aa3ae"> Farbe des Filaments</label></div></div>
+        <div id="picphoto" hidden><div class="row"><button type="button" data-brush="weg">Wegradieren</button><button type="button" data-brush="her">Zurückholen</button><label class="small row" style="flex:1;gap:8px;min-width:140px">Pinsel<input type="range" name="bsize" min="10" max="200" value="60" style="flex:1;min-width:60px"></label></div>
+          <div class="small muted">Hat Layra etwas zu viel oder zu wenig ausgeschnitten, malst du es im Bild nach.</div></div></section>
+      <section><h3>Hintergrund</h3><div class="row" id="picbg"></div>
+        <textarea name="scene" rows="3" maxlength="600" placeholder="Eigene Szene beschreiben, z. B. Fensterbank aus Marmor mit Morgenlicht" aria-label="Szene für den KI-Hintergrund"></textarea>
+        <div class="row" id="picideas" style="gap:0">${PIC_IDEAS.map(([n], i) => `<button type="button" class="ghost" data-idea="${i}">${n}</button>`).join("")}</div>
+        <div class="row"><button type="button" id="picgen" ${ai.has_openai_key ? "" : "disabled"}>✨ Hintergrund erzeugen</button><span class="small muted" id="picgeninfo">${ai.has_openai_key ? "Kostet bei OpenAI etwa 5 Cent" : "Braucht einen OpenAI-Schlüssel unter Einstellungen → KI-Texte und Bilder"}</span></div></section>
+      <section><h3>Feinschliff</h3><label class="f">Größe<input type="range" name="size" min="15" max="100" value="62"></label>
+        <label class="f">Schatten<input type="range" name="shadow" min="0" max="100" value="55"></label></section>
+    </div></div>`;
+  const cv = S("#pcv"), g = cv.getContext("2d"), inp = (n) => S(`[name=${n}]`);
+  const say = (t) => { S("#picwait").hidden = !t; S("#picwait").textContent = t || ""; };
+  const scale = () => (obj ? PIC * inp("size").value / 100 / Math.max(obj.box.w, obj.box.h) : 1);
+  // where pixel 0,0 of the object lies: `pos` is the middle of its lower edge
+  const origin = () => { const k = scale(); return [pos.x - (obj.box.x + obj.box.w / 2) * k, pos.y - (obj.box.y + obj.box.h) * k, k]; };
+  const paint = (editing = !!brush) => {
+    g.globalAlpha = 1; g.imageSmoothingQuality = "high";
+    if (bg.img) { const im = bg.img, k = Math.max(PIC / im.width, PIC / im.height); g.drawImage(im, (PIC - im.width * k) / 2, (PIC - im.height * k) / 2, im.width * k, im.height * k); }
+    else { const [, a, b] = PIC_PLAIN[bg.plain], l = g.createLinearGradient(0, 0, 0, PIC); l.addColorStop(0, a); l.addColorStop(0.55, a); l.addColorStop(1, b); g.fillStyle = l; g.fillRect(0, 0, PIC, PIC); }
+    if (!obj) return;
+    const [x, y, k] = origin(), sh = inp("shadow").value / 100;
+    if (!editing) for (const [s, part] of obj.shadows) { g.globalAlpha = Math.min(1, sh * part); g.drawImage(s.c, x + s.x * k, y + s.y * k, s.w * k, s.h * k); }
+    if (editing && obj.photo) { g.globalAlpha = 0.35; g.drawImage(obj.photo, x, y, obj.photo.width * k, obj.photo.height * k); }
+    g.globalAlpha = 1;
+    g.drawImage(obj.cut, x, y, obj.cut.width * k, obj.cut.height * k);
+  };
+  let frame = 0;
+  const draw = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; if (S("#pcv") === cv) paint(); }); };
+  const cutPhoto = () => {
+    const { photo, mask, cut } = obj, c = cut.getContext("2d");
+    c.globalCompositeOperation = "copy"; c.drawImage(photo, 0, 0);
+    c.globalCompositeOperation = "destination-in"; c.imageSmoothingQuality = "high"; c.drawImage(mask, 0, 0, cut.width, cut.height);
+    c.globalCompositeOperation = "source-over";
+  };
+  // a photo does not say where the light comes from: a soft shadow right under the object
+  const photoShadow = () => {
+    const { cut, box: b } = obj, big = Math.max(b.w, b.h), y = b.y + b.h * 0.5;
+    const under = (r, right, down) => { const x = blurred(cut, b.x, y, b.w, b.h * 0.5, big * r); x.x += big * right; x.y += big * down; return x; };
+    obj.shadows = [[under(0.03, 0.02, 0.03), 0.75], [under(0.008, 0.004, 0.01), 0.6]];
+  };
+  const takePhoto = async (s, mine) => {
+    const im = s.img ? await loadImg(s.img) : await blobImg(s.file), k = Math.min(1, PIC / Math.max(im.naturalWidth, im.naturalHeight));
+    const photo = newCanvas(im.naturalWidth * k, im.naturalHeight * k), pg = photo.getContext("2d");
+    pg.imageSmoothingQuality = "high"; pg.drawImage(im, 0, 0, photo.width, photo.height);
+    const small = newCanvas(320, 320), sg = small.getContext("2d", { willReadFrequently: true });
+    sg.drawImage(photo, 0, 0, 320, 320);
+    const px = sg.getImageData(0, 0, 320, 320).data;
+    let clear = 0, mask;
+    for (let i = 3; i < px.length; i += 4) if (px[i] < 20) clear++;
+    if (clear > 2000) { mask = newCanvas(photo.width, photo.height); mask.getContext("2d").drawImage(photo, 0, 0); } // cut out already
+    else {
+      const r = await fetch("/api/pictures/mask", { method: "POST", body: await new Promise((ok) => small.toBlob(ok, "image/png")) });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+      mask = refineMask(photo, await blobImg(await r.blob()));
+    }
+    if (mine !== run) return;
+    obj = { photo, mask, cut: newCanvas(photo.width, photo.height), shadows: [] };
+    cutPhoto();
+    const found = seenBox(obj.cut);
+    obj.box = found || { x: 0, y: 0, w: photo.width, h: photo.height };
+    if (!found) toast("Layra hat im Foto kein Objekt erkannt. Hol es mit „Zurückholen“ ins Bild.", true);
+    photoShadow(); size = null;
+  };
+  const takeModel = async (s, mine) => {
+    const q = new URLSearchParams({ turn: inp("turn").value, down: inp("down").value, side, color: s.colored ? inp("color").value : "" });
+    let opts;
+    if (s.file) { const fd = new FormData(); fd.append("file", s.file, s.file.name); opts = { method: "POST", body: fd }; }
+    const r = await fetch(`/api${s.model || "/pictures/model"}?${q}`, opts);
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+    const im = await blobImg(await r.blob());
+    if (mine !== run) return;
+    const n = im.naturalWidth, part = (y) => { const c = newCanvas(n, n); c.getContext("2d").drawImage(im, 0, y, n, n, 0, 0, n, n); return c; }, shade = part(n);
+    size = +r.headers.get("x-size-mm");
+    S("#piccolor").hidden = r.headers.get("x-plain") !== "1";
+    obj = { cut: part(0), shadows: [[blurred(shade, 0, 0, n, n, n * 0.03), 0.55], [blurred(shade, 0, 0, n, n, n * 0.008), 0.45]] };
+    obj.box = seenBox(obj.cut) || { x: 0, y: 0, w: n, h: n };
+  };
+  const isM = (s) => !!s.model || !!(s.file && isModel(s.file.name));
+  const load = async (s) => {
+    const mine = ++run, again = s === src;
+    src = s;
+    if (!again) { side = 0; setBrush(""); }
+    S("#picmodel").hidden = !isM(s); S("#picphoto").hidden = isM(s); drawSources();
+    say(isM(s) ? "Modell wird gezeichnet …" : "Objekt wird freigestellt …");
+    try { await (isM(s) ? takeModel : takePhoto)(s, mine); } catch (e) { if (mine === run) { if (!again) obj = null; toast(e.message, true); } }
+    if (mine === run) { say(""); $("#picuse").disabled = $("#picsave").disabled = !obj; draw(); }
+  };
+  const drawSources = () => {
+    S("#picsrc").innerHTML = sources.map((s, i) => `<button type="button" class="pictile ${s === src ? "on" : ""}" data-src="${i}" title="${esc(s.name)}">${s.thumb || s.img ? `<img src="${esc(s.thumb || s.img)}" alt="${esc(s.name)}">` : `<span>${isM(s) ? "3D-Modell" : "Foto"}</span>`}</button>`).join("")
+      + `<label class="btn" style="cursor:pointer">Anderes Foto …<input type="file" id="picfile" accept="image/jpeg,image/png,image/webp" hidden></label>`;
+    d.querySelectorAll("[data-src]").forEach((b) => (b.onclick = () => load(sources[+b.dataset.src])));
+    S("#picfile").onchange = (e) => { const file = e.target.files[0]; if (file) { sources = [...sources, { name: file.name, file, thumb: URL.createObjectURL(file) }]; load(sources.at(-1)); } };
+  };
+  const drawBgs = () => {
+    S("#picbg").innerHTML = PIC_PLAIN.map(([n, a, b], i) => `<button type="button" class="pictile ${bg.plain === i ? "on" : ""}" data-plain="${i}" title="${n}" aria-label="${n}" style="background:linear-gradient(${a} 55%,${b})"></button>`).join("")
+      + picScenes.map((s, i) => `<button type="button" class="pictile ${bg.img === s.img ? "on" : ""}" data-scene="${i}" title="${esc(s.text)}"><img src="${s.img.src}" alt="${esc(s.text)}"></button>`).join("");
+    d.querySelectorAll("[data-plain]").forEach((b) => (b.onclick = () => { bg = { plain: +b.dataset.plain }; drawBgs(); draw(); }));
+    d.querySelectorAll("[data-scene]").forEach((b) => (b.onclick = () => { bg = { img: picScenes[+b.dataset.scene].img }; drawBgs(); draw(); }));
+  };
+  const setBrush = (b) => {
+    brush = b;
+    d.querySelectorAll("[data-brush]").forEach((x) => x.classList.toggle("primary", x.dataset.brush === b));
+    S("#pichint").textContent = b ? "Male im Bild. Der blasse Teil gehört nicht zum Objekt." : "Zieh das Objekt im Bild an die richtige Stelle.";
+    draw();
+  };
+  d.querySelectorAll("[data-brush]").forEach((b) => (b.onclick = () => setBrush(brush === b.dataset.brush ? "" : b.dataset.brush)));
+  // drag moves the object, with a brush it changes the mask
+  let last = null;
+  const at = (e) => { const r = cv.getBoundingClientRect(); return { x: (e.clientX - r.left) * PIC / r.width, y: (e.clientY - r.top) * PIC / r.height }; };
+  const stroke = (a, b) => {
+    const [x, y, k] = origin(), m = obj.mask, f = m.width / obj.photo.width / k, c = m.getContext("2d");
+    c.globalCompositeOperation = brush === "weg" ? "destination-out" : "source-over";
+    c.strokeStyle = "#000"; c.lineCap = "round"; c.lineWidth = inp("bsize").value * f;
+    c.beginPath(); c.moveTo((a.x - x) * f, (a.y - y) * f); c.lineTo((b.x - x) * f + 0.01, (b.y - y) * f); c.stroke();
+    cutPhoto(); draw();
+  };
+  cv.onpointerdown = (e) => { if (!obj || e.button) return; e.preventDefault(); cv.setPointerCapture(e.pointerId); last = at(e); if (brush && obj.photo) stroke(last, last); };
+  cv.onpointermove = (e) => {
+    if (!last || !obj) return;
+    const p = at(e);
+    if (brush && obj.photo) stroke(last, p);
+    else { pos.x = Math.min(PIC, Math.max(0, pos.x + p.x - last.x)); pos.y = Math.min(PIC * 1.3, Math.max(PIC * 0.1, pos.y + p.y - last.y)); draw(); }
+    last = p;
+  };
+  cv.onpointerup = cv.onpointercancel = () => { if (last && brush && obj && obj.photo) { photoShadow(); draw(); } last = null; };
+  for (const n of ["size", "shadow"]) inp(n).oninput = draw;
+  for (const n of ["turn", "down"]) inp(n).onchange = () => load(src);
+  inp("color").onchange = () => { src.colored = true; load(src); };
+  S("#picside").onclick = () => { side = (side + 1) % 6; load(src); };
+  d.querySelectorAll("[data-idea]").forEach((b) => (b.onclick = () => { inp("scene").value = PIC_IDEAS[+b.dataset.idea][1]; }));
+  const open = () => d.open && S("#pcv") === cv;
+  S("#picgen").onclick = async (e) => {
+    const b = e.currentTarget, info = S("#picgeninfo"), was = info.textContent, text = inp("scene").value.trim();
+    if (!text) { toast("Beschreibe den Hintergrund oder nimm einen Vorschlag", true); inp("scene").focus(); return; }
+    b.dataset.hold = "1"; b.classList.add("busy"); b.disabled = true; info.textContent = "Das dauert bis zu zwei Minuten …";
+    try {
+      const { id } = await api("/pictures/background", { method: "POST", body: { text, down: src && isM(src) ? +inp("down").value : null, size_mm: size || null } });
+      let r;
+      do { await new Promise((ok) => setTimeout(ok, 1500)); r = await fetch(`/api/pictures/background/${id}`); } while (r.status === 202 && open());
+      if (r.status === 202) return;
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+      const img = await loadImg(URL.createObjectURL(await r.blob()));
+      picScenes.push({ img, text });
+      if (picScenes.length > 12) URL.revokeObjectURL(picScenes.shift().img.src);
+      if (open()) { bg = { img }; drawBgs(); draw(); }
+    } catch (x) { toast(x.message, true); } finally { delete b.dataset.hold; b.classList.remove("busy"); b.disabled = false; info.textContent = was; }
+  };
+  const file = async () => { paint(false); const b = await new Promise((ok) => cv.toBlob(ok, "image/jpeg", 0.92)); draw(); return new File([b], `${src.name.replace(/(\.gcode)?\.[^.]+$/i, "") || "Bild"}-Szene.jpg`, { type: "image/jpeg" }); };
+  $("#picpick").innerHTML = use.pick || ""; $("#picuse").textContent = use.label;
+  $("#picuse").disabled = $("#picsave").disabled = true;
+  $("#piccancel").onclick = () => d.close();
+  $("#picsave").onclick = async () => {
+    const x = await file();
+    if (homeApp) { showFile(x.name, async () => x); return; }
+    const a = document.createElement("a"); a.href = URL.createObjectURL(x); a.download = x.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  };
+  $("#picuse").onclick = async () => { if ((await use.run(await file())) !== false) d.close(); };
+  d.onclose = () => { if (d.open) return; run++; $("#picbody").innerHTML = ""; };
+  drawBgs(); setBrush(""); d.showModal();
+  if (sources.length) load(sources[0]); else { drawSources(); say("Wähle ein Foto"); }
+}
+
 // ---------- model library ----------
 const fsize = (b) => b >= 1048576 ? `${num(b / 1048576, 1)} MB` : `${num(b / 1024, 0)} KB`;
 const modelImg = (m, cls = "") => m.has_preview ? `<img class="${cls}" src="/api/models/${m.id}/preview?v=${encodeURIComponent(m.updated)}" alt="" loading="lazy">` : `<span>keine Vorschau</span>`;
@@ -1551,6 +1815,7 @@ async function modelDialog(m, categories = []) {
         <div class="row" style="gap:6px;flex-wrap:wrap">
           <button type="button" id="mjob">Druck erfassen</button>
           <button type="button" id="morder">Zu Auftrag</button>
+          ${m.has_preview ? `<button type="button" id="mpic" title="Bild vom Modell vor einem schönen Hintergrund, zum Herunterladen oder für einen Artikel">✨ Bild erstellen</button>` : ""}
           ${prods.length ? `<select id="mprod" style="max-width:220px"><option value="">Als 3D-Modell für Artikel …</option>${prods.map((x) => `<option value="${x.id}">${esc(x.name)}${x.model && x.model.library_id === m.id ? " ✓" : ""}</option>`).join("")}</select>` : ""}
         </div>
         ${m.products.length ? `<div class="small"><span class="muted">Artikel mit diesem Modell:</span> ${m.products.map((x) => esc(x.name)).join(", ")}</div>` : ""}
@@ -1580,6 +1845,18 @@ async function modelDialog(m, categories = []) {
     toast(j.ebay_error ? "Neue Version gespeichert, aber eBay: " + j.ebay_error : j.no_preview ? "Neue Version gespeichert, aber ohne Vorschau" : "Neue Version gespeichert", !!(j.ebay_error || j.no_preview));
     $("#dlg").close(); route();
   };
+  if ($("#mpic")) $("#mpic").onclick = () => pictureDialog(`Bild von ${m.name}`, [{ name: m.name, model: `/models/${m.id}/cutout`, thumb: `/api/models/${m.id}/preview?v=${encodeURIComponent(m.updated)}` }], {
+    label: "In Artikel übernehmen",
+    pick: `<select id="picprod" aria-label="Artikel" style="max-width:220px"><option value="">Artikel wählen …</option>${prods.map((x) => `<option value="${x.id}" ${m.products.length === 1 && m.products[0].id === x.id ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select>`,
+    run: async (file) => {
+      const pid = +$("#picprod").value;
+      if (!pid) { toast("Wähle zuerst den Artikel, oder lade das Bild herunter", true); return false; }
+      const fd = new FormData(); fd.append("image", file, file.name);
+      const r = await fetch(`/api/products/${pid}/images`, { method: "POST", body: fd }), j = await r.json().catch(() => ({}));
+      if (!r.ok) { toast(j.error || "Upload fehlgeschlagen", true); return false; }
+      toast(j.ebay_error ? "Bild gespeichert, aber eBay: " + j.ebay_error : "Bild beim Artikel gespeichert", !!j.ebay_error);
+    },
+  });
   $("#mjob").onclick = () => { $("#dlg").close(); manualJobDialog(null, m.id); };
   $("#morder").onclick = () => { $("#dlg").close(); pickOrder("Modell zu Auftrag", `<p class="muted">${esc(m.file_name)} wird als Datei in den Auftrag kopiert.</p>`, (oid) => api(`/models/${m.id}/order`, { method: "POST", body: { order_id: oid } }), m.name); };
   if ($("#mprod")) $("#mprod").onchange = async (e) => {
@@ -2635,7 +2912,7 @@ async function letterDialog(o) {
       <div style="font-weight:600;margin-bottom:6px">${esc(d.greeting)}</div>
       <textarea name="letter" rows="17" maxlength="6000" aria-label="Text des Infobriefs" style="width:100%"></textarea>
       <div class="small muted" style="white-space:pre-line;margin:6px 0 12px">${esc(d.closing)}</div>
-      <div class="row">${d.ai_ready ? `<input name="hint" aria-label="Wünsche an die KI" placeholder="Wünsche (optional), z. B. kürzer" style="flex:1;min-width:180px"><button type="button" id="lwrite">✨ Neu schreiben</button>` : `<span class="small muted" style="flex:1;min-width:180px">Mit einem KI-Schlüssel unter Einstellungen → KI-Texte schreibt die KI den Text passend zum Auftrag.</span>`}<button type="button" class="ghost" id="lstd">Standardtext</button></div>
+      <div class="row">${d.ai_ready ? `<input name="hint" aria-label="Wünsche an die KI" placeholder="Wünsche (optional), z. B. kürzer" style="flex:1;min-width:180px"><button type="button" id="lwrite">✨ Neu schreiben</button>` : `<span class="small muted" style="flex:1;min-width:180px">Mit einem KI-Schlüssel unter Einstellungen → KI-Texte und Bilder schreibt die KI den Text passend zum Auftrag.</span>`}<button type="button" class="ghost" id="lstd">Standardtext</button></div>
       <p class="small muted" id="lnote" role="status"></p>`,
     [{ label: "Abbrechen" }, { label: "Ohne Infobrief drucken", action: async () => { if (o.letter) await save(""); papers(); } },
       { label: "Speichern", action: async () => { if (!mayPrint()) return false; await save(t.value); toast(o.letter ? "Infobrief gespeichert" : "Infobrief entfernt"); } },
@@ -3144,6 +3421,7 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
           <div class="small muted" id="eodhint"></div></div>
         ${e.status ? `<div class="wide small">${ebayBadge(e)} ${e.url ? `<a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(e.url)}</a>` : ""}${e.sold ? ` · ${e.sold} verkauft` : ""}${e.error ? `<div style="color:var(--bad)">${esc(e.error)}</div>` : ""}</div>` : ""}
       </div>` : "";
+  const made = []; // pictures with a new background, uploaded with the article
   const p = dialog(pr ? "Artikel bearbeiten" : total > 1 ? `Neuer Artikel (${total - later.length} von ${total})` : "Neuer Artikel", `<div class="form">
       <div class="wide">${dropZone("pdrop", pr ? "Fotos, 3D-Modell oder neue Druckdatei ablegen" : "Druckdatei, 3D-Modell und Fotos ablegen", pr ? "Layra ordnet sie selbst zu" : "Alles auf einmal: Layra füllt Name, Druckzeit, Filament, Kosten und Preis aus", ".gcode,.gco,.3mf,.stl,.obj,.amf,image/jpeg,image/png,image/webp", true)}</div>
       <label class="f wide">Name *<input name="n" required autofocus value="${esc(v.name)}" placeholder="z. B. Schlüsselanhänger Wunschname"></label>
@@ -3170,7 +3448,8 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
         <div class="row" id="imgbox" style="gap:10px;flex-wrap:wrap;margin-top:6px">${imgs.map((im, i) => `<span class="pimg" data-img="${im.id}">
             <img src="/api/product-images/${im.id}" alt="">${i === 0 ? `<span class="badge b-run pimg-title">Titelbild</span>` : ""}
             <span class="pimg-tools"><button type="button" class="ghost icon" data-imgmove="-1" title="nach vorne" ${i ? "" : "disabled"}>←</button>${i ? `<button type="button" class="ghost icon" data-imgfirst title="Als Titelbild">★</button>` : ""}<button type="button" class="ghost icon" data-imgmove="1" title="nach hinten" ${i < imgs.length - 1 ? "" : "disabled"}>→</button><button type="button" class="ghost danger icon" data-imgdel="${im.id}" title="Bild löschen">×</button></span></span>`).join("")}
-          <label class="btn" style="cursor:pointer;align-self:center">Bilder wählen …<input type="file" name="imgs" multiple accept="image/jpeg,image/png,image/webp" style="display:none"></label><span class="small muted" id="imgsel" style="align-self:center"></span></div>
+          <label class="btn" style="cursor:pointer;align-self:center">Bilder wählen …<input type="file" name="imgs" multiple accept="image/jpeg,image/png,image/webp" style="display:none"></label><button type="button" id="picnew" style="align-self:center" title="Foto oder 3D-Modell vor einen anderen Hintergrund stellen, das Objekt selbst bleibt wie es ist">✨ Bild mit neuem Hintergrund</button><span class="small muted" id="imgsel" style="align-self:center"></span></div>
+        <div class="row" id="imgmade" style="gap:10px"></div>
         ${imgs.length || md || !ebayOn ? "" : `<span class="small muted">Ohne Bild nimmt eBay die Vorschau des 3D-Modells oder dein Logo.</span>`}</div>
       <div class="f wide">3D-Modell <span class="small muted">(STL, 3MF, OBJ oder AMF. Layra zeichnet daraus ein Vorschaubild in den Farben der Datei. Es dient als Bild, solange du keine eigenen Bilder hochlädst, mit dem Haken „Auch neben Fotos zeigen“ zusätzlich hinter deinen Fotos.)</span>
         <div class="row" id="mdlbox" style="gap:10px;flex-wrap:wrap;margin-top:6px">${md ? `<span class="pimg" id="mdlcur">
@@ -3194,8 +3473,8 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
       if (pr && varsChanged) await api(`/products/${pr.id}/variants`, { method: "PUT", body: vbody });
       if (pr) { const r = await api(`/products/${pr.id}`, { method: "PUT", body }); if (r.ebay_error) errs.push(r.ebay_error); }
       else { id = (await api("/products", { method: "POST", body })).id; if (varsChanged) await api(`/products/${id}/variants`, { method: "PUT", body: vbody }); }
-      if (f.imgs.files.length) {
-        const fd = new FormData(); for (const x of f.imgs.files) fd.append("image", x, x.name);
+      if (f.imgs.files.length || made.length) {
+        const fd = new FormData(); for (const x of [...f.imgs.files, ...made.map((m) => m.file)]) fd.append("image", x, x.name);
         const r = await fetch(`/api/products/${id}/images`, { method: "POST", body: fd }); const j = await r.json().catch(() => ({}));
         if (!r.ok) { toast(j.error || "Upload fehlgeschlagen", true); } else if (j.ebay_error) errs.push(j.ebay_error);
       }
@@ -3564,6 +3843,19 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
     const size = await Promise.all(l.map((x) => createImageBitmap(x).then((b) => [x.name, b.width, b.height]).catch(() => null)));
     const small = size.filter((x) => x && Math.max(x[1], x[2]) < 500);
     if (small.length && ebayOn) el.innerHTML += ` <span style="color:var(--bad)">${small.map(([n, w, h]) => `${esc(n)} ist nur ${w} × ${h} px groß`).join(", ")}, eBay verlangt mindestens 500 px.</span>`;
+  };
+  const drawMade = () => {
+    $("#imgmade").innerHTML = made.length ? made.map((m, i) => `<span class="pimg"><img src="${m.url}" alt=""><span class="pimg-tools"><button type="button" class="ghost danger icon" data-made="${i}" title="Verwerfen">×</button></span></span>`).join("") + `<span class="small muted">Neu, wird beim Speichern hochgeladen</span>` : "";
+    f.querySelectorAll("[data-made]").forEach((b) => (b.onclick = () => { URL.revokeObjectURL(made.splice(+b.dataset.made, 1)[0].url); drawMade(); }));
+  };
+  $("#picnew").onclick = () => {
+    const x = f.elements, saved = pr ? [...f.querySelectorAll("[data-img]")].map((el, i) => ({ name: `Bild ${i + 1}`, img: `/api/product-images/${el.dataset.img}` })) : [];
+    const list = [...saved, ...[...x.imgs.files].map((file) => ({ name: file.name, file, thumb: URL.createObjectURL(file) }))];
+    const lib = x.mlib && libModels.find((m) => m.id === +x.mlib.value);
+    if (x.mdl.files.length) list.push({ name: x.mdl.files[0].name, file: x.mdl.files[0] });
+    else if (lib) list.push({ name: lib.name, model: `/models/${lib.id}/cutout`, thumb: `/api/models/${lib.id}/preview` });
+    else if (md && $("#mdlcur")) list.push({ name: md.name, model: `/products/${pr.id}/model/cutout`, thumb: `/api/products/${pr.id}/model/preview?v=${encodeURIComponent(md.created)}` });
+    pictureDialog("Bild mit neuem Hintergrund", list, { label: "Zum Artikel hinzufügen", run: (file) => { made.push({ file, url: URL.createObjectURL(file) }); drawMade(); toast("Bild erstellt, zum Hochladen den Artikel speichern"); } });
   };
   // order and delete act right away (and go to eBay); the dialog stays open
   const imgIds = () => [...f.querySelectorAll("[data-img]")].map((x) => +x.dataset.img);
@@ -4785,7 +5077,7 @@ views.settings = async () => {
         ${et.connected ? `<div class="small muted" style="margin-top:10px">Bestellungen holt Layra alle 10 Minuten von Etsy${et.orders_checked ? `, zuletzt ${dt(et.orders_checked)}` : ""}.</div>` : ""}
         <div class="row" style="margin-top:14px"><button type="button" id="etload" ${et.connected ? "" : "disabled"}>Shop-Daten laden</button>${et.connected ? `<button type="button" id="etsync">Bestellungen jetzt abrufen</button>` : ""}<span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
       </form>
-      <form class="card" id="aif"><h3>KI-Texte</h3>
+      <form class="card" id="aif"><h3>KI-Texte und Bilder</h3>
         <div class="small muted" style="margin-bottom:10px">Mit dem Knopf „Beschreibung generieren“ im Artikel schreibt Layra eBay-Titel, eBay-Beschreibung, Artikelmerkmale und Details aus Name, Details und Bildern. Du prüfst den Text und speicherst erst danach. Dafür brauchst du einen API-Schlüssel (OpenAI: platform.openai.com, Claude: console.anthropic.com); ein ChatGPT- oder Claude-Abo reicht nicht. Abgerechnet wird pro Text beim Anbieter.</div>
         <div class="row" style="gap:8px;margin-bottom:12px">${ai.ready ? `<span class="badge b-ok">bereit</span>` : ai.provider === "aus" ? `<span class="badge">aus</span>` : `<span class="badge b-warn">Schlüssel fehlt</span>`}</div>
         <div class="form">
@@ -4794,6 +5086,8 @@ views.settings = async () => {
           <datalist id="aimodels">${(ai.provider === "anthropic" ? ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"] : ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-luna"]).map((m) => `<option value="${m}">`).join("")}</datalist>
           <label class="f">OpenAI-API-Schlüssel<input type="password" name="openai_key" value="" autocomplete="new-password" placeholder="${ai.has_openai_key ? "gespeichert – leer lassen zum Behalten" : "sk-…"}" title="„-“ eintragen und speichern löscht den Schlüssel"></label>
           <label class="f">Claude-API-Schlüssel<input type="password" name="anthropic_key" value="" autocomplete="new-password" placeholder="${ai.has_anthropic_key ? "gespeichert – leer lassen zum Behalten" : "sk-ant-…"}" title="„-“ eintragen und speichern löscht den Schlüssel"></label>
+          <label class="f">Modell für Hintergründe von Bildern (immer OpenAI)<input name="image_model" value="${esc(ai.image_model)}" autocomplete="off" placeholder="leer = ${esc(ai.default_image_model)}"></label>
+          <label class="f">Qualität der Hintergründe<select name="image_quality">${[["low", "niedrig, am günstigsten"], ["medium", "mittel"], ["high", "hoch"]].map(([k, t]) => `<option value="${k}" ${ai.image_quality === k ? "selected" : ""}>${t}</option>`).join("")}</select></label>
           <label class="f wide">Vor-Prompt (Anweisungen an die KI; {firma} wird zu deinem Firmennamen)<textarea name="prompt" rows="12">${esc(ai.prompt)}</textarea></label>
           <label class="f wide">Vor-Prompt für den Infobrief im Paket<textarea name="letter_prompt" rows="8">${esc(ai.letter_prompt)}</textarea></label>
         </div>

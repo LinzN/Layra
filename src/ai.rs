@@ -16,6 +16,9 @@ pub const ANTHROPIC: &str = "anthropic";
 
 pub const DEFAULT_OPENAI_MODEL: &str = "gpt-6.2-sol";
 pub const DEFAULT_ANTHROPIC_MODEL: &str = "claude-opus-5-5";
+/// Backgrounds of article pictures, only OpenAI makes them.
+pub const DEFAULT_IMAGE_MODEL: &str = "gpt-image-2.6-flare";
+const IMAGE_QUALITIES: [&str; 3] = ["low", "medium", "high"];
 
 /// Pictures sent along with the article (each at most 4.5 MB, Anthropic allows 5 MB).
 const MAX_IMAGES: usize = 4;
@@ -63,11 +66,15 @@ pub struct AiSettings {
     pub letter_prompt: String,
     /// Send the article pictures along.
     pub images: bool,
+    /// Empty = DEFAULT_IMAGE_MODEL.
+    pub image_model: String,
+    /// One of IMAGE_QUALITIES, empty = medium.
+    pub image_quality: String,
 }
 
 impl Default for AiSettings {
     fn default() -> Self {
-        Self { provider: OFF.into(), openai_key: String::new(), anthropic_key: String::new(), model: String::new(), prompt: String::new(), letter_prompt: String::new(), images: true }
+        Self { provider: OFF.into(), openai_key: String::new(), anthropic_key: String::new(), model: String::new(), prompt: String::new(), letter_prompt: String::new(), images: true, image_model: String::new(), image_quality: String::new() }
     }
 }
 
@@ -94,13 +101,19 @@ impl AiSettings {
     pub fn letter_prompt(&self) -> &str {
         if self.letter_prompt.trim().is_empty() { crate::letter::DEFAULT_PROMPT } else { self.letter_prompt.trim() }
     }
+    pub fn image_model(&self) -> &str {
+        if self.image_model.trim().is_empty() { DEFAULT_IMAGE_MODEL } else { self.image_model.trim() }
+    }
+    pub fn image_quality(&self) -> &str {
+        IMAGE_QUALITIES.into_iter().find(|q| *q == self.image_quality).unwrap_or("medium")
+    }
     /// Tells what is missing before a text can be written.
     pub fn check(&self) -> DbResult<()> {
         if self.provider == OFF {
-            return Err("Wähle zuerst unter Einstellungen → KI-Texte einen Anbieter".into());
+            return Err("Wähle zuerst unter Einstellungen → KI-Texte und Bilder einen Anbieter".into());
         }
         if !self.ready() {
-            return Err("Trage zuerst unter Einstellungen → KI-Texte einen API-Schlüssel ein".into());
+            return Err("Trage zuerst unter Einstellungen → KI-Texte und Bilder einen API-Schlüssel ein".into());
         }
         Ok(())
     }
@@ -112,6 +125,9 @@ impl AiSettings {
             "prompt": self.prompt(),
             "letter_prompt": self.letter_prompt(),
             "images": self.images,
+            "image_model": self.image_model,
+            "image_quality": self.image_quality(),
+            "default_image_model": DEFAULT_IMAGE_MODEL,
             "has_openai_key": !self.openai_key.trim().is_empty(),
             "has_anthropic_key": !self.anthropic_key.trim().is_empty(),
             "ready": self.ready(),
@@ -304,11 +320,11 @@ fn images(db: &Db, r: &GenerateRequest, s: &AiSettings) -> DbResult<Vec<(String,
     Ok(out)
 }
 
-fn base(env: &str, default: &str) -> String {
+pub(crate) fn base(env: &str, default: &str) -> String {
     std::env::var(env).map(|u| u.trim_end_matches('/').to_string()).unwrap_or_else(|_| default.into())
 }
 
-fn client() -> reqwest::Client {
+pub(crate) fn client() -> reqwest::Client {
     reqwest::Client::builder().timeout(std::time::Duration::from_secs(180)).build().unwrap_or_default()
 }
 
@@ -328,7 +344,7 @@ fn parse(text: &str) -> DbResult<Generated> {
     Ok(Generated { title: title.trim().to_string(), description: g("beschreibung").replace(['–', '—'], "-"), details: clean(g("details")), aspects: g("merkmale"), category: None })
 }
 
-fn api_error(provider: &str, status: reqwest::StatusCode, body: &Value) -> String {
+pub(crate) fn api_error(provider: &str, status: reqwest::StatusCode, body: &Value) -> String {
     let msg = body.pointer("/error/message").and_then(Value::as_str).unwrap_or("");
     let who = if provider == OPENAI { "OpenAI" } else { "Claude" };
     match status.as_u16() {
@@ -469,6 +485,10 @@ pub async fn generate(db: &Db, r: &GenerateRequest) -> DbResult<Generated> {
     Ok(g)
 }
 
+/// Tests that set the address of a provider take turns.
+#[cfg(test)]
+pub(crate) static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -500,6 +520,7 @@ mod tests {
     #[tokio::test]
     async fn generate_with_mock_providers() {
         use axum::{routing::post, Json, Router};
+        let _turn = TEST_LOCK.lock().await;
         let app = Router::new()
             .route("/v1/messages", post(|h: axum::http::HeaderMap, Json(b): Json<Value>| async move {
                 assert_eq!(h["x-api-key"], "ak");

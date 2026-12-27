@@ -2,7 +2,7 @@
 
 ## Build and test
 
-Layra needs a current stable Rust toolchain (1.92 or newer).
+Layra needs a current stable Rust toolchain (1.94 or newer).
 
 ```bash
 cargo build --release   # target/release/layra

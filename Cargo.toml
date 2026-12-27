@@ -1,8 +1,8 @@
 [package]
 name = "layra"
-version = "2.74.0"
+version = "2.75.0"
 edition = "2021"
-rust-version = "1.92"
+rust-version = "1.94"
 description = "Layra - filament inventory and print cost tracking server for Snapmaker U1 (via snapmaker2mqtt)"
 authors = ["LinzN <niklas.linz@mirranet.de>"]
 repository = "https://github.com/LinzN/Layra"
@@ -35,6 +35,20 @@ hayro-write = "0.11"
 pdf-writer = "0.16"
 p256 = { version = "0.13", default-features = false, features = ["ecdsa", "pem", "std"] }
 sha1 = "0.10"
+rten = { version = "0.28", default-features = false, features = ["onnx_format"] }
+rten-tensor = "0.28"
+
+# cutting out a photo takes minutes without
+[profile.dev.package.rten]
+opt-level = 3
+[profile.dev.package.rten-gemm]
+opt-level = 3
+[profile.dev.package.rten-simd]
+opt-level = 3
+[profile.dev.package.rten-tensor]
+opt-level = 3
+[profile.dev.package.rten-vecmath]
+opt-level = 3
 
 [profile.release]
 opt-level = 3

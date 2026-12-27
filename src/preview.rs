@@ -1096,6 +1096,57 @@ fn to_srgb(x: f32) -> u8 {
 /// Pure white, so the preview fits into eBay pictures and white product photos.
 const BACKGROUND: Rgb = [255, 255, 255];
 
+/// Calls `hit(pixel, depth, weights of the corners)` for every pixel of a triangle in a picture `w`
+/// wide and high. `None` if that takes more than what is left of `budget`.
+fn scan(
+    s: [(f32, f32, f32); 3],
+    w: usize,
+    budget: &mut u64,
+    mut hit: impl FnMut(usize, f32, V3),
+) -> Option<()> {
+    let area = (s[1].0 - s[0].0) * (s[2].1 - s[0].1) - (s[2].0 - s[0].0) * (s[1].1 - s[0].1);
+    if area.abs() < 1e-9 {
+        return Some(());
+    }
+    let low = |v: [f32; 3]| v.into_iter().fold(f32::MAX, f32::min).floor().max(0.0) as usize;
+    let high =
+        |v: [f32; 3]| (v.into_iter().fold(f32::MIN, f32::max).ceil() as isize).min(w as isize - 1);
+    let (xs, ys) = (s.map(|p| p.0), s.map(|p| p.1));
+    let (bx0, bx1, by0, by1) = (low(xs), high(xs), low(ys), high(ys));
+    if bx1 < 0 || by1 < 0 {
+        return Some(());
+    }
+    let inv = 1.0 / area;
+    for y in by0..=by1 as usize {
+        let py = y as f32 + 0.5;
+        // part of the row between the edges, with room for rounding in the test below
+        let (mut from, mut to) = (bx0 as f32, bx1 as f32);
+        for (a, b) in [(s[1], s[2]), (s[2], s[0]), (s[0], s[1])] {
+            let dy = a.1 - b.1;
+            let x = a.0 + (a.1 - py) / dy * (b.0 - a.0);
+            let room = 2.0 + 2.0 / dy.abs();
+            if dy * inv > 0.0 {
+                from = from.max(x - room);
+            } else if dy != 0.0 {
+                to = to.min(x + room);
+            }
+        }
+        let row = (from.max(0.0) as usize)..((to + 1.0).max(0.0) as usize).min(w);
+        *budget = budget.checked_sub(1 + row.len() as u64)?;
+        for x in row {
+            let px = x as f32 + 0.5;
+            let w0 = ((s[1].0 - px) * (s[2].1 - py) - (s[2].0 - px) * (s[1].1 - py)) * inv;
+            let w1 = ((s[2].0 - px) * (s[0].1 - py) - (s[0].0 - px) * (s[2].1 - py)) * inv;
+            let w2 = 1.0 - w0 - w1;
+            if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                continue;
+            }
+            hit(y * w + x, w0 * s[0].2 + w1 * s[1].2 + w2 * s[2].2, [w0, w1, w2]);
+        }
+    }
+    Some(())
+}
+
 /// `None` if it would take more than `budget` rows and pixels.
 fn draw(tris: &[Tri], size: u32, mut budget: u64) -> Option<Vec<u8>> {
     let w = (size * SS) as usize;
@@ -1150,63 +1201,12 @@ fn draw(tris: &[Tri], size: u32, mut budget: u64) -> Option<Vec<u8>> {
                     dot(p, eye),
                 )
             });
-            let area =
-                (s[1].0 - s[0].0) * (s[2].1 - s[0].1) - (s[2].0 - s[0].0) * (s[1].1 - s[0].1);
-            if area.abs() < 1e-9 {
-                continue;
-            }
-            let bx0 = s
-                .iter()
-                .map(|p| p.0)
-                .fold(f32::MAX, f32::min)
-                .floor()
-                .max(0.0) as usize;
-            let bx1 = (s.iter().map(|p| p.0).fold(f32::MIN, f32::max).ceil() as isize)
-                .min(w as isize - 1);
-            let by0 = s
-                .iter()
-                .map(|p| p.1)
-                .fold(f32::MAX, f32::min)
-                .floor()
-                .max(0.0) as usize;
-            let by1 = (s.iter().map(|p| p.1).fold(f32::MIN, f32::max).ceil() as isize)
-                .min(w as isize - 1);
-            if bx1 < 0 || by1 < 0 {
-                continue;
-            }
-            let inv = 1.0 / area;
-            for y in by0..=by1 as usize {
-                let py = y as f32 + 0.5;
-                // part of the row between the edges, with room for rounding in the test below
-                let (mut from, mut to) = (bx0 as f32, bx1 as f32);
-                for (a, b) in [(s[1], s[2]), (s[2], s[0]), (s[0], s[1])] {
-                    let dy = a.1 - b.1;
-                    let x = a.0 + (a.1 - py) / dy * (b.0 - a.0);
-                    let room = 2.0 + 2.0 / dy.abs();
-                    if dy * inv > 0.0 {
-                        from = from.max(x - room);
-                    } else if dy != 0.0 {
-                        to = to.min(x + room);
-                    }
+            scan(s, w, &mut budget, |i, z, _| {
+                if z > zbuf[i] {
+                    zbuf[i] = z;
+                    col[i] = c;
                 }
-                let row = (from.max(0.0) as usize)..((to + 1.0).max(0.0) as usize).min(w);
-                budget = budget.checked_sub(1 + row.len() as u64)?;
-                for x in row {
-                    let px = x as f32 + 0.5;
-                    let w0 = ((s[1].0 - px) * (s[2].1 - py) - (s[2].0 - px) * (s[1].1 - py)) * inv;
-                    let w1 = ((s[2].0 - px) * (s[0].1 - py) - (s[0].0 - px) * (s[2].1 - py)) * inv;
-                    let w2 = 1.0 - w0 - w1;
-                    if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
-                        continue;
-                    }
-                    let z = w0 * s[0].2 + w1 * s[1].2 + w2 * s[2].2;
-                    let i = y * w + x;
-                    if z > zbuf[i] {
-                        zbuf[i] = z;
-                        col[i] = c;
-                    }
-                }
-            }
+            })?;
         }
     }
     // outline: silhouette and depth steps (parts in front of others)
@@ -1274,6 +1274,202 @@ fn draw(tris: &[Tri], size: u32, mut budget: u64) -> Option<Vec<u8>> {
         }
     }
     Some(png_out)
+}
+
+// ---------- cut out, for pictures in front of a background ----------
+
+/// Edge length of a cut out model in pixels.
+const CUT_SIZE: usize = 1200;
+/// Models with more triangles are drawn without rounding off their facets.
+const MAX_SMOOTH: usize = 600_000;
+
+/// How the model stands in the picture.
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(default)]
+pub struct View {
+    /// Turned around the vertical axis, in degrees.
+    pub turn: f32,
+    /// How far the camera looks down, in degrees.
+    pub down: f32,
+    /// Which side is at the bottom: 0 as in the file, 1 to 5 the others.
+    pub side: u8,
+    /// For models without colors ("#1f6feb"), empty for grey.
+    pub color: String,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self { turn: 32.0, down: 28.0, side: 0, color: String::new() }
+    }
+}
+
+/// A model without background.
+pub struct Cutout {
+    /// Square RGBA picture of the model, below it a second one of its shadow on the ground.
+    pub png: Vec<u8>,
+    /// Longest side in mm.
+    pub size_mm: f32,
+    /// The file has no colors of its own.
+    pub plain: bool,
+}
+
+pub async fn cutout_async(name: String, data: Vec<u8>, view: View) -> Result<Cutout, String> {
+    static ONE: LazyLock<Arc<tokio::sync::Semaphore>> =
+        LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(1)));
+    let permit = ONE.clone().acquire_owned().await.map_err(|e| e.to_string())?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        cutout(&name, &data, &view)
+    })
+    .await
+    .map_err(|_| "Die Datei ließ sich nicht zeichnen".to_string())?
+}
+
+pub fn cutout(name: &str, data: &[u8], view: &View) -> Result<Cutout, String> {
+    let (mut tris, _) = triangles(name, data)?;
+    tris.retain(|t| t.p.iter().flatten().all(|v| v.is_finite()));
+    if tris.is_empty() {
+        return Err("Im Modell sind keine Dreiecke".into());
+    }
+    let plain = tris.iter().all(|t| t.c == NEUTRAL);
+    let color = hex_color(&view.color).filter(|_| plain);
+    for t in &mut tris {
+        t.c = color.unwrap_or(t.c);
+        t.p = t.p.map(|[x, y, z]| match view.side {
+            1 => [x, -z, y],
+            2 => [x, -y, -z],
+            3 => [x, z, -y],
+            4 => [z, y, -x],
+            5 => [-z, y, x],
+            _ => [x, y, z],
+        });
+    }
+    let size_mm = bounds(&tris).into_iter().fold(0.0, f64::max) as f32;
+    let png = draw_cutout(&tris, view, CUT_SIZE, MAX_PIXELS)
+        .ok_or("Das Modell ist zu aufwendig für ein Bild")?;
+    Ok(Cutout { png, size_mm, plain })
+}
+
+/// Normals per corner: rounded where the faces around it meet at a flat angle, so a cylinder
+/// looks round, and sharp at edges.
+fn corner_normals(tris: &[Tri]) -> Vec<[V3; 3]> {
+    let faces: Vec<V3> =
+        tris.iter().map(|t| cross(sub(t.p[1], t.p[0]), sub(t.p[2], t.p[0]))).collect();
+    let flat = || faces.iter().map(|n| [norm(*n); 3]).collect();
+    if tris.len() > MAX_SMOOTH {
+        return flat();
+    }
+    // the same point has the same bits, + 0.0 turns -0.0 into 0.0
+    let key = |p: V3| p.map(|v| (v + 0.0).to_bits());
+    let mut around: HashMap<[u32; 3], Vec<u32>> = HashMap::with_capacity(tris.len() / 2);
+    for (i, t) in tris.iter().enumerate() {
+        for p in t.p {
+            around.entry(key(p)).or_default().push(i as u32);
+        }
+    }
+    let mut out: Vec<[V3; 3]> = flat();
+    for (t, normals) in tris.iter().zip(&mut out) {
+        let own = normals[0];
+        for (p, n) in t.p.iter().zip(normals) {
+            let near = &around[&key(*p)];
+            // the middle of a big fan is flat anyway
+            if near.len() <= 64 {
+                let close = near.iter().map(|i| faces[*i as usize]).filter(|f| dot(norm(*f), own) > 0.8);
+                let sum = norm(close.fold([0.0; 3], |a, f| add(a, f, 1.0)));
+                *n = if dot(sum, sum) > 0.5 { sum } else { own };
+            }
+        }
+    }
+    out
+}
+
+fn draw_cutout(tris: &[Tri], view: &View, size: usize, mut budget: u64) -> Option<Vec<u8>> {
+    let w = size * SS as usize;
+    let deg = |v: f32, or: f32| if v.is_finite() { v } else { or }.to_radians();
+    let (az, el) = (deg(view.turn, 32.0), deg(view.down, 28.0).clamp(0.05, 1.5));
+    let eye = [el.cos() * az.sin(), -el.cos() * az.cos(), el.sin()];
+    let right = [az.cos(), az.sin(), 0.0];
+    let up = cross(eye, right);
+    let key = norm(add(add(eye, up, 1.1), right, -0.6));
+    let fill = norm(add(add(eye, up, -0.2), right, 0.9));
+    let half = norm(add(key, eye, 1.0));
+    // the sun: from above, a bit from the left and from behind the camera
+    let sun = norm([
+        -0.55 * right[0] + 0.12 * az.sin(),
+        -0.55 * right[1] - 0.12 * az.cos(),
+        1.0,
+    ]);
+    let ground = tris.iter().flat_map(|t| t.p).map(|p| p[2]).fold(f32::MAX, f32::min);
+    let shade = |p: V3| add(p, sun, -(p[2] - ground) / sun[2]);
+
+    let (mut x0, mut x1, mut y0, mut y1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+    for p in tris.iter().flat_map(|t| t.p) {
+        for q in [p, shade(p)] {
+            let (x, y) = (dot(q, right), dot(q, up));
+            (x0, x1, y0, y1) = (x0.min(x), x1.max(x), y0.min(y), y1.max(y));
+        }
+    }
+    let scale = w as f32 * 0.96 / (x1 - x0).max(y1 - y0).max(1e-6);
+    let (cx, cy, mid) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0, w as f32 / 2.0);
+    let place = |p: V3| {
+        (
+            mid + (dot(p, right) - cx) * scale,
+            mid - (dot(p, up) - cy) * scale,
+            dot(p, eye),
+        )
+    };
+    let mut zbuf = vec![f32::NEG_INFINITY; w * w];
+    let mut col = vec![[0u8; 3]; w * w];
+    let mut dark = vec![false; w * w];
+    let normals = corner_normals(tris);
+    for (t, n) in tris.iter().zip(&normals) {
+        scan(t.p.map(|p| place(shade(p))), w, &mut budget, |i, _, _| dark[i] = true)?;
+        // two-sided: wrongly oriented faces still get light
+        let face = cross(sub(t.p[1], t.p[0]), sub(t.p[2], t.p[0]));
+        let sign = if dot(face, eye) < 0.0 { -1.0 } else { 1.0 };
+        // black filament stays a little lighter than black, so its shape shows
+        let c = t.c.map(|v| to_lin(v).max(0.03));
+        scan(t.p.map(place), w, &mut budget, |i, z, k| {
+            if z <= zbuf[i] {
+                return;
+            }
+            zbuf[i] = z;
+            let n = [0, 1, 2].map(|a| sign * (n[0][a] * k[0] + n[1][a] * k[1] + n[2][a] * k[2]));
+            let n = norm(n);
+            let light = 0.2
+                + 0.12 * (n[2] + 1.0)
+                + 0.56 * dot(n, key).max(0.0)
+                + 0.16 * dot(n, fill).max(0.0);
+            let spec = 0.14 * dot(n, half).max(0.0).powi(24);
+            col[i] = c.map(|v| to_srgb(v * light + spec));
+        })?;
+    }
+    let ss = SS as usize;
+    let mut img = vec![0u8; size * size * 2 * 4];
+    for y in 0..size {
+        for x in 0..size {
+            let (mut sum, mut hits, mut shadow) = ([0u32; 3], 0u32, 0u32);
+            for i in (0..ss * ss).map(|k| (y * ss + k / ss) * w + x * ss + k % ss) {
+                shadow += dark[i] as u32;
+                if zbuf[i] > f32::NEG_INFINITY {
+                    hits += 1;
+                    (0..3).for_each(|k| sum[k] += col[i][k] as u32);
+                }
+            }
+            let all = (ss * ss) as u32;
+            let o = (y * size + x) * 4;
+            if let Some([r, g, b]) = (hits > 0).then(|| sum.map(|v| (v / hits) as u8)) {
+                img[o..o + 4].copy_from_slice(&[r, g, b, (hits * 255 / all) as u8]);
+            }
+            img[size * size * 4 + o + 3] = (shadow * 255 / all) as u8;
+        }
+    }
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, size as u32, 2 * size as u32);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header().ok()?.write_image_data(&img).ok()?;
+    Some(out)
 }
 
 #[cfg(test)]
@@ -1587,6 +1783,30 @@ mod tests {
         w.add("Metadata/plate_1.png", &thumb).unwrap();
         assert_eq!(render("teil.gcode.3mf", &w.finish()).unwrap(), thumb);
         assert!(render("leer.stl", b"nothing").is_err());
+    }
+
+    #[test]
+    fn cut_out_with_shadow() {
+        let stl = binary_stl();
+        let alpha = |c: &Cutout| {
+            let mut r = png::Decoder::new(std::io::Cursor::new(&c.png)).read_info().unwrap();
+            let mut b = vec![0; r.output_buffer_size().unwrap()];
+            r.next_frame(&mut b).unwrap();
+            assert_eq!(b.len(), CUT_SIZE * CUT_SIZE * 8);
+            b
+        };
+        let seen = |b: &[u8]| b.chunks(4).filter(|p| p[3] > 0).count();
+        let c = cutout("a.stl", &stl, &View { color: "#ff0000".into(), ..View::default() }).unwrap();
+        assert!(c.plain && c.size_mm > 0.0);
+        let b = alpha(&c);
+        let (model, shadow) = b.split_at(b.len() / 2);
+        assert!(seen(model) > 50_000 && seen(shadow) > 50_000);
+        assert_eq!(b[3], 0, "the corner is transparent");
+        assert!(model.chunks(4).filter(|p| p[3] == 255).all(|p| p[0] > p[1]), "in the chosen color");
+        // nonsense from the address is no reason to fail
+        for v in [View { turn: f32::NAN, down: 9e9, ..View::default() }, View { side: 200, color: "x".into(), ..View::default() }] {
+            assert!(cutout("a.stl", &stl, &v).is_ok());
+        }
     }
 
     #[test]

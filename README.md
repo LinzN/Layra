@@ -65,6 +65,7 @@ It is developed for and used at [Mirra's PrintLab](https://www.mirras-printlab.d
 - Imports paid orders, reports tracking numbers back and deducts the fees from the profit
 - Private eBay listings for custom orders
 - API for a web shop with price estimates and print requests
+- Article pictures from a photo or the 3D model in front of an AI background, the object stays untouched
 
 **Operation**
 
