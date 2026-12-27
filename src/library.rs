@@ -14,8 +14,8 @@ fn err(e: impl std::fmt::Display) -> String {
 }
 
 /// Version of the preview drawing; stored previews of an older one are drawn again once.
-/// 2: pure white background (eBay pictures).
-const PREVIEW_STYLE: &str = "2";
+/// 2: pure white background (eBay pictures). 3: colors of parts with the same number in several objects.
+const PREVIEW_STYLE: &str = "3";
 
 /// Draws the stored previews of library models and article models again after the look of
 /// the previews changed. Runs once in the background, one model after the other.

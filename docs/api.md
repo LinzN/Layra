@@ -136,7 +136,7 @@ A token has one of two scopes:
 | `POST /api/products/{id}/images`, `GET/DELETE /api/product-images/{id}` | article pictures for eBay |
 | `PUT /api/products/{id}/images/order` | picture order `{ids: [...]}` (first = title picture), pushed to eBay |
 | `GET/POST/DELETE /api/products/{id}/model`, `GET /api/products/{id}/model/preview` | 3D model of an article (multipart, STL/3MF/OBJ/AMF); its rendered PNG preview is the article picture while it has no own pictures |
-| `GET /api/products/{id}/model/cutout`, `GET /api/models/{id}/cutout`, `POST /api/pictures/model` (multipart) | 3D model without background, `?turn=30&down=25&side=0&color=#2f7f6d`: PNG with the model on top and its shadow in the lower half; headers `x-size-mm`, `x-plain` (no colors in the file) |
+| `GET /api/products/{id}/model/cutout`, `GET /api/models/{id}/cutout`, `POST /api/pictures/model` (multipart) | 3D model without background, `?turn=30&down=25&side=0&colors=0:2f7f6d,1:ffffff` → `{png, size_mm, parts:[{name, filament, color, known}]}`: base64 PNG with the model on top and its shadow in the lower half; `colors` by index in `parts` |
 | `POST /api/pictures/mask` | finds the object in a photo: raw PNG, 320 × 320 px → grey PNG, white on the object |
 | `POST /api/pictures/background`, `GET /api/pictures/background/{id}` | background from OpenAI `{text, down, size_mm}` → `{id}`; the picture, 202 while it is being made |
 | `POST /api/pictures/realistic` | has OpenAI rework a finished picture into a photo `{picture: data URL, finish: matt/seidig/glaenzend, photo, wish}` → `{id}`, fetched like a background |

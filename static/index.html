@@ -350,6 +350,8 @@ a.fin { color: inherit; text-decoration: none; } a.fin::before { display: none; 
 .picopts section { display: grid; gap: 10px; padding-bottom: 14px; margin-bottom: 14px; border-bottom: 1px solid var(--line); }
 .picopts section:last-child { border: 0; margin: 0; padding: 0; } .picopts h3 { margin: 0; }
 .picopts [id^=pic]:not([hidden]) > .f { margin-bottom: 8px; } .picopts input[type=range] { padding: 0; accent-color: var(--accent); }
+.picpl { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 6px 12px; max-height: 210px; overflow-y: auto; }
+.picpl label { display: flex; align-items: center; gap: 8px; min-width: 0; cursor: pointer; } .picpl input { flex: none; } .picpl label > span { overflow-wrap: anywhere; }
 .pictile { width: 56px; height: 56px; padding: 0; overflow: hidden; border: 1px solid var(--line2); border-radius: 10px; font-size: 11px; }
 .pictile img { width: 100%; height: 100%; object-fit: cover; display: block; } .pictile.on { outline: 3px solid var(--accent); outline-offset: 1px; }
 @media (max-width: 760px) { .picgrid { grid-template-columns: minmax(0, 1fr); } .picleft canvas { max-width: 44dvh; margin: 0 auto 6px; } .picleft { position: relative; } }
@@ -1575,7 +1577,7 @@ async function pictureDialog(title, sources, use) {
       <section><h3>Objekt</h3><div class="row" id="picsrc"></div>
         <div id="picmodel" hidden><label class="f">Drehen<input type="range" name="turn" min="0" max="355" step="5" value="30"></label>
           <label class="f">Blick von oben<input type="range" name="down" min="5" max="80" step="1" value="25"></label>
-          <div class="row"><button type="button" id="picside" title="Stellt das Modell auf eine andere Seite">Kippen</button><label class="small row" id="piccolor" style="gap:8px"><input type="color" name="color" value="#9aa3ae"> Farbe des Filaments</label></div></div>
+          <div class="row"><button type="button" id="picside" title="Stellt das Modell auf eine andere Seite">Kippen</button></div><div id="picparts"></div></div>
         <div id="picphoto" hidden><div class="row"><button type="button" data-brush="weg">Wegradieren</button><button type="button" data-brush="her">Zurückholen</button><label class="small row" style="flex:1;gap:8px;min-width:140px">Pinsel<input type="range" name="bsize" min="10" max="200" value="60" style="flex:1;min-width:60px"></label></div>
           <div class="small muted">Hat Layra etwas zu viel oder zu wenig ausgeschnitten, malst du es im Bild nach.</div></div></section>
       <section><h3>Hintergrund</h3><div class="row" id="picbg"></div>
@@ -1651,17 +1653,34 @@ async function pictureDialog(title, sources, use) {
     if (!found) toast("Layra hat im Foto kein Objekt erkannt. Hol es mit „Zurückholen“ ins Bild.", true);
     photoShadow(); size = null;
   };
+  // One color for each part of the file, those of the file to begin with
+  const drawParts = (s, parts) => {
+    const box = S("#picparts"), one = parts.length === 1, top = box.querySelector(".picpl")?.scrollTop || 0, shared = new Set(parts.map((p) => p.filament)).size < parts.length && parts.some((p) => p.filament);
+    const names = parts.map((p, i) => p.name || (one ? "Farbe des Filaments" : `Teil ${i + 1}`));
+    box.innerHTML = !parts.length ? "" : `<div class="small muted" style="margin:6px 0">${one ? "Farbe" : parts.some((p) => p.known) ? "Farben aus der Datei, je Teil änderbar" : parts.some((p) => p.filament) ? "Die Datei nennt keine Filamentfarben. Wähle sie je Teil." : "Farbe je Teil"}</div>
+      <div class="picpl">${parts.map((p, i) => `<label class="small"><input type="color" data-part="${i}" value="${p.color}"><span>${esc(names[i])}${p.filament && !one ? ` <span class="muted">Filament ${p.filament}</span>` : ""}</span></label>`).join("")}</div>
+      ${shared && !one ? `<label class="small row" style="gap:8px;margin-top:6px"><input type="checkbox" id="picsame" ${s.same ? "checked" : ""}> Teile mit demselben Filament zusammen ändern</label>` : ""}
+      ${Object.keys(s.colors || {}).length ? `<button type="button" class="ghost" id="picorig">Zurück zu den Farben der Datei</button>` : ""}`;
+    if (box.querySelector(".picpl")) box.querySelector(".picpl").scrollTop = top;
+    box.querySelectorAll("[data-part]").forEach((el) => (el.onchange = () => {
+      const i = +el.dataset.part;
+      s.colors ||= {};
+      parts.forEach((p, k) => { if (k === i || (s.same && p.filament && p.filament === parts[i].filament)) s.colors[k] = el.value; });
+      load(s);
+    }));
+    if (S("#picsame")) S("#picsame").onchange = (e) => (s.same = e.target.checked);
+    if (S("#picorig")) S("#picorig").onclick = () => { s.colors = {}; load(s); };
+  };
   const takeModel = async (s, mine) => {
-    const q = new URLSearchParams({ turn: inp("turn").value, down: inp("down").value, side, color: s.colored ? inp("color").value : "" });
+    const q = new URLSearchParams({ turn: inp("turn").value, down: inp("down").value, side, colors: Object.entries(s.colors || {}).map(([i, c]) => `${i}:${c.slice(1)}`).join(",") });
     let opts;
     if (s.file) { const fd = new FormData(); fd.append("file", s.file, s.file.name); opts = { method: "POST", body: fd }; }
     const r = await fetch(`/api${s.model || "/pictures/model"}?${q}`, opts);
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
-    const im = await blobImg(await r.blob());
+    const j = await r.json(), im = await loadImg("data:image/png;base64," + j.png);
     if (mine !== run) return;
     const n = im.naturalWidth, part = (y) => { const c = newCanvas(n, n); c.getContext("2d").drawImage(im, 0, y, n, n, 0, 0, n, n); return c; }, shade = part(n);
-    size = +r.headers.get("x-size-mm");
-    S("#piccolor").hidden = r.headers.get("x-plain") !== "1";
+    size = j.size_mm; drawParts(s, j.parts);
     obj = { cut: part(0), shadows: [[blurred(shade, 0, 0, n, n, n * 0.03), 0.55], [blurred(shade, 0, 0, n, n, n * 0.008), 0.45]] };
     obj.box = seenBox(obj.cut) || { x: 0, y: 0, w: n, h: n };
   };
@@ -1669,7 +1688,7 @@ async function pictureDialog(title, sources, use) {
   const load = async (s) => {
     const mine = ++run, again = s === src;
     src = s;
-    if (!again) { side = 0; setBrush(""); }
+    if (!again) { side = 0; setBrush(""); S("#picparts").innerHTML = ""; }
     change(); S("#picreal").disabled = true; S("#picfinish").hidden = !isM(s);
     S("#picmodel").hidden = !isM(s); S("#picphoto").hidden = isM(s); drawSources();
     say(isM(s) ? "Modell wird gezeichnet …" : "Objekt wird freigestellt …");
@@ -1716,7 +1735,6 @@ async function pictureDialog(title, sources, use) {
   cv.onpointerup = cv.onpointercancel = () => { if (last && brush && obj && obj.photo) { photoShadow(); draw(); } last = null; };
   for (const n of ["size", "shadow"]) inp(n).oninput = change;
   for (const n of ["turn", "down"]) inp(n).onchange = () => load(src);
-  inp("color").onchange = () => { src.colored = true; load(src); };
   S("#picside").onclick = () => { side = (side + 1) % 6; load(src); };
   d.querySelectorAll("[data-idea]").forEach((b) => (b.onclick = () => { inp("scene").value = PIC_IDEAS[+b.dataset.idea][1]; }));
   const open = () => d.open && S("#pcv") === cv;

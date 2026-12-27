@@ -2108,26 +2108,25 @@ async fn get_product_model_preview(State(st): State<AppState>, Path(id): Path<i6
 
 // ---------- pictures with another background ----------
 
-/// The 3D model without background: PNG with the model on top and its shadow below, the size and
-/// whether it has colors in the headers.
-async fn cutout(name: String, data: Vec<u8>, view: crate::preview::View) -> Result<Response, ApiError> {
+/// The 3D model without background: `png` as base64 with the model on top and its shadow below,
+/// the size and the parts that can be colored.
+async fn cutout(name: String, data: Vec<u8>, view: crate::preview::View) -> ApiResult<Value> {
     let c = crate::preview::cutout_async(name, data, view).await.map_err(bad)?;
-    let head = [(header::CONTENT_TYPE, "image/png".to_string()), (header::CACHE_CONTROL, "no-store".into())];
-    let own = [("x-size-mm", format!("{:.1}", c.size_mm)), ("x-plain", (c.plain as u8).to_string())];
-    Ok((head, own, c.png).into_response())
+    let png = base64::engine::general_purpose::STANDARD.encode(&c.png);
+    Ok(Json(json!({ "png": png, "size_mm": c.size_mm, "parts": c.parts })))
 }
 
-async fn product_model_cutout(State(st): State<AppState>, Path(id): Path<i64>, Query(v): Query<crate::preview::View>) -> Result<Response, ApiError> {
+async fn product_model_cutout(State(st): State<AppState>, Path(id): Path<i64>, Query(v): Query<crate::preview::View>) -> ApiResult<Value> {
     let (name, _, data) = st.db.product_model_file(id)?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Kein 3D-Modell".into()))?;
     cutout(name, data, v).await
 }
 
-async fn model_cutout(State(st): State<AppState>, Path(id): Path<i64>, Query(v): Query<crate::preview::View>) -> Result<Response, ApiError> {
+async fn model_cutout(State(st): State<AppState>, Path(id): Path<i64>, Query(v): Query<crate::preview::View>) -> ApiResult<Value> {
     let (name, _, data) = st.db.model_file(id)?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Modell nicht gefunden".into()))?;
     cutout(name, data, v).await
 }
 
-async fn file_cutout(Query(v): Query<crate::preview::View>, mut mp: Multipart) -> Result<Response, ApiError> {
+async fn file_cutout(Query(v): Query<crate::preview::View>, mut mp: Multipart) -> ApiResult<Value> {
     let (name, _, data) = first_file(&mut mp).await?;
     if !crate::preview::is_model(&name) {
         return Err(bad(format!("{name} ist kein 3D-Modell (STL, 3MF, OBJ, AMF)")));

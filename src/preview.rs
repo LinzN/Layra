@@ -33,6 +33,8 @@ type V3 = [f32; 3];
 pub(crate) struct Tri {
     p: [V3; 3],
     c: Rgb,
+    /// Index of its `Part` (3MF only, else 0).
+    part: u32,
 }
 
 /// 3D model files Layra can draw.
@@ -140,8 +142,8 @@ fn bounds(tris: &[Tri]) -> [f64; 3] {
 /// Sizes (mm) of the parts in a file: every object on the plates of a 3MF, else the whole model.
 pub fn parts(name: &str, data: &[u8]) -> Result<Vec<[f64; 3]>, String> {
     let (tris, ends) = if is_3mf(name, data) {
-        let (tris, ends, _) = threemf_objects(data)?;
-        (tris, ends)
+        let o = threemf_objects(data)?;
+        (o.tris, o.ends)
     } else {
         let tris = triangles(name, data)?.0;
         let end = tris.len();
@@ -242,6 +244,7 @@ fn stl(d: &[u8]) -> Result<Vec<Tri>, String> {
                 Tri {
                     p: [v(0), v(1), v(2)],
                     c: NEUTRAL,
+                    part: 0,
                 },
             )?;
         }
@@ -269,6 +272,7 @@ fn stl(d: &[u8]) -> Result<Vec<Tri>, String> {
                         Tri {
                             p: [pts[0], pts[k], pts[k + 1]],
                             c: NEUTRAL,
+                            part: 0,
                         },
                     )?;
                 }
@@ -320,6 +324,7 @@ fn obj(d: &[u8]) -> Result<Vec<Tri>, String> {
                         Tri {
                             p: t.map(|i| verts[i].0),
                             c,
+                            part: 0,
                         },
                     )?;
                 }
@@ -429,6 +434,7 @@ fn amf(d: &[u8]) -> Result<Vec<Tri>, String> {
                                     Tri {
                                         p: t.map(|i| verts[i]),
                                         c,
+                                        part: 0,
                                     },
                                 )?;
                             }
@@ -459,6 +465,7 @@ struct Object {
     verts: Vec<V3>,
     tris: Vec<MeshTri>,
     components: Vec<(Option<String>, String, [f32; 12])>,
+    name: String,
     pid: Option<String>,
     pindex: usize,
 }
@@ -477,10 +484,70 @@ struct ModelFile {
 #[derive(Default)]
 struct Slicer {
     filaments: Vec<Rgb>,
-    /// Bambu/Orca: object id or part id → extruder (1-based)
+    /// "object:5" or "part:5:1" (part 1 of object 5) → extruder (1-based)
     extruder: HashMap<String, usize>,
-    /// PrusaSlicer: object id → (first triangle, last triangle, extruder), in this order
-    volumes: HashMap<String, Vec<(usize, usize, usize)>>,
+    /// Names of objects and parts, same keys.
+    names: HashMap<String, String>,
+    /// PrusaSlicer: object id → its volumes in the order of the triangles
+    volumes: HashMap<String, Vec<Volume>>,
+}
+
+#[derive(Default)]
+struct Volume {
+    first: usize,
+    last: usize,
+    /// 0 = the one of the object
+    extruder: usize,
+    name: String,
+}
+
+/// What can have a color of its own: a part of an object, or what is painted on it with another
+/// filament.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct Part {
+    pub name: String,
+    /// Number of the filament in the slicer, 0 if the file has none.
+    pub filament: usize,
+    /// "#rrggbb", as drawn.
+    pub color: String,
+    /// The color comes from the file.
+    pub known: bool,
+}
+
+/// More parts than this share the last one.
+const MAX_COLORED: usize = 200;
+
+#[derive(Default)]
+struct Parts {
+    list: Vec<Part>,
+    ids: HashMap<(String, usize, Option<Rgb>), u32>,
+}
+
+impl Parts {
+    /// Index of a part. `key` tells parts of the same name apart.
+    fn id(&mut self, key: &str, name: &str, filament: usize, color: Option<Rgb>) -> u32 {
+        let full = self.list.len() >= MAX_COLORED;
+        let list = &mut self.list;
+        *self.ids.entry((key.to_string(), filament, color)).or_insert_with(|| {
+            if !full {
+                let c = color.unwrap_or(NEUTRAL);
+                list.push(Part { name: name.to_string(), filament, color: hex(c), known: color.is_some() });
+            }
+            list.len() as u32 - 1
+        })
+    }
+}
+
+fn hex([r, g, b]: Rgb) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+/// Name of an object or part as shown: without file ending, not too long.
+fn part_name(s: &str) -> String {
+    let s = s.replace("&quot;", "\"").replace("&apos;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+    let s = s.trim();
+    let end = [".stl", ".step", ".stp", ".obj", ".3mf"].iter().find(|e| s.to_ascii_lowercase().ends_with(*e)).map_or(0, |e| e.len());
+    s[..s.len() - end].chars().take(60).collect()
 }
 
 impl Slicer {
@@ -491,11 +558,11 @@ impl Slicer {
             .copied()
     }
 
-    /// Extruder of the volume that triangle `i` of an object belongs to.
-    fn volume_extruder(&self, object: &str, i: usize) -> Option<usize> {
+    /// Number and volume that triangle `i` of an object belongs to.
+    fn volume(&self, object: &str, i: usize) -> Option<(usize, &Volume)> {
         let v = self.volumes.get(object)?;
-        let before = &v[..v.partition_point(|x| x.0 <= i)];
-        before.last().filter(|x| i <= x.1).map(|x| x.2)
+        let k = v.partition_point(|x| x.first <= i).checked_sub(1)?;
+        Some((k, &v[k])).filter(|(_, x)| i <= x.last)
     }
 }
 
@@ -592,6 +659,7 @@ fn parse_model(text: &str, budget: &mut Budget) -> Result<ModelFile, String> {
                 "object" => {
                     take(&mut budget.parts)?;
                     let o = Object {
+                        name: part_name(attr(&a, "name").unwrap_or("")),
                         pid: attr(&a, "pid").map(str::to_string),
                         pindex: attr(&a, "pindex").and_then(|x| x.parse().ok()).unwrap_or(0),
                         ..Default::default()
@@ -737,7 +805,12 @@ fn slicer(zip: &mut crate::zip::Reader) -> Slicer {
             match ev {
                 Ev::Start(n @ ("object" | "part"), a, empty) => {
                     if !empty && current.len() < 64 {
-                        current.push(format!("{n}:{}", attr(&a, "id").unwrap_or("")));
+                        let id = attr(&a, "id").unwrap_or("");
+                        // part numbers may start again in every object
+                        current.push(match current.last().and_then(|c: &String| c.strip_prefix("object:")) {
+                            Some(object) if n == "part" => format!("part:{object}:{id}"),
+                            _ => format!("{n}:{id}"),
+                        });
                     }
                 }
                 Ev::Start("metadata", a, _) if attr(&a, "key") == Some("extruder") => {
@@ -746,6 +819,11 @@ fn slicer(zip: &mut crate::zip::Reader) -> Slicer {
                         attr(&a, "value").and_then(|v| v.parse().ok()),
                     ) {
                         s.extruder.insert(c.clone(), e);
+                    }
+                }
+                Ev::Start("metadata", a, _) if attr(&a, "key") == Some("name") => {
+                    if let Some(c) = current.last() {
+                        s.names.insert(c.clone(), part_name(attr(&a, "value").unwrap_or("")));
                     }
                 }
                 Ev::End("object" | "part") => {
@@ -757,23 +835,30 @@ fn slicer(zip: &mut crate::zip::Reader) -> Slicer {
     }
     if let Some(t) = file("Metadata/Slic3r_PE_model.config") {
         let mut object = String::new();
-        let mut volume: Option<(usize, usize)> = None;
+        let mut volume: Option<Volume> = None;
         for ev in Xml::new(&t) {
             match ev {
                 Ev::Start("object", a, _) => object = attr(&a, "id").unwrap_or("").to_string(),
                 Ev::Start("volume", a, _) => {
                     let n = |k| attr(&a, k).and_then(|x| x.parse().ok()).unwrap_or(0);
-                    volume = Some((n("firstid"), n("lastid")));
+                    volume = Some(Volume { first: n("firstid"), last: n("lastid"), ..Default::default() });
                 }
-                Ev::End("volume") => volume = None,
+                Ev::End("volume") => {
+                    if let Some(v) = volume.take() {
+                        s.volumes.entry(object.clone()).or_default().push(v);
+                    }
+                }
+                Ev::Start("metadata", a, _) if attr(&a, "key") == Some("name") => {
+                    let name = part_name(attr(&a, "value").unwrap_or(""));
+                    match &mut volume {
+                        Some(v) => v.name = name,
+                        None => drop(s.names.insert(format!("object:{object}"), name)),
+                    }
+                }
                 Ev::Start("metadata", a, _) if attr(&a, "key") == Some("extruder") => {
                     let e: usize = attr(&a, "value").and_then(|v| v.parse().ok()).unwrap_or(0);
-                    match volume {
-                        Some((first, last)) if e > 0 => s
-                            .volumes
-                            .entry(object.clone())
-                            .or_default()
-                            .push((first, last, e)),
+                    match &mut volume {
+                        Some(v) => v.extruder = e,
                         None if e > 0 => {
                             s.extruder.insert(format!("object:{object}"), e);
                         }
@@ -784,18 +869,23 @@ fn slicer(zip: &mut crate::zip::Reader) -> Slicer {
             }
         }
         for v in s.volumes.values_mut() {
-            v.sort_by_key(|x| x.0);
+            v.sort_by_key(|x| x.first);
         }
     }
     s
 }
 
 fn threemf(zip: &[u8]) -> Result<(Vec<Tri>, Option<Vec<u8>>), String> {
-    threemf_objects(zip).map(|(tris, _, thumb)| (tris, thumb))
+    threemf_objects(zip).map(|o| (o.tris, o.thumb))
 }
 
-/// Triangles, where those of each object on the plates end, and the thumbnail.
-type Objects = (Vec<Tri>, Vec<usize>, Option<Vec<u8>>);
+struct Objects {
+    tris: Vec<Tri>,
+    /// Where the triangles of each object on the plates end.
+    ends: Vec<usize>,
+    parts: Vec<Part>,
+    thumb: Option<Vec<u8>>,
+}
 
 fn threemf_objects(zip: &[u8]) -> Result<Objects, String> {
     let mut zip = crate::zip::Reader::new(zip, MAX_UNPACKED)
@@ -845,11 +935,12 @@ fn threemf_objects(zip: &[u8]) -> Result<Objects, String> {
     let mut parts = MAX_PARTS;
     let root_key = root.to_lowercase();
     let mut ends = Vec::new();
+    let mut colored = Parts::default();
     for (id, m) in &files[&root_key].build {
-        emit(&files, &s, &root_key, id, m, id, None, 0, &mut parts, &mut out)?;
+        emit(&files, &s, &root_key, id, m, id, None, 0, &mut parts, &mut colored, &mut out)?;
         ends.push(out.len());
     }
-    Ok((out, ends, thumb))
+    Ok(Objects { tris: out, ends, parts: colored.list, thumb })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -860,9 +951,11 @@ fn emit(
     id: &str,
     m: &[f32; 12],
     top: &str,
+    // key of the part this belongs to, as in `Slicer::extruder`
     part: Option<&str>,
     depth: u32,
     parts: &mut usize,
+    colored: &mut Parts,
     out: &mut Vec<Tri>,
 ) -> Result<(), String> {
     // parts can contain each other, so a few lines may stand for billions of them
@@ -877,32 +970,55 @@ fn emit(
         return Ok(());
     }
     let group = |pid: &str, i: usize| file.groups.get(pid).and_then(|g| g.get(i)).copied();
+    let object = format!("object:{top}");
+    // slicers print with the first filament what has no other one
     let object_extruder = part
-        .and_then(|p| s.extruder.get(&format!("part:{p}")))
-        .or_else(|| s.extruder.get(&format!("object:{top}")))
-        .copied();
+        .and_then(|p| s.extruder.get(p))
+        .or_else(|| s.extruder.get(&object))
+        .copied()
+        .filter(|e| *e > 0)
+        .or((!s.filaments.is_empty()).then_some(1));
+    let named = |n: Option<&String>| n.filter(|n| !n.is_empty()).cloned();
+    let name = named(part.and_then(|p| s.names.get(p)))
+        .or_else(|| named(Some(&o.name)))
+        .or_else(|| named(s.names.get(&object)))
+        .unwrap_or_default();
+    let key = format!("{path}|{id}|{}", part.unwrap_or(&object));
+    let mut last = None; // the triangle before mostly belongs to the same part
     for (i, t) in o.tris.iter().enumerate() {
         if t.v.iter().any(|&v| v as usize >= o.verts.len()) {
             continue;
         }
-        let c = (t.paint > 0)
-            .then(|| s.filament(t.paint as usize))
-            .flatten()
-            .or_else(|| {
-                let pid = file.pids.get((t.pid as usize).checked_sub(1)?)?;
-                group(pid, t.p1.map(|p| p as usize).unwrap_or(o.pindex))
-            })
-            .or_else(|| o.pid.as_deref().and_then(|p| group(p, o.pindex)))
-            .or_else(|| {
-                s.filament(s.volume_extruder(id, i).or(object_extruder)?)
-            })
-            .unwrap_or(NEUTRAL);
+        let volume = s.volume(id, i);
+        let painted = (t.paint > 0).then_some(t.paint as usize);
+        let own = || {
+            let by_triangle = file.pids.get((t.pid as usize).wrapping_sub(1));
+            by_triangle
+                .and_then(|pid| group(pid, t.p1.map(|p| p as usize).unwrap_or(o.pindex)))
+                .or_else(|| o.pid.as_deref().and_then(|p| group(p, o.pindex)))
+        };
+        let extruder = volume.map(|(_, v)| v.extruder).filter(|e| *e > 0).or(object_extruder);
+        let (filament, color) = match (painted, own()) {
+            (Some(p), c) if s.filaments.is_empty() || s.filament(p).is_some() => (p, s.filament(p).or(c)),
+            (_, Some(c)) => (0, Some(c)),
+            _ => (extruder.unwrap_or(0), extruder.and_then(|e| s.filament(e))),
+        };
+        let this = (volume.map(|v| v.0), filament, color);
+        let part = match last {
+            Some((l, n)) if l == this => n,
+            _ => {
+                let (key, name) = match volume {
+                    Some((k, v)) if !v.name.is_empty() => (format!("{key}|{k}"), &v.name),
+                    Some((k, _)) => (format!("{key}|{k}"), &name),
+                    None => (key.clone(), &name),
+                };
+                colored.id(&key, name, filament, color)
+            }
+        };
+        last = Some((this, part));
         push(
             out,
-            Tri {
-                p: t.v.map(|v| apply(m, o.verts[v as usize])),
-                c,
-            },
+            Tri { p: t.v.map(|v| apply(m, o.verts[v as usize])), c: color.unwrap_or(NEUTRAL), part },
         )?;
     }
     for (cpath, cid, cm) in &o.components {
@@ -910,18 +1026,10 @@ fn emit(
             .as_ref()
             .map(|x| x.to_lowercase())
             .unwrap_or_else(|| path.to_string());
-        emit(
-            files,
-            s,
-            &p,
-            cid,
-            &then(cm, m),
-            top,
-            Some(cid),
-            depth + 1,
-            parts,
-            out,
-        )?;
+        // parts are the first level below an object, what is below them belongs to them
+        let own = format!("part:{top}:{cid}");
+        let part = part.unwrap_or(&own);
+        emit(files, s, &p, cid, &then(cm, m), top, Some(part), depth + 1, parts, colored, out)?;
     }
     Ok(())
 }
@@ -1293,13 +1401,13 @@ pub struct View {
     pub down: f32,
     /// Which side is at the bottom: 0 as in the file, 1 to 5 the others.
     pub side: u8,
-    /// For models without colors ("#1f6feb"), empty for grey.
-    pub color: String,
+    /// Colors of parts instead of those in the file: "0:1f6feb,3:ffffff" (index in `Cutout::parts`).
+    pub colors: String,
 }
 
 impl Default for View {
     fn default() -> Self {
-        Self { turn: 32.0, down: 28.0, side: 0, color: String::new() }
+        Self { turn: 32.0, down: 28.0, side: 0, colors: String::new() }
     }
 }
 
@@ -1309,8 +1417,8 @@ pub struct Cutout {
     pub png: Vec<u8>,
     /// Longest side in mm.
     pub size_mm: f32,
-    /// The file has no colors of its own.
-    pub plain: bool,
+    /// What can have a color of its own, with the color it was drawn in.
+    pub parts: Vec<Part>,
 }
 
 pub async fn cutout_async(name: String, data: Vec<u8>, view: View) -> Result<Cutout, String> {
@@ -1326,15 +1434,32 @@ pub async fn cutout_async(name: String, data: Vec<u8>, view: View) -> Result<Cut
 }
 
 pub fn cutout(name: &str, data: &[u8], view: &View) -> Result<Cutout, String> {
-    let (mut tris, _) = triangles(name, data)?;
+    let (mut tris, mut parts) = if is_3mf(name, data) {
+        let o = threemf_objects(data)?;
+        (o.tris, o.parts)
+    } else {
+        let mut tris = triangles(name, data)?.0;
+        let parts = parts_by_color(&mut tris);
+        (tris, parts)
+    };
     tris.retain(|t| t.p.iter().flatten().all(|v| v.is_finite()));
     if tris.is_empty() {
         return Err("Im Modell sind keine Dreiecke".into());
     }
-    let plain = tris.iter().all(|t| t.c == NEUTRAL);
-    let color = hex_color(&view.color).filter(|_| plain);
+    // the file says which filaments differ, but not their colors: any that differ will do
+    if parts.iter().any(|p| p.filament != parts[0].filament) {
+        for p in parts.iter_mut().filter(|p| !p.known && p.filament > 0) {
+            p.color = hex(STAND_INS[(p.filament - 1) % STAND_INS.len()]);
+        }
+    }
+    for (i, c) in view.colors.split(',').filter_map(|x| x.split_once(':')) {
+        if let (Some(p), Some(c)) = (i.parse().ok().and_then(|i: usize| parts.get_mut(i)), hex_color(c)) {
+            p.color = hex(c);
+        }
+    }
+    let colors: Vec<Rgb> = parts.iter().map(|p| hex_color(&p.color).unwrap_or(NEUTRAL)).collect();
     for t in &mut tris {
-        t.c = color.unwrap_or(t.c);
+        t.c = colors.get(t.part as usize).copied().unwrap_or(t.c);
         t.p = t.p.map(|[x, y, z]| match view.side {
             1 => [x, -z, y],
             2 => [x, -y, -z],
@@ -1347,7 +1472,27 @@ pub fn cutout(name: &str, data: &[u8], view: &View) -> Result<Cutout, String> {
     let size_mm = bounds(&tris).into_iter().fold(0.0, f64::max) as f32;
     let png = draw_cutout(&tris, view, CUT_SIZE, MAX_PIXELS)
         .ok_or("Das Modell ist zu aufwendig für ein Bild")?;
-    Ok(Cutout { png, size_mm, plain })
+    Ok(Cutout { png, size_mm, parts })
+}
+
+/// Colors for filaments 1, 2 … of a file that does not name any.
+const STAND_INS: [Rgb; 8] = [
+    [0xe9, 0xe7, 0xe2], [0x2e, 0x31, 0x36], [0xc9, 0x3a, 0x30], [0xe8, 0xb4, 0x3c],
+    [0x33, 0x6f, 0xb8], [0x43, 0x90, 0x5d], [0xe0, 0x7b, 0x39], [0x86, 0x5b, 0xa6],
+];
+
+/// Files without parts: everything in one color is one, a model with countless colors stays whole.
+fn parts_by_color(tris: &mut [Tri]) -> Vec<Part> {
+    let mut parts = Parts::default();
+    for t in tris.iter_mut() {
+        let color = Some(t.c).filter(|c| *c != NEUTRAL);
+        if parts.list.len() >= 24 && !parts.ids.contains_key(&(String::new(), 0, color)) {
+            tris.iter_mut().for_each(|t| t.part = u32::MAX);
+            return Vec::new();
+        }
+        t.part = parts.id("", "", 0, color);
+    }
+    parts.list
 }
 
 /// Normals per corner: rounded where the faces around it meet at a flat angle, so a cylinder
@@ -1440,7 +1585,7 @@ fn draw_cutout(tris: &[Tri], view: &View, size: usize, mut budget: u64) -> Optio
                 + 0.12 * (n[2] + 1.0)
                 + 0.56 * dot(n, key).max(0.0)
                 + 0.16 * dot(n, fill).max(0.0);
-            let spec = 0.14 * dot(n, half).max(0.0).powi(24);
+            let spec = 0.035 * dot(n, half).max(0.0).powi(40);
             col[i] = c.map(|v| to_srgb(v * light + spec));
         })?;
     }
@@ -1690,6 +1835,31 @@ mod tests {
         );
     }
 
+    /// Two objects whose parts have the same numbers, and no colors in the file.
+    #[test]
+    fn parts_can_be_colored() {
+        let mesh = |x: f32| {
+            let (v, f) = cube([x, 0.0, 0.0], 10.0);
+            mesh_xml(&v, &f, &|_| String::new())
+        };
+        let object = |x: f32| format!(r#"<model><resources><object id="1" type="model">{}</object><object id="2" type="model">{}</object></resources></model>"#, mesh(x), mesh(x + 10.0));
+        let part = |n: u32| format!(r#"<component p:path="/3D/Objects/o{n}.model" objectid="1"/><component p:path="/3D/Objects/o{n}.model" objectid="2"/>"#);
+        let root = format!(r#"<model><resources><object id="8" type="model"><components>{}</components></object><object id="9" type="model"><components>{}</components></object></resources><build><item objectid="8"/><item objectid="9"/></build></model>"#, part(1), part(2));
+        let settings = r#"<config><object id="8"><metadata key="name" value="Hase"/><metadata key="extruder" value="1"/><part id="1"><metadata key="name" value="Kopf &amp; Ohr.stl"/></part><part id="2"><metadata key="extruder" value="2"/></part></object>
+<object id="9"><metadata key="name" value="Herz"/><part id="1"><metadata key="extruder" value="3"/></part><part id="2"><metadata key="extruder" value="1"/></part></object></config>"#;
+        let file = |project: Option<&str>| {
+            let mut f = vec![("3D/3dmodel.model", root.clone()), ("3D/Objects/o1.model", object(0.0)), ("3D/Objects/o2.model", object(30.0)), ("Metadata/model_settings.config", settings.to_string())];
+            f.extend(project.map(|p| ("Metadata/project_settings.config", p.to_string())));
+            zip(&f)
+        };
+        let get = |z: &[u8], colors: &str| cutout("a.3mf", z, &View { colors: colors.into(), ..View::default() }).unwrap().parts;
+        let p = get(&file(Some(r##"{"filament_colour": ["#FFFFFF", "#00FF00", "#FF0000"]}"##)), "2:#0000ff");
+        let short: Vec<_> = p.iter().map(|p| (p.name.as_str(), p.filament, p.color.as_str())).collect();
+        assert_eq!(short, [("Kopf & Ohr", 1, "#ffffff"), ("Hase", 2, "#00ff00"), ("Herz", 3, "#0000ff"), ("Herz", 1, "#ffffff")]);
+        let p = get(&file(None), "");
+        assert!(p.iter().all(|p| !p.known) && p[0].color != p[1].color && p[0].color == p[3].color, "{p:?}");
+    }
+
     #[test]
     fn measures_a_cube() {
         let s = 20.0f32;
@@ -1796,15 +1966,16 @@ mod tests {
             b
         };
         let seen = |b: &[u8]| b.chunks(4).filter(|p| p[3] > 0).count();
-        let c = cutout("a.stl", &stl, &View { color: "#ff0000".into(), ..View::default() }).unwrap();
-        assert!(c.plain && c.size_mm > 0.0);
+        let c = cutout("a.stl", &stl, &View { colors: "0:ff0000,7:00ff00,x".into(), ..View::default() }).unwrap();
+        assert!(c.size_mm > 0.0);
+        assert_eq!(c.parts, [Part { name: "".into(), filament: 0, color: "#ff0000".into(), known: false }]);
         let b = alpha(&c);
         let (model, shadow) = b.split_at(b.len() / 2);
         assert!(seen(model) > 50_000 && seen(shadow) > 50_000);
         assert_eq!(b[3], 0, "the corner is transparent");
         assert!(model.chunks(4).filter(|p| p[3] == 255).all(|p| p[0] > p[1]), "in the chosen color");
         // nonsense from the address is no reason to fail
-        for v in [View { turn: f32::NAN, down: 9e9, ..View::default() }, View { side: 200, color: "x".into(), ..View::default() }] {
+        for v in [View { turn: f32::NAN, down: 9e9, ..View::default() }, View { side: 200, colors: "x".into(), ..View::default() }] {
             assert!(cutout("a.stl", &stl, &v).is_ok());
         }
     }
@@ -1853,6 +2024,7 @@ mod tests {
         let big = Tri {
             p: [[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [0.0, 0.0, 100.0]],
             c: NEUTRAL,
+            part: 0,
         };
         assert!(draw(&[big; 10], 100, 1_000_000).is_some());
         assert!(draw(&[big; 1000], 100, 1_000_000).is_none());
