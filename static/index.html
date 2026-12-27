@@ -1354,6 +1354,11 @@ async function archiveJobs(ids, archived) {
   ids.forEach((id) => jobSel.delete(id)); todoAt = 0;
   toast(`${ids.length === 1 ? "Druck" : `${ids.length} Drucke`} ${archived ? "archiviert" : "zurückgeholt"}`); views.jobs();
 }
+async function privateJobs(ids, on) {
+  await api("/jobs/private", { method: "PUT", body: { ids, private: on } });
+  ids.forEach((id) => jobSel.delete(id)); todoAt = 0;
+  toast(`${ids.length === 1 ? "Druck ist" : `${ids.length} Drucke sind`} ${on ? "jetzt privat" : "nicht mehr privat"}`); views.jobs();
+}
 views.jobs = async () => {
   const view = $("#view");
   const [r] = await Promise.all([api(`/jobs?limit=300&archived=${jobArchive}`), loadSpools()]);
@@ -1361,11 +1366,12 @@ views.jobs = async () => {
   view.innerHTML = `
     <div class="head"><div><h2>Drucke</h2><span class="muted small">Werden automatisch über MQTT erfasst. Drucke von anderen Druckern trägst du von Hand ein.</span></div><div class="row"><label class="row small muted" title="Archivierte Drucke zählen bei Kosten und gelernten Werten weiter mit"><input type="checkbox" id="jarch" ${jobArchive ? "checked" : ""}> Archiv (${r.archived_count})</label><button class="primary" id="manualjob">+ Manueller Druck</button></div></div>
     <div class="tiles">
-      <div class="tile"><div class="k">${jobArchive ? "Archivierte Drucke" : "Drucke"}</div><div class="v">${r.jobs.length}</div></div>
+      <div class="tile"><div class="k">${jobArchive ? "Archivierte Drucke" : "Drucke"}</div><div class="v">${r.jobs.length - r.private.count}</div></div>
       <div class="tile"><div class="k">Filament</div><div class="v">${grams(s.grams)}</div></div>
       <div class="tile"><div class="k">Druckzeit</div><div class="v">${dur(s.seconds)}</div></div>
       <div class="tile"><div class="k">Kosten gesamt</div><div class="v">${eur(s.cost)}</div></div>
     </div>
+    ${r.private.count ? `<p class="small muted" style="margin:0 0 12px">Ohne ${r.private.count === 1 ? "einen privaten Druck" : `${r.private.count} private Drucke`} (${grams(r.private.grams)}, ${eur(r.private.cost)}).</p>` : ""}
     <div id="jselbar" class="card row" style="display:none;gap:12px;align-items:center;padding:10px 16px;margin-bottom:12px"></div>
     <div class="card tablewrap">
     ${r.jobs.length ? `<table class="jobs">
@@ -1374,7 +1380,7 @@ views.jobs = async () => {
         <td><input type="checkbox" data-jsel="${j.id}" ${jobSel.has(j.id) ? "checked" : ""} title="Auswählen"></td>
         <td class="small">${dt(j.started)}</td>
         <td>${esc(j.printer_name)}</td>
-        <td class="jfile" style="max-width:260px"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(j.filename)}">${j.manual ? `<span class="badge" title="von Hand eingetragen">manuell</span> ` : ""}${j.cover ? `<span class="badge" title="mit aktivem Cover gedruckt">Cover</span> ` : ""}${esc(j.filename) || "–"}</div>${j.model_id ? `<a class="mchip" href="#models" data-jmodel="${j.id}" title="Modell aus der Bibliothek – klicken zum Ändern">${j.model_preview ? `<img src="/api/models/${j.model_id}/preview" alt="" loading="lazy">` : "▣"}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(j.model_name)}</span></a>` : ""}${j.note ? `<div class="small muted">${esc(j.note)}</div>` : ""}</td>
+        <td class="jfile" style="max-width:260px"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(j.filename)}">${j.private ? `<span class="badge b-run" title="Zählt nicht bei den Kosten">privat</span> ` : ""}${j.manual ? `<span class="badge" title="von Hand eingetragen">manuell</span> ` : ""}${j.cover ? `<span class="badge" title="mit aktivem Cover gedruckt">Cover</span> ` : ""}${esc(j.filename) || "–"}</div>${j.model_id ? `<a class="mchip" href="#models" data-jmodel="${j.id}" title="Modell aus der Bibliothek – klicken zum Ändern">${j.model_preview ? `<img src="/api/models/${j.model_id}/preview" alt="" loading="lazy">` : "▣"}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(j.model_name)}</span></a>` : ""}${j.note ? `<div class="small muted">${esc(j.note)}</div>` : ""}</td>
         <td>${badge(statusBadge, j.status)}</td>
         <td class="num">${dur(j.print_duration)}</td>
         <td>${j.usages.map((u) => `<div class="usage">
@@ -1386,8 +1392,8 @@ views.jobs = async () => {
         <td class="num" title="Filament ${eur(j.cost.filament)} · Strom ${eur(j.cost.electricity)} (${num(j.cost.energy_kwh, 2)} kWh ${j.cost.measured ? "gemessen, Ø Drucker " + num(j.cost.avg_power_w, 0) + " W" : "geschätzt"}${j.cost.heater_kwh > 0 ? ", davon Bauraumheizung " + num(j.cost.heater_kwh, 2) + " kWh" : ""}) · Verschleiß ${eur(j.cost.wear)}">${eur(j.cost.total)}
           <div class="small muted parts"><span>F ${eur(j.cost.filament)} ·</span> <span>S ${eur(j.cost.electricity)}${j.cost.measured ? " ⚡" : ""} ·</span> <span>V ${eur(j.cost.wear)}</span></div>${j.cost.heater_kwh >= 0.005 ? `<div class="small muted parts">inkl. Heizung ${num(j.cost.heater_kwh, 2)} kWh</div>` : ""}</td>
         <td class="num">${eur(j.cost.suggested_price)}</td>
-        <td>${j.order_id ? `<a class="badge b-run" href="#order-${j.order_id}" style="text-decoration:none">${onr(j.order_id)}</a>` : `<button class="ghost" data-toorder="${j.id}" style="white-space:nowrap">+ Auftrag</button>`}</td>
-        <td><div class="acts">${j.stocked ? `<a class="badge b-ok" href="#inventory" style="text-decoration:none" title="Ins Inventar gebucht">Inventar ${j.stocked}×</a>` : ""}<button class="ghost" data-stockjob="${j.id}" title="Fertige Teile aus diesem Druck ins Inventar buchen">Ins Inventar</button>${j.model_id ? "" : `<button class="ghost" data-jmodel="${j.id}" title="Mit einem Modell aus der Bibliothek verknüpfen">Modell</button>`}<button class="ghost" data-note="${j.id}">Notiz</button>${j.status === "running" ? "" : `<button class="ghost" data-jarch="${j.id}" title="${j.archived ? "Wieder in der normalen Liste zeigen" : "Aus der Liste nehmen. Kosten, Lager und gelernte Werte bleiben gleich."}">${j.archived ? "Zurückholen" : "Archivieren"}</button>`}<button class="ghost danger" data-del="${j.id}">Löschen</button></div></td>
+        <td>${j.order_id ? `<a class="badge b-run" href="#order-${j.order_id}" style="text-decoration:none">${onr(j.order_id)}</a>` : j.private ? `<span class="muted">–</span>` : `<button class="ghost" data-toorder="${j.id}" style="white-space:nowrap">+ Auftrag</button>`}</td>
+        <td><div class="acts">${j.stocked ? `<a class="badge b-ok" href="#inventory" style="text-decoration:none" title="Ins Inventar gebucht">Inventar ${j.stocked}×</a>` : ""}${j.private ? "" : `<button class="ghost" data-stockjob="${j.id}" title="Fertige Teile aus diesem Druck ins Inventar buchen">Ins Inventar</button>`}${j.model_id ? "" : `<button class="ghost" data-jmodel="${j.id}" title="Mit einem Modell aus der Bibliothek verknüpfen">Modell</button>`}<button class="ghost" data-note="${j.id}">Notiz</button>${j.order_id ? "" : `<button class="ghost" data-jpriv="${j.id}" title="${j.private ? "Wieder bei den Kosten mitzählen" : "Privat gedruckt: zählt nicht bei den Kosten. Filament wird abgebucht, gelernte Werte zählen mit."}">${j.private ? "Nicht privat" : "Privat"}</button>`}${j.status === "running" ? "" : `<button class="ghost" data-jarch="${j.id}" title="${j.archived ? "Wieder in der normalen Liste zeigen" : "Aus der Liste nehmen. Kosten, Lager und gelernte Werte bleiben gleich."}">${j.archived ? "Zurückholen" : "Archivieren"}</button>`}<button class="ghost danger" data-del="${j.id}">Löschen</button></div></td>
       </tr>`).join("")}</tbody></table>`
       : `<div class="empty">${jobArchive ? "Das Archiv ist leer." : r.archived_count ? "Alle Drucke sind im Archiv." : "Noch keine Drucke erfasst."}</div>`}
     </div>`;
@@ -1422,9 +1428,11 @@ views.jobs = async () => {
     const bar = $("#jselbar"), sel = r.jobs.filter((j) => jobSel.has(j.id));
     bar.style.display = sel.length ? "" : "none";
     if (!sel.length) return;
+    const allPriv = sel.every((j) => j.private);
     bar.innerHTML = `<strong>${sel.length} ${sel.length === 1 ? "Druck" : "Drucke"} ausgewählt</strong><span class="muted small">Kosten zusammen ${eur(sel.reduce((a, j) => a + j.cost.total, 0))}</span>
-      <span style="flex:1"></span><button class="primary" id="jselinv">Zusammen ins Inventar</button><button id="jselarch">${jobArchive ? "Zurückholen" : "Archivieren"}</button><button class="ghost" id="jselclear">Auswahl aufheben</button>`;
-    $("#jselinv").onclick = () => stockJobDialog(sel);
+      <span style="flex:1"></span>${sel.some((j) => j.private) ? "" : `<button class="primary" id="jselinv">Zusammen ins Inventar</button>`}<button id="jselpriv">${allPriv ? "Nicht privat" : "Privat"}</button><button id="jselarch">${jobArchive ? "Zurückholen" : "Archivieren"}</button><button class="ghost" id="jselclear">Auswahl aufheben</button>`;
+    if ($("#jselinv")) $("#jselinv").onclick = () => stockJobDialog(sel);
+    $("#jselpriv").onclick = () => privateJobs(sel.map((j) => j.id), !allPriv);
     $("#jselarch").onclick = () => archiveJobs(sel.map((j) => j.id), !jobArchive);
     $("#jselclear").onclick = () => { jobSel.clear(); views.jobs(); };
   };
@@ -1432,6 +1440,7 @@ views.jobs = async () => {
   selBar();
   $("#manualjob").onclick = () => manualJobDialog(null);
   $("#jarch").onchange = (e) => { jobArchive = e.target.checked; views.jobs(); };
+  view.querySelectorAll("[data-jpriv]").forEach((b) => (b.onclick = () => privateJobs([+b.dataset.jpriv], !byId(b.dataset.jpriv).private)));
   view.querySelectorAll("[data-jarch]").forEach((b) => (b.onclick = () => archiveJobs([+b.dataset.jarch], !jobArchive)));
   view.querySelectorAll("[data-del]").forEach((b) => (b.onclick = async () => {
     const j = byId(b.dataset.del);
@@ -1648,16 +1657,18 @@ async function manualJobDialog(orderId, modelId = null) {
         <label class="f">Einzelpreis (€)<input type="number" name="price" step="0.01" placeholder="leer = Preisvorschlag"></label>`
       : `<label class="f wide">Auftrag (optional)<select name="order"><option value="">— keinem Auftrag zuordnen —</option><option value="new">+ Neuer Auftrag</option>${open.map((o) => `<option value="${o.order.id}">${onr(o.order.id)} · ${esc(o.order.title || o.order.customer_name || "ohne Titel")}</option>`).join("")}</select></label>`}
       <label class="f wide">Notiz<input name="note" placeholder="optional"></label>
+      ${orderId ? "" : `<label class="row small wide" style="gap:6px"><input type="checkbox" name="private"> Privat gedruckt, zählt nicht bei den Kosten</label>`}
     </div>
     <div class="small muted" style="margin-top:8px">Strom und Verschleiß werden wie bei erfassten Drucken mit der Leistung des Druckers (sonst Ø ${settings.default_power_w} W) berechnet.</div>`;
   const p = dialog("Manueller Druck", body, [{ label: "Abbrechen" }, { label: "Speichern", cls: "primary", submit: true, action: async () => {
     const f = $("#dlgForm").elements;
     const req = {
       name: f.name.value, printer: f.printer.value, date: f.date.value, note: f.note.value, model_id: f.model && f.model.value ? +f.model.value : null,
-      hours: (+f.h.value || 0) + (+f.m.value || 0) / 60,
+      hours: (+f.h.value || 0) + (+f.m.value || 0) / 60, private: !!(f.private && f.private.checked),
       filaments: fil.filter((x) => +x.grams > 0).map((x) => ({ spool_id: x.spool_id ? +x.spool_id : null, grams: +x.grams, price_per_kg: +x.price_per_kg || 0 })),
     };
     let target = orderId;
+    if (req.private && f.order.value) throw new Error("Ein privater Druck gehört in keinen Auftrag");
     if (!orderId && f.order.value === "new") target = (await api("/orders", { method: "POST", body: { title: f.name.value } })).id;
     else if (!orderId && f.order.value) target = +f.order.value;
     if (target) { req.order_id = +target; if (orderId) { req.quantity = +f.qty.value || 1; if (f.price.value !== "") req.unit_price = +f.price.value; } }
@@ -2454,7 +2465,7 @@ function flowPanel(c, s) {
       b = done ? (main ? "" : act("reprint", "Doch drucken", "ghost")) : act("ok", main ? "Alles geholt" : "Geholt", "primary") + (main ? "" : act("reprint", "Nicht da, stattdessen drucken", "ghost"));
       break;
     case "drucken": {
-      const free = c.jobs.filter((j) => !j.order_id && !j.archived).slice(0, 40);
+      const free = c.jobs.filter((j) => !j.order_id && !j.archived && !j.private).slice(0, 40);
       const known = o.calcs.some((x) => x.files.length), models = ["open", "problem"].includes(s.state) ? modelLinks(o, known) : "";
       main = `${known ? "" : models}${calcLines(o)}${["open", "problem"].includes(s.state) ? spoolLines(o) : ""}${known ? models : ""}${printLines(o)}${free.length ? `<label class="f" style="max-width:460px">Druck von Hand zuordnen<select id="fjob"><option value="">Druck auswählen …</option>${free.map((j) => `<option value="${j.id}">${esc(jobName(j))}${j.status === "running" ? " · läuft" : ""}</option>`).join("")}</select></label>` : ""}`;
       b = done ? act("reprint", "Nochmal drucken", "ghost") : act("ok", "Ist gedruckt", s.state === "open" ? "primary" : "");
@@ -2620,7 +2631,7 @@ views.order = async (id) => {
   const view = $("#view");
   const [o, jobs, { customers }, { products }, { methods: ships }] = await Promise.all([api(`/orders/${id}`), api("/jobs?limit=300"), api("/customers"), api("/products"), api("/shipping-methods")]);
   const ord = o.order;
-  const free = jobs.jobs.filter((j) => !j.order_id && !j.archived && j.status !== "running");
+  const free = jobs.jobs.filter((j) => !j.order_id && !j.archived && !j.private && j.status !== "running");
   const inFlow = (key) => o.flow.steps.some((s) => s.key === key);
   // a part that is made for this order: the slicer's values belong to it
   const made = o.positions.find((p) => !isShipping(p.item) && !p.item.discount && !p.item.product_id);

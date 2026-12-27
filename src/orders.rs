@@ -807,6 +807,9 @@ impl Db {
         if !qty.is_finite() || qty <= 0.0 || !i.unit_price.is_finite() {
             return Err("Ungültige Menge oder ungültiger Preis".into());
         }
+        if i.job_id.map(|j| self.job(j)).transpose()?.flatten().is_some_and(|j| j.private) {
+            return Err(crate::workflow::PRIVATE.into());
+        }
         let c = self.c();
         if let Some(job) = i.job_id {
             let other: Option<i64> = c
@@ -1394,6 +1397,7 @@ mod tests {
                     crate::db::ManualFilament { spool_id: None, grams: 50.0, price_per_kg: 30.0 },
                 ],
                 note: String::new(),
+                private: false,
                 model_id: None,
             })
             .unwrap();

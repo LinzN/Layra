@@ -176,7 +176,7 @@ Die Startseite zeigt **Umsatz**, **Kosten** und **Gewinn**. Oben schaltest du zw
 **Diese Kosten rechnet Layra selbst:**
 
 - **Herstellung**: die Kosten der Positionen, also Filament, Strom und Verschleiß.
-- **Fehldrucke**: abgebrochene Drucke, die in keinem Auftrag stehen und nicht im Inventar sind.
+- **Fehldrucke**: abgebrochene Drucke, die in keinem Auftrag stehen und nicht im Inventar sind. Private Drucke zählen nicht mit.
 - **eBay-Verkaufsgebühren**: Provision und Fixgebühr, einmal je Verkauf.
 - **eBay-Angebotsgebühren**: Jedes Festpreisangebot kostet beim Einstellen und danach jeden Monat noch einmal, auch wenn nichts verkauft wird. Layra merkt sich, wann ein Angebot online ging, und zieht die Gebühr an jedem dieser Tage ab, bis du es beendest. Entwürfe kosten nichts. Den Betrag änderst du unter Einstellungen → eBay. Angebote, die beim Update schon online waren, zählen ab dem Update.
 - **Porto**: was dich der Versand laut Versandart kostet.
@@ -305,6 +305,7 @@ Fährst du mit der Maus über die Kosten, siehst du die Aufteilung: **F** Filame
 - **Modell**: Druck mit einem Modell aus der Bibliothek verknüpfen (siehe Modelle). Drucke, deren Datei so heißt wie ein Modell, verknüpft Layra von selbst. Das verknüpfte Modell steht mit kleinem Bild unter dem Dateinamen; ein Klick darauf ändert oder entfernt die Verknüpfung.
 - **Notiz**: z. B. Kundenname oder Zweck.
 - **+ Auftrag**: Druck in einen bestehenden oder neuen Auftrag übernehmen. **Nur zuordnen** passt, wenn der Auftrag schon eine Position dafür hat: Preis und Positionen bleiben, der Druck zählt für den Ablauf und die echten Kosten. **Als neue Position** trägt ihn mit dem Preisvorschlag ein. Ein Druck kann nur zu einem Auftrag gehören. Ist er schon zugeordnet, steht hier die Auftragsnummer als Link. Meistens musst du hier nichts tun, weil Layra den Auftrag am Dateinamen erkennt (siehe Aufträge → Drucke und Aufträge).
+- **Privat**: für Drucke, die du für dich selbst machst. Sie zählen nicht bei den Kosten, weder auf der Startseite noch in den Kennzahlen über der Liste. Das Filament wird trotzdem von der Spule abgebucht, und Layra lernt aus ihnen weiter Stromverbrauch und Druckgeschwindigkeit. Das geht auch, während der Druck noch läuft, und für mehrere Drucke auf einmal, wenn du sie links anhakst. Private Drucke kommen nicht ins Inventar und in keinen Auftrag. Hat Layra die Teile schon selbst eingelagert, bucht es sie wieder aus. **Nicht privat** macht es rückgängig.
 - **Archivieren**: nimmt alte Drucke, z. B. Testdrucke, aus der Liste. Mehrere auf einmal hakst du links an und klickst oben auf **Archivieren**. Es ändert sich nur die Anzeige: Filament, Kosten und die gelernten Werte (Stromverbrauch, Druckgeschwindigkeit) bleiben genau gleich. Archivierte Drucke stehen auch nicht mehr in der Auswahl beim Auftrag und nicht mehr unter „Zu tun“. Mit dem Haken **Archiv** oben rechts siehst du sie, **Zurückholen** macht es rückgängig. Die Kennzahlen oben gelten immer für die Liste, die du gerade siehst.
 - **Löschen**: entfernt den Druck ganz, auch aus den Kosten und den gelernten Werten. Das Filament wird den Spulen wieder gutgeschrieben.
 

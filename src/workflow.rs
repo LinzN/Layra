@@ -187,6 +187,9 @@ fn days_since(ts: &str) -> i64 {
 
 // ---------- database ----------
 
+/// Why a private print can't be sold.
+pub const PRIVATE: &str = "Der Druck ist als privat markiert. Nimm die Markierung unter Drucke erst weg.";
+
 impl Db {
     pub fn automation(&self) -> Automation {
         self.setting_json("automation").unwrap_or_default()
@@ -251,8 +254,9 @@ impl Db {
 
     /// Links a print to an order or takes the link away.
     pub fn set_job_order(&self, job_id: i64, order_id: Option<i64>) -> DbResult<()> {
-        if self.job(job_id)?.is_none() {
-            return Err("Druck nicht gefunden".into());
+        let job = self.job(job_id)?.ok_or("Druck nicht gefunden")?;
+        if job.private && order_id.is_some() {
+            return Err(PRIVATE.into());
         }
         let c = self.c();
         let position: Option<i64> =

@@ -324,6 +324,9 @@ pub struct Job {
     pub cover: bool,
     /// Only hidden from the lists: costs, stock and learned values still count it.
     pub archived: bool,
+    /// Printed for the owner: no cost of the business, no order, no stock. The filament and the
+    /// learned values still count it.
+    pub private: bool,
 }
 
 /// A finished print with measured energy (for the learned power, see `power_stats`).
@@ -358,6 +361,8 @@ pub struct ManualJob {
     pub note: String,
     /// Model from the library that was printed.
     pub model_id: Option<i64>,
+    /// Printed for the owner, see [`Job::private`].
+    pub private: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -428,11 +433,12 @@ fn row_job(r: &crate::sql::Row) -> crate::sql::Result<Job> {
         manual: r.get::<_, i64>(13)? != 0,
         cover: r.get::<_, i64>(14)? != 0,
         archived: r.get::<_, i64>(15)? != 0,
+        private: r.get::<_, i64>(16)? != 0,
     })
 }
 
 const JOB_COLS: &str =
-    "id, printer, filename, status, started, ended, print_duration, last_used_mm, active_toolhead, note, heater_wh, last_sample, meter_wh, manual, cover, archived";
+    "id, printer, filename, status, started, ended, print_duration, last_used_mm, active_toolhead, note, heater_wh, last_sample, meter_wh, manual, cover, archived, private";
 
 const PRINTER_COLS: &str = "name, display_name, power_w, last_seen, heater_w, meter_topic, meter_power_key, \
      meter_energy_key, meter_energy_unit, meter_includes_heater, toolheads, source, position, \
@@ -660,6 +666,7 @@ impl Db {
             ("product_images", "position", "INTEGER NOT NULL DEFAULT 0"),
             ("ebay_products", "pushed", "TEXT NOT NULL DEFAULT ''"),
             ("jobs", "archived", "INTEGER NOT NULL DEFAULT 0"),
+            ("jobs", "private", "INTEGER NOT NULL DEFAULT 0"),
         ]
         .into_iter()
         .chain(crate::orders::MIGRATIONS.iter().copied())
@@ -1578,8 +1585,8 @@ impl Db {
         let mut c = self.c();
         let tx = c.transaction().map_err(err)?;
         tx.execute(
-            "INSERT INTO jobs (printer, filename, status, started, ended, print_duration, note, manual, model_id)
-             VALUES (?1, ?2, 'finished', ?3, ?4, ?5, ?6, 1, ?7)",
+            "INSERT INTO jobs (printer, filename, status, started, ended, print_duration, note, manual, model_id, private)
+             VALUES (?1, ?2, 'finished', ?3, ?4, ?5, ?6, 1, ?7, ?8)",
             params![
                 printer,
                 name,
@@ -1587,7 +1594,8 @@ impl Db {
                 fmt(start + chrono::Duration::seconds(secs as i64)),
                 secs,
                 m.note.trim(),
-                m.model_id
+                m.model_id,
+                m.private as i64
             ],
         )
         .map_err(err)?;

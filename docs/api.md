@@ -47,7 +47,8 @@ A token has one of two scopes:
 | `POST /api/assign` | `{"printer":"u1","toolhead":0,"spool_id":3}` |
 | `GET /api/jobs?limit=200` | prints with usage and costs, archived ones included; `archived=true` or `false` gives only those |
 | `PUT /api/jobs/archive` | `{"ids": [3, 4], "archived": true}` moves prints to the archive, `false` brings them back |
-| `POST /api/jobs/manual` | enter a print by hand (`name`, `printer`, `date`, `hours`, `filaments`, optional `order_id`) |
+| `PUT /api/jobs/private` | `{"ids": [3], "private": true}` marks prints as private: not part of costs, orders and stock, but filament and learned values still count them |
+| `POST /api/jobs/manual` | enter a print by hand (`name`, `printer`, `date`, `hours`, `filaments`, optional `order_id` or `private`) |
 | `PUT/DELETE /api/jobs/{id}` | note / delete (credits the filament back) |
 | `PUT /api/usages/{id}` | `{"spool_id": 3}`: move usage to another spool |
 | `GET/PUT /api/settings` | cost settings |

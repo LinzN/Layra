@@ -247,7 +247,7 @@ impl Db {
         Ok(out)
     }
 
-    /// Prints that failed and are not part of an order or of the stock.
+    /// Prints that failed and are not part of an order or of the stock, without private ones.
     fn failed_prints(&self) -> DbResult<Vec<Entry>> {
         let settings = self.settings();
         let sold: HashSet<i64> = self
@@ -261,7 +261,7 @@ impl Db {
         let stocked: HashSet<i64> = self.stocked_jobs()?.into_iter().map(|(j, _)| j).collect();
         let mut out = Vec::new();
         for j in self.jobs(u32::MAX >> 1)? {
-            if !matches!(j.status.as_str(), "cancelled" | "failed" | "interrupted") || sold.contains(&j.id) || stocked.contains(&j.id) {
+            if j.private || !matches!(j.status.as_str(), "cancelled" | "failed" | "interrupted") || sold.contains(&j.id) || stocked.contains(&j.id) {
                 continue;
             }
             let Some(at) = local(&j.started) else { continue };
@@ -646,6 +646,10 @@ mod tests {
         db.c().execute("UPDATE jobs SET print_duration = 36000, started = '2027-01-10T10:00:00Z', status = 'cancelled' WHERE id = ?1", params![job]).unwrap();
         let v = summary(&db, "2027-01", d("2027-01-31")).unwrap();
         assert!(cost(&v, "fehldruck") > 0.0);
+        crate::article_prints::set_private(&db, &[job], true).unwrap();
+        assert_eq!(cost(&summary(&db, "2027-01", d("2027-01-31")).unwrap(), "fehldruck"), 0.0);
+        crate::article_prints::set_private(&db, &[job], false).unwrap();
+        assert!(cost(&summary(&db, "2027-01", d("2027-01-31")).unwrap(), "fehldruck") > 0.0);
         let oid = db.create_order(&OrderInput::default()).unwrap();
         db.add_item(oid, &ItemInput { job_id: Some(job), description: "a".into(), ..Default::default() }).unwrap();
         assert_eq!(cost(&summary(&db, "2027-01", d("2027-01-31")).unwrap(), "fehldruck"), 0.0);

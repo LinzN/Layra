@@ -218,7 +218,7 @@ fn left_from(db: &Db, job: &Job) -> DbResult<Option<Booking>> {
 
 /// Books the pieces of a finished print. Returns the article if its stock changed.
 fn book(db: &Db, job_id: i64) -> DbResult<Option<i64>> {
-    let Some(job) = db.job(job_id)?.filter(|j| j.status == "finished") else { return Ok(None) };
+    let Some(job) = db.job(job_id)?.filter(|j| j.status == "finished" && !j.private) else { return Ok(None) };
     if !db.automation().stock_prints || db.stock_skipped(job_id)? || db.is_stocked(job_id)? {
         return Ok(None);
     }
@@ -257,6 +257,39 @@ pub fn ended(db: &Db, job_id: i64) {
     if let Err(e) = book(db, job_id) {
         tracing::warn!("Druck #{job_id} nicht eingelagert: {e}");
     }
+}
+
+/// Marks prints as private or takes the mark away. What Layra put on stock for them goes out again.
+pub fn set_private(db: &Db, ids: &[i64], private: bool) -> DbResult<()> {
+    // nothing changes if one of them can't be private
+    for id in ids {
+        let job = db.job(*id)?.ok_or("Druck nicht gefunden")?;
+        if !private {
+            continue;
+        }
+        if let Some(o) = db.job_order(*id)? {
+            return Err(format!("„{}“ gehört zu Auftrag {}. Nimm den Druck dort erst heraus.", job.filename, crate::orders::order_number(o)));
+        }
+        let booked = db.stocked_jobs()?.iter().filter(|(j, _)| j == id).map(|(_, n)| n).sum::<i64>();
+        if booked > auto_booked(db, *id)?.unwrap_or(0) {
+            return Err(format!("„{}“ ist von Hand ins Inventar gebucht. Buch die Teile dort erst aus.", job.filename));
+        }
+    }
+    for id in ids {
+        db.c().execute("UPDATE jobs SET private = ?2 WHERE id = ?1", params![id, private as i64]).map_err(err)?;
+        // back on stock only if Layra had put it there before
+        if auto_booked(db, *id)?.is_some() {
+            rebook(db, *id)?;
+        }
+    }
+    Ok(())
+}
+
+/// Pieces on stock that Layra booked for a print itself, `None` if it never did.
+fn auto_booked(db: &Db, job_id: i64) -> DbResult<Option<i64>> {
+    db.c()
+        .query_row("SELECT SUM(delta) FROM stock_moves WHERE job_id = ?1 AND reason = 'druck' AND note = ?2", params![job_id, AUTO], |r| r.get(0))
+        .map_err(err)
 }
 
 /// The owner linked a print to an order or took the link away: takes back what Layra booked for
@@ -301,7 +334,7 @@ pub fn unsorted(db: &Db) -> DbResult<Vec<Unsorted>> {
     let rows = db
         .c()
         .query_all(
-            "SELECT j.id FROM jobs j WHERE j.status IN ('finished', 'ended', 'interrupted') AND j.ended >= ?1 AND j.stock_skip = 0 AND j.manual = 0 AND j.archived = 0
+            "SELECT j.id FROM jobs j WHERE j.status IN ('finished', 'ended', 'interrupted') AND j.ended >= ?1 AND j.stock_skip = 0 AND j.manual = 0 AND j.archived = 0 AND j.private = 0
                AND NOT EXISTS (SELECT 1 FROM stock_moves m WHERE m.job_id = j.id)
                AND NOT EXISTS (SELECT 1 FROM stock_move_jobs m WHERE m.job_id = j.id)
                AND NOT EXISTS (SELECT 1 FROM order_jobs o WHERE o.job_id = j.id)
@@ -588,6 +621,36 @@ mod tests {
         db.save_automation(&crate::workflow::Automation { stock_prints: false, ..Default::default() }).unwrap();
         print(&db, "Halter_PLA_1h.gcode");
         assert_eq!(stock(&db, id), 4);
+    }
+
+    #[test]
+    fn private_prints_stay_out_of_stock_and_orders() {
+        let db = Db::open_memory();
+        let id = article(&db, "Halter", 4);
+        let job = print(&db, "Halter_PLA_1h.gcode");
+        let private = |on| set_private(&db, &[job], on);
+        private(true).unwrap();
+        private(true).unwrap();
+        assert_eq!(stock(&db, id), 0, "what Layra booked goes out again");
+        let order = db.create_order(&Default::default()).unwrap();
+        assert!(link_print(&db, job, Some(order)).is_err());
+        assert!(db.add_item(order, &crate::orders::ItemInput { job_id: Some(job), description: "a".into(), ..Default::default() }).is_err());
+        private(false).unwrap();
+        private(false).unwrap();
+        assert_eq!(stock(&db, id), 4);
+        // never booked by Layra: taking the mark away books nothing
+        let other = db.create_job("u1", "Halter_PLA_1h.gcode", None).unwrap();
+        set_private(&db, &[other], true).unwrap();
+        db.finish_job(other, "finished").unwrap();
+        ended(&db, other);
+        set_private(&db, &[other], false).unwrap();
+        assert_eq!(stock(&db, id), 4);
+        // booked by hand or in an order: the owner has to decide, and none is changed
+        db.adjust_product_stock(id, 1, &Move { job_id: Some(other), ..Move::new("druck") }).unwrap();
+        assert!(set_private(&db, &[job, other], true).is_err());
+        assert!(!db.job(job).unwrap().unwrap().private);
+        link_print(&db, job, Some(order)).unwrap();
+        assert!(private(true).unwrap_err().contains("Auftrag"));
     }
 
     #[test]

@@ -108,6 +108,7 @@ pub fn router(state: AppState) -> Router {
         .route("/jobs", get(list_jobs))
         .route("/jobs/manual", post(create_manual_job))
         .route("/jobs/archive", put(archive_jobs))
+        .route("/jobs/private", put(private_jobs))
         .route("/jobs/{id}", put(update_job).delete(delete_job))
         .route("/usages/{id}", put(reassign_usage))
         .route("/settings", get(get_settings).put(put_settings))
@@ -1090,6 +1091,8 @@ async fn list_jobs(State(st): State<AppState>, Query(q): Query<JobQuery>) -> Api
     let models: BTreeMap<i64, crate::library::Model> = st.db.models()?.into_iter().map(|m| (m.id, m)).collect();
     let mut jobs = Vec::new();
     let (mut sum_g, mut sum_cost, mut sum_secs) = (0.0, 0.0, 0.0);
+    // private prints are shown, but not part of the sums
+    let (mut own, mut own_g, mut own_cost) = (0, 0.0, 0.0);
     let limit = q.limit.unwrap_or(200).min(5000);
     let list = match q.archived {
         Some(a) => st.db.jobs_archived(a, limit)?,
@@ -1100,9 +1103,15 @@ async fn list_jobs(State(st): State<AppState>, Query(q): Query<JobQuery>) -> Api
         let filament: f64 = usages.iter().map(|u| u.cost).sum();
         let grams: f64 = usages.iter().map(|u| u.grams).sum();
         let cost = cost_of(&st.db, &j, filament, &settings);
-        sum_g += grams;
-        sum_cost += cost.total;
-        sum_secs += j.print_duration;
+        if j.private {
+            own += 1;
+            own_g += grams;
+            own_cost += cost.total;
+        } else {
+            sum_g += grams;
+            sum_cost += cost.total;
+            sum_secs += j.print_duration;
+        }
         let usages: Vec<Value> = usages
             .into_iter()
             .map(|u| {
@@ -1127,6 +1136,7 @@ async fn list_jobs(State(st): State<AppState>, Query(q): Query<JobQuery>) -> Api
             "filename": j.filename,
             "manual": j.manual,
             "archived": j.archived,
+            "private": j.private,
             "cover": j.cover,
             "status": j.status,
             "started": j.started,
@@ -1141,6 +1151,7 @@ async fn list_jobs(State(st): State<AppState>, Query(q): Query<JobQuery>) -> Api
     Ok(Json(json!({
         "jobs": jobs,
         "summary": { "grams": sum_g, "cost": sum_cost, "seconds": sum_secs },
+        "private": { "count": own, "grams": own_g, "cost": own_cost },
         "archived_count": st.db.archived_jobs_count()?,
     })))
 }
@@ -1169,6 +1180,17 @@ struct ArchiveJobs {
 
 async fn archive_jobs(State(st): State<AppState>, Json(a): Json<ArchiveJobs>) -> ApiResult<Value> {
     st.db.set_jobs_archived(&a.ids, a.archived)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct PrivateJobs {
+    ids: Vec<i64>,
+    private: bool,
+}
+
+async fn private_jobs(State(st): State<AppState>, Json(p): Json<PrivateJobs>) -> ApiResult<Value> {
+    crate::article_prints::set_private(&st.db, &p.ids, p.private)?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -1876,6 +1898,9 @@ struct ManualJobRequest {
 async fn create_manual_job(State(st): State<AppState>, Json(r): Json<ManualJobRequest>) -> ApiResult<Value> {
     if let Some(o) = r.order_id {
         st.db.order(o)?.ok_or_else(|| "Auftrag nicht gefunden".to_string())?;
+        if r.job.private {
+            return Err("Ein privater Druck gehört in keinen Auftrag".to_string().into());
+        }
     }
     let id = st.db.create_manual_job(&r.job)?;
     let mut item = None;
@@ -2482,6 +2507,11 @@ async fn adjust_stock(State(st): State<AppState>, Path(id): Path<i64>, Json(c): 
         _ => "manuell",
     };
     let job_id = c.job_id.or(c.job_ids.first().copied());
+    for j in c.job_ids.iter().chain(&job_id).filter(|_| reason == "druck") {
+        if st.db.job(*j)?.is_some_and(|j| j.private) {
+            return Err(crate::workflow::PRIVATE.to_string().into());
+        }
+    }
     let m = crate::inventory::Move { reason, note: &c.note, job_id, order_id: c.order_id, more_jobs: &c.job_ids };
     // a print of the article shows what it takes
     if let Some(job) = job_id.filter(|_| reason == "druck" && c.job_ids.len() < 2).map(|j| st.db.job(j)).transpose()?.flatten() {
