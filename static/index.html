@@ -3640,6 +3640,33 @@ function stockDialog(p, sign) {
     }}]);
 }
 
+// Takes an article out of the inventory: only its pieces, or the whole article. Prints stay.
+function removeStockDialog(p) {
+  const on = (o, ...s) => o && s.includes(o.status);
+  const online = [on(p.ebay, "aktiv", "entwurf") && "eBay", on(p.etsy, "aktiv") && "Etsy"].filter(Boolean).join(" und ");
+  const clear = async () => {
+    const parts = hasVar(p) ? p.variants.filter((v) => v.stock > 0).map((v) => [v.stock, v.id]) : [[p.stock, null]];
+    let error = "";
+    for (const [n, variant_id] of parts) {
+      const r = await api(`/products/${p.id}/stock`, { method: "POST", body: { delta: -n, note: "Bestand gelöscht", variant_id } });
+      error = r.ebay_error || "";
+    }
+    toast(error ? "Gespeichert, aber eBay: " + error : "Bestand ist auf 0", !!error);
+    route();
+  };
+  const remove = async () => {
+    await api(`/products/${p.id}`, { method: "DELETE" });
+    toast("Artikel gelöscht");
+    route();
+  };
+  return dialog("Aus dem Inventar löschen?", `
+    <p><strong>${esc(p.name)}</strong> · ${p.stock} auf Lager</p>
+    ${p.stock ? `<p><strong>Nur Bestand löschen:</strong> Der Bestand geht auf 0, der Artikel bleibt unter Artikel stehen.</p>` : ""}
+    <p><strong>Artikel löschen:</strong> Der ganze Artikel ist weg, mit Bestand, Preis und Bildern.${online ? ` Er wird auch bei ${online} beendet.` : ""} Das lässt sich nicht rückgängig machen.</p>
+    <p class="muted small">Drucke, Aufträge und Rechnungen bleiben in jedem Fall erhalten.</p>`,
+    [{ label: "Artikel löschen", cls: "danger", action: remove }, { label: "Abbrechen" }, ...(p.stock ? [{ label: "Nur Bestand löschen", cls: "primary", action: clear }] : [])]);
+}
+
 // Book finished pieces of a print into the inventory: existing article or a new one.
 async function stockJobDialog(jobs) {
   const { products } = await api("/products");
@@ -3710,7 +3737,7 @@ views.inventory = async () => {
         <td class="num" style="white-space:nowrap"><button class="ghost icon" data-iout="${p.id}" title="Ausbuchen" ${p.stock ? "" : "disabled"}>−</button><strong style="display:inline-block;min-width:2.2em;text-align:center">${p.stock}</strong><button class="ghost icon" data-iin="${p.id}" title="Einlagern">+</button>${belowMin(p)}</td>
         <td class="num muted">${eur(p.cost)}</td><td class="num">${priceText(p)}</td><td class="num">${eur(hasVar(p) ? p.variants.reduce((a, v) => a + varPrice(p, v) * v.stock, 0) : p.price * p.stock)}</td>
         <td>${p.ebay && (p.ebay.enabled || p.ebay.status) ? (p.ebay.url && p.ebay.status === "aktiv" ? `<a href="${esc(p.ebay.url)}" target="_blank" rel="noopener">${ebayBadge(p.ebay)}</a>` : ebayBadge(p.ebay)) : p.etsy && (p.etsy.enabled || p.etsy.status) ? "" : `<span class="muted small">–</span>`} ${etsyCell(p.etsy)}</td>
-        <td class="num"><button class="ghost" data-ihist="${p.id}">Verlauf</button><button class="ghost" data-iedit="${p.id}">Bearbeiten</button></td></tr>`).join("")}
+        <td class="num"><button class="ghost" data-ihist="${p.id}">Verlauf</button><button class="ghost" data-iedit="${p.id}">Bearbeiten</button><button class="ghost danger" data-idel="${p.id}">Löschen</button></td></tr>`).join("")}
       </tbody></table>` : `<div class="empty">${r.items.length ? "Gerade liegt nichts auf Lager." : "Noch keine Artikel."} Buche fertige Teile unter <a href="#jobs">Drucke</a> mit <strong>Ins Inventar</strong> ein oder lege einen Artikel mit Bestand an.</div>`}
     </div>
     <div class="card tablewrap" style="margin-top:16px"><h3 style="margin:0;padding:14px 16px 6px">Letzte Bewegungen</h3>${movesTable(r.moves)}</div>`;
@@ -3721,6 +3748,7 @@ views.inventory = async () => {
   $("#inew").onclick = async () => { const r0 = await api("/products"); productDialog(null, null, r0.ebay_connected, r0.etsy_connected); };
   view.querySelectorAll("[data-iin]").forEach((b) => (b.onclick = () => stockDialog(byId(b.dataset.iin), 1)));
   view.querySelectorAll("[data-iout]").forEach((b) => (b.onclick = () => stockDialog(byId(b.dataset.iout), -1)));
+  view.querySelectorAll("[data-idel]").forEach((b) => (b.onclick = () => removeStockDialog(byId(b.dataset.idel))));
   view.querySelectorAll("[data-iedit]").forEach((b) => (b.onclick = async () => {
     const r0 = await api("/products");
     productDialog(r0.products.find((p) => p.id === +b.dataset.iedit), null, r0.ebay_connected, r0.etsy_connected);

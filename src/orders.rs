@@ -1060,6 +1060,9 @@ impl Db {
         c.execute("DELETE FROM products WHERE id = ?1", params![id]).map_err(err)?;
         c.execute("DELETE FROM product_models WHERE product_id = ?1", params![id]).map_err(err)?;
         c.execute("DELETE FROM product_variants WHERE product_id = ?1", params![id]).map_err(err)?;
+        c.execute("DELETE FROM product_images WHERE product_id = ?1", params![id]).map_err(err)?;
+        // SQLite may give the id to the next article, which must not take over the history
+        c.execute("UPDATE stock_moves SET product_id = 0 WHERE product_id = ?1", params![id]).map_err(err)?;
         Ok(())
     }
 

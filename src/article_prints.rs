@@ -299,6 +299,7 @@ pub fn rebook(db: &Db, job_id: i64) -> DbResult<Vec<i64>> {
         .c()
         .query_all(
             "SELECT product_id, variant_id, order_id, SUM(delta) FROM stock_moves WHERE job_id = ?1 AND reason = 'druck' AND note = ?2
+               AND product_id IN (SELECT id FROM products)
              GROUP BY product_id, variant_id, order_id HAVING SUM(delta) > 0",
             params![job_id, AUTO],
         )
@@ -651,6 +652,10 @@ mod tests {
         assert!(!db.job(job).unwrap().unwrap().private);
         link_print(&db, job, Some(order)).unwrap();
         assert!(private(true).unwrap_err().contains("Auftrag"));
+        // the article is deleted: its prints can still be moved and marked
+        db.delete_product(id).unwrap();
+        link_print(&db, job, None).unwrap();
+        set_private(&db, &[job, other], true).unwrap();
     }
 
     #[test]

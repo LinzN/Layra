@@ -161,16 +161,16 @@ impl Db {
         Ok(moves)
     }
 
-    /// Pieces booked into stock per print job (job id → pieces).
+    /// Pieces booked into stock per print job (job id → pieces), 0 once the article is deleted.
     pub fn stocked_jobs(&self) -> DbResult<Vec<(i64, i64)>> {
         let c = self.c();
         let mut st = c
             .prepare(
-                "SELECT job, SUM(delta) FROM (
-                   SELECT job_id AS job, delta FROM stock_moves WHERE job_id IS NOT NULL AND reason = 'druck'
+                "SELECT job, SUM(CASE WHEN p.id IS NULL THEN 0 ELSE delta END) FROM (
+                   SELECT job_id AS job, product_id, delta FROM stock_moves WHERE job_id IS NOT NULL AND reason = 'druck'
                    UNION ALL
-                   SELECT j.job_id, m.delta FROM stock_move_jobs j JOIN stock_moves m ON m.id = j.move_id WHERE m.reason = 'druck'
-                 ) GROUP BY job ORDER BY job",
+                   SELECT j.job_id, m.product_id, m.delta FROM stock_move_jobs j JOIN stock_moves m ON m.id = j.move_id WHERE m.reason = 'druck'
+                 ) b LEFT JOIN products p ON p.id = b.product_id GROUP BY job ORDER BY job",
             )
             .map_err(err)?;
         let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
@@ -202,5 +202,11 @@ mod tests {
         db.adjust_product_stock(id, 2, &Move { job_id: Some(8), more_jobs: &[8, 9], ..Move::new("druck") }).unwrap();
         assert_eq!(db.stock_moves(Some(id), 1).unwrap()[0].job_ids, vec![8, 9]);
         assert_eq!(db.stocked_jobs().unwrap(), vec![(7, 3), (8, 2), (9, 2)]);
+        // the prints are free again when the article is gone
+        db.delete_product(id).unwrap();
+        assert_eq!(db.stocked_jobs().unwrap(), vec![(7, 0), (8, 0), (9, 0)]);
+        let next = db.create_product(&ProductInput { name: "Schale".into(), ..Default::default() }).unwrap();
+        assert!(db.stock_moves(Some(next), 10).unwrap().is_empty());
+        assert_eq!(db.stock_moves(None, 10).unwrap().len(), 4);
     }
 }

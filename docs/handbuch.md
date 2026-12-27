@@ -380,6 +380,7 @@ Unter **Inventar** siehst du alle fertig gedruckten Teile, die gerade auf Lager 
 - **Objekt aus mehreren Drucken** (z. B. Körper und Sockel getrennt gedruckt): Hake unter **Drucke** links alle Teildrucke an und klicke oben auf **Zusammen ins Inventar**. Du gibst an, wie viele fertige Objekte es sind. Bei einem neuen Artikel sind die Kosten die Summe aller Teildrucke ÷ Anzahl. Jeder Teildruck zeigt danach „Inventar 1×“, das Objekt zählt aber nur einmal.
 - **+** und **−** öffnen ein Fenster, in dem du Stück und eine Notiz eingibst (z. B. „Messe“, „Ausschuss“).
 - **Verlauf** zeigt jede Änderung des Artikels: wann, wie viel, Bestand danach und warum (Druck eingelagert, von Hand, für Auftrag, eBay-Verkauf, Bestand geändert). Die letzten Bewegungen aller Artikel stehen unten auf der Seite.
+- **Löschen** fragt nach: **Nur Bestand löschen** setzt den Bestand auf 0, der Artikel bleibt. **Artikel löschen** entfernt den ganzen Artikel und beendet sein Angebot bei eBay und Etsy. Drucke, Aufträge und Rechnungen bleiben in beiden Fällen erhalten.
 - **auch ohne Bestand** zeigt auch Artikel, von denen gerade nichts da ist.
 
 Bei eBay eingestellte Artikel bieten den Inventarbestand an. Bei 0 Stück steht das Angebot auf „ausverkauft“, sobald du wieder etwas einbuchst, ist es wieder online. Mit **Auch ohne Vorrat anbieten** bleibt ein Artikel auch bei 0 Stück kaufbar (siehe „Artikel bei eBay anbieten“).
