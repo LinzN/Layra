@@ -104,6 +104,7 @@ pub fn router(state: AppState) -> Router {
         .route("/dryer-runs/{id}", put(update_dryer_run).delete(delete_dryer_run))
         .route("/jobs", get(list_jobs))
         .route("/jobs/manual", post(create_manual_job))
+        .route("/jobs/archive", put(archive_jobs))
         .route("/jobs/{id}", put(update_job).delete(delete_job))
         .route("/usages/{id}", put(reassign_usage))
         .route("/settings", get(get_settings).put(put_settings))
@@ -1033,6 +1034,8 @@ pub(crate) fn cost_of(db: &Db, j: &Job, filament: f64, settings: &Settings) -> c
 #[derive(Deserialize)]
 struct JobQuery {
     limit: Option<u32>,
+    /// Only archived prints or only the others (left out = all).
+    archived: Option<bool>,
 }
 
 async fn list_jobs(State(st): State<AppState>, Query(q): Query<JobQuery>) -> ApiResult<Value> {
@@ -1045,7 +1048,12 @@ async fn list_jobs(State(st): State<AppState>, Query(q): Query<JobQuery>) -> Api
     let models: BTreeMap<i64, crate::library::Model> = st.db.models()?.into_iter().map(|m| (m.id, m)).collect();
     let mut jobs = Vec::new();
     let (mut sum_g, mut sum_cost, mut sum_secs) = (0.0, 0.0, 0.0);
-    for j in st.db.jobs(q.limit.unwrap_or(200).min(5000))? {
+    let limit = q.limit.unwrap_or(200).min(5000);
+    let list = match q.archived {
+        Some(a) => st.db.jobs_archived(a, limit)?,
+        None => st.db.jobs(limit)?,
+    };
+    for j in list {
         let usages = st.db.usages(j.id)?;
         let filament: f64 = usages.iter().map(|u| u.cost).sum();
         let grams: f64 = usages.iter().map(|u| u.grams).sum();
@@ -1076,6 +1084,7 @@ async fn list_jobs(State(st): State<AppState>, Query(q): Query<JobQuery>) -> Api
             "printer_name": names.get(&j.printer).cloned().unwrap_or_else(|| j.printer.clone()),
             "filename": j.filename,
             "manual": j.manual,
+            "archived": j.archived,
             "cover": j.cover,
             "status": j.status,
             "started": j.started,
@@ -1090,6 +1099,7 @@ async fn list_jobs(State(st): State<AppState>, Query(q): Query<JobQuery>) -> Api
     Ok(Json(json!({
         "jobs": jobs,
         "summary": { "grams": sum_g, "cost": sum_cost, "seconds": sum_secs },
+        "archived_count": st.db.archived_jobs_count()?,
     })))
 }
 
@@ -1106,6 +1116,17 @@ async fn update_job(State(st): State<AppState>, Path(id): Path<i64>, Json(u): Js
     if let Some(c) = u.cover {
         st.db.set_job_cover(id, c)?;
     }
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct ArchiveJobs {
+    ids: Vec<i64>,
+    archived: bool,
+}
+
+async fn archive_jobs(State(st): State<AppState>, Json(a): Json<ArchiveJobs>) -> ApiResult<Value> {
+    st.db.set_jobs_archived(&a.ids, a.archived)?;
     Ok(Json(json!({ "ok": true })))
 }
 

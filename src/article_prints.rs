@@ -301,7 +301,7 @@ pub fn unsorted(db: &Db) -> DbResult<Vec<Unsorted>> {
     let rows = db
         .c()
         .query_all(
-            "SELECT j.id FROM jobs j WHERE j.status IN ('finished', 'ended', 'interrupted') AND j.ended >= ?1 AND j.stock_skip = 0 AND j.manual = 0
+            "SELECT j.id FROM jobs j WHERE j.status IN ('finished', 'ended', 'interrupted') AND j.ended >= ?1 AND j.stock_skip = 0 AND j.manual = 0 AND j.archived = 0
                AND NOT EXISTS (SELECT 1 FROM stock_moves m WHERE m.job_id = j.id)
                AND NOT EXISTS (SELECT 1 FROM stock_move_jobs m WHERE m.job_id = j.id)
                AND NOT EXISTS (SELECT 1 FROM order_jobs o WHERE o.job_id = j.id)

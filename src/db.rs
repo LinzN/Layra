@@ -322,6 +322,8 @@ pub struct Job {
     pub manual: bool,
     /// Printed with the active cover (enclosure) of the printer.
     pub cover: bool,
+    /// Only hidden from the lists: costs, stock and learned values still count it.
+    pub archived: bool,
 }
 
 /// A finished print with measured energy (for the learned power, see `power_stats`).
@@ -425,11 +427,12 @@ fn row_job(r: &crate::sql::Row) -> crate::sql::Result<Job> {
         meter_wh: r.get(12)?,
         manual: r.get::<_, i64>(13)? != 0,
         cover: r.get::<_, i64>(14)? != 0,
+        archived: r.get::<_, i64>(15)? != 0,
     })
 }
 
 const JOB_COLS: &str =
-    "id, printer, filename, status, started, ended, print_duration, last_used_mm, active_toolhead, note, heater_wh, last_sample, meter_wh, manual, cover";
+    "id, printer, filename, status, started, ended, print_duration, last_used_mm, active_toolhead, note, heater_wh, last_sample, meter_wh, manual, cover, archived";
 
 const PRINTER_COLS: &str = "name, display_name, power_w, last_seen, heater_w, meter_topic, meter_power_key, \
      meter_energy_key, meter_energy_unit, meter_includes_heater, toolheads, source, position, \
@@ -655,6 +658,7 @@ impl Db {
             ("products", "location", "TEXT NOT NULL DEFAULT ''"),
             ("product_images", "position", "INTEGER NOT NULL DEFAULT 0"),
             ("ebay_products", "pushed", "TEXT NOT NULL DEFAULT ''"),
+            ("jobs", "archived", "INTEGER NOT NULL DEFAULT 0"),
         ]
         .into_iter()
         .chain(crate::orders::MIGRATIONS.iter().copied())
@@ -1408,6 +1412,37 @@ impl Db {
         rows.collect::<Result<_, _>>().map_err(err)
     }
 
+    /// The newest prints that are (not) archived.
+    pub fn jobs_archived(&self, archived: bool, limit: u32) -> DbResult<Vec<Job>> {
+        let c = self.c();
+        let mut st = c
+            .prepare(&format!("SELECT {JOB_COLS} FROM jobs WHERE archived = ?1 ORDER BY id DESC LIMIT ?2"))
+            .map_err(err)?;
+        let rows = st.query_map(params![archived as i64, limit], row_job).map_err(err)?;
+        rows.collect::<Result<_, _>>().map_err(err)
+    }
+
+    pub fn archived_jobs_count(&self) -> DbResult<i64> {
+        self.c().query_row("SELECT COUNT(*) FROM jobs WHERE archived = 1", [], |r| r.get(0)).map_err(err)
+    }
+
+    /// Move prints to the archive or back. Nothing else about them changes.
+    pub fn set_jobs_archived(&self, ids: &[i64], archived: bool) -> DbResult<()> {
+        let mut c = self.c();
+        let tx = c.transaction().map_err(err)?;
+        for id in ids {
+            let status: Option<String> =
+                tx.query_row("SELECT status FROM jobs WHERE id = ?1", params![id], |r| r.get(0)).optional().map_err(err)?;
+            match status.as_deref() {
+                None => return Err("Druck nicht gefunden".into()),
+                Some("running") if archived => return Err("Ein laufender Druck lässt sich erst archivieren, wenn er fertig ist".into()),
+                _ => {}
+            }
+            tx.execute("UPDATE jobs SET archived = ?2 WHERE id = ?1", params![id, archived as i64]).map_err(err)?;
+        }
+        tx.commit().map_err(err)
+    }
+
     pub fn usages(&self, job_id: i64) -> DbResult<Vec<Usage>> {
         let c = self.c();
         let mut st = c
@@ -1630,6 +1665,23 @@ mod tests {
         assert_eq!(normalize_color("#FF0000FF").as_deref(), Some("#FF0000"));
         assert_eq!(normalize_color("rot"), None);
         assert_eq!(normalize_color("aaaaa€"), None, "8 bytes, but no 6 characters");
+    }
+
+    #[test]
+    fn prints_go_to_the_archive_and_back() {
+        let db = Db::open_memory();
+        let test = db.create_job("u1", "test.gcode", None).unwrap();
+        db.finish_job(test, "finished").unwrap();
+        let running = db.create_job("u1", "vase.gcode", None).unwrap();
+        let ids = |a| db.jobs_archived(a, 10).unwrap().iter().map(|j| j.id).collect::<Vec<_>>();
+        assert!(db.set_jobs_archived(&[test, running], true).is_err(), "a running print stays in the list");
+        assert_eq!(ids(false), [running, test], "nothing is archived if one of them fails");
+        db.set_jobs_archived(&[test], true).unwrap();
+        assert_eq!((ids(false), ids(true)), (vec![running], vec![test]));
+        assert_eq!(db.jobs(10).unwrap().len(), 2);
+        assert_eq!(db.archived_jobs_count().unwrap(), 1);
+        db.set_jobs_archived(&[test], false).unwrap();
+        assert_eq!(ids(false), [running, test]);
     }
 
     /// An old SQLite database is taken over into an empty PostgreSQL database

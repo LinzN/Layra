@@ -174,5 +174,9 @@ mod tests {
         let p = db.finished_prints_grams(1800.0).unwrap();
         assert_eq!(p.len(), 2);
         assert_eq!(p[0], Print { seconds: 7200.0, grams_per_toolhead: vec![60.0] });
+        // archived prints still count
+        let ids: Vec<i64> = db.jobs(10).unwrap().iter().map(|j| j.id).collect();
+        db.set_jobs_archived(&ids, true).unwrap();
+        assert_eq!(db.finished_prints_grams(1800.0).unwrap(), p);
     }
 }

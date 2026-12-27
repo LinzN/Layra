@@ -43,7 +43,8 @@ A token has one of two scopes:
 | `GET/POST /api/filament-types` | filament types (templates) with stock / add one |
 | `PUT/DELETE /api/filament-types/{id}` | edit / delete a filament type (spools stay) |
 | `POST /api/assign` | `{"printer":"u1","toolhead":0,"spool_id":3}` |
-| `GET /api/jobs?limit=200` | prints with usage and costs |
+| `GET /api/jobs?limit=200` | prints with usage and costs, archived ones included; `archived=true` or `false` gives only those |
+| `PUT /api/jobs/archive` | `{"ids": [3, 4], "archived": true}` moves prints to the archive, `false` brings them back |
 | `POST /api/jobs/manual` | enter a print by hand (`name`, `printer`, `date`, `hours`, `filaments`, optional `order_id`) |
 | `PUT/DELETE /api/jobs/{id}` | note / delete (credits the filament back) |
 | `PUT /api/usages/{id}` | `{"spool_id": 3}`: move usage to another spool |

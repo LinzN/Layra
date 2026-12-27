@@ -286,7 +286,8 @@ Fährst du mit der Maus über die Kosten, siehst du die Aufteilung: **F** Filame
 - **Modell**: Druck mit einem Modell aus der Bibliothek verknüpfen (siehe Modelle). Drucke, deren Datei so heißt wie ein Modell, verknüpft Layra von selbst. Das verknüpfte Modell steht mit kleinem Bild unter dem Dateinamen; ein Klick darauf ändert oder entfernt die Verknüpfung.
 - **Notiz**: z. B. Kundenname oder Zweck.
 - **+ Auftrag**: Druck in einen bestehenden oder neuen Auftrag übernehmen. **Nur zuordnen** passt, wenn der Auftrag schon eine Position dafür hat: Preis und Positionen bleiben, der Druck zählt für den Ablauf und die echten Kosten. **Als neue Position** trägt ihn mit dem Preisvorschlag ein. Ein Druck kann nur zu einem Auftrag gehören. Ist er schon zugeordnet, steht hier die Auftragsnummer als Link. Meistens musst du hier nichts tun, weil Layra den Auftrag am Dateinamen erkennt (siehe Aufträge → Drucke und Aufträge).
-- **Löschen**: entfernt den Druck. Das Filament wird den Spulen wieder gutgeschrieben.
+- **Archivieren**: nimmt alte Drucke, z. B. Testdrucke, aus der Liste. Mehrere auf einmal hakst du links an und klickst oben auf **Archivieren**. Es ändert sich nur die Anzeige: Filament, Kosten und die gelernten Werte (Stromverbrauch, Druckgeschwindigkeit) bleiben genau gleich. Archivierte Drucke stehen auch nicht mehr in der Auswahl beim Auftrag und nicht mehr unter „Zu tun“. Mit dem Haken **Archiv** oben rechts siehst du sie, **Zurückholen** macht es rückgängig. Die Kennzahlen oben gelten immer für die Liste, die du gerade siehst.
+- **Löschen**: entfernt den Druck ganz, auch aus den Kosten und den gelernten Werten. Das Filament wird den Spulen wieder gutgeschrieben.
 
 ### Manueller Druck
 

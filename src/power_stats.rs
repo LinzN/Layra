@@ -333,6 +333,13 @@ mod tests {
         let r = calculate(&db, &req, &crate::calc::Settings::default());
         assert!((r.energy_kwh - 1.05).abs() < 1e-6, "{r:?}");
         assert_eq!(r.printer_basis, "U1, PETG, 3 Drucke");
+        // archived prints still count, and their filament stays booked
+        let used = db.spools(true).unwrap()[0].used_g;
+        let ids: Vec<i64> = db.jobs(10).unwrap().iter().map(|j| j.id).collect();
+        db.set_jobs_archived(&ids, true).unwrap();
+        assert_eq!(calculate(&db, &req, &crate::calc::Settings::default()).printer_basis, "U1, PETG, 3 Drucke");
+        assert!((calculate(&db, &req, &crate::calc::Settings::default()).energy_kwh - 1.05).abs() < 1e-6);
+        assert_eq!(db.spools(true).unwrap()[0].used_g, used);
         // a heater power given by hand wins
         let r = calculate(&db, &crate::calc::CalcRequest { heater_w: Some(0.0), ..req }, &crate::calc::Settings::default());
         assert!((r.energy_kwh - 0.45).abs() < 1e-6, "{r:?}");
