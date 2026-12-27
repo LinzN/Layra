@@ -945,6 +945,15 @@ impl Db {
         Ok(())
     }
 
+    /// Weight of the spool without filament.
+    pub fn set_empty_weight(&self, id: i64, grams: f64) -> DbResult<()> {
+        if !grams.is_finite() || grams < 0.0 {
+            return Err("Ungültiges Gewicht der leeren Rolle".into());
+        }
+        self.c().execute("UPDATE spools SET empty_spool_g = ?1 WHERE id = ?2", params![grams, id]).map_err(err)?;
+        Ok(())
+    }
+
     /// Correct the remaining weight (e.g. after weighing the spool).
     pub fn set_remaining(&self, id: i64, remaining_g: f64) -> DbResult<()> {
         let c = self.c();
@@ -2013,6 +2022,9 @@ mod tests {
         let s = get(id);
         assert!(!s.sealed && (s.remaining_g() - 23.0).abs() < 1e-9 && (s.price_per_g() - 0.013).abs() < 1e-12);
         assert!(db.create_spools(&SpoolInput { initial_g: 500.0, remaining_g: Some(501.0), ..pla_red() }).is_err());
+        db.set_empty_weight(id, 180.0).unwrap();
+        assert_eq!(get(id).empty_spool_g, 180.0);
+        assert!(db.set_empty_weight(id, -1.0).is_err());
         // editing without the field keeps what was used
         db.update_spool(id, &SpoolInput { initial_g: 1000.0, price: 13.0, ..pla_red() }).unwrap();
         assert!((get(id).remaining_g() - 23.0).abs() < 1e-9);

@@ -45,7 +45,7 @@ A token has one of two scopes:
 | `GET /api/overview` | printers, live state, toolheads with spools |
 | `GET/POST /api/spools` | inventory incl. summary / add spools (`count`, `sealed`: default true, `remaining_g` of an opened spool) |
 | `PUT/DELETE /api/spools/{id}` | edit / delete a spool (`sealed`, `remaining_g` left out = unchanged) |
-| `POST /api/spools/{id}/remaining` | `{"remaining_g": 420}` or `{"gross_g": 580}` |
+| `POST /api/spools/{id}/remaining` | `{"remaining_g": 420}` or `{"gross_g": 580}`, optional `empty_spool_g` |
 | `POST /api/spools/{id}/full-weight` | `{"initial_g": 1000}`: correct the weight of the full spool, the rest stays |
 | `GET/POST /api/filament-types` | filament types (templates) with stock / add one |
 | `PUT/DELETE /api/filament-types/{id}` | edit / delete a filament type (spools stay) |

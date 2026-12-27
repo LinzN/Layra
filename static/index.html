@@ -1175,7 +1175,7 @@ const typeFields = (v, mats) => `
     <label class="f">Farbe<span class="row"><input type="color" name="color_hex" value="${esc(v.color_hex)}"><input name="color_hex_txt" value="${esc(v.color_hex)}" style="width:100px" pattern="#?[0-9a-fA-F]{6}"></span></label>
     <label class="f">Filament netto (g) *<input type="number" name="initial_g" min="1" step="1" required value="${v.initial_g}"></label>
     <label class="f">Kaufpreis (€) *<input type="number" name="price" min="0" step="0.01" required value="${v.price}"></label>
-    <label class="f">Leerspule (g)<input type="number" name="empty_spool_g" min="0" step="1" value="${v.empty_spool_g}" title="Für das Nachwiegen"></label>
+    <label class="f">Leerrolle (g)<input type="number" name="empty_spool_g" min="0" step="1" value="${v.empty_spool_g}" title="Für das Nachwiegen"></label>
     <label class="f">Durchmesser (mm)<input type="number" name="diameter" min="0.5" step="0.05" value="${v.diameter}"></label>`;
 
 function bindColor(f) {
@@ -1221,8 +1221,9 @@ async function spoolDialog(sp, preset = null, types = null) {
   const rest = sp ? String(Math.round(sp.remaining_g * 10) / 10) : "";
   const restField = `<label class="f" id="restRow">Noch drauf (g)${sp ? "" : " *"}<input type="number" name="rest" min="0" step="any" value="${rest}" placeholder="aktueller Rest"></label>`;
   const body = `<div class="form">
-    ${!sp ? `<label class="f">Zustand<select name="status"><option value="sealed">neu, geschlossen</option><option value="open">gebraucht, angebrochen</option></select></label>${restField}
-      <div class="wide small muted" id="usedHint">Gewicht und Kaufpreis unten gelten für die volle, neue Spule. Den Rest trägst du nur bei „Noch drauf“ ein.</div>` : ""}
+    ${!sp ? `<label class="f">Zustand<select name="status"><option value="sealed">neu, geschlossen</option><option value="open">gebraucht, angebrochen</option></select></label>
+      <label class="f" id="grossRow">Gesamtgewicht mit Rolle (g)<input type="number" name="gross" min="0" step="any" placeholder="von der Waage"></label>${restField}
+      <div class="wide small muted" id="usedHint">Wieg die Rolle und trag das Gesamtgewicht ein, Layra zieht die Leerrolle ab. Du kannst den Rest auch direkt eintragen. Gewicht und Kaufpreis unten gelten für die volle, neue Spule.</div>` : ""}
     ${!sp && types.length ? `<label class="f wide">Filamenttyp<select name="ftype"><option value="">— ohne Vorlage —</option>${types.map((t) => `<option value="${t.id}" ${preset && preset.id === t.id ? "selected" : ""}>${esc(t.label)} · ${grams(t.initial_g)} · ${eur(t.price)}</option>`).join("")}</select></label>` : ""}
     <label class="f">Material *<input name="material" list="mats" required value="${esc(v.material)}"></label>
     <datalist id="mats">${mats.map((m) => `<option value="${esc(m.name)}">`).join("")}</datalist>
@@ -1232,8 +1233,8 @@ async function spoolDialog(sp, preset = null, types = null) {
     <label class="f">Farbe<span class="row"><input type="color" name="color_hex" value="${esc(v.color_hex)}"><input name="color_hex_txt" value="${esc(v.color_hex)}" style="width:100px" pattern="#?[0-9a-fA-F]{6}"></span></label>
     <label class="f">Volle Spule, Filament (g) *<input type="number" name="initial_g" min="1" step="any" required value="${v.initial_g}" title="So viel ist auf der neuen, vollen Spule. Danach rechnet Layra den Preis pro kg"></label>
     <label class="f">Kaufpreis volle Spule (€) *<input type="number" name="price" min="0" step="0.01" required value="${v.price}"></label>
-    <label class="f">Leerspule (g)<input type="number" name="empty_spool_g" min="0" step="1" value="${v.empty_spool_g}" title="Für das Nachwiegen"></label>
-    <label class="f">Durchmesser (mm)<input type="number" name="diameter" min="0.5" step="0.05" value="${v.diameter}"></label>
+    <label class="f" id="emptyRow">Leerrolle (g)<input type="number" name="empty_spool_g" min="0" step="1" value="${v.empty_spool_g}" title="Für das Nachwiegen"></label>
+    <label class="f" id="diaRow">Durchmesser (mm)<input type="number" name="diameter" min="0.5" step="0.05" value="${v.diameter}"></label>
     <label class="f">Kaufdatum<input type="date" name="purchased" value="${esc(v.purchased || "")}"></label>
     <label class="f">Lagerort<input name="location" placeholder="z. B. Regal 2" value="${esc(v.location)}"></label>
     ${sp ? `<label class="f">Status<select name="status"><option value="sealed" ${sp.sealed ? "selected" : ""} ${sp.assigned ? "disabled" : ""}>geschlossen</option><option value="open" ${sp.sealed ? "" : "selected"}>angebrochen</option><option value="archived" ${sp.archived ? "selected" : ""}>archiviert (aufgebraucht)</option></select></label>`
@@ -1267,6 +1268,10 @@ async function spoolDialog(sp, preset = null, types = null) {
     if (sp) { await api(`/spools/${sp.id}`, { method: "PUT", body: read() }); toast("Gespeichert"); }
     else {
       const f = $("#dlgForm");
+      const used = f.elements.status.value !== "sealed", empty = +f.elements.empty_spool_g.value || 0;
+      // remember the weight of the empty spool for the next one of this type
+      const t = f.elements.ftype && types.find((x) => x.id === +f.elements.ftype.value);
+      if (used && empty > 0 && t && !t.empty_spool_g) await api(`/filament-types/${t.id}`, { method: "PUT", body: { ...t, empty_spool_g: empty } });
       if (f.elements.save_type && f.elements.save_type.checked && !(f.elements.ftype && f.elements.ftype.value)) await api("/filament-types", { method: "POST", body: readType(f) });
       const r = await api("/spools", { method: "POST", body: read() }); toast(r.ids.length > 1 ? `${r.ids.length} Spulen eingepflegt` : "Spule eingepflegt");
     }
@@ -1278,8 +1283,20 @@ async function spoolDialog(sp, preset = null, types = null) {
   const showRest = () => {
     const used = f.elements.status.value !== "sealed";
     $("#restRow").style.display = used ? "" : "none";
-    if (!sp) { $("#usedHint").style.display = used ? "" : "none"; f.elements.rest.required = used; }
+    if (!sp) { $("#usedHint").style.display = used ? "" : "none"; f.elements.rest.required = used;
+      $("#grossRow").style.display = used ? "" : "none";
+      if (used) $("#grossRow").after($("#emptyRow")); else $("#diaRow").before($("#emptyRow")); }
   };
+  // weight on the scale minus the empty spool; a new spool often has a few grams more than it says
+  const calcRest = () => {
+    const e = f.elements; if (sp || !e.gross.value) return;
+    const g = Math.round((+e.gross.value - +e.empty_spool_g.value) * 10) / 10, full = +e.initial_g.value;
+    e.rest.value = +e.empty_spool_g.value > 0 && g >= 0 ? (g > full && g <= full * 1.05 ? full : g) : "";
+  };
+  if (!sp) {
+    for (const n of ["gross", "empty_spool_g", "initial_g"]) f.elements[n].addEventListener("input", calcRest);
+    f.elements.rest.addEventListener("input", () => (f.elements.gross.value = ""));
+  }
   f.elements.status.onchange = showRest;
   showRest();
   if (f.elements.ftype) f.elements.ftype.onchange = () => {
@@ -1289,6 +1306,7 @@ async function spoolDialog(sp, preset = null, types = null) {
     const w = fromType(t);
     for (const k of ["material", "subtype", "vendor", "color_name", "initial_g", "price", "empty_spool_g", "diameter"]) f.elements[k].value = w[k];
     f.elements.color_hex.value = w.color_hex; f.elements.color_hex_txt.value = w.color_hex;
+    calcRest();
   };
   return p;
 }
@@ -1296,13 +1314,16 @@ async function spoolDialog(sp, preset = null, types = null) {
 function weighDialog(sp) {
   const body = `<p class="muted">Aktuell gebucht: <strong>${grams(sp.remaining_g)}</strong> von ${grams(sp.initial_g)} (${esc(sp.label)})</p>
     <div class="form">
-      <label class="f">Gewogen inkl. Spule (g)<input type="number" name="gross" min="0" step="1" placeholder="${sp.empty_spool_g ? "Leerspule " + sp.empty_spool_g + " g wird abgezogen" : "Leerspulengewicht fehlt"}" ${sp.empty_spool_g ? "" : "disabled"}></label>
+      <label class="f">Gesamtgewicht mit Rolle (g)<input type="number" name="gross" min="0" step="any" placeholder="von der Waage"></label>
+      <label class="f">Leerrolle (g)<input type="number" name="empty" min="0" step="any" value="${sp.empty_spool_g || ""}" placeholder="wird abgezogen"></label>
       <label class="f">oder Restfilament direkt (g)<input type="number" name="rest" min="0" step="1"></label>
     </div>`;
   return dialog("Restgewicht korrigieren", body, [{ label: "Abbrechen" }, { label: "Übernehmen", cls: "primary", submit: true, action: async () => {
     const f = $("#dlgForm"); const gross = f.elements.gross.value, rest = f.elements.rest.value;
     if (!gross && !rest) { toast("Bitte einen Wert eingeben", true); return false; }
-    await api(`/spools/${sp.id}/remaining`, { method: "POST", body: rest ? { remaining_g: +rest } : { gross_g: +gross } });
+    const empty = +f.elements.empty.value || 0;
+    if (!rest && !empty) { toast("Bitte auch das Gewicht der Leerrolle eintragen", true); return false; }
+    await api(`/spools/${sp.id}/remaining`, { method: "POST", body: { ...(rest ? { remaining_g: +rest } : { gross_g: +gross }), empty_spool_g: empty } });
     toast("Restgewicht aktualisiert"); route();
   }}]);
 }

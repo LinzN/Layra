@@ -851,15 +851,26 @@ struct RemainingInput {
     remaining_g: Option<f64>,
     /// Weight on the scale incl. empty spool.
     gross_g: Option<f64>,
+    /// Weight of the empty spool, stored with it. Missing = the one it has.
+    empty_spool_g: Option<f64>,
 }
 
 async fn set_remaining(State(st): State<AppState>, Path(id): Path<i64>, Json(r): Json<RemainingInput>) -> ApiResult<Value> {
     let spool = st.db.spool(id)?.ok_or_else(|| "Spule nicht gefunden".to_string())?;
     let remaining = match (r.remaining_g, r.gross_g) {
         (Some(g), _) => g,
-        (None, Some(gross)) => gross - spool.empty_spool_g,
+        (None, Some(gross)) => {
+            let empty = r.empty_spool_g.unwrap_or(spool.empty_spool_g);
+            if gross < empty {
+                return Err("Das Gesamtgewicht ist kleiner als die leere Rolle".to_string().into());
+            }
+            gross - empty
+        }
         _ => return Err("remaining_g oder gross_g angeben".to_string().into()),
     };
+    if let Some(g) = r.empty_spool_g {
+        st.db.set_empty_weight(id, g)?;
+    }
     st.db.set_remaining(id, remaining)?;
     Ok(Json(json!({ "ok": true })))
 }
