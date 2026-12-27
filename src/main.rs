@@ -23,6 +23,7 @@ mod etsy;
 mod etsy_orders;
 mod etsy_products;
 mod filament_types;
+mod finance;
 mod guard;
 mod inventory;
 mod invoice;

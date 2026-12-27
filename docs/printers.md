@@ -25,8 +25,8 @@ Layra.
 |----------------------------|--------|------------------------------------------------------------------------|
 | `chamberHeaterPower`       | number | current power in W, preferred, integrated over time                   |
 | `chamberHeaterOn`          | bool   | heater on/off, the rated power set per printer in the UI is used      |
-| `chamberHeaterTemperature` | number | shown on the overview (optional)                                       |
-| `chamberHeaterTarget`      | number | shown on the overview (optional)                                       |
+| `chamberHeaterTemperature` | number | shown on the printers page (optional)                                       |
+| `chamberHeaterTarget`      | number | shown on the printers page (optional)                                       |
 
 The Panda Breath does not report its power, and snapmaker2mqtt only knows whether it is switched to heating (auto
 mode: while the bed target is at or above the heater threshold). Layra then counts the rated power you enter per
@@ -75,7 +75,7 @@ Templates for the common firmwares:
 Only energy while a job of that printer runs is booked. With a counter, the difference between two messages is used
 (resets are ignored); with power only, the last power value is integrated over time (gaps capped at 15 minutes; with
 Tasmota a counter is recommended, its default telemetry interval is 5 minutes). Prints with meter data show the
-measured kWh and the average printer power in the print history; the overview shows the current power.
+measured kWh and the average printer power in the print history; the printers page shows the current power.
 
 ## AnkerMake / eufyMake printers (eufymake2mqtt)
 
@@ -91,7 +91,7 @@ display name and power value in the settings like any other printer.
 | 1003 / 1004 | nozzle / bed temperature                                                |
 | 1052        | layers                                                                  |
 
-- The printers have one toolhead and no RFID: choose the loaded spool on the overview page once. It stays assigned, and
+- The printers have one toolhead and no RFID: choose the loaded spool on the printers page once. It stays assigned, and
   when a print starts without an assignment Layra takes the spool last used on that printer again.
 - Filament comes from `filamentUsed` (with `filamentUnit`) of the 1001 message. A value that stays constant during the
   print is treated as the total of the file and booked along the progress; a growing value is booked as it is. If your

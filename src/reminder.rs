@@ -235,8 +235,8 @@ fn text(o: &Open, link: impl Fn(&str) -> String) -> (String, String) {
     if !rest.is_empty() {
         body += &format!("\nHier musst du nichts tun: {}.\n", rest.join(", "));
     }
-    let all = link("");
-    body += &if all.is_empty() { "\nDie ganze Liste steht in Layra auf der Übersicht unter „Zu tun“.\n".to_string() } else { format!("\nZur ganzen Liste: {all}\n") };
+    let all = link("#printers");
+    body += &if all.is_empty() { "\nDie ganze Liste steht in Layra auf der Seite „Drucker“ unter „Zu tun“.\n".to_string() } else { format!("\nZur ganzen Liste: {all}\n") };
     body += "Wie oft diese Mail kommt, stellst du in Layra unter Einstellungen › E-Mail ein.\n";
     (subject, body)
 }

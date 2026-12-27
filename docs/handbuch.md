@@ -8,7 +8,8 @@ Die Oberfläche hat diese Bereiche (oben in der Leiste):
 
 | Bereich | Wofür |
 | --- | --- |
-| Übersicht | was gerade zu tun ist, Drucker live, geladene Spulen, Kennzahlen des Monats |
+| Übersicht | Umsatz, Kosten und Gewinn im Monat oder Jahr |
+| Drucker | was gerade zu tun ist, Drucker live, geladene Spulen, Kennzahlen des Monats |
 | Lager | Spulen anlegen, Restmengen sehen, nachwiegen |
 | Inventar | fertig gedruckte Teile auf Lager, Wert, Verlauf |
 | Drucke | alle erfassten und von Hand eingetragenen Drucke mit Kosten |
@@ -164,9 +165,30 @@ Gut zu wissen:
 2. **Einstellungen → Firma & Rechnung**: deine Firmendaten, Bankverbindung und Logo (siehe unten).
 3. **Einstellungen → E-Mail**: dein Mail-Konto, damit Layra Bestätigungen, Angebote und Rechnungen verschicken kann (optional).
 4. **Lager**: deine Spulen mit Kaufpreis anlegen.
-5. Drucker einschalten. Sobald sie Daten senden, erscheinen sie in der **Übersicht** und in den Einstellungen.
+5. Drucker einschalten. Sobald sie Daten senden, erscheinen sie auf der Seite **Drucker** und in den Einstellungen.
 
 ## Übersicht
+
+Die Startseite zeigt **Umsatz**, **Kosten** und **Gewinn**. Oben schaltest du zwischen **Monat** und **Jahr** um und blätterst mit den Pfeilen. Ein Klick auf eine Zeile bei **Kosten im Einzelnen** zeigt, woraus sich der Betrag zusammensetzt. Beträge mit „~“ sind geschätzt.
+
+**Wann zählt ein Verkauf?** An dem Tag, an dem die Rechnung geschrieben ist, ohne Rechnung am Tag des Kaufs bei eBay oder Etsy. Alle Kosten dieses Verkaufs zählen am selben Tag. Stornierte Aufträge und Rechnungen zählen nicht. Was ein Käufer bei eBay zurückbekommen hat, geht vom Umsatz ab.
+
+**Diese Kosten rechnet Layra selbst:**
+
+- **Herstellung**: die Kosten der Positionen, also Filament, Strom und Verschleiß.
+- **Fehldrucke**: abgebrochene Drucke, die in keinem Auftrag stehen und nicht im Inventar sind.
+- **eBay-Verkaufsgebühren**: Provision und Fixgebühr, einmal je Verkauf.
+- **eBay-Angebotsgebühren**: Jedes Festpreisangebot kostet beim Einstellen und danach jeden Monat noch einmal, auch wenn nichts verkauft wird. Layra merkt sich, wann ein Angebot online ging, und zieht die Gebühr an jedem dieser Tage ab, bis du es beendest. Entwürfe kosten nichts. Den Betrag änderst du unter Einstellungen → eBay. Angebote, die beim Update schon online waren, zählen ab dem Update.
+- **Porto**: was dich der Versand laut Versandart kostet.
+- **Versandmaterial**: der Betrag, den du unten bei **Versandmaterial je Paket** einträgst (Karton, Polster, Klebeband, Etikett), einmal je verschicktem Verkauf. Trägst du deine Einkäufe lieber einzeln bei den eigenen Kosten ein, lass das Feld leer, sonst ist das Material doppelt drin.
+
+**Eigene Kosten**: Alles andere trägst du mit **+ Kosten eintragen** selbst ein, zum Beispiel Verpackungslizenz, Domain oder Werkzeug. Kosten können einmalig sein, jeden Monat oder jedes Jahr kommen. Layra zieht den ganzen Betrag an dem Tag ab, an dem er fällig ist. Endet ein Vertrag, trag bei **Letzter Tag** das Ende ein, dann bleiben die vergangenen Monate richtig.
+
+**Kommt noch dazu** zeigt, was bis zum Ende des Zeitraums noch fällig wird. Das ist noch nicht vom Gewinn abgezogen.
+
+Neue Spulen zählen nicht als Kosten, wenn du sie kaufst, sondern erst mit dem Teil, das daraus gedruckt und verkauft wurde. Für die Steuer (EÜR) gilt das nicht: Dort zählt, wann du bezahlt hast.
+
+## Drucker
 
 Ganz oben steht **Zu tun**: alles, was bei deinen Aufträgen gerade auf dich wartet, das Dringendste zuerst (siehe Aufträge → Zu tun). Ist nichts offen, fehlt die Karte.
 
@@ -224,7 +246,7 @@ Leere Spulen setzt du über **Bearbeiten → Status** auf **archiviert (aufgebra
 
 ### Filamenttrockner
 
-Über den Knopf **Trockner** im Lager kommst du zu deinen Filamenttrocknern (z. B. Sunlu FilaDryer S4). Dort siehst du jeden Trockner mit seinen Spulenplätzen, die laufende Trocknung, den Verlauf aller Trocknungen und oben die Stromkosten des Monats und des Jahres. Läuft eine Trocknung, steht der Trockner auch in der **Übersicht** unter den Druckern, und im Lager hat die Spule ein Abzeichen mit dem Namen des Trockners. Nach der Trocknung steht dort „getrocknet vor … Tagen“.
+Über den Knopf **Trockner** im Lager kommst du zu deinen Filamenttrocknern (z. B. Sunlu FilaDryer S4). Dort siehst du jeden Trockner mit seinen Spulenplätzen, die laufende Trocknung, den Verlauf aller Trocknungen und oben die Stromkosten des Monats und des Jahres. Läuft eine Trocknung, steht der Trockner auch auf der Seite **Drucker** unter den Druckern, und im Lager hat die Spule ein Abzeichen mit dem Namen des Trockners. Nach der Trocknung steht dort „getrocknet vor … Tagen“.
 
 **Trockner anlegen**: **+ Trockner**, dann bei **Vorlage** z. B. „Sunlu FilaDryer S4“ wählen (4 Spulenplätze, höchstens 70 °C). Für einen anderen Trockner trägst du Name, Spulenplätze und die höchste Temperatur selbst ein.
 
@@ -234,9 +256,9 @@ Leere Spulen setzt du über **Bearbeiten → Status** auf **archiviert (aufgebra
 **Mit Druckern koppeln**: Läuft das Filament eines Druckkopfs durch den Trockner (z. B. je zwei Köpfe beider Snapmaker in den S4), koppelst du unter **Trockner bearbeiten → Kopplung mit Druckern** jeden Platz mit seinem Druckkopf. Dann gilt:
 
 - Der Platz zeigt immer, was am Drucker eingestellt ist: die zugeordnete Spule, oder, wenn keine zugeordnet ist, das Filament, das der Drucker meldet (mit „keine Spule zugeordnet“). Am Platz steht ↔ mit Drucker und Druckkopf.
-- Die Spule eines gekoppelten Platzes änderst du am Drucker (Übersicht), nicht im Trockner. Im Dialog der Trocknung sind diese Plätze deshalb gesperrt.
+- Die Spule eines gekoppelten Platzes änderst du auf der Seite Drucker, nicht im Trockner. Im Dialog der Trocknung sind diese Plätze deshalb gesperrt.
 - Jede Trocknung übernimmt die Spulen der gekoppelten Druckköpfe. Wird während einer Trocknung am Drucker eine andere Spule eingestellt, kommt sie zur Trocknung dazu.
-- In der Übersicht zeigt der Druckkopf, mit welchem Trocknerplatz er gekoppelt ist und ob der Trockner gerade trocknet.
+- Auf der Seite Drucker zeigt der Druckkopf, mit welchem Trocknerplatz er gekoppelt ist und ob der Trockner gerade trocknet.
 - Ein Druckkopf kann nur mit einem Trocknerplatz gekoppelt sein.
 
 **Trocknung ohne Messgerät**: Beim Trockner auf **Trocknung starten**, die Spulen auf die Plätze verteilen, Temperatur und Dauer eintragen. Layra schlägt beim Auswählen der Spulen Temperatur und Dauer passend zum Material vor (z. B. PLA 50 °C, PETG 65 °C, je 6 Stunden; bei gemischten Spulen die niedrigste Temperatur, und nie mehr, als der Trockner schafft). Nach der Dauer endet die Trocknung von selbst, mit **Beenden** auch früher. Ohne Dauer läuft sie, bis du sie beendest.
@@ -522,7 +544,7 @@ Ein Auftrag sammelt alles, was ein Kunde bekommt, und wird am Ende zur Rechnung.
 
 ### Zu tun
 
-Oben auf der Seite **Aufträge** und in der **Übersicht** steht, was gerade auf dich wartet: der nächste Schritt jedes Auftrags, der Kunde und, wenn es eine Frist gibt, bis wann. Ein Klick öffnet den Auftrag an der richtigen Stelle. **Geholt**, **Verpackt**, **Abgegeben** und **Geld ist da** hakst du gleich in der Liste ab. Überfälliges, fehlgeschlagene Drucke und Stornowünsche stehen vorn. Was auf den Kunden wartet oder gerade druckt, ist darunter eingeklappt. Die Zahl bei **Aufträge** in der Leiste zählt dasselbe. Sie wird rot, wenn etwas heute fällig oder schiefgegangen ist.
+Oben auf der Seite **Aufträge** und auf der Seite **Drucker** steht, was gerade auf dich wartet: der nächste Schritt jedes Auftrags, der Kunde und, wenn es eine Frist gibt, bis wann. Ein Klick öffnet den Auftrag an der richtigen Stelle. **Geholt**, **Verpackt**, **Abgegeben** und **Geld ist da** hakst du gleich in der Liste ab. Überfälliges, fehlgeschlagene Drucke und Stornowünsche stehen vorn. Was auf den Kunden wartet oder gerade druckt, ist darunter eingeklappt. Die Zahl bei **Aufträge** in der Leiste zählt dasselbe. Sie wird rot, wenn etwas heute fällig oder schiefgegangen ist.
 
 Die Frist kommt bei eBay-Bestellungen von eBay („Versand bis“), sonst rechnet Layra sie aus (Einstellungen → Automatik).
 
@@ -888,15 +910,15 @@ Der Kunde kann den Stand seiner Anfrage im Shop mit Auftragsnummer und E-Mail-Ad
 
 Drucker erscheinen automatisch, sobald sie Daten senden. Du kannst ihnen einen **Anzeigenamen**, eine eigene **Leistung** und die **Nennleistung einer Bauraumheizung** geben. Ein Drucker, den es nicht mehr gibt, lässt sich entfernen (die Drucke bleiben).
 
-**Aktives Cover**: Hat der Drucker ein aktives Cover eingebaut (z. B. das Gehäuse beim Snapmaker), setze den Haken, solange es eingebaut ist. snapmaker2mqtt meldet das Cover nicht, deshalb stellst du es hier ein. Jeder neue Druck merkt sich, ob er mit Cover lief. In der Liste **Drucke** steht dann „Cover“, und über **Notiz** kannst du es für einen einzelnen Druck nachträglich ändern. Unter **Cover (W)** trägst du ein, wie viel Leistung das Cover zusätzlich braucht. Diesen Wert rechnet Layra nur bei Drucken ohne Messgerät dazu, ein Messgerät misst das Cover ohnehin mit. In der Übersicht zeigt die Druckerkarte ein „Cover“-Abzeichen.
+**Aktives Cover**: Hat der Drucker ein aktives Cover eingebaut (z. B. das Gehäuse beim Snapmaker), setze den Haken, solange es eingebaut ist. snapmaker2mqtt meldet das Cover nicht, deshalb stellst du es hier ein. Jeder neue Druck merkt sich, ob er mit Cover lief. In der Liste **Drucke** steht dann „Cover“, und über **Notiz** kannst du es für einen einzelnen Druck nachträglich ändern. Unter **Cover (W)** trägst du ein, wie viel Leistung das Cover zusätzlich braucht. Diesen Wert rechnet Layra nur bei Drucken ohne Messgerät dazu, ein Messgerät misst das Cover ohnehin mit. Auf der Seite Drucker zeigt die Druckerkarte ein „Cover“-Abzeichen.
 
-Mit den Pfeilen **↑** und **↓** in der Spalte **Reihenfolge** legst du fest, in welcher Reihenfolge die Drucker in der Übersicht erscheinen. Die Änderung gilt sofort. Neue Drucker kommen ans Ende.
+Mit den Pfeilen **↑** und **↓** in der Spalte **Reihenfolge** legst du fest, in welcher Reihenfolge die Drucker auf der Seite Drucker erscheinen. Die Änderung gilt sofort. Neue Drucker kommen ans Ende.
 
 ### Strommessgeräte
 
 Statt die Leistung zu schätzen, kann Layra den echten Verbrauch einer smarten Steckdose nehmen (Tasmota, Shelly, Zigbee2MQTT). Wähle pro Drucker eine **Vorlage**, ersetze im Topic den Gerätenamen und speichere. Gezählt wird nur, solange ein Druck läuft. Das Messgerät eines Filamenttrockners trägst du beim Trockner ein (Lager → Trockner).
 
-Unter jedem Drucker steht eine zweite Zeile **↳ Bauraumheizung**. Hat die Heizung (z. B. Panda Breath) ein eigenes Messgerät, trägst du es dort ein. Dann zählt Layra den gemessenen Verbrauch der Heizung statt der Nennleistung, und die Karte in der Übersicht zeigt die Watt der Heizung. Es gibt drei Fälle:
+Unter jedem Drucker steht eine zweite Zeile **↳ Bauraumheizung**. Hat die Heizung (z. B. Panda Breath) ein eigenes Messgerät, trägst du es dort ein. Dann zählt Layra den gemessenen Verbrauch der Heizung statt der Nennleistung, und die Karte auf der Seite Drucker zeigt die Watt der Heizung. Es gibt drei Fälle:
 
 | Aufbau | Was du einträgst |
 |---|---|
@@ -1106,9 +1128,10 @@ Unter der Karte steht, wann Layra zuletzt Bestellungen und Verkäufe abgerufen h
 
 - **Verkäuferkonto**: *gewerblich* setzt die eBay.de-Gebühren seit 1. Juli 2026 ein: **14 %** Verkaufsprovision auf den Gesamtbetrag inkl. Versand (z. B. Verschiedenes, Bastel- & Künstlerbedarf, Möbel & Wohnen; Garten & Terrasse und Heimwerker 13 %) plus **0,35 €** je Bestellung, über 10 € **0,45 €**. *privat* setzt alles auf 0, private Verkäufer in Deutschland zahlen keine Verkaufsgebühren.
 - Die Werte kannst du ändern, zum Beispiel wenn deine Kategorie einen anderen Satz hat oder eBay die Gebühren ändert. Darunter siehst du, was eine Bestellung über 20 € kosten würde.
-- eBay.de berechnet Verkäufern in Deutschland die Gebühren inkl. Umsatzsteuer, du trägst also die Beträge von eBay ein, ohne etwas aufzuschlagen.
+- **Angebotsgebühr je Monat**: ohne eBay-Shop **0,35 €** je Festpreisangebot, beim Einstellen und bei jeder monatlichen Verlängerung. Layra zieht sie in der Übersicht ab, nicht beim einzelnen Auftrag.
+- **Umsatzsteuer auf die Gebühren**: schlägt den Prozentsatz auf alle Werte auf. Trag **19** ein, wenn auf deiner eBay-Abrechnung die Umsatzsteuer dazukommt, und **0**, wenn sie in den Beträgen schon drin ist. eBay schreibt dazu Verschiedenes, sicher weißt du es mit der ersten Abrechnung.
 - **Alles läuft über eBay** (Standard an): Layra schätzt die Gebühr bei jedem Auftrag und zieht sie vom Gewinn ab, auch bevor er bei eBay steht, zum Beispiel bei einer frischen Shop-Anfrage. Grundlage ist die Summe des Auftrags; hat er keine Versandposition, rechnet Layra die günstigste Versandart dazu (der Käufer zahlt den Versand bei eBay). In der Artikelliste gilt das für alle Artikel. Stornierte Aufträge zählen keine Gebühr. Ausgeschaltet nur bei eBay-Bestellungen und laufenden eBay-Angeboten.
-- Bei eBay-Bestellungen nimmt Layra die echten Gebühren, sobald eBay sie mit der Bestellung meldet. Angebotsgebühren, Zusatzoptionen und Auslandsgebühren rechnet Layra nicht mit.
+- Bei eBay-Bestellungen nimmt Layra die echten Gebühren, sobald eBay sie mit der Bestellung meldet. Zusatzoptionen und Auslandsgebühren rechnet Layra nicht mit.
 - In der Artikelliste zeigt die Spalte **Gewinn** bei Artikeln auf eBay den Gewinn nach den geschätzten Gebühren (auf Preis + Versandart).
 
 ### Etsy
@@ -1211,7 +1234,7 @@ Alle Preise sind ohne Umsatzsteuer (Kleinunternehmerregelung).
 ## Drucker-Anbindung
 
 - **Snapmaker U1** über snapmaker2mqtt. Verbrauch pro Druckkopf, RFID-Erkennung der Spulen, optional Panda-Breath-Werte.
-- **AnkerMake M5 / M5C** über eufymake2mqtt. Ein Druckkopf, kein RFID: Spule beim ersten Mal in der Übersicht wählen, danach nimmt Layra sie automatisch wieder. Ausgeschaltete Drucker senden nichts. Sie gelten nach 10 Minuten ohne Nachricht als aus, ein laufender Druck wird nach 20 Minuten Funkstille abgeschlossen.
+- **AnkerMake M5 / M5C** über eufymake2mqtt. Ein Druckkopf, kein RFID: Spule beim ersten Mal auf der Seite Drucker wählen, danach nimmt Layra sie automatisch wieder. Ausgeschaltete Drucker senden nichts. Sie gelten nach 10 Minuten ohne Nachricht als aus, ein laufender Druck wird nach 20 Minuten Funkstille abgeschlossen.
 - **Alle anderen Drucker**: als **manueller Druck** eintragen.
 
 Wenn deine eufymake2mqtt-Installation unter einem anderen Topic sendet (z. B. `ankermake2mqtt/…`), trage es in der config.yml unter `eufymake.topic` ein.

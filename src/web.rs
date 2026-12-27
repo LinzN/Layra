@@ -85,6 +85,10 @@ pub fn router(state: AppState) -> Router {
         .route("/health", get(health))
         .route("/status", get(system_status))
         .route("/overview", get(overview))
+        .route("/finance", get(get_finance))
+        .route("/finance-settings", put(put_finance_settings))
+        .route("/expenses", post(create_expense))
+        .route("/expenses/{id}", put(update_expense).delete(delete_expense))
         .route("/spools", get(list_spools).post(create_spools))
         .route("/spools/{id}", put(update_spool).delete(delete_spool))
         .route("/spools/{id}/remaining", post(set_remaining))
@@ -855,6 +859,39 @@ async fn assign(State(st): State<AppState>, Json(a): Json<AssignInput>) -> ApiRe
         None => 0.0,
     };
     Ok(Json(json!({ "ok": true, "backfilled_g": backfilled })))
+}
+
+// ---------- revenue and costs ----------
+
+#[derive(Deserialize)]
+struct FinanceQuery {
+    /// "2027-01" or "2027", default this month.
+    period: Option<String>,
+}
+
+async fn get_finance(State(st): State<AppState>, Query(q): Query<FinanceQuery>) -> ApiResult<Value> {
+    let today = chrono::Local::now().date_naive();
+    let period = q.period.unwrap_or_else(|| today.format("%Y-%m").to_string());
+    Ok(Json(crate::finance::summary(&st.db, &period, today)?))
+}
+
+async fn put_finance_settings(State(st): State<AppState>, Json(s): Json<crate::finance::FinanceSettings>) -> ApiResult<Value> {
+    st.db.save_finance_settings(&s)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn create_expense(State(st): State<AppState>, Json(e): Json<crate::finance::ExpenseInput>) -> ApiResult<Value> {
+    Ok(Json(json!({ "id": st.db.create_expense(&e)? })))
+}
+
+async fn update_expense(State(st): State<AppState>, Path(id): Path<i64>, Json(e): Json<crate::finance::ExpenseInput>) -> ApiResult<Value> {
+    st.db.update_expense(id, &e)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn delete_expense(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    st.db.delete_expense(id)?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 // ---------- overview ----------
@@ -3614,10 +3651,10 @@ async fn sync_ebay_orders(State(st): State<AppState>) -> ApiResult<Value> {
 
 /// Fee settings of the marketplaces, for the fee preview in the article dialog.
 async fn get_fees(State(st): State<AppState>) -> ApiResult<Value> {
-    let e = st.db.ebay_settings();
+    let c = st.db.ebay_settings().channel_fees();
     let t = st.db.etsy_settings();
     Ok(Json(json!({
-        "ebay": { "percent": e.fee_percent, "fixed": e.fee_fixed, "fixed_high": e.fee_fixed_high, "fixed_limit": e.fee_fixed_limit },
+        "ebay": { "percent": c.rate * 100.0, "fixed": c.fixed, "fixed_high": c.fixed_high, "fixed_limit": c.limit },
         "etsy": { "transaction": t.fee_transaction, "payment_percent": t.fee_payment_percent, "payment_fixed": t.fee_payment_fixed,
                   "listing": t.fee_listing, "regulatory": t.fee_regulatory, "vat": t.fee_vat },
     })))

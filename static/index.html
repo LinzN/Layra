@@ -310,6 +310,16 @@ dialog .db { padding: 20px 22px; }
 dialog .df { padding: 14px 22px; border-top: 1px solid var(--line); background: var(--panel2); display: flex; justify-content: flex-end; gap: 8px; border-radius: 0 0 18px 18px; }
 #toast { position: fixed; inset: auto 24px calc(24px + env(safe-area-inset-bottom)) auto; margin: 0; border: 0; background: #141b35; color: #fff; padding: 12px 18px; border-radius: var(--radius-in); box-shadow: 0 8px 24px rgba(15,23,42,.2); opacity: 0; transform: translateY(10px); transition: .2s; pointer-events: none; z-index: 100; max-width: min(420px, calc(100vw - 48px)); }
 #toast.show { opacity: 1; transform: none; }
+.finhint { background: #fff7e6; color: #7c3a06; border-radius: 10px; padding: 9px 14px; margin-bottom: 8px; }
+.fincols { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 16px; align-items: start; margin-top: 16px; } .finside { display: grid; gap: 16px; }
+.fincols h3 { margin-top: 0; }
+.fin { border-top: 1px solid var(--line); } .fin summary, .finhead { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 10px 0; } .fin summary { cursor: pointer; }
+.fin summary::before, .finhead::before { content: "›"; width: 10px; color: var(--muted); transition: transform .15s; } .fin[open] summary::before { transform: rotate(90deg); } .finhead::before { visibility: hidden; }
+.fin summary > span:first-child, .finhead > span:first-child { flex: 1; min-width: 0; } .fin summary .small, .finhead .small { display: block; } .fin.none { opacity: .6; }
+.fine { display: grid; grid-template-columns: 84px minmax(0, 1fr) auto; gap: 12px; padding: 5px 0; font-size: 13.5px; overflow-wrap: anywhere; } .fin .fine { padding-left: 24px; } .fin .fine:last-child { padding-bottom: 12px; }
+.finsum { display: flex; justify-content: space-between; border-top: 2px solid var(--line); padding: 12px 0; font-weight: 700; }
+.fin .num, .fine .num, .finsum .num { white-space: nowrap; font-variant-numeric: tabular-nums; }
+@media (max-width: 900px) { .fincols { grid-template-columns: minmax(0, 1fr); } }
 #toast.err { background: var(--bad); }
 .chips { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
 .chip { background: var(--pane); box-shadow: var(--shadow); border-radius: 8px; padding: 4px 12px; font-size: 13px; }
@@ -345,6 +355,7 @@ dialog .df { padding: 14px 22px; border-top: 1px solid var(--line); background: 
     </div>
     <nav id="nav">
       <a href="#overview" data-v="overview">Übersicht</a>
+      <a href="#printers" data-v="printers">Drucker</a>
       <a href="#stock" data-v="stock">Lager</a>
       <a href="#inventory" data-v="inventory">Inventar</a>
       <a href="#jobs" data-v="jobs">Drucke</a>
@@ -698,7 +709,109 @@ function stocked(r) {
   toast(r.ebay_error ? "Eingelagert, aber eBay: " + r.ebay_error : `Eingelagert, jetzt ${r.stock} auf Lager.${to}`, !!r.ebay_error);
 }
 
-// ---------- overview ----------
+// ---------- overview: revenue, costs, profit ----------
+const monthName = (p) => (p.length === 4 ? p : new Date(p + "-01T12:00").toLocaleDateString("de-DE", { month: "long", year: "numeric" }));
+const every = { einmalig: "einmalig", monatlich: "jeden Monat", jaehrlich: "jedes Jahr" };
+// costs many shops have, to start with
+const costIdeas = [["Verpackungslizenz", "jaehrlich"], ["Domain und Server", "monatlich"], ["Steuerberater", "jaehrlich"], ["Werkzeug und Ersatzteile", "einmalig"]];
+let finPeriod = "";
+views.overview = async () => {
+  const view = $("#view"), now = today().slice(0, 7);
+  const r = await api("/finance?period=" + (finPeriod || now));
+  if (location.hash && location.hash !== "#overview") return;
+  const yearly = r.period.length === 4, year = r.period.slice(0, 4), last = yearly ? now.slice(0, 4) : now;
+  const step = (n) => { if (yearly) return String(+year + n); const d = new Date(r.period + "-15T12:00"); d.setMonth(d.getMonth() + n); return d.toISOString().slice(0, 7); };
+  const go = (p) => { finPeriod = p === now ? "" : p; return views.overview(); };
+  const entry = (e) => `<div class="fine"><span class="muted">${dateDe(e.date)}</span><span>${e.order_id ? `<a href="#order-${e.order_id}">${esc(e.name)}</a>` : esc(e.name || "ohne Namen")}</span><span class="num">${e.estimated ? "~" : ""}${eur(e.amount)}</span></div>`;
+  const line = (l) => {
+    const head = `<span><strong>${esc(l.title)}</strong><span class="small muted">${esc(l.hint)}</span></span><span class="num">${l.amount && l.estimated ? "~" : ""}${eur(l.amount)}</span>`;
+    return l.entries.length ? `<details class="fin"><summary>${head}</summary>${l.entries.map(entry).join("")}</details>` : `<div class="fin none"><div class="finhead">${head}</div></div>`;
+  };
+  const red = (v) => (v < 0 ? ` style="color:var(--bad)"` : "");
+  const hints = [
+    r.sandbox ? "Layra arbeitet gerade mit der eBay-Sandbox. Verkäufe und Gebühren von dort sind nur Testwerte." : "",
+    r.missing.cost ? `Bei ${r.missing.cost === 1 ? "einem Verkauf" : `${r.missing.cost} Verkäufen`} fehlen Herstellungskosten. Trag sie im Auftrag bei der Position ein, sonst ist der Gewinn zu hoch.` : "",
+    r.missing.postage ? `Bei ${r.missing.postage === 1 ? "einem Paket" : `${r.missing.postage} Paketen`} fehlt das Porto. Trag bei den <a href="#shipping">Versandarten</a> ein, was dich der Versand kostet.` : "",
+    r.sales.length && !r.settings.packaging ? "Das Versandmaterial je Paket ist noch nicht eingetragen (unten bei „Eigene Kosten“)." : "",
+  ].filter(Boolean);
+  const li = r.listings, begun = r.months.findIndex((m) => m.revenue || m.costs);
+  view.innerHTML = `
+    <div class="head"><h2>Übersicht</h2>
+      <div class="row">
+        <button class="ghost" id="finprev" title="Zurück" aria-label="Zurück">‹</button><strong id="finname">${monthName(r.period)}</strong><button class="ghost" id="finnext" title="Weiter" aria-label="Weiter" ${r.period >= last ? "disabled" : ""}>›</button>
+        <div class="filters" style="margin:0"><button id="finmonth" class="${yearly ? "" : "on"}">Monat</button><button id="finyear" class="${yearly ? "on" : ""}">Jahr</button></div>
+        <button class="primary" id="finadd">+ Kosten eintragen</button>
+      </div></div>
+    <div class="tiles">
+      <div class="tile"><div class="k">Umsatz</div><div class="v">${eur(r.revenue)}</div><div class="small muted">${r.sales.length === 1 ? "1 Verkauf" : `${r.sales.length} Verkäufe`}${r.refunds ? `, ${eur(r.refunds)} erstattet` : ""}${r.unpaid ? `, ${eur(r.unpaid)} noch offen` : ""}</div></div>
+      <div class="tile"><div class="k">Kosten</div><div class="v">${eur(r.costs)}</div><div class="small muted">${r.coming.amount ? `bis Ende ${yearly ? "des Jahres" : "des Monats"} kommen noch ${eur(r.coming.amount)} dazu` : "alles zusammen"}</div></div>
+      <div class="tile"><div class="k">Gewinn</div><div class="v"${red(r.profit)}>${eur(r.profit)}</div><div class="small muted">${r.revenue > 0 ? `${num(r.profit / r.revenue * 100, 0)} % vom Umsatz` : "Umsatz minus Kosten"}</div></div>
+    </div>
+    ${hints.map((h) => `<div class="small finhint">${h}</div>`).join("")}
+    <div class="fincols">
+      <div class="card"><h3>Kosten im Einzelnen</h3>
+        ${r.lines.map(line).join("")}
+        <div class="finsum"><span>Kosten zusammen</span><span class="num">${eur(r.costs)}</span></div>
+        ${r.coming.entries.length ? `<details class="fin"><summary><span><strong>Kommt noch dazu</strong><span class="small muted">bis ${dateDe(r.to)}, noch nicht abgezogen</span></span><span class="num muted">${eur(r.coming.amount)}</span></summary>${r.coming.entries.map(entry).join("")}</details>` : ""}
+        <p class="small muted" style="margin:12px 0 0">${r.filament_bought ? `Für neue Spulen hast du ${eur(r.filament_bought)} ausgegeben. ` : ""}Filament zählt erst als Kosten, wenn es verdruckt und verkauft ist, sonst wäre es doppelt drin.</p>
+      </div>
+      <div class="finside">
+        <div class="card"><h3>Verkäufe</h3>
+          ${r.sales.length ? r.sales.slice(0, 8).map(entry).join("") + (r.sales.length > 8 ? `<details class="fin"><summary><span class="small muted">${r.sales.length - 8} weitere</span></summary>${r.sales.slice(8).map(entry).join("")}</details>` : "") : `<div class="muted small">Noch kein Verkauf in diesem Zeitraum.</div>`}
+          ${r.open_orders.count ? `<p class="small muted" style="margin:12px 0 0">${r.open_orders.count === 1 ? "Ein laufender Auftrag" : `${r.open_orders.count} laufende Aufträge`} über ${eur(r.open_orders.value)} ${r.open_orders.count === 1 ? "zählt" : "zählen"} erst, wenn die Rechnung geschrieben ist.</p>` : ""}</div>
+        <div class="card"><h3>eBay-Angebote online</h3>
+          ${li.running ? `<div>${li.running === 1 ? "1 Angebot" : `${li.running} Angebote`} je ${eur(li.fee)}, das sind <strong>${eur(li.monthly)} im Monat</strong>, auch ohne Verkauf.</div>
+            ${li.next.length && li.fee ? `<div class="small muted" style="margin:10px 0 4px">Als Nächstes bucht eBay ab</div>${li.next.map((n) => entry({ ...n, amount: li.fee })).join("")}` : ""}`
+          : `<div class="muted small">Gerade ist kein Angebot online. Jedes kostet beim Einstellen ${eur(li.fee)} und danach jeden Monat wieder, bis du es beendest.</div>`}</div>
+      </div>
+    </div>
+    <div class="card tablewrap" style="margin-top:16px"><h3 style="padding:18px 20px 6px;margin:0">${year} nach Monaten</h3>
+      <table class="nostack"><thead><tr><th>Monat</th><th class="num">Umsatz</th><th class="num">Kosten</th><th class="num">Gewinn</th></tr></thead><tbody>
+      ${r.months.filter((m, i) => m.month <= now && (m.month >= r.period.slice(0, 7) && !yearly || begun >= 0 && i >= begun || m.month === now)).map((m) => `<tr data-month="${m.month}" style="cursor:pointer"><td>${m.month === r.period ? `<strong>${monthName(m.month)}</strong>` : monthName(m.month)}</td><td class="num">${eur(m.revenue)}</td><td class="num">${eur(m.costs)}</td><td class="num"${red(m.profit)}>${eur(m.profit)}</td></tr>`).join("")}</tbody></table></div>
+    <div class="card tablewrap" style="margin-top:16px"><div class="row" style="padding:18px 20px 6px"><h3 style="margin:0">Eigene Kosten</h3><span class="spacer"></span>
+        <label class="small row" title="Karton, Polster, Klebeband und Etikett. Layra zieht den Betrag bei jedem verschickten Verkauf ab.">Versandmaterial je Paket (€)<input type="number" id="finpack" min="0" step="0.01" value="${r.settings.packaging || ""}" placeholder="z. B. 0,80" style="width:110px"></label></div>
+      ${r.expenses.length ? `<table><thead><tr><th>Bezeichnung</th><th class="num">Betrag</th><th>Wie oft</th><th>Ab</th><th>Bis</th><th></th></tr></thead><tbody>
+        ${r.expenses.map((e) => `<tr><td><strong>${esc(e.name)}</strong>${e.note ? `<div class="small muted">${esc(e.note)}</div>` : ""}</td><td class="num">${eur(e.amount)}</td><td>${every[e.every]}</td><td>${dateDe(e.start)}</td><td>${e.until ? dateDe(e.until) : "–"}</td>
+          <td class="num"><div class="acts"><button class="ghost" data-cost="${e.id}">Bearbeiten</button><button class="ghost danger" data-uncost="${e.id}">Löschen</button></div></td></tr>`).join("")}</tbody></table>`
+      : `<div class="empty">Hier trägst du ein, was Layra nicht selbst weiß.</div>`}
+      <div class="row" style="padding:12px 20px 18px;flex-wrap:wrap"><span class="small muted">Vorlagen:</span>${costIdeas.filter(([n]) => !r.expenses.some((e) => e.name === n)).map(([n, ev]) => `<button class="small" data-idea="${n}" data-every="${ev}">${n}</button>`).join("")}</div></div>`;
+  $("#finprev").onclick = () => go(step(-1));
+  $("#finnext").onclick = () => go(step(1));
+  $("#finmonth").onclick = () => go(yearly ? (year === now.slice(0, 4) ? now : `${year}-12`) : r.period);
+  $("#finyear").onclick = () => go(year);
+  $("#finadd").onclick = () => costDialog();
+  $("#finpack").onchange = async (e) => { await api("/finance-settings", { method: "PUT", body: { ...r.settings, packaging: Math.max(0, +e.target.value || 0) } }); toast("Gespeichert"); views.overview(); };
+  view.querySelectorAll("[data-month]").forEach((tr) => (tr.onclick = () => go(tr.dataset.month)));
+  view.querySelectorAll("[data-idea]").forEach((b) => (b.onclick = () => costDialog({ name: b.dataset.idea, every: b.dataset.every })));
+  view.querySelectorAll("[data-cost]").forEach((b) => (b.onclick = () => costDialog(r.expenses.find((e) => e.id === +b.dataset.cost))));
+  view.querySelectorAll("[data-uncost]").forEach((b) => (b.onclick = async () => {
+    const e = r.expenses.find((x) => x.id === +b.dataset.uncost);
+    if (!(await confirmDlg("Kosten löschen?", `„${esc(e.name)}“ verschwindet auch aus den vergangenen Monaten.${e.every === "einmalig" ? "" : " Fallen die Kosten nur in Zukunft weg, trag beim Bearbeiten ein Ende ein."}`))) return;
+    await api(`/expenses/${e.id}`, { method: "DELETE" }); views.overview();
+  }));
+};
+function costDialog(e = {}) {
+  const done = dialog(e.id ? "Kosten bearbeiten" : "Kosten eintragen", `<div class="form">
+      <label class="f wide">Bezeichnung<input name="name" value="${esc(e.name || "")}" placeholder="z. B. Verpackungslizenz" required></label>
+      <label class="f">Betrag (€)<input type="number" name="amount" min="0.01" step="0.01" value="${e.amount || ""}" required></label>
+      <label class="f">Wie oft<select name="every">${Object.entries(every).map(([k, t]) => `<option value="${k}" ${k === (e.every || "einmalig") ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+      <label class="f"><span id="costfrom"></span><input type="date" name="start" value="${e.start || today()}" required></label>
+      <label class="f" id="costuntil">Letzter Tag (leer = läuft weiter)<input type="date" name="until" value="${e.until || ""}"></label>
+      <label class="f wide">Notiz<input name="note" value="${esc(e.note || "")}"></label></div>
+      <p class="small muted" style="margin-bottom:0">Layra zieht den ganzen Betrag an diesem Tag ab. Filament, Porto, eBay-Gebühren und das Versandmaterial je Paket rechnet Layra schon selbst.</p>`,
+    [{ label: "Abbrechen" }, { label: "Speichern", cls: "primary", submit: true, action: async () => {
+      const f = $("#dlgForm").elements, once = f.every.value === "einmalig";
+      const body = { name: f.name.value, amount: +f.amount.value, every: f.every.value, start: f.start.value, until: once ? "" : f.until.value, note: f.note.value };
+      await api("/expenses" + (e.id ? `/${e.id}` : ""), { method: e.id ? "PUT" : "POST", body });
+      toast("Gespeichert"); views.overview();
+    }}]);
+  const sel = $("#dlgForm").elements.every;
+  sel.onchange = () => { const once = sel.value === "einmalig"; $("#costuntil").hidden = once; $("#costfrom").textContent = once ? "Bezahlt am" : "Zum ersten Mal am"; };
+  sel.onchange();
+  return done;
+}
+
+// ---------- printers ----------
 let spoolCache = [];
 async function loadSpools(archived = false) {
   const r = await api("/spools" + (archived ? "?archived=true" : ""));
@@ -714,12 +827,12 @@ function spoolOptions(selected, filterType, forSlot = false) {
     `<option value="${s.id}" ${s.id === selected ? "selected" : ""}${forSlot && s.assigned && s.id !== selected ? " disabled" : ""}>${esc(s.label)} · ${grams(s.remaining_g)}${s.assigned && s.id !== selected ? ` · in ${esc(s.assigned.printer_name)} T${s.assigned.toolhead + 1}` : ""}</option>`).join("");
 }
 
-views.overview = async () => {
+views.printers = async () => {
   const view = $("#view");
   const render = async () => {
     const [ov, st, jobs, dry] = await Promise.all([api("/overview"), loadSpools(), api("/jobs?limit=500"), loadDryers().catch(() => ({ dryers: [] }))]);
     ovCache = ov;
-    if (location.hash && location.hash !== "#overview") return;
+    if (location.hash !== "#printers") return;
     if (document.activeElement && document.activeElement.tagName === "SELECT" && view.contains(document.activeElement)) return;
     const box = $("#ovlive"); if (!box) return;
     const now = new Date();
@@ -4359,13 +4472,15 @@ views.settings = async () => {
           <label class="small"><input type="checkbox" name="auto_invoice" ${eb.auto_invoice ? "checked" : ""}> Für jede eBay-Bestellung automatisch eine Rechnung schreiben (mit Zahlungsart; bezahlt, sobald eBay die Zahlung meldet)</label>
           <label class="small"><input type="checkbox" name="mail_invoice" ${eb.mail_invoice ? "checked" : ""}> Diese Rechnung automatisch per Mail an den Käufer schicken, sobald die Bestellung bezahlt ist</label></div>
         <h3 style="margin-top:16px">eBay-Gebühren (nur intern)</h3>
-        <div class="small muted" style="margin-bottom:10px">Layra zieht die eBay-Gebühren in Aufträgen und Artikeln vom Gewinn ab. Sie stehen nie auf einer Rechnung. Bei eBay-Bestellungen nimmt Layra die echten Gebühren, sobald eBay sie meldet, sonst schätzt sie sie mit diesen Werten auf den Gesamtbetrag inkl. Versand. eBay.de berechnet Verkäufern in Deutschland die Gebühren inkl. Umsatzsteuer.</div>
+        <div class="small muted" style="margin-bottom:10px">Layra zieht die eBay-Gebühren in Aufträgen und Artikeln vom Gewinn ab. Sie stehen nie auf einer Rechnung. Bei eBay-Bestellungen nimmt Layra die echten Gebühren, sobald eBay sie meldet, sonst schätzt sie sie mit diesen Werten auf den Gesamtbetrag inkl. Versand. Die Angebotsgebühr zieht Layra in der Übersicht ab, beim Einstellen und danach jeden Monat.</div>
         <div class="form">
           <label class="f">Verkäuferkonto<select name="fee_seller">${[["gewerblich", "gewerblich"], ["privat", "privat (keine Verkaufsgebühren)"]].map(([k, t]) => `<option value="${k}" ${eb.fee_seller === k ? "selected" : ""}>${t}</option>`).join("")}</select></label>
           <label class="f" title="Gewerblich seit 1.7.2026: 14 % z. B. für Verschiedenes, Bastel- & Künstlerbedarf, Möbel & Wohnen; 13 % Garten & Terrasse, Heimwerker">Verkaufsprovision (%)<input type="number" name="fee_percent" min="0" max="100" step="0.1" value="${eb.fee_percent}"></label>
           <label class="f">Fixgebühr je Bestellung (€)<input type="number" name="fee_fixed" min="0" step="0.01" value="${eb.fee_fixed}"></label>
           <label class="f">… über (€)<input type="number" name="fee_fixed_limit" min="0" step="0.01" value="${eb.fee_fixed_limit}"></label>
           <label class="f">Fixgebühr darüber (€)<input type="number" name="fee_fixed_high" min="0" step="0.01" value="${eb.fee_fixed_high}"></label>
+          <label class="f" title="Ohne eBay-Shop 0,35 € je Festpreisangebot, beim Einstellen und bei jeder monatlichen Verlängerung">Angebotsgebühr je Monat (€)<input type="number" name="fee_listing" min="0" step="0.01" value="${eb.fee_listing}"></label>
+          <label class="f" title="19, wenn eBay die Umsatzsteuer auf diese Werte aufschlägt. 0, wenn sie schon drin ist.">Umsatzsteuer auf die Gebühren (%)<input type="number" name="fee_vat" min="0" max="100" step="0.1" value="${eb.fee_vat}"></label>
         </div>
         <div class="small muted" style="margin-top:6px">Beispiel: Bestellung über 20 € (inkl. Versand) kostet <span id="feeex"></span> Gebühren.</div>
         <div style="margin-top:8px"><label class="small"><input type="checkbox" name="fee_all_orders" ${eb.fee_all_orders ? "checked" : ""}> Alles läuft über eBay: Gebühr bei jedem Auftrag schätzen und vom Gewinn abziehen, auch bevor er bei eBay steht</label></div>
@@ -4457,7 +4572,7 @@ views.settings = async () => {
         <div class="row" style="margin-top:12px"><span class="spacer"></span><button type="button" id="tnew">+ Token erzeugen</button></div>
       </div>
       <div class="card"><h3>Drucker</h3>
-        ${printers.length ? `<table><thead><tr><th title="Reihenfolge in der Übersicht">Reihenfolge</th><th>Topic-Name</th><th>Anzeigename</th><th class="num">Leistung (W)</th><th class="num" title="Nennleistung, falls die Heizung keine Watt meldet">Bauraumheizung (W)</th><th title="Aktives Cover (Gehäuse mit Elektronik) eingebaut">Aktives Cover</th><th class="num" title="Zusätzliche Leistung des Covers für die Schätzung (ein Messgerät misst es ohnehin mit)">Cover (W)</th><th>Zuletzt gesehen</th><th></th></tr></thead><tbody>
+        ${printers.length ? `<table><thead><tr><th title="Reihenfolge auf der Seite Drucker">Reihenfolge</th><th>Topic-Name</th><th>Anzeigename</th><th class="num">Leistung (W)</th><th class="num" title="Nennleistung, falls die Heizung keine Watt meldet">Bauraumheizung (W)</th><th title="Aktives Cover (Gehäuse mit Elektronik) eingebaut">Aktives Cover</th><th class="num" title="Zusätzliche Leistung des Covers für die Schätzung (ein Messgerät misst es ohnehin mit)">Cover (W)</th><th>Zuletzt gesehen</th><th></th></tr></thead><tbody>
         ${printers.map((p, i) => `<tr data-p="${esc(p.name)}">
           <td style="white-space:nowrap"><button type="button" class="ghost icon" data-pmove="-1" title="weiter nach oben" ${i ? "" : "disabled"}>↑</button><button type="button" class="ghost icon" data-pmove="1" title="weiter nach unten" ${i < printers.length - 1 ? "" : "disabled"}>↓</button></td>
           <td><code>${esc(p.name)}</code></td>
@@ -4619,18 +4734,18 @@ views.settings = async () => {
     const o = {};
     for (const el of $("#ebayf").elements) { if (!el.name) continue; o[el.name] = el.type === "checkbox" ? el.checked : el.value.trim(); }
     o.sandbox = o.sandbox === "1"; o.country = (o.country || "DE").toUpperCase(); o.aspects = ebSpecs.text();
-    for (const k of ["fee_percent", "fee_fixed", "fee_fixed_high", "fee_fixed_limit"]) o[k] = +o[k] || 0;
+    for (const k of ["fee_percent", "fee_fixed", "fee_fixed_high", "fee_fixed_limit", "fee_listing", "fee_vat"]) o[k] = +o[k] || 0;
     return o;
   };
   const feeEx = () => {
     const f = $("#ebayf").elements, t = 20;
-    $("#feeex").textContent = eur(t * (+f.fee_percent.value || 0) / 100 + (t > (+f.fee_fixed_limit.value || 0) ? +f.fee_fixed_high.value || 0 : +f.fee_fixed.value || 0));
+    $("#feeex").textContent = eur((t * (+f.fee_percent.value || 0) / 100 + (t > (+f.fee_fixed_limit.value || 0) ? +f.fee_fixed_high.value || 0 : +f.fee_fixed.value || 0)) * (1 + (+f.fee_vat.value || 0) / 100));
   };
-  for (const k of ["fee_percent", "fee_fixed", "fee_fixed_high", "fee_fixed_limit"]) $("#ebayf").elements[k].oninput = feeEx;
+  for (const k of ["fee_percent", "fee_fixed", "fee_fixed_high", "fee_fixed_limit", "fee_listing", "fee_vat"]) $("#ebayf").elements[k].oninput = feeEx;
   $("#ebayf").elements.fee_seller.onchange = (e) => {
     // eBay.de: private sellers in Germany pay no sales fees, business sellers 14 % + 0,35/0,45 €
-    const v = e.target.value === "privat" ? [0, 0, 0, 10] : [14, 0.35, 0.45, 10], f = $("#ebayf").elements;
-    [f.fee_percent.value, f.fee_fixed.value, f.fee_fixed_high.value, f.fee_fixed_limit.value] = v;
+    const v = e.target.value === "privat" ? [0, 0, 0, 10, 0] : [14, 0.35, 0.45, 10, 0.35], f = $("#ebayf").elements;
+    [f.fee_percent.value, f.fee_fixed.value, f.fee_fixed_high.value, f.fee_fixed_limit.value, f.fee_listing.value] = v;
     feeEx();
   };
   feeEx();

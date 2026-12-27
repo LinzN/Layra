@@ -298,6 +298,7 @@ checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
 dependencies = [
  "iana-time-zone",
  "num-traits",
+ "serde",
  "windows-link",
 ]
 
@@ -1252,7 +1253,7 @@ dependencies = [
 
 [[package]]
 name = "layra"
-version = "2.67.0"
+version = "2.68.0"
 dependencies = [
  "argon2",
  "axum",

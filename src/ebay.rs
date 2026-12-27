@@ -99,6 +99,10 @@ pub struct EbaySettings {
     /// … and above it.
     pub fee_fixed_high: f64,
     pub fee_fixed_limit: f64,
+    /// Fee for a fixed-price listing, taken when it goes online and every month after that.
+    pub fee_listing: f64,
+    /// VAT that comes on top of the amounts above (%), 0 if they include it.
+    pub fee_vat: f64,
     /// Every sale runs through eBay: estimate the fee for every order, also before it is listed
     /// (Niklas, 2026-12-25). Off: only eBay orders and running custom listings.
     pub fee_all_orders: bool,
@@ -139,6 +143,8 @@ impl Default for EbaySettings {
             fee_fixed: FEE_BUSINESS.1,
             fee_fixed_high: FEE_BUSINESS.2,
             fee_fixed_limit: FEE_BUSINESS.3,
+            fee_listing: 0.35,
+            fee_vat: 0.0,
             fee_all_orders: true,
         }
     }
@@ -181,11 +187,23 @@ impl EbaySettings {
             return 0.0;
         }
         let fixed = if total > self.fee_fixed_limit { self.fee_fixed_high } else { self.fee_fixed };
-        crate::orders::round2(total * self.fee_percent / 100.0 + fixed)
+        crate::orders::round2((total * self.fee_percent / 100.0 + fixed) * self.vat())
+    }
+    fn vat(&self) -> f64 {
+        1.0 + self.fee_vat / 100.0
+    }
+    /// What a listing costs when it goes online and for every further month.
+    pub fn listing_fee(&self) -> f64 {
+        if self.fee_seller == "privat" { 0.0 } else { crate::orders::round2(self.fee_listing * self.vat()) }
     }
     /// The fee settings for the calculator.
     pub fn channel_fees(&self) -> crate::calc::ChannelFees {
-        crate::calc::ChannelFees { rate: self.fee_percent / 100.0, fixed: self.fee_fixed, fixed_high: self.fee_fixed_high, limit: self.fee_fixed_limit }
+        crate::calc::ChannelFees {
+            rate: self.fee_percent / 100.0 * self.vat(),
+            fixed: self.fee_fixed * self.vat(),
+            fixed_high: self.fee_fixed_high * self.vat(),
+            limit: self.fee_fixed_limit,
+        }
     }
     /// For the browser: without secrets.
     pub fn public(&self) -> Value {
@@ -329,12 +347,13 @@ impl Db {
         if s.fee_seller != "privat" {
             s.fee_seller = "gewerblich".into();
         }
-        for v in [&mut s.fee_percent, &mut s.fee_fixed, &mut s.fee_fixed_high, &mut s.fee_fixed_limit] {
+        for v in [&mut s.fee_percent, &mut s.fee_fixed, &mut s.fee_fixed_high, &mut s.fee_fixed_limit, &mut s.fee_listing, &mut s.fee_vat] {
             if !v.is_finite() || *v < 0.0 {
                 *v = 0.0;
             }
         }
         s.fee_percent = s.fee_percent.min(100.0);
+        s.fee_vat = s.fee_vat.min(100.0);
         self.write_ebay(&s)
     }
 
@@ -385,7 +404,7 @@ impl Db {
                 params![l.order_id, l.sku, l.offer_id, l.listing_id, l.url, l.price, l.status, l.error, l.checked, l.created],
             )
             .map_err(err)?;
-        Ok(())
+        self.track_ebay_listings()
     }
 }
 

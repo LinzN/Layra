@@ -239,7 +239,7 @@ impl Db {
                 params![e.product_id, e.sku, e.offer_id, e.listing_id, e.url, e.status, e.error, e.price, e.sold, e.synced, e.group_key],
             )
             .map_err(err)?;
-        Ok(())
+        self.track_ebay_listings()
     }
 
     pub fn delete_ebay_product(&self, product_id: i64) -> DbResult<()> {

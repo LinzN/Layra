@@ -33,6 +33,9 @@ A token has one of two scopes:
 
 | Method and path | Description |
 |---|---|
+| `GET /api/finance?period=2027-01` | revenue, costs and profit of a month or a year (`2027`), with the entries behind every amount |
+| `PUT /api/finance-settings` | `{"packaging": 0.8}`: packaging material per parcel |
+| `POST /api/expenses`, `PUT/DELETE /api/expenses/{id}` | own costs `{name, amount, every: "einmalig"\|"monatlich"\|"jaehrlich", start, until, note}`; the list is in `GET /api/finance` |
 | `GET /api/overview` | printers, live state, toolheads with spools |
 | `GET/POST /api/spools` | inventory incl. summary / add spools (`count`) |
 | `PUT/DELETE /api/spools/{id}` | edit / delete a spool |

@@ -37,7 +37,7 @@ pub const AREAS: &[Area] = &[
         hint: "auch hochgeladene Dateien, Versandlabels, eBay- und Etsy-Bestellungen und das Mail-Protokoll",
         on: true,
         main: "orders",
-        tables: &["order_steps", "order_jobs", "order_items", "order_files", "ship_labels", "ebay_listings", "ebay_orders", "etsy_orders", "mail_log", "order_notices", "invoice_mails", "customer_mails", "invoices", "orders"],
+        tables: &["order_steps", "order_jobs", "order_items", "order_files", "ship_labels", "ebay_listings", "ebay_orders", "etsy_orders", "mail_log", "order_notices", "invoice_mails", "customer_mails", "invoices", "ebay_listing_times", "orders"],
     },
     Area {
         key: "jobs",
@@ -75,6 +75,14 @@ pub const AREAS: &[Area] = &[
     },
     Area { key: "models", label: "Modell-Bibliothek", hint: "gespeicherte STL- und 3MF-Dateien", on: true, main: "models", tables: &["models"] },
     Area { key: "discounts", label: "Rabattcodes", hint: "", on: true, main: "discount_codes", tables: &["discount_codes"] },
+    Area {
+        key: "expenses",
+        label: "Eigene Kosten",
+        hint: "was du in der Übersicht eingetragen hast, z. B. die Verpackungslizenz",
+        on: false,
+        main: "expenses",
+        tables: &["expenses"],
+    },
     Area {
         key: "filament_types",
         label: "Filamenttypen",

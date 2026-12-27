@@ -24,7 +24,7 @@
   <a href="docs/development.md">Development</a>
 </p>
 
-![Overview with open tasks, printers and loaded spools](docs/images/overview.webp)
+![Open tasks, printers and loaded spools](docs/images/overview.webp)
 
 Layra follows your printers over MQTT, books the filament of every print on the right spool and works out what the
 print really cost. From there it covers the rest of the job: quote, order, eBay listing, shipping and invoice.
@@ -54,6 +54,7 @@ It is developed for and used at [Mirra's PrintLab](https://www.mirras-printlab.d
 - Tells customers by e-mail when their order is paid, printed and shipped
 - Discount codes, shipping methods by size and weight, label printing
 - CSV export of the invoices per year
+- Revenue, costs and profit per month and year, including marketplace fees and your own running costs
 
 **Selling**
 
