@@ -139,6 +139,7 @@ A token has one of two scopes:
 | `GET /api/products/{id}/model/cutout`, `GET /api/models/{id}/cutout`, `POST /api/pictures/model` (multipart) | 3D model without background, `?turn=30&down=25&side=0&color=#2f7f6d`: PNG with the model on top and its shadow in the lower half; headers `x-size-mm`, `x-plain` (no colors in the file) |
 | `POST /api/pictures/mask` | finds the object in a photo: raw PNG, 320 × 320 px → grey PNG, white on the object |
 | `POST /api/pictures/background`, `GET /api/pictures/background/{id}` | background from OpenAI `{text, down, size_mm}` → `{id}`; the picture, 202 while it is being made |
+| `POST /api/pictures/realistic` | has OpenAI rework a finished picture into a photo `{picture: data URL, finish: matt/seidig/glaenzend, photo, wish}` → `{id}`, fetched like a background |
 | `POST /api/slice/read` | what sliced files (multipart) say about an article: `{name, details, print_pieces, mode, names:[{file, name}], variants, shortage, calc, parts}`, `calc` is `null` without values of a slicer; `parts` are the sizes `{mm, count}` in the 3D models among the files; `?mode=teile\|varianten\|einzeln` for several files |
 | `POST /api/slice/calc` | calculates a print again (cost, price, fees); nothing is stored |
 | `GET/POST /api/products`, `PUT/DELETE /api/products/{id}` | catalog articles |

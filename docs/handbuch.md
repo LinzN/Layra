@@ -556,16 +556,19 @@ Beim **Speichern** stellt Layra den Artikel ein oder aktualisiert das laufende A
 
 ### Bilder mit neuem Hintergrund
 
-**✨ Bild mit neuem Hintergrund** im Artikel stellt ein Foto oder das 3D-Modell vor einen anderen Hintergrund. Das Objekt selbst bleibt, wie es ist: Layra schneidet es aus und legt es unverändert vor den neuen Hintergrund. Die KI bekommt weder dein Foto noch dein Modell, sie erzeugt nur die leere Szene dahinter.
+**✨ Bild mit neuem Hintergrund** im Artikel stellt ein Foto oder das 3D-Modell vor einen anderen Hintergrund. Das Objekt selbst bleibt dabei, wie es ist: Layra schneidet es aus und legt es unverändert vor den neuen Hintergrund. Die KI erzeugt nur die leere Szene dahinter. Erst mit **Als echtes Foto** (Schritt 4) bekommt sie das ganze Bild und zeichnet auch das Objekt neu.
 
 1. **Objekt**: Wähle eines der Bilder des Artikels, das 3D-Modell oder **Anderes Foto …**.
    - Bei einem Foto erkennt Layra das Objekt von selbst. Fehlt etwas oder ist zu viel dabei, malst du es mit **Zurückholen** oder **Wegradieren** im Bild nach. Am besten klappt es mit einem Foto, auf dem das Objekt ganz zu sehen ist und sich vom Untergrund abhebt.
    - Das 3D-Modell kannst du **drehen**, von weiter oben oder unten zeigen und mit **Kippen** auf eine andere Seite stellen. Hat die Datei keine eigenen Farben (STL), wählst du die **Farbe des Filaments**.
 2. **Hintergrund**: Weiß, Hellgrau, Sand und Dunkel sind sofort da und kosten nichts. Für eine Szene nimmst du einen Vorschlag wie **Holztisch** oder beschreibst sie selbst und klickst **✨ Hintergrund erzeugen**. Das dauert bis zu zwei Minuten und kostet bei OpenAI etwa 5 Cent. Erzeugte Hintergründe bleiben zur Auswahl, bis du Layra neu lädst, auch für andere Artikel.
 3. **Feinschliff**: Zieh das Objekt im Bild an die richtige Stelle, stell **Größe** und **Schatten** ein.
-4. **Zum Artikel hinzufügen** legt das Bild (1600 × 1600 px) zu den neuen Bildern, hochgeladen wird es beim **Speichern**. **Herunterladen** speichert es als Datei.
+4. **Als echtes Foto** (wenn du magst): **✨ Als Foto überarbeiten** schickt das fertige Bild samt Objekt an die KI, die daraus ein Foto des gedruckten Teils macht, mit echtem Licht und feinen Schichtlinien. Bei einem 3D-Modell wählst du dazu, ob das Filament **matt**, **seidig** oder **glänzend** ist. Mit **Original** und **Foto** schaltest du zum Vergleichen hin und her. Übernommen oder heruntergeladen wird das Bild, das du gerade siehst. Kostet etwa 5 bis 10 Cent je Versuch.
+5. **Zum Artikel hinzufügen** legt das Bild (1600 × 1600 px) zu den neuen Bildern, hochgeladen wird es beim **Speichern**. **Herunterladen** speichert es als Datei.
 
 Bei einem Modell in der Bibliothek macht **✨ Bild erstellen** dasselbe, auch ohne Artikel.
+
+Beim Foto soll die KI Form, Farben und Muster beibehalten und das Teil wie gedruckten Kunststoff zeigen, ein Strickmuster also nicht als echte Wolle. Kleine Abweichungen kommen trotzdem vor. Vergleiche deshalb Details wie Augen, Schrift und Löcher, bevor du das Bild nimmst. Weicht der Umriss ab, weist Layra darauf hin.
 
 Den Blick von oben stellst du am besten vor dem Erzeugen ein, die KI richtet die Szene danach aus. Für das Titelbild empfiehlt eBay einen neutralen, am besten weißen Hintergrund, Szenen passen gut als weitere Bilder. Das Bild muss den Artikel zeigen, wie er ist: Nimm die richtige Farbe, und zeig neben einem Bild aus dem 3D-Modell möglichst auch ein echtes Foto, auf dem man die Schichtlinien sieht.
 
@@ -1221,12 +1224,12 @@ Hier richtest du die Texterstellung für Artikel ein (siehe Artikel → Texte mi
 - **Anbieter**: *OpenAI* (ChatGPT) oder *Anthropic* (Claude), bei *aus* meldet der Knopf nur, dass noch nichts eingerichtet ist.
 - **API-Schlüssel**: Du brauchst einen API-Zugang, ein ChatGPT- oder Claude-Abo reicht nicht. OpenAI: auf **platform.openai.com** anmelden, Guthaben aufladen, unter **API keys** einen Schlüssel erzeugen. Claude: auf **console.anthropic.com** anmelden, Guthaben aufladen, unter **API Keys** einen Schlüssel erzeugen. Abgerechnet wird pro Text, typisch sind wenige Cent. Layra speichert beide Schlüssel, du kannst also jederzeit wechseln. Gespeicherte Schlüssel werden nie wieder angezeigt; leer lassen behält sie, `-` eintragen und speichern löscht einen.
 - **Modell**: leer = Standard (OpenAI `gpt-6.2-sol`, Claude `claude-opus-5-5`). Günstiger geht es zum Beispiel mit `gpt-6-luna` oder `claude-haiku-5-5`.
-- **Modell für Hintergründe von Bildern** und **Qualität**: für Artikel → Bilder mit neuem Hintergrund. Bilder erzeugt nur OpenAI, der OpenAI-Schlüssel wird dafür also auch gebraucht, wenn die Texte von Claude kommen. Leer = `gpt-image-2.6-flare`. Verlangt OpenAI eine bestätigte Organisation, erledigst du das auf **platform.openai.com** unter **Settings → Organization**.
+- **Modell für Hintergründe von Bildern** und **Qualität**: für Artikel → Bilder mit neuem Hintergrund. Bilder erzeugt nur OpenAI, der OpenAI-Schlüssel wird dafür also auch gebraucht, wenn die Texte von Claude kommen. Leer = `gpt-image-2.6-flare` für Hintergründe und `gpt-image-2.6-sunburst` für das Überarbeiten als Foto. Trägst du ein Modell ein, gilt es für beides. Verlangt OpenAI eine bestätigte Organisation, erledigst du das auf **platform.openai.com** unter **Settings → Organization**.
 - **Vor-Prompt**: die Anweisungen an die KI. Der Standard schreibt sachlich für eBay.de, mit Du-Ansprache, Eckdaten, Hinweisen zum 3D-Druck und Lieferumfang, ohne Links, Preise, Versandangaben, Emojis und Gedankenstriche. `{firma}` wird durch deinen Firmennamen ersetzt. Den Hinweis nach § 19 UStG und deinen Firmennamen hängt Layra beim Einstellen selbst an. **Standard-Prompts** setzt die mitgelieferten Texte wieder ein. Das Antwortformat (Titel höchstens 80 Zeichen, `## ` und `- `) gibt Layra immer selbst vor.
 - **Vor-Prompt für den Infobrief**: die Anweisungen für den Brief im Paket (siehe Aufträge → Lieferschein, Rechnung und Infobrief).
 - **Artikelbilder mitschicken**: bis zu vier Bilder je Text gehen an den Anbieter. Das macht die Texte genauer, kostet aber etwas mehr.
 
-Was du an den Anbieter schickst: Name, Details, eBay-Texte, Merkmale, deine Wünsche, den Firmennamen und (wenn eingeschaltet) die Bilder, beim Infobrief Artikel, Menge und Material, bei Hintergründen nur die Beschreibung der Szene, den Blickwinkel und die Größe des Objekts. Name, Anschrift und Nachricht des Kunden gehen nie mit.
+Was du an den Anbieter schickst: Name, Details, eBay-Texte, Merkmale, deine Wünsche, den Firmennamen und (wenn eingeschaltet) die Bilder, beim Infobrief Artikel, Menge und Material, bei Hintergründen nur die Beschreibung der Szene, den Blickwinkel und die Größe des Objekts, bei **Als echtes Foto** das fertige Bild und deine Wünsche. Name, Anschrift und Nachricht des Kunden gehen nie mit.
 
 ## Typische Abläufe
 

@@ -18,6 +18,8 @@ pub const DEFAULT_OPENAI_MODEL: &str = "gpt-6.2-sol";
 pub const DEFAULT_ANTHROPIC_MODEL: &str = "claude-opus-5-5";
 /// Backgrounds of article pictures, only OpenAI makes them.
 pub const DEFAULT_IMAGE_MODEL: &str = "gpt-image-2.6-flare";
+/// Reworks a finished picture, keeps shapes better than the one above.
+pub const DEFAULT_EDIT_MODEL: &str = "gpt-image-2.6-sunburst";
 const IMAGE_QUALITIES: [&str; 3] = ["low", "medium", "high"];
 
 /// Pictures sent along with the article (each at most 4.5 MB, Anthropic allows 5 MB).
@@ -103,6 +105,9 @@ impl AiSettings {
     }
     pub fn image_model(&self) -> &str {
         if self.image_model.trim().is_empty() { DEFAULT_IMAGE_MODEL } else { self.image_model.trim() }
+    }
+    pub fn edit_model(&self) -> &str {
+        if self.image_model.trim().is_empty() { DEFAULT_EDIT_MODEL } else { self.image_model.trim() }
     }
     pub fn image_quality(&self) -> &str {
         IMAGE_QUALITIES.into_iter().find(|q| *q == self.image_quality).unwrap_or("medium")
@@ -291,7 +296,7 @@ fn user_text(r: &GenerateRequest, images: usize, specifics: &[Specific]) -> Stri
 }
 
 /// "data:image/jpeg;base64,…" → (type, base64).
-fn data_url(u: &str) -> Option<(String, String)> {
+pub(crate) fn data_url(u: &str) -> Option<(String, String)> {
     let (ct, b64) = u.strip_prefix("data:")?.split_once(";base64,")?;
     let ok = ["image/jpeg", "image/png", "image/webp"].contains(&ct) && b64.len() / 4 * 3 <= MAX_IMAGE_BYTES;
     (ok && b64.bytes().all(|c| c.is_ascii_alphanumeric() || b"+/=".contains(&c))).then(|| (ct.to_string(), b64.to_string()))

@@ -1549,14 +1549,28 @@ function seenBox(c) {
   return x1 < 0 ? null : { x: x0 / k, y: y0 / k, w: (x1 - x0 + 1) / k, h: (y1 - y0 + 1) / k };
 }
 
+// Has the AI make a picture and waits for it, null if `wanted` says that nobody does any more
+async function aiPicture(path, body, wanted) {
+  const { id } = await api(path, { method: "POST", body });
+  for (;;) {
+    await new Promise((ok) => setTimeout(ok, 1500));
+    const r = await fetch(`/api/pictures/background/${id}`);
+    if (r.status === 202) { if (wanted()) continue; return null; }
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+    return loadImg(URL.createObjectURL(await r.blob()));
+  }
+}
+
 /// `sources`: { name, img } a photo, { name, model } the address of a cutout or { name, file } a file.
 /// `use`: { label, run(file), pick? } takes the finished picture.
 async function pictureDialog(title, sources, use) {
   const ai = await api("/ai-settings"), d = $("#picdlg"), S = (x) => d.querySelector(x);
+  const reals = []; // reworked pictures: { img, differs }
+  let shown = null; // the one on display, null for the picture as put together here
   let src = null, obj = null, bg = { plain: 0 }, run = 0, pos = { x: PIC / 2, y: PIC * 0.82 }, brush = "", side = 0, size = null;
   $("#pictitle").textContent = title;
   $("#picbody").innerHTML = `<div class="picgrid">
-    <div class="picleft"><canvas id="pcv" width="${PIC}" height="${PIC}" aria-label="Vorschau"></canvas><div id="picwait" class="small" hidden></div><div class="small muted" id="pichint"></div></div>
+    <div class="picleft"><canvas id="pcv" width="${PIC}" height="${PIC}" aria-label="Vorschau"></canvas><div id="picwait" class="small" hidden></div><div class="small muted" id="pichint"></div><div class="row" id="picreals" style="margin-top:8px"></div><div class="small warn" id="picdiff" style="margin-top:6px" hidden></div></div>
     <div class="picopts">
       <section><h3>Objekt</h3><div class="row" id="picsrc"></div>
         <div id="picmodel" hidden><label class="f">Drehen<input type="range" name="turn" min="0" max="355" step="5" value="30"></label>
@@ -1570,6 +1584,10 @@ async function pictureDialog(title, sources, use) {
         <div class="row"><button type="button" id="picgen" ${ai.has_openai_key ? "" : "disabled"}>✨ Hintergrund erzeugen</button><span class="small muted" id="picgeninfo">${ai.has_openai_key ? "Kostet bei OpenAI etwa 5 Cent" : "Braucht einen OpenAI-Schlüssel unter Einstellungen → KI-Texte und Bilder"}</span></div></section>
       <section><h3>Feinschliff</h3><label class="f">Größe<input type="range" name="size" min="15" max="100" value="62"></label>
         <label class="f">Schatten<input type="range" name="shadow" min="0" max="100" value="55"></label></section>
+      <section><h3>Als echtes Foto</h3><div class="small muted">Die KI überarbeitet das fertige Bild samt Objekt, damit es wie ein Foto vom gedruckten Teil aussieht. Dabei zeichnet sie das Objekt neu, vergleiche es also mit dem Original.</div>
+        <div class="row"><label class="small row" id="picfinish" style="gap:8px">Filament<select name="finish"><option value="matt">matt</option><option value="seidig">seidig (Silk)</option><option value="glaenzend">glänzend</option></select></label>
+          <input name="realwish" maxlength="400" placeholder="Wünsche (optional), z. B. wärmeres Licht" aria-label="Wünsche für das Foto" style="flex:1;min-width:160px"></div>
+        <div class="row"><button type="button" id="picreal" disabled>✨ Als Foto überarbeiten</button><span class="small muted" id="picrealinfo">${ai.has_openai_key ? "Kostet bei OpenAI etwa 5 bis 10 Cent" : "Braucht einen OpenAI-Schlüssel"}</span></div></section>
     </div></div>`;
   const cv = S("#pcv"), g = cv.getContext("2d"), inp = (n) => S(`[name=${n}]`);
   const say = (t) => { S("#picwait").hidden = !t; S("#picwait").textContent = t || ""; };
@@ -1578,6 +1596,7 @@ async function pictureDialog(title, sources, use) {
   const origin = () => { const k = scale(); return [pos.x - (obj.box.x + obj.box.w / 2) * k, pos.y - (obj.box.y + obj.box.h) * k, k]; };
   const paint = (editing = !!brush) => {
     g.globalAlpha = 1; g.imageSmoothingQuality = "high";
+    if (shown) { g.drawImage(shown.img, 0, 0, PIC, PIC); return; }
     if (bg.img) { const im = bg.img, k = Math.max(PIC / im.width, PIC / im.height); g.drawImage(im, (PIC - im.width * k) / 2, (PIC - im.height * k) / 2, im.width * k, im.height * k); }
     else { const [, a, b] = PIC_PLAIN[bg.plain], l = g.createLinearGradient(0, 0, 0, PIC); l.addColorStop(0, a); l.addColorStop(0.55, a); l.addColorStop(1, b); g.fillStyle = l; g.fillRect(0, 0, PIC, PIC); }
     if (!obj) return;
@@ -1589,6 +1608,14 @@ async function pictureDialog(title, sources, use) {
   };
   let frame = 0;
   const draw = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; if (S("#pcv") === cv) paint(); }); };
+  const drawReals = () => {
+    S("#picreals").innerHTML = reals.length ? [null, ...reals].map((r, i) => `<button type="button" class="${r === shown ? "primary" : ""}" data-real="${i}">${r ? (reals.length > 1 ? `Foto ${i}` : "Foto") : "Original"}</button>`).join("") : "";
+    d.querySelectorAll("[data-real]").forEach((b) => (b.onclick = () => { setBrush(""); shown = reals[+b.dataset.real - 1] || null; drawReals(); draw(); }));
+    S("#picdiff").hidden = !(shown && shown.differs); S("#picdiff").textContent = "Der Umriss weicht vom Original ab. Sieh genau hin, ob das Objekt noch stimmt.";
+    S("#pichint").textContent = shown ? "Von der KI überarbeitet. Mit „Original“ vergleichst du." : "Zieh das Objekt im Bild an die richtige Stelle.";
+  };
+  // whoever changes something sees the picture as put together here
+  const change = () => { if (shown) { shown = null; drawReals(); } draw(); };
   const cutPhoto = () => {
     const { photo, mask, cut } = obj, c = cut.getContext("2d");
     c.globalCompositeOperation = "copy"; c.drawImage(photo, 0, 0);
@@ -1643,10 +1670,11 @@ async function pictureDialog(title, sources, use) {
     const mine = ++run, again = s === src;
     src = s;
     if (!again) { side = 0; setBrush(""); }
+    change(); S("#picreal").disabled = true; S("#picfinish").hidden = !isM(s);
     S("#picmodel").hidden = !isM(s); S("#picphoto").hidden = isM(s); drawSources();
     say(isM(s) ? "Modell wird gezeichnet …" : "Objekt wird freigestellt …");
     try { await (isM(s) ? takeModel : takePhoto)(s, mine); } catch (e) { if (mine === run) { if (!again) obj = null; toast(e.message, true); } }
-    if (mine === run) { say(""); $("#picuse").disabled = $("#picsave").disabled = !obj; draw(); }
+    if (mine === run) { say(""); $("#picuse").disabled = $("#picsave").disabled = !obj; S("#picreal").disabled = !obj || !ai.has_openai_key; draw(); }
   };
   const drawSources = () => {
     S("#picsrc").innerHTML = sources.map((s, i) => `<button type="button" class="pictile ${s === src ? "on" : ""}" data-src="${i}" title="${esc(s.name)}">${s.thumb || s.img ? `<img src="${esc(s.thumb || s.img)}" alt="${esc(s.name)}">` : `<span>${isM(s) ? "3D-Modell" : "Foto"}</span>`}</button>`).join("")
@@ -1657,11 +1685,11 @@ async function pictureDialog(title, sources, use) {
   const drawBgs = () => {
     S("#picbg").innerHTML = PIC_PLAIN.map(([n, a, b], i) => `<button type="button" class="pictile ${bg.plain === i ? "on" : ""}" data-plain="${i}" title="${n}" aria-label="${n}" style="background:linear-gradient(${a} 55%,${b})"></button>`).join("")
       + picScenes.map((s, i) => `<button type="button" class="pictile ${bg.img === s.img ? "on" : ""}" data-scene="${i}" title="${esc(s.text)}"><img src="${s.img.src}" alt="${esc(s.text)}"></button>`).join("");
-    d.querySelectorAll("[data-plain]").forEach((b) => (b.onclick = () => { bg = { plain: +b.dataset.plain }; drawBgs(); draw(); }));
-    d.querySelectorAll("[data-scene]").forEach((b) => (b.onclick = () => { bg = { img: picScenes[+b.dataset.scene].img }; drawBgs(); draw(); }));
+    d.querySelectorAll("[data-plain]").forEach((b) => (b.onclick = () => { bg = { plain: +b.dataset.plain }; drawBgs(); change(); }));
+    d.querySelectorAll("[data-scene]").forEach((b) => (b.onclick = () => { bg = { img: picScenes[+b.dataset.scene].img }; drawBgs(); change(); }));
   };
   const setBrush = (b) => {
-    brush = b;
+    brush = b; if (b) change();
     d.querySelectorAll("[data-brush]").forEach((x) => x.classList.toggle("primary", x.dataset.brush === b));
     S("#pichint").textContent = b ? "Male im Bild. Der blasse Teil gehört nicht zum Objekt." : "Zieh das Objekt im Bild an die richtige Stelle.";
     draw();
@@ -1677,7 +1705,7 @@ async function pictureDialog(title, sources, use) {
     c.beginPath(); c.moveTo((a.x - x) * f, (a.y - y) * f); c.lineTo((b.x - x) * f + 0.01, (b.y - y) * f); c.stroke();
     cutPhoto(); draw();
   };
-  cv.onpointerdown = (e) => { if (!obj || e.button) return; e.preventDefault(); cv.setPointerCapture(e.pointerId); last = at(e); if (brush && obj.photo) stroke(last, last); };
+  cv.onpointerdown = (e) => { if (!obj || shown || e.button) return; e.preventDefault(); cv.setPointerCapture(e.pointerId); last = at(e); if (brush && obj.photo) stroke(last, last); };
   cv.onpointermove = (e) => {
     if (!last || !obj) return;
     const p = at(e);
@@ -1686,7 +1714,7 @@ async function pictureDialog(title, sources, use) {
     last = p;
   };
   cv.onpointerup = cv.onpointercancel = () => { if (last && brush && obj && obj.photo) { photoShadow(); draw(); } last = null; };
-  for (const n of ["size", "shadow"]) inp(n).oninput = draw;
+  for (const n of ["size", "shadow"]) inp(n).oninput = change;
   for (const n of ["turn", "down"]) inp(n).onchange = () => load(src);
   inp("color").onchange = () => { src.colored = true; load(src); };
   S("#picside").onclick = () => { side = (side + 1) % 6; load(src); };
@@ -1697,18 +1725,41 @@ async function pictureDialog(title, sources, use) {
     if (!text) { toast("Beschreibe den Hintergrund oder nimm einen Vorschlag", true); inp("scene").focus(); return; }
     b.dataset.hold = "1"; b.classList.add("busy"); b.disabled = true; info.textContent = "Das dauert bis zu zwei Minuten …";
     try {
-      const { id } = await api("/pictures/background", { method: "POST", body: { text, down: src && isM(src) ? +inp("down").value : null, size_mm: size || null } });
-      let r;
-      do { await new Promise((ok) => setTimeout(ok, 1500)); r = await fetch(`/api/pictures/background/${id}`); } while (r.status === 202 && open());
-      if (r.status === 202) return;
-      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
-      const img = await loadImg(URL.createObjectURL(await r.blob()));
+      const img = await aiPicture("/pictures/background", { text, down: src && isM(src) ? +inp("down").value : null, size_mm: size || null }, open);
+      if (!img) return;
       picScenes.push({ img, text });
       if (picScenes.length > 12) URL.revokeObjectURL(picScenes.shift().img.src);
-      if (open()) { bg = { img }; drawBgs(); draw(); }
+      if (open()) { bg = { img }; drawBgs(); change(); }
     } catch (x) { toast(x.message, true); } finally { delete b.dataset.hold; b.classList.remove("busy"); b.disabled = false; info.textContent = was; }
   };
-  const file = async () => { paint(false); const b = await new Promise((ok) => cv.toBlob(ok, "image/jpeg", 0.92)); draw(); return new File([b], `${src.name.replace(/(\.gcode)?\.[^.]+$/i, "") || "Bild"}-Szene.jpg`, { type: "image/jpeg" }); };
+  // Share of the outlines two pictures have in common
+  const sameShape = async (a, b) => {
+    const seen = async (im) => {
+      const c = newCanvas(320, 320); c.getContext("2d").drawImage(im, 0, 0, 320, 320);
+      const r = await fetch("/api/pictures/mask", { method: "POST", body: await new Promise((ok) => c.toBlob(ok, "image/png")) });
+      if (!r.ok) throw new Error(r.statusText);
+      const g2 = c.getContext("2d"); g2.drawImage(await blobImg(await r.blob()), 0, 0);
+      return g2.getImageData(0, 0, 320, 320).data;
+    };
+    const [x, y] = [await seen(a), await seen(b)];
+    let both = 0, any = 0;
+    for (let i = 0; i < x.length; i += 4) { const p = x[i] > 127, q = y[i] > 127; if (p || q) any++; if (p && q) both++; }
+    return any ? both / any : 1;
+  };
+  S("#picreal").onclick = async (e) => {
+    const b = e.currentTarget, info = S("#picrealinfo"), was = info.textContent;
+    shown = null; setBrush(""); drawReals(); paint();
+    const before = newCanvas(1024, 1024), bc = before.getContext("2d"); bc.imageSmoothingQuality = "high"; bc.drawImage(cv, 0, 0, 1024, 1024);
+    b.dataset.hold = "1"; b.classList.add("busy"); b.disabled = true; info.textContent = "Das dauert bis zu zwei Minuten …";
+    try {
+      const r = await aiPicture("/pictures/realistic", { picture: before.toDataURL("image/jpeg", 0.95), finish: inp("finish").value, photo: !isM(src), wish: inp("realwish").value }, open);
+      if (!r) return;
+      const differs = (await sameShape(before, r).catch(() => 1)) < 0.9;
+      if (!open()) return;
+      shown = { img: r, differs }; reals.push(shown); setBrush(""); drawReals(); draw();
+    } catch (x) { toast(x.message, true); } finally { delete b.dataset.hold; b.classList.remove("busy"); b.disabled = !obj; info.textContent = was; }
+  };
+  const file = async () => { paint(false); const b = await new Promise((ok) => cv.toBlob(ok, "image/jpeg", 0.92)); draw(); return new File([b], `${src.name.replace(/(\.gcode)?\.[^.]+$/i, "") || "Bild"}-${shown ? "Foto" : "Szene"}.jpg`, { type: "image/jpeg" }); };
   $("#picpick").innerHTML = use.pick || ""; $("#picuse").textContent = use.label;
   $("#picuse").disabled = $("#picsave").disabled = true;
   $("#piccancel").onclick = () => d.close();
@@ -1718,7 +1769,7 @@ async function pictureDialog(title, sources, use) {
     const a = document.createElement("a"); a.href = URL.createObjectURL(x); a.download = x.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   };
   $("#picuse").onclick = async () => { if ((await use.run(await file())) !== false) d.close(); };
-  d.onclose = () => { if (d.open) return; run++; $("#picbody").innerHTML = ""; };
+  d.onclose = () => { if (d.open) return; run++; for (const r of reals) URL.revokeObjectURL(r.img.src); $("#picbody").innerHTML = ""; };
   drawBgs(); setBrush(""); d.showModal();
   if (sources.length) load(sources[0]); else { drawSources(); say("Wähle ein Foto"); }
 }

@@ -1,7 +1,8 @@
 //! Pictures for articles: a photo or the 3D model in front of another background. Only the
 //! background comes from the AI (OpenAI). The object is cut out here on the server with a small
 //! network (U²-Net, `static/u2netp.onnx`, Apache 2.0) and the browser puts both together, so the
-//! object keeps every pixel.
+//! object keeps every pixel. Only if the owner asks for it, the AI reworks the finished picture into
+//! a photo, which redraws the object, too.
 
 use base64::Engine;
 use rten_tensor::prelude::*;
@@ -106,23 +107,82 @@ fn prompt(s: &Scene) -> String {
     )
 }
 
-async fn openai(s: &AiSettings, scene: &Scene) -> DbResult<Vec<u8>> {
-    let body = json!({
-        "model": s.image_model(),
-        "prompt": prompt(scene),
-        "size": "1024x1024",
-        "quality": s.image_quality(),
-        "output_format": "jpeg",
-        "n": 1,
-    });
-    let res = ai::client()
-        .post(format!("{}/v1/images/generations", ai::base("LAYRA_OPENAI_API", "https://api.openai.com")))
-        .bearer_auth(s.openai_key.trim())
-        .timeout(Duration::from_secs(300))
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("OpenAI nicht erreichbar: {e}"))?;
+/// The finished picture as a photo, the object included.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Realistic {
+    /// The picture as data URL.
+    pub picture: String,
+    /// Surface of the filament: "matt", "seidig" or "glaenzend".
+    pub finish: String,
+    /// The object comes from a photo, not from the 3D model.
+    pub photo: bool,
+    /// Extra wishes of the owner.
+    pub wish: String,
+}
+
+/// Buyers get a print, so it has to look like one: a model with a knitted pattern must not turn
+/// into wool.
+fn realistic_prompt(r: &Realistic) -> String {
+    let finish = match r.finish.as_str() {
+        "seidig" => "silk PLA with a soft metallic sheen",
+        "glaenzend" => "glossy plastic with clear highlights",
+        _ => "matte PLA with hardly any highlights",
+    };
+    let task = if r.photo {
+        "The product in this picture was cut out of a real photo and put in front of another background. Turn the picture into one real product photo. \
+         Change only light, shadows, reflections and color cast, so that the product and its surroundings belong together. The material of the product stays as it is.".to_string()
+    } else {
+        format!(
+            "The product in this picture is a computer rendering of a 3D model. Turn the picture into a real product photo of the finished 3D print.\n\
+             Change only the material, light and shadows: the product is made of solid 3D printed plastic (FDM), {finish}, with very fine, even horizontal layer lines that are visible only up close. \
+             It is plastic everywhere. Patterns in its surface, such as knitting, fur, wood or stone, are relief in the plastic: no real yarn, fibers, fuzz, hair, wood or stone."
+        )
+    };
+    let wish: String = r.wish.trim().chars().take(400).collect();
+    let wish = if wish.is_empty() { wish } else { format!("\nWishes of the seller (in German), as far as they do not change the product itself: {wish}") };
+    format!(
+        "{task}\n\
+         Keep exactly: the shape, outline, proportions, number and position of all parts, holes, edges, surface pattern and lettering of the product, the color of every part, \
+         its size and position in the picture, the camera angle, and the kind of background.\n\
+         Do not add, remove, smooth out or beautify any part of the product. No additional objects, no text, no logos, no watermark, no frame.{wish}"
+    )
+}
+
+enum Work {
+    Scene(Scene),
+    Realistic(Realistic),
+}
+
+async fn openai(s: &AiSettings, work: &Work) -> DbResult<Vec<u8>> {
+    let post = |path: &str| {
+        ai::client()
+            .post(format!("{}/v1/images/{path}", ai::base("LAYRA_OPENAI_API", "https://api.openai.com")))
+            .bearer_auth(s.openai_key.trim())
+            .timeout(Duration::from_secs(300))
+    };
+    let req = match work {
+        Work::Scene(scene) => post("generations").json(&json!({
+            "model": s.image_model(),
+            "prompt": prompt(scene),
+            "size": "1024x1024",
+            "quality": s.image_quality(),
+            "output_format": "jpeg",
+            "n": 1,
+        })),
+        Work::Realistic(r) => {
+            let (kind, b64) = ai::data_url(&r.picture).ok_or("Das Bild ist nicht lesbar")?;
+            let data = base64::engine::general_purpose::STANDARD.decode(b64).map_err(|_| "Das Bild ist nicht lesbar")?;
+            let name = format!("picture.{}", kind.trim_start_matches("image/"));
+            let file = reqwest::multipart::Part::bytes(data).file_name(name).mime_str(&kind).map_err(|e| e.to_string())?;
+            // details of the object get lost in the lower qualities
+            let quality = if s.image_quality() == "low" { "medium" } else { "high" };
+            let form = reqwest::multipart::Form::new().part("image", file);
+            let fields = [("model", s.edit_model().to_string()), ("prompt", realistic_prompt(r)), ("size", "1024x1024".into()), ("quality", quality.into()), ("output_format", "jpeg".into())];
+            post("edits").multipart(fields.into_iter().fold(form, |f, (k, v)| f.text(k, v)))
+        }
+    };
+    let res = req.send().await.map_err(|e| format!("OpenAI nicht erreichbar: {e}"))?;
     let status = res.status();
     let v: Value = res.json().await.unwrap_or_default();
     if !status.is_success() {
@@ -150,14 +210,26 @@ fn jobs() -> std::sync::MutexGuard<'static, Jobs> {
     j
 }
 
-/// Starts a background picture, gives its number.
+/// Starts a background, gives the number of the picture.
 pub fn start(db: &Db, scene: Scene) -> DbResult<String> {
-    let s = db.ai_settings();
-    if s.openai_key.trim().is_empty() {
-        return Err("Hintergründe erzeugt nur OpenAI. Trage unter Einstellungen → KI-Texte und Bilder einen OpenAI-Schlüssel ein.".into());
-    }
     if scene.text.trim().is_empty() {
         return Err("Beschreibe zuerst den Hintergrund".into());
+    }
+    run(db, Work::Scene(scene))
+}
+
+/// Starts reworking a finished picture, gives the number of the new one.
+pub fn start_realistic(db: &Db, r: Realistic) -> DbResult<String> {
+    if ai::data_url(&r.picture).is_none() {
+        return Err("Das Bild ist nicht lesbar oder zu groß".into());
+    }
+    run(db, Work::Realistic(r))
+}
+
+fn run(db: &Db, work: Work) -> DbResult<String> {
+    let s = db.ai_settings();
+    if s.openai_key.trim().is_empty() {
+        return Err("Bilder erzeugt nur OpenAI. Trage unter Einstellungen → KI-Texte und Bilder einen OpenAI-Schlüssel ein.".into());
     }
     let mut raw = [0u8; 16];
     getrandom::fill(&mut raw).map_err(|e| e.to_string())?;
@@ -176,10 +248,10 @@ pub fn start(db: &Db, scene: Scene) -> DbResult<String> {
     }
     let key = id.clone();
     tokio::spawn(async move {
-        let r = openai(&s, &scene).await;
+        let r = openai(&s, &work).await;
         match &r {
-            Ok(d) => tracing::info!("KI-Hintergrund erstellt ({}, {} kB)", s.image_model(), d.len() / 1024),
-            Err(e) => tracing::warn!("KI-Hintergrund: {e}"),
+            Ok(d) => tracing::info!("KI-Bild erstellt ({} kB)", d.len() / 1024),
+            Err(e) => tracing::warn!("KI-Bild: {e}"),
         }
         if let Some(job) = jobs().get_mut(&key) {
             job.1 = Some(r);
@@ -236,6 +308,18 @@ mod tests {
             }
             assert!(p.contains("Holztisch") && p.contains("about 28 degrees") && p.contains("about 8 cm"), "{p}");
             (StatusCode::OK, Json(json!({ "data": [{ "b64_json": "/9j/4AAQ" }] })))
+        })).route("/v1/images/edits", post(|mut mp: axum::extract::Multipart| async move {
+            let mut got = HashMap::new();
+            while let Some(f) = mp.next_field().await.unwrap() {
+                let (name, file) = (f.name().unwrap().to_string(), f.file_name().map(String::from));
+                got.insert(name, (file, f.bytes().await.unwrap()));
+            }
+            let text = |k: &str| String::from_utf8(got[k].1.to_vec()).unwrap();
+            assert_eq!((got["image"].0.as_deref(), &got["image"].1[..2]), (Some("picture.jpeg"), &[0xff, 0xd8][..]));
+            assert_eq!((text("model").as_str(), text("quality").as_str()), (ai::DEFAULT_EDIT_MODEL, "high"));
+            let p = text("prompt");
+            assert!(p.contains("silk PLA") && p.contains("no real yarn") && p.contains("mit Morgenlicht"), "{p}");
+            Json(json!({ "data": [{ "b64_json": "/9j/4AAQ" }] }))
         }));
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         std::env::set_var("LAYRA_OPENAI_API", format!("http://{}", l.local_addr().unwrap()));
@@ -257,6 +341,10 @@ mod tests {
         };
         assert!(wait(start(&db, scene("Holztisch")).unwrap()).await.unwrap().unwrap().starts_with(&[0xff, 0xd8]));
         assert!(wait(start(&db, scene("verboten")).unwrap()).await.unwrap_err().contains("abgelehnt"));
+        let real = |p: &str| Realistic { picture: p.into(), finish: "seidig".into(), wish: "mit Morgenlicht".into(), ..Default::default() };
+        assert!(start_realistic(&db, real("data:text/html;base64,AAAA")).is_err());
+        assert!(wait(start_realistic(&db, real("data:image/jpeg;base64,/9j/4AAQ")).unwrap()).await.unwrap().is_some());
+        assert!(realistic_prompt(&Realistic { photo: true, ..Default::default() }).contains("material of the product stays"));
         assert!(result("x").is_err());
         std::env::remove_var("LAYRA_OPENAI_API");
     }

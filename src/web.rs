@@ -179,6 +179,7 @@ pub fn router(state: AppState) -> Router {
         .route("/pictures/model", post(file_cutout).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
         .route("/pictures/mask", post(picture_mask))
         .route("/pictures/background", post(start_background))
+        .route("/pictures/realistic", post(start_realistic).layer(DefaultBodyLimit::max(8 << 20)))
         .route("/pictures/background/{id}", get(get_background))
         .route("/products/{id}/model/library", post(product_model_from_library).put(product_model_to_library))
         .route("/models", get(list_models).post(upload_models).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
@@ -2131,6 +2132,10 @@ async fn picture_mask(body: axum::body::Bytes) -> Result<Response, ApiError> {
 
 async fn start_background(State(st): State<AppState>, Json(s): Json<crate::pictures::Scene>) -> ApiResult<Value> {
     Ok(Json(json!({ "id": crate::pictures::start(&st.db, s).map_err(bad)? })))
+}
+
+async fn start_realistic(State(st): State<AppState>, Json(r): Json<crate::pictures::Realistic>) -> ApiResult<Value> {
+    Ok(Json(json!({ "id": crate::pictures::start_realistic(&st.db, r).map_err(bad)? })))
 }
 
 /// The picture, or 202 while it is still being made.
