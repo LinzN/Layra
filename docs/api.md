@@ -26,7 +26,11 @@ A token has one of two scopes:
 | `GET /api/todo` | what waits for the owner, most urgent first: `{todo:[{order_id, number, name, customer, source, key, title, hint, warn, state, due, days, tick, product_id, job_id}]}`; entries of articles, packaging material (`packaging_id`) and settings (`material`) have `order_id` 0, `tick` is the label of the button for steps that only need a tick |
 | `GET/PUT /api/automation` | `{link_prints, stock_prints, quote_within, ship_within, remind_after, end_quotes, delete_requests_after}` |
 | `GET /api/handbook` | user manual (Markdown) |
-| `GET/PUT /api/mail-settings`, `POST /api/mail-test` | SMTP account, mails to customers, notices and reminder of the owner |
+| `GET/PUT /api/mail-settings`, `POST /api/mail-test` | SMTP and IMAP account, mails to customers, notices and reminder of the owner |
+| `GET /api/inbox`, `POST /api/inbox/fetch` | mails that came in `{on, unread, status, keep_days, mails:[{id, order_id, order_number, kind: "mail"\|"auto"\|"fehler", from_name, from_email, reply_to, subject, text, full, sent, seen, answered, files}]}` / look for new ones now → `{found}` |
+| `PUT/DELETE /api/inbox/{id}`, `PUT /api/inbox/{id}/order` | `{"seen":true}` / delete in Layra only / `{"order_id":2026122548213}` puts it to an order, `null` takes it away |
+| `GET/POST /api/inbox/{id}/answer` | suggested answer / send it `{to, subject, body}` |
+| `GET /api/inbox-files/{id}`, `POST /api/inbox-files/{id}/order` | download an attachment / copy it to the files of the order |
 | `POST /api/reminder` | mail the owner now what is open, returns the number of `points` |
 
 ## Spools, printers and prints

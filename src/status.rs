@@ -340,7 +340,7 @@ pub async fn all(db: &Db, fresh: bool) -> Vec<System> {
         }
     }
     let (shop, ebay, etsy) = tokio::join!(shop(db), ebay(db), etsy(db));
-    vec![mqtt(), shop, ebay, etsy, crate::backup::status(db)]
+    vec![mqtt(), shop, ebay, etsy, crate::inbox::status(db), crate::backup::status(db)]
 }
 
 #[cfg(test)]

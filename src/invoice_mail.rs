@@ -113,6 +113,7 @@ pub fn with_pdf(db: &Db, inv: &Invoice, to: String, subject: String, body: Strin
         reply_to: None,
         attachments: vec![Attachment { name: format!("Rechnung-{name}.pdf"), content_type: "application/pdf".into(), data: pdf }],
         to_customer: true,
+        answers: None,
     })
 }
 

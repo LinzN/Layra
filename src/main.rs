@@ -25,6 +25,8 @@ mod etsy_products;
 mod filament_types;
 mod finance;
 mod guard;
+mod imap;
+mod inbox;
 mod inventory;
 mod invoice;
 mod invoice_mail;
@@ -180,6 +182,7 @@ async fn main() {
     tokio::spawn(invoice_mail::run(db.clone()));
     tokio::spawn(customer_mails::run(db.clone()));
     tokio::spawn(order_notice::run(db.clone()));
+    tokio::spawn(inbox::run(db.clone()));
     tokio::spawn(quotes::run(db.clone()));
     tokio::spawn(reminder::run(db.clone()));
     tokio::spawn(retention::run(db.clone()));

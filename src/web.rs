@@ -207,6 +207,13 @@ pub fn router(state: AppState) -> Router {
         .route("/throughput", get(get_throughput))
         .route("/mail-settings", get(get_mail_settings).put(put_mail_settings))
         .route("/mail-test", post(mail_test))
+        .route("/inbox", get(get_inbox))
+        .route("/inbox/fetch", post(fetch_inbox))
+        .route("/inbox/{id}", put(update_inbox_mail).delete(delete_inbox_mail))
+        .route("/inbox/{id}/order", put(put_inbox_order))
+        .route("/inbox/{id}/answer", get(get_inbox_answer).post(post_inbox_answer))
+        .route("/inbox-files/{id}", get(download_inbox_file))
+        .route("/inbox-files/{id}/order", post(inbox_file_to_order))
         .route("/reminder", post(send_reminder))
         .route("/ebay-settings", get(get_ebay_settings).put(put_ebay_settings))
         .route("/ai-settings", get(get_ai_settings).put(put_ai_settings))
@@ -1386,6 +1393,7 @@ async fn get_order(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult
     v["invoices"] = json!(invoices);
     v["files"] = json!(st.db.files(id)?);
     v["mails"] = json!(st.db.mail_log(id)?);
+    v["inbox"] = json!(st.db.order_inbox(id)?);
     v["mail_ready"] = json!(st.db.mail_settings().configured());
     v["ebay"] = json!(st.db.ebay_listing(id));
     v["ebay_ready"] = json!(ebay.ready());
@@ -1430,7 +1438,7 @@ async fn get_order(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult
 
 /// What waits for the owner, over all orders.
 async fn get_todo(State(st): State<AppState>) -> ApiResult<Value> {
-    Ok(Json(json!({ "todo": crate::workflow::todo(&st.db)? })))
+    Ok(Json(json!({ "todo": crate::workflow::todo(&st.db)?, "inbox": inbox_state(&st.db)? })))
 }
 
 async fn get_automation(State(st): State<AppState>) -> ApiResult<crate::workflow::Automation> {
@@ -3483,6 +3491,7 @@ async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResul
                     reply_to: None,
                     attachments: Vec::new(),
                     to_customer: true,
+                    answers: None,
                 };
                 let _ = crate::mail::send_logged(&db, Some(id), "bestaetigung", m).await;
             }
@@ -3559,8 +3568,10 @@ async fn put_shop_settings(State(st): State<AppState>, Json(s): Json<crate::shop
 async fn get_mail_settings(State(st): State<AppState>) -> ApiResult<Value> {
     let mut m = st.db.mail_settings();
     let has_password = !m.password.is_empty();
+    let has_imap_password = !m.imap_password.is_empty();
     m.password.clear();
-    Ok(Json(json!({ "mail": m, "has_password": has_password })))
+    m.imap_password.clear();
+    Ok(Json(json!({ "mail": m, "has_password": has_password, "has_imap_password": has_imap_password })))
 }
 
 async fn put_mail_settings(
@@ -3569,8 +3580,15 @@ async fn put_mail_settings(
     Json(mut m): Json<crate::mail::MailSettings>,
 ) -> ApiResult<Value> {
     // an empty password field keeps the stored password
+    let old = st.db.mail_settings();
+    let typed = !(if m.imap_username.trim().is_empty() || m.imap_password.is_empty() { &m.password } else { &m.imap_password }).is_empty();
+    if m.imap_password.is_empty() {
+        m.imap_password = old.imap_password.clone();
+    }
+    if !typed && !m.imap_host.trim().is_empty() && (m.imap_host.trim(), m.imap_port, &m.imap_security) != (&old.imap_host, old.imap_port, &old.imap_security) {
+        confirmed(&who)?; // a stored one would go to another server
+    }
     if m.password.is_empty() {
-        let old = st.db.mail_settings();
         if !old.password.is_empty() && (&m.host, m.port, &m.security) != (&old.host, old.port, &old.security) {
             confirmed(&who)?; // it would go to another server
         }
@@ -3595,9 +3613,75 @@ async fn mail_test(State(st): State<AppState>, Json(t): Json<MailTest>) -> ApiRe
         reply_to: None,
         attachments: Vec::new(),
         to_customer: false,
+        answers: None,
     };
     crate::mail::send(&st.db.mail_settings(), m).await?;
     Ok(Json(json!({ "ok": true })))
+}
+
+// ---------- inbox ----------
+
+fn inbox_state(db: &Db) -> Result<Value, String> {
+    Ok(json!({ "on": db.mail_settings().inbox().is_some(), "unread": db.inbox_unread()? }))
+}
+
+async fn get_inbox(State(st): State<AppState>) -> ApiResult<Value> {
+    let mut v = inbox_state(&st.db)?;
+    v["status"] = json!(crate::inbox::status(&st.db));
+    v["keep_days"] = json!(crate::inbox::KEEP_DAYS);
+    v["mails"] = json!(st.db.inbox()?);
+    Ok(Json(v))
+}
+
+async fn fetch_inbox(State(st): State<AppState>) -> ApiResult<Value> {
+    Ok(Json(json!({ "found": crate::inbox::fetch(&st.db).await? })))
+}
+
+#[derive(Deserialize)]
+struct InboxSeen {
+    seen: bool,
+}
+
+async fn update_inbox_mail(State(st): State<AppState>, Path(id): Path<i64>, Json(m): Json<InboxSeen>) -> ApiResult<Value> {
+    st.db.set_inbox_seen(id, m.seen)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn delete_inbox_mail(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    st.db.delete_inbox_mail(id)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct InboxOrder {
+    order_id: Option<i64>,
+}
+
+async fn put_inbox_order(State(st): State<AppState>, Path(id): Path<i64>, Json(m): Json<InboxOrder>) -> ApiResult<Value> {
+    st.db.set_inbox_order(id, m.order_id)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn get_inbox_answer(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    let (to, d) = crate::inbox::draft(&st.db, id)?;
+    Ok(Json(json!({ "to": to, "subject": d.subject, "body": d.body })))
+}
+
+async fn post_inbox_answer(State(st): State<AppState>, Path(id): Path<i64>, Json(t): Json<MailText>) -> ApiResult<Value> {
+    crate::inbox::answer(&st.db, id, t).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// Always a download: it comes from strangers and must not open as a page of Layra.
+async fn download_inbox_file(State(st): State<AppState>, Path(id): Path<i64>) -> Result<Response, ApiError> {
+    let (name, _, data) = st.db.inbox_file(id)?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Datei nicht gefunden".into()))?;
+    let ascii: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || ".-_".contains(c) { c } else { '_' }).collect();
+    let headers = [(header::CONTENT_TYPE, "application/octet-stream".to_string()), (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{ascii}\""))];
+    Ok((headers, data).into_response())
+}
+
+async fn inbox_file_to_order(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    Ok(Json(json!({ "id": st.db.inbox_file_to_order(id)? })))
 }
 
 /// Mails the owner what waits for them right now.

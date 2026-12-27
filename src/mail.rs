@@ -39,6 +39,16 @@ pub struct MailSettings {
     pub notify_owner: bool,
     /// Tell the owner about new eBay and Etsy orders.
     pub notify_orders: bool,
+    /// Read the inbox and show what customers answer. Empty = off.
+    pub imap_host: String,
+    pub imap_port: u16,
+    /// "tls" (port 993), "starttls" (port 143) or "none".
+    pub imap_security: String,
+    /// Sign-in for the inbox, empty = the one for sending.
+    pub imap_username: String,
+    pub imap_password: String,
+    /// Tell the owner when a customer answers.
+    pub notify_replies: bool,
     /// Remind the owner of what waits for them.
     pub remind_owner: bool,
     /// Days between two reminders of things that can wait.
@@ -68,6 +78,12 @@ impl Default for MailSettings {
             tell_shipped: true,
             notify_owner: true,
             notify_orders: true,
+            imap_host: String::new(),
+            imap_port: 993,
+            imap_security: "tls".into(),
+            imap_username: String::new(),
+            imap_password: String::new(),
+            notify_replies: true,
             remind_owner: true,
             remind_days: 3,
             remind_hour: 8,
@@ -79,6 +95,19 @@ impl Default for MailSettings {
 impl MailSettings {
     pub fn configured(&self) -> bool {
         !self.host.trim().is_empty() && !self.from_email.trim().is_empty()
+    }
+
+    /// The inbox to read, None if it is not set up.
+    pub fn inbox(&self) -> Option<crate::imap::Account> {
+        // its own password only counts together with its own user
+        let own = !self.imap_username.trim().is_empty();
+        (self.configured() && !self.imap_host.trim().is_empty()).then(|| crate::imap::Account {
+            host: self.imap_host.trim().to_string(),
+            port: self.imap_port,
+            security: self.imap_security.clone(),
+            username: if own { &self.imap_username } else { &self.username }.trim().to_string(),
+            password: if own && !self.imap_password.is_empty() { &self.imap_password } else { &self.password }.clone(),
+        })
     }
 
     pub fn owner_email_or_from(&self) -> String {
@@ -100,6 +129,10 @@ impl MailSettings {
             }
             self.layra_url = Some(url);
         }
+        self.imap_host = self.imap_host.trim().to_string();
+        if !matches!(self.imap_security.as_str(), "tls" | "starttls" | "none") {
+            return Err("Unbekannte Verschlüsselung für das Postfach".into());
+        }
         self.remind_days = self.remind_days.clamp(1, 60);
         self.remind_hour = self.remind_hour.min(crate::reminder::LAST_HOUR);
         Ok(())
@@ -112,6 +145,7 @@ pub struct Attachment {
     pub data: Vec<u8>,
 }
 
+#[derive(Default)]
 pub struct Mail {
     pub to: String,
     pub subject: String,
@@ -120,6 +154,8 @@ pub struct Mail {
     pub attachments: Vec<Attachment>,
     /// Copy to the sender if bcc_self is set (mails to customers).
     pub to_customer: bool,
+    /// Message-ID of the mail this one answers.
+    pub answers: Option<String>,
 }
 
 fn mailbox(name: &str, email: &str) -> Result<Mailbox, String> {
@@ -127,12 +163,21 @@ fn mailbox(name: &str, email: &str) -> Result<Mailbox, String> {
     Ok(Mailbox::new((!name.trim().is_empty()).then(|| name.trim().to_string()), addr))
 }
 
-pub async fn send(s: &MailSettings, m: Mail) -> Result<(), String> {
+/// Sends a mail and returns the Message-ID it got.
+pub async fn send(s: &MailSettings, m: Mail) -> Result<String, String> {
     if !s.configured() {
         return Err("Kein E-Mail-Konto eingerichtet (Einstellungen → E-Mail)".into());
     }
     let from = mailbox(&s.from_name, &s.from_email)?;
     let mut b = Message::builder().from(from.clone()).to(mailbox("", &m.to)?).subject(m.subject);
+    let mut random = [0u8; 16];
+    getrandom::fill(&mut random).map_err(|e| e.to_string())?;
+    let domain = from.email.domain().to_string();
+    let id = format!("{}@{domain}", random.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    b = b.message_id(Some(format!("<{id}>")));
+    if let Some(a) = &m.answers {
+        b = b.in_reply_to(format!("<{a}>")).references(format!("<{a}>"));
+    }
     if let Some(r) = m.reply_to.as_deref().filter(|r| !r.trim().is_empty()) {
         b = b.reply_to(mailbox("", r)?);
     }
@@ -158,7 +203,7 @@ pub async fn send(s: &MailSettings, m: Mail) -> Result<(), String> {
         builder = builder.credentials(Credentials::new(s.username.clone(), s.password.clone()));
     }
     builder.build().send(msg).await.map_err(|e| format!("Versand fehlgeschlagen: {e}"))?;
-    Ok(())
+    Ok(id)
 }
 
 /// A sent (or failed) mail, shown with the order.
@@ -181,7 +226,8 @@ CREATE TABLE IF NOT EXISTS mail_log (
     recipient TEXT NOT NULL,
     subject   TEXT NOT NULL,
     error     TEXT,
-    created   TEXT NOT NULL
+    created   TEXT NOT NULL,
+    message_id TEXT NOT NULL DEFAULT ''
 );
 "#;
 
@@ -195,9 +241,13 @@ impl Db {
     }
 
     pub fn log_mail(&self, order_id: Option<i64>, kind: &str, to: &str, subject: &str, error: Option<&str>) {
+        self.log_sent(order_id, kind, to, subject, error, "");
+    }
+
+    pub(crate) fn log_sent(&self, order_id: Option<i64>, kind: &str, to: &str, subject: &str, error: Option<&str>, message_id: &str) {
         let _ = self.c().execute(
-            "INSERT INTO mail_log (order_id, kind, recipient, subject, error, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![order_id, kind, to, subject, error, crate::db::now()],
+            "INSERT INTO mail_log (order_id, kind, recipient, subject, error, created, message_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![order_id, kind, to, subject, error, crate::db::now(), message_id],
         );
     }
 
@@ -227,11 +277,11 @@ impl Db {
 pub async fn send_logged(db: &Db, order_id: Option<i64>, kind: &str, m: Mail) -> Result<(), String> {
     let (to, subject) = (m.to.clone(), m.subject.clone());
     let r = send(&db.mail_settings(), m).await;
-    db.log_mail(order_id, kind, &to, &subject, r.as_ref().err().map(String::as_str));
+    db.log_sent(order_id, kind, &to, &subject, r.as_ref().err().map(String::as_str), r.as_deref().unwrap_or(""));
     if let Err(e) = &r {
         tracing::warn!("Mail an {to} ({kind}): {e}");
     }
-    r
+    r.map(|_| ())
 }
 
 pub(crate) fn signature(c: &Company) -> String {

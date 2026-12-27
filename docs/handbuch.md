@@ -15,6 +15,7 @@ Die Oberfläche hat diese Bereiche (oben in der Leiste):
 | Drucke | alle erfassten und von Hand eingetragenen Drucke mit Kosten |
 | Modelle | deine STL- und 3MF-Dateien (Modell-Bibliothek), verknüpft mit Drucken, Artikeln und Aufträgen |
 | Aufträge | Kundenaufträge, Shop-Anfragen und Bestellungen mit Ablauf, Positionen, Dateien, Angebot und Rechnung |
+| Postfach | E-Mails, die hereinkommen (nur wenn das Postfach eingerichtet ist) |
 | Rechnungen | alle Rechnungen, Zahlungseingang, Storno, CSV-Export |
 | Artikel | feste Produkte und Leistungen mit Preis (Shop, Versand …) |
 | Kalkulator | Preis für einen geplanten Druck ausrechnen |
@@ -602,6 +603,8 @@ Die Frist kommt bei eBay-Bestellungen von eBay („Versand bis“), sonst rechne
 
 Auch Artikel stehen dort und auf der Seite **Artikel**, wenn sie dich brauchen: **Nachdrucken**, wenn der Mindestbestand unterschritten ist, **Druck einlagern**, wenn Layra die Variante nicht erkannt hat oder nicht weiß, ob ein Druck gelungen ist, und **eBay-Angebot prüfen**, wenn eBay etwas abgelehnt hat. Geht Verpackungsmaterial aus, steht dort **Nachkaufen**. Fehlt die Nennleistung der Bauraumheizung für ABS oder ASA, steht auch das dort.
 
+Schreibt ein Kunde, steht bei seinem Auftrag **Kunde hat geschrieben**, bis du antwortest oder auf **Erledigt** klickst.
+
 ### Erinnerung per E-Mail
 
 Damit nichts liegen bleibt, schickt dir Layra die Liste ab und zu als Mail, morgens ab 8 Uhr und höchstens einmal am Tag:
@@ -610,7 +613,7 @@ Damit nichts liegen bleibt, schickt dir Layra die Liste ab und zu als Mail, morg
 - Alles andere nennt Layra, wenn es 3 Tage offen ist, danach alle 3 Tage.
 - Ist nichts offen, kommt keine Mail.
 
-In der Mail steht zu jedem Punkt, was zu tun ist und bis wann, mit einem Link direkt zum Auftrag. Auch eine getrennte Verbindung (eBay, Etsy, Shop, MQTT) oder ein fehlgeschlagenes Backup steht dort. Tage, Uhrzeit und den Schalter findest du unter Einstellungen → E-Mail. **Erinnerung jetzt schicken** probiert es gleich aus.
+In der Mail steht zu jedem Punkt, was zu tun ist und bis wann, mit einem Link direkt zum Auftrag. Auch eine getrennte Verbindung (eBay, Etsy, Shop, Postfach, MQTT) oder ein fehlgeschlagenes Backup steht dort. Tage, Uhrzeit und den Schalter findest du unter Einstellungen → E-Mail. **Erinnerung jetzt schicken** probiert es gleich aus.
 
 ### Ablauf
 
@@ -619,7 +622,7 @@ Jeder Auftrag hat oben die Karte **Ablauf** mit allen Schritten von der Anfrage 
 | Schritt | Was du tust | Was Layra tut |
 | --- | --- | --- |
 | Anfrage prüfen | Modell, Farbe und Nachricht ansehen, dann **Passt, weiter**, **Rückfrage stellen** oder **Absagen** | zeigt Vorschau, Größe und geschätzten Preis, hakt den Schritt ab, wenn du schon eine Druckdatei hineinziehst |
-| Antwort des Kunden | **Antwort ist da** (nur nach einer Rückfrage) | wartet |
+| Antwort des Kunden | **Antwort ist da** (nur nach einer Rückfrage) | wartet. Liest Layra dein Postfach, hakt es den Schritt selbst ab |
 | Druckdatei einlesen | Modell slicen und die Druckdatei auf das Feld ziehen | trägt Druckzeit und Gramm je Filament ein, rechnet Kosten und Preis neu, prüft das Filament im Lager |
 | Angebot senden | Preis prüfen, **Angebot senden** | wählt die Versandart, in die das Paket passt, stellt das Angebot bei eBay ein und schickt dem Kunden PDF und Link |
 | Kunde kauft bei eBay | nichts. Kauft er nicht dort: **Kunde zahlt anders** | merkt den Kauf, erinnert den Kunden einmal, beendet das Angebot, wenn es abgelaufen ist |
@@ -781,7 +784,24 @@ Ist das Geld schon da, setz den Haken gleich im Fenster. Holt der Kunde die Ware
 
 ### Rückfrage und Absage
 
-**Rückfrage stellen** und **Absagen** öffnen eine fertige E-Mail an den Kunden. Mit den Knöpfen darüber (zum Beispiel **Farbe**, **Zu groß**, **Schutzrechte**) fügst du passende Sätze ein, den Rest schreibst du frei dazu. Nach einer Rückfrage wartet der Auftrag auf die Antwort, sie kommt in dein normales Postfach. Eine Absage setzt den Auftrag auf **storniert**. Mit **Ohne E-Mail absagen** erfährt der Kunde nichts.
+**Rückfrage stellen** und **Absagen** öffnen eine fertige E-Mail an den Kunden. Mit den Knöpfen darüber (zum Beispiel **Farbe**, **Zu groß**, **Schutzrechte**) fügst du passende Sätze ein, den Rest schreibst du frei dazu. Nach einer Rückfrage wartet der Auftrag auf die Antwort. Liest Layra dein Postfach, erscheint sie im Auftrag, sonst findest du sie nur in deinem Mail-Programm. Eine Absage setzt den Auftrag auf **storniert**. Mit **Ohne E-Mail absagen** erfährt der Kunde nichts.
+
+### Antworten von Kunden
+
+Ist das Postfach eingerichtet (Einstellungen → E-Mail), holt Layra alle 2 Minuten neue E-Mails. Antwortet ein Kunde, steht sein Text im Auftrag unter **Nachrichten vom Kunden** und der Auftrag unter **Zu tun**. Was er aus früheren E-Mails mitschickt, blendet Layra aus, **Ganze E-Mail mit dem Verlauf zeigen** holt es zurück.
+
+- **Antworten** öffnet eine fertige E-Mail mit Anrede und Gruß. Danach gilt die Nachricht als erledigt.
+- **Erledigt** nimmt sie ohne Antwort von der Liste.
+- Anhänge lädst du mit einem Klick herunter. **Zu den Dateien des Auftrags** legt sie dort ab. Fotos dort kann Layra auch für das eBay-Angebot nehmen, darum passiert das nie von selbst.
+- Kommt eine E-Mail an den Kunden nicht an, steht auch das im Auftrag.
+
+Layra erkennt den Auftrag daran, auf welche E-Mail der Kunde antwortet, an der Auftragsnummer oder an seiner Adresse. Hat ein Kunde mehrere Aufträge, nimmt Layra ohne andere Hinweise den neuesten. Stimmt das nicht, hilft **Anderer Auftrag**. Hat der Kunde schon auf ein Angebot geantwortet, verschickt Layra keine Erinnerung mehr dazu.
+
+### Postfach
+
+Die Seite **Postfach** zeigt alle E-Mails, auch die ohne Auftrag. Du kannst sie dort lesen, beantworten, einem Auftrag zuordnen und löschen. Die Zahl in der Leiste zählt die ungelesenen. Was Layra selbst verschickt hat, erscheint nicht.
+
+Layra liest das Postfach nur: Dort bleibt alles liegen und ungelesen, auch wenn du es in Layra liest oder löschst. Beim ersten Mal holt Layra die letzten 30 Tage. E-Mails ohne Auftrag löscht Layra bei sich nach 90 Tagen, die anderen zusammen mit dem Auftrag. Sehr große E-Mails (über 30 MB) zeigt Layra ohne Inhalt. Gelesen wird nur der Posteingang, nicht der Spam-Ordner.
 
 ### Dateien
 
@@ -804,7 +824,7 @@ Jede davon bekommt der Kunde höchstens einmal, auf Deutsch oder Englisch, je na
 
 Abschalten kannst du jede einzeln unter Einstellungen → E-Mail. Wer einen Artikel bei eBay oder Etsy kauft, bekommt von Layra nur die Rechnung, den Rest melden eBay und Etsy selbst.
 
-Unter **E-Mails** im Auftrag siehst du jede Mail, die Layra dazu verschickt hat, mit Empfänger und ob der Versand geklappt hat. Fährst du über „fehlgeschlagen“, steht dort der Grund.
+Unter **Von Layra verschickt** im Auftrag siehst du jede Mail, die Layra dazu verschickt hat, mit Empfänger und ob der Versand geklappt hat. Fährst du über „fehlgeschlagen“, steht dort der Grund.
 
 ### eBay-Angebot
 
@@ -1077,11 +1097,22 @@ Die Daten bekommst du von deinem Mail-Anbieter (SMTP-Server, Port, Benutzername,
 | Zahlung ist da, Druck läuft, Druck ist fertig, Paket ist unterwegs | E-Mails an den Kunden zum Stand des Auftrags (Standard: alle an, siehe Aufträge → E-Mails) |
 | Über neue Anfragen benachrichtigen | Mail an dich, mit der 3D-Datei im Anhang (bis 20 MB; lehnt der Mailserver sie ab, kommt die Mail ohne Datei) |
 | Über neue eBay- und Etsy-Bestellungen benachrichtigen | Mail an dich mit Artikeln, Betrag, Zahlungsstand und Lieferadresse, spätestens gut 10 Minuten nach der Bestellung (so oft fragt Layra eBay und Etsy ab). Klappt der Versand nicht, versucht Layra es mehrmals erneut |
+| Benachrichtigen, wenn ein Kunde antwortet | Mail an dich mit seinem Text. Geht nur raus, wenn unter **Benachrichtigungen an** eine andere Adresse steht als die des Postfachs |
 | Kopie (BCC) an mich | jede Mail an Kunden auch an dich |
 | Mich erinnern, wenn unter „Zu tun“ noch etwas auf mich wartet | Mail mit allem, was offen ist, höchstens einmal am Tag (Standard: an, siehe Aufträge → Erinnerung per E-Mail) |
 | Erinnern alle (Tage) | Abstand bei Dingen, die nicht eilen (Standard: 3) |
 | Frühestens um (Uhr) | ab wann die Erinnerung kommt (Standard: 8) |
 | Adresse von Layra | macht aus den Aufträgen in den Mails an dich Links. Vorgeschlagen ist die Adresse, unter der du Layra gerade geöffnet hast. Sie gilt, sobald du speicherst |
+
+**Antworten von Kunden lesen** (optional): Trag den IMAP-Server deines Postfachs ein, dann zeigt Layra auch, was hereinkommt (siehe Aufträge → Antworten von Kunden). Benutzername und Passwort nimmt Layra von oben, wenn du sie leer lässt. Es muss das Postfach der Absenderadresse sein.
+
+| Server | Was du einträgst |
+| --- | --- |
+| Ondura Server | derselbe Name wie beim SMTP-Server, Port 993 mit SSL/TLS. Mit Zwei-Faktor-Anmeldung brauchst du ein App-Passwort |
+| Exchange im eigenen Haus | der Name des Servers, Port 993. Die beiden IMAP-Dienste sind dort ab Werk aus und müssen erst gestartet werden |
+| andere Anbieter | IMAP-Server und Port stehen in der Hilfe des Anbieters |
+
+**Postfach testen** speichert die Einstellungen und holt gleich die ersten E-Mails. Klappt der Abruf später nicht mehr, wird **Postfach** oben im Status rot. Microsoft 365 lässt die Anmeldung mit Passwort nicht zu und geht daher nicht.
 
 Mit **Testmail senden** prüfst du die Einstellungen. Solange kein Konto eingerichtet ist, verschickt Layra nichts und die Knöpfe „per Mail“ fehlen.
 

@@ -623,6 +623,7 @@ impl Db {
         conn.execute_batch(SCHEMA).map_err(err)?;
         conn.execute_batch(crate::orders::SCHEMA).map_err(err)?;
         conn.execute_batch(crate::mail::SCHEMA).map_err(err)?;
+        conn.execute_batch(crate::inbox::SCHEMA).map_err(err)?;
         conn.execute_batch(crate::invoice_mail::SCHEMA).map_err(err)?;
         conn.execute_batch(crate::customer_mails::SCHEMA).map_err(err)?;
         conn.execute_batch(crate::order_notice::SCHEMA).map_err(err)?;
@@ -677,6 +678,7 @@ impl Db {
             ("ebay_products", "pushed", "TEXT NOT NULL DEFAULT ''"),
             ("jobs", "archived", "INTEGER NOT NULL DEFAULT 0"),
             ("jobs", "private", "INTEGER NOT NULL DEFAULT 0"),
+            ("mail_log", "message_id", "TEXT NOT NULL DEFAULT ''"),
         ]
         .into_iter()
         .chain(crate::orders::MIGRATIONS.iter().copied())

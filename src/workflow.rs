@@ -344,6 +344,8 @@ struct Facts<'a> {
     invoice: Option<Invoice>,
     /// Its mail: wartet, gesendet or fehler, empty if Layra was not asked to send it.
     invoice_mail: String,
+    /// When the customer last wrote.
+    answered: Option<String>,
     /// Carrier and tracking number typed in for a parcel without eBay or Etsy.
     sent_with: (String, String),
 }
@@ -399,6 +401,7 @@ impl<'a> Facts<'a> {
             label: db.ship_labels(o.id)?.iter().any(|l| !l.old),
             invoice_mail: invoice.as_ref().map(|i| db.invoice_mail_state(i.id)).transpose()?.unwrap_or_default(),
             invoice,
+            answered: db.last_answer(o.id)?,
             sent_with: db.order_parcel(o.id)?,
             db,
             o,
@@ -569,11 +572,15 @@ impl<'a> Facts<'a> {
         let asked = self.mail("rueckfrage").filter(|_| self.quoted().is_none() && !self.sold())?;
         let mut s = self.step("antwort", "Antwort des Kunden", "");
         // a new question after the last answer
+        if let Some(at) = self.answered.as_ref().filter(|t| **t >= asked.created && s.at < asked.created) {
+            (s.ticked, s.state, s.at) = (false, State::Done, at.clone());
+            s.hint.clear();
+        }
         if s.at.as_str() < asked.created.as_str() {
             let days = days_since(&asked.created);
             (s.ticked, s.at) = (false, String::new());
             (s.state, s.hint) = if days < 4 {
-                (State::Waiting, format!("Rückfrage vom {} ist verschickt. Hak den Schritt ab, sobald die Antwort da ist.", short(&asked.created)))
+                (State::Waiting, format!("Rückfrage vom {} ist verschickt. {}", short(&asked.created), if self.db.mail_settings().inbox().is_some() { "Layra meldet sich, sobald die Antwort da ist." } else { "Hak den Schritt ab, sobald die Antwort da ist." }))
             } else {
                 (State::Open, format!("Seit {days} Tagen keine Antwort auf deine Rückfrage. Frag noch einmal nach oder sag ab."))
             };
@@ -1511,13 +1518,22 @@ pub fn todo(db: &Db) -> DbResult<Vec<Todo>> {
         )
         .map_err(err)?;
     let recent: Vec<i64> = recent.iter().filter_map(|r| r.get(0).ok()).collect();
+    let answers = db.unread_answers()?;
     let mut list = Vec::new();
     for o in db.orders()? {
-        if matches!(o.status.as_str(), "abgerechnet" | "storniert") && !recent.contains(&o.id) {
+        if matches!(o.status.as_str(), "abgerechnet" | "storniert") && !recent.contains(&o.id) && !answers.iter().any(|m| m.order_id == Some(o.id)) {
             continue;
         }
         let f = flow(db, &o)?;
-        let Some(s) = f.steps.iter().find(|s| s.key == f.current) else { continue };
+        let step = f.steps.iter().find(|s| s.key == f.current);
+        let answer = answers.iter().find(|m| m.order_id == Some(o.id)).map(answer_step);
+        // what went wrong stays in front
+        let (step, answer) = match (step, answer) {
+            (Some(s), Some(a)) if s.state == State::Problem => (Some(s.clone()), Some(format!("{}: {}", a.title, a.hint.trim_end_matches('.')))),
+            (_, Some(a)) => (Some(a), None),
+            (s, None) => (s.cloned(), None),
+        };
+        let Some(s) = &step else { continue };
         let unsent = f.mail.as_ref().filter(|m| m.status == "fehler").map(|m| format!("Die E-Mail „{}“ ging nicht an den Kunden raus.", m.title));
         let days = f.due.as_deref().and_then(day).map(|d| (d - today()).num_days());
         list.push(Todo {
@@ -1530,7 +1546,7 @@ pub fn todo(db: &Db) -> DbResult<Vec<Todo>> {
             title: s.title,
             hint: s.hint.clone(),
             // while the owner can still do something about it
-            warn: f.warn.clone().filter(|_| !matches!(s.key, "antwort" | "kauf")).or(unsent),
+            warn: f.warn.clone().filter(|_| !matches!(s.key, "antwort" | "kauf" | "mail")).or(unsent).or(answer),
             state: s.state,
             due: f.due.clone(),
             days,
@@ -1550,6 +1566,22 @@ pub fn todo(db: &Db) -> DbResult<Vec<Todo>> {
     let days = |t: &Todo| t.days.unwrap_or(i64::MAX).min(if t.state == State::Problem { 0 } else { i64::MAX });
     list.sort_by_key(|t| (rank(t.state), days(t), t.order_id == 0, t.order_id));
     Ok(list)
+}
+
+/// A mail of the customer that nobody has looked at yet.
+fn answer_step(m: &crate::inbox::InboxMail) -> Step {
+    let text = m.text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let short: String = text.chars().take(160).collect();
+    let lost = m.kind == "fehler";
+    Step {
+        key: "mail",
+        title: if lost { "E-Mail kam nicht an" } else { "Kunde hat geschrieben" },
+        state: if lost { State::Problem } else { State::Open },
+        hint: if lost { "Prüf die Adresse des Kunden.".into() } else if short.len() < text.len() { format!("„{} …“", short.trim_end()) } else { format!("„{short}“") },
+        at: String::new(),
+        ticked: false,
+        manual: false,
+    }
 }
 
 /// What waits for the owner about articles: prints to sort, stock to fill up, errors of eBay.

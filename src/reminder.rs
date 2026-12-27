@@ -248,7 +248,7 @@ fn text(o: &Open, link: impl Fn(&str) -> String) -> (String, String) {
 async fn send(db: &Db, o: &Open, memory: &mut Memory, t: DateTime<Local>) -> DbResult<()> {
     let s = db.mail_settings();
     let (subject, body) = text(o, |page| s.page(page));
-    let m = Mail { to: s.owner_email_or_from(), subject, body, reply_to: None, attachments: Vec::new(), to_customer: false };
+    let m = Mail { to: s.owner_email_or_from(), subject, body, reply_to: None, attachments: Vec::new(), to_customer: false, answers: None };
     crate::mail::send_logged(db, None, KIND, m).await?;
     memory.told(t);
     memory.save(db)

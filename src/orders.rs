@@ -765,6 +765,7 @@ impl Db {
         let c = self.c();
         for sql in [
             "DELETE FROM mail_log WHERE order_id = ?1",
+            "DELETE FROM inbox WHERE order_id = ?1",
             "DELETE FROM ebay_listings WHERE order_id = ?1",
             "UPDATE ebay_orders SET asked_name = NULL WHERE order_id = ?1",
             "DELETE FROM orders WHERE id = ?1",

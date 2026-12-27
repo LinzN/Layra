@@ -143,7 +143,7 @@ async fn send_due(db: &Db) -> DbResult<usize> {
             continue;
         };
         let (subject, body) = order_text(db, &o, &d.platform, &d.reference)?;
-        let m = Mail { to: settings.owner_email_or_from(), subject, body, reply_to: None, attachments: Vec::new(), to_customer: false };
+        let m = Mail { to: settings.owner_email_or_from(), subject, body, reply_to: None, attachments: Vec::new(), to_customer: false, answers: None };
         match crate::mail::send_logged(db, Some(o.id), KIND, m).await {
             Ok(()) => {
                 db.set_order_notice(&d, "gesendet", 0)?;
@@ -179,6 +179,7 @@ pub async fn send_request(db: &Db, o: &Order, info: &RequestInfo<'_>, file: Opti
         reply_to: Some(o.customer_email.clone()),
         attachments,
         to_customer: false,
+        answers: None,
     };
     let without_file = format!("{body}\nDie 3D-Datei war zu groß für die Mail oder wurde vom Mailserver abgelehnt. Du findest sie in Layra beim Auftrag.\n");
     let first = match file {

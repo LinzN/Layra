@@ -239,6 +239,24 @@ button.fav[aria-pressed="true"] { color: #d97706; }
 nav a .cnt { margin-left: 6px; background: #dc2626; color: #fff; border-radius: 9px; font-size: 11px; font-weight: 700; padding: 0 6px; line-height: 17px; }
 nav a .cnt.calm { background: var(--accent); }
 .msg { white-space: pre-line; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; }
+/* Mails that came in */
+#inlist { overflow: hidden; padding: 0; } .inmail + .inmail { border-top: 1px solid var(--line); } .inmail > summary > .when { text-align: right; }
+.inmail > summary { display: grid; grid-template-columns: 9px minmax(0, 1fr) minmax(0, 2fr) 170px 108px; gap: 2px 14px; align-items: center; padding: 11px 22px; cursor: pointer; list-style: none; }
+.inmail > summary::-webkit-details-marker { display: none; } .inmail > summary:hover { background: rgba(49,103,237,.045); }
+.inmail > summary > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inmail > summary > .badge { justify-self: end; overflow: visible; }
+.inmail.new > summary > .who, .inmail.new > summary > .sub { font-weight: 700; }
+.inmail > div { padding: 4px 22px 18px 45px; }
+.mailtext { display: grid; gap: 10px; } .mailtext .msg { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 60vh; overflow-y: auto; }
+.mailtext summary { cursor: pointer; font-size: 13px; color: var(--muted); } .mailtext details > .msg { margin-top: 8px; }
+.mailtext .row { flex-wrap: wrap; gap: 8px; }
+.ordermail + .ordermail { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
+@media (max-width: 760px) {
+  .inmail > summary { grid-template-columns: 9px minmax(0, 1fr) auto; padding: 11px 14px; }
+  .inmail > summary > span:empty:not(.dot) { display: none; }
+  .inmail > summary > .sub { grid-column: 2 / -1; grid-row: 2; } .inmail > summary > .badge { grid-column: 2 / -1; grid-row: 3; justify-self: start; } .inmail > summary > .when { grid-column: 3; grid-row: 1; }
+  .inmail > div { padding: 4px 14px 16px; }
+}
 /* The way of an order: steps side by side, the chosen one opens below; on narrow cards one below the other */
 #flowcard { container-type: inline-size; margin-bottom: 10px; }
 .flow { display: flex; flex-direction: column; gap: 2px; }
@@ -378,6 +396,7 @@ a.fin { color: inherit; text-decoration: none; } a.fin::before { display: none; 
       <a href="#jobs" data-v="jobs">Drucke</a>
       <a href="#models" data-v="models">Modelle</a>
       <a href="#orders" data-v="orders">Aufträge</a>
+      <a href="#inbox" data-v="inbox" hidden>Postfach</a>
       <a href="#invoices" data-v="invoices">Rechnungen</a>
       <a href="#products" data-v="products">Artikel</a>
       <a href="#calc" data-v="calc">Kalkulator</a>
@@ -649,10 +668,16 @@ let todoAsk = null, todoAt = 0;
 function loadTodo() {
   if (!todoAsk || Date.now() - todoAt > 1500) {
     todoAt = Date.now();
-    todoAsk = quiet("/todo").then((r) => { showTodoCount(r.todo); return r.todo; });
+    todoAsk = quiet("/todo").then((r) => { showTodoCount(r.todo); showInbox(r.inbox); return r.todo; });
     todoAsk.catch(() => {});
   }
   return todoAsk;
+}
+// the inbox is only in the menu once it is set up
+function showInbox({ on, unread }) {
+  const a = document.querySelector('#nav a[data-v="inbox"]');
+  const html = `Postfach${unread ? `<span class="cnt calm" title="${unread === 1 ? "Eine ungelesene E-Mail" : `${unread} ungelesene E-Mails`}">${unread}</span>` : ""}`;
+  if (a.hidden === on || a.innerHTML !== html) { a.hidden = !on; a.innerHTML = html; fitHeader(); }
 }
 const myTurn = (t) => t.state === "open" || t.state === "problem";
 function showTodoCount(list) {
@@ -2121,6 +2146,102 @@ views.orders = async () => {
 const codeBadge = (c) => `<span class="badge code" title="Rabattcode">🏷 ${esc(c)}</span>`;
 
 // ---------- discount codes ----------
+// ---------- mails that came in ----------
+const mailWho = (m) => m.from_name || m.from_email || "Unbekannt";
+const mailKind = (m) => m.kind === "auto" ? `<span class="badge">automatische Antwort</span>` : m.kind === "fehler" ? `<span class="badge b-bad">nicht zugestellt</span>` : "";
+const fileSize = (n) => n >= 1048576 ? num(n / 1048576, 1) + " MB" : num(Math.max(1, n / 1024), 0) + " KB";
+// text, files and buttons of a mail; `inOrder`: shown with its order
+function mailCard(m, inOrder) {
+  return `<div class="mailtext" data-mail="${m.id}">
+    <div class="msg">${esc(m.text) || `<span class="muted">Kein Text.</span>`}</div>
+    ${m.full ? `<details><summary>Ganze E-Mail mit dem Verlauf zeigen</summary><div class="msg">${esc(m.full)}</div></details>` : ""}
+    ${m.files.map((f) => `<div class="row small"><a href="/api/inbox-files/${f.id}">${esc(f.name)}</a><span class="muted">${fileSize(f.size)}</span>${m.order_id ? `<button type="button" class="ghost" data-mfile="${f.id}">Zu den Dateien des Auftrags</button>` : ""}</div>`).join("")}
+    <div class="row">${m.kind === "fehler" ? "" : `<button type="button" class="${m.answered ? "" : "primary"}" data-manswer>${m.answered ? "Noch einmal antworten" : "Antworten"}</button>`}
+      ${m.seen ? (inOrder ? "" : `<button type="button" class="ghost" data-mseen="">Als ungelesen markieren</button>`) : m.order_id ? `<button type="button" data-mseen="1">Erledigt</button>` : ""}
+      <button type="button" class="ghost" data-morder>${m.order_id ? "Anderer Auftrag" : "Auftrag zuordnen"}</button>
+      ${inOrder ? "" : `<button type="button" class="ghost danger" data-mdel>Löschen</button>`}
+      ${m.answered ? `<span class="small muted">beantwortet ${dt(m.answered)}</span>` : ""}</div></div>`;
+}
+const orderMails = (mails) => `<div class="card" id="omails" style="margin-bottom:10px"><h3>${mails.some((m) => m.kind !== "fehler") ? "Nachrichten vom Kunden" : "E-Mail kam nicht an"}</h3>
+  ${mails.map((m) => `<div class="ordermail"><div class="row" style="margin-bottom:8px;gap:4px 10px;flex-wrap:wrap"><strong>${esc(mailWho(m))}</strong>${m.from_name ? `<span class="small muted">${esc(m.from_email)}</span>` : ""}<span class="small muted">${dt(m.sent)}</span>${m.seen ? "" : `<span class="badge b-run">neu</span>`}${mailKind(m)}</div>
+    <div class="small muted" style="margin-bottom:8px">${esc(m.subject)}</div>${mailCard(m, true)}</div>`).join("")}</div>`;
+async function answerDialog(m, done) {
+  const d = await api(`/inbox/${m.id}/answer`);
+  const p = dialog("Antworten", mailFields(d.to, d.subject, d.body), [{ label: "Abbrechen" }, { label: "Senden", cls: "primary", submit: true, action: async () => {
+    const t = mailText();
+    if (t.body.includes("\n\n\n\n")) { toast("Schreib zuerst deine Antwort in die Lücke", true); return false; }
+    await api(`/inbox/${m.id}/answer`, { method: "POST", body: t }); toast("Antwort gesendet"); done();
+  }}]);
+  const t = $("#dlgForm").elements.body, at = t.value.indexOf("\n\n\n\n") + 2;
+  t.focus(); t.setSelectionRange(at, at); t.scrollTop = 0;
+  return p;
+}
+async function mailOrderDialog(m, done) {
+  const { orders } = await api("/orders");
+  return dialog("Auftrag zuordnen", `<label class="f">Auftrag<select name="order"><option value="">keiner</option>${orders.map(({ order: o, number }) => `<option value="${o.id}" ${o.id === m.order_id ? "selected" : ""}>${esc([number, o.customer_name, o.title].filter(Boolean).join(" · "))}</option>`).join("")}</select></label>`,
+    [{ label: "Abbrechen" }, { label: "Speichern", cls: "primary", action: async () => {
+      const id = +$("#dlgForm").elements.order.value || null;
+      await api(`/inbox/${m.id}/order`, { method: "PUT", body: { order_id: id } }); toast(id ? `Gehört jetzt zu ${onr(id)}` : "Gehört zu keinem Auftrag mehr"); done();
+    }}]);
+}
+function bindMails(root, mails, done) {
+  root.querySelectorAll(".mailtext").forEach((box) => {
+    const m = mails.find((x) => x.id === +box.dataset.mail), on = (sel, f) => box.querySelectorAll(sel).forEach((b) => (b.onclick = () => f(b)));
+    on("[data-manswer]", () => answerDialog(m, done));
+    on("[data-morder]", () => mailOrderDialog(m, done));
+    on("[data-mseen]", async (b) => { await api(`/inbox/${m.id}`, { method: "PUT", body: { seen: !!b.dataset.mseen } }); done(); });
+    on("[data-mdel]", async () => {
+      if (!(await confirmDlg("E-Mail löschen?", "Sie verschwindet nur aus Layra. In deinem Postfach bleibt sie liegen."))) return;
+      await api(`/inbox/${m.id}`, { method: "DELETE" }); done();
+    });
+    on("[data-mfile]", async (b) => { await api(`/inbox-files/${b.dataset.mfile}/order`, { method: "POST" }); toast("Liegt jetzt bei den Dateien des Auftrags"); done(); });
+  });
+}
+const inboxGroups = { alle: ["Alle", () => true], neu: ["Ungelesen", (m) => !m.seen], ohne: ["Ohne Auftrag", (m) => !m.order_id], mit: ["Mit Auftrag", (m) => m.order_id] };
+views.inbox = async () => {
+  const view = $("#view"), st = views.inbox;
+  const { on, mails, status, keep_days } = await api("/inbox");
+  if (!on) {
+    view.innerHTML = `<div class="head"><h2>Postfach</h2></div><div class="card"><div class="empty">Layra liest dein Postfach noch nicht. Trag unter <a href="#settings">Einstellungen</a> → E-Mail den IMAP-Server ein.</div></div>`;
+    return;
+  }
+  const g = st.filter || "alle", list = mails.filter(inboxGroups[g][1]);
+  const again = () => { todoAt = 0; loadTodo().catch(() => {}); return views.inbox(); };
+  view.innerHTML = `
+    <div class="head"><h2>Postfach</h2><div class="row"><button id="infetch">Jetzt abrufen</button></div></div>
+    ${status.level === "bad" ? `<div class="card" style="margin-bottom:10px"><span class="badge b-bad">nicht erreichbar</span> <span class="small">${esc(status.detail)}</span></div>` : ""}
+    <div class="filters">${Object.entries(inboxGroups).map(([k, [t, f]]) => `<button class="${k === g ? "on" : ""}" data-filter="${k}">${t} (${mails.filter(f).length})</button>`).join("")}</div>
+    <div class="card" style="padding:0" id="inlist">
+    ${list.length ? list.map((m) => `<details class="inmail ${m.seen ? "" : "new"}" data-id="${m.id}" ${st.open === m.id ? "open" : ""}><summary><span class="dot ${m.seen ? "" : "t-open"}" ${m.seen ? `style="visibility:hidden"` : ""}></span>
+        <span class="who" title="${esc(m.from_email)}">${esc(mailWho(m))}</span><span class="sub">${esc(m.subject) || "Kein Betreff"}</span>
+        ${m.kind !== "mail" ? mailKind(m) : m.order_id ? `<span class="badge b-run">${m.order_number}</span>` : `<span></span>`}<span class="when small muted">${dt(m.sent)}</span></summary>
+        <div><div class="small muted" style="margin-bottom:8px">Von ${esc([m.from_name, m.from_email && `<${m.from_email}>`].filter(Boolean).join(" "))}${m.order_id ? ` · <a href="#order-${m.order_id}">Zum Auftrag ${m.order_number}</a>` : ""}</div>${mailCard(m, false)}</div></details>`).join("")
+      : `<div class="empty">Hier ist nichts.</div>`}</div>
+    <p class="small muted">Layra liest das Postfach nur und ändert dort nichts. E-Mails ohne Auftrag verschwinden hier nach ${keep_days} Tagen von selbst, im Postfach bleiben sie.</p>`;
+  view.querySelectorAll("[data-filter]").forEach((b) => (b.onclick = () => { st.filter = b.dataset.filter; st.open = 0; views.inbox(); }));
+  $("#infetch").onclick = async () => { try { const { found } = await api("/inbox/fetch", { method: "POST" }); toast(found ? (found === 1 ? "Eine neue E-Mail" : `${found} neue E-Mails`) : "Nichts Neues"); } finally { await again(); } };
+  bindMails($("#inlist"), mails, again);
+  view.querySelectorAll(".inmail").forEach((d) => (d.ontoggle = async () => {
+    const m = mails.find((x) => x.id === +d.dataset.id);
+    if (!d.open) { if (st.open === m.id) st.open = 0; return; }
+    st.open = m.id;
+    // one with an order counts until it is answered or done
+    if (m.seen || m.order_id) return;
+    m.seen = true;
+    await api(`/inbox/${m.id}`, { method: "PUT", body: { seen: true } });
+    d.classList.remove("new"); d.querySelector(".dot").style.visibility = "hidden";
+    todoAt = 0; loadTodo().catch(() => {});
+  }));
+  const seen = JSON.stringify(mails.map((m) => m.id));
+  clearInterval(timer);
+  timer = setInterval(async () => {
+    const idle = () => location.hash === "#inbox" && !$("#dlg").open && !document.hidden && !st.open;
+    if (!idle()) return;
+    const now = await quiet("/inbox").catch(() => null);
+    if (now && idle() && JSON.stringify(now.mails.map((m) => m.id)) !== seen) again();
+  }, 20000);
+};
+
 views.discounts = async () => {
   const view = $("#view");
   const { codes, ebay_ready } = await api("/discount-codes");
@@ -3043,6 +3164,7 @@ views.order = async (id) => {
     <div class="head"><div class="row"><a href="#orders" class="small" style="text-decoration:none">← Aufträge</a><h2 style="margin-left:8px">Auftrag ${o.number}</h2>${badge(orderStatus, ord.status)}</div>
       <div class="row"><button class="danger" id="odel">Löschen</button><button id="ocopy" title="Neuer Auftrag mit denselben Positionen">Kopieren</button><button id="oquote" title="Angebot als PDF, wird nicht gespeichert">Angebot (PDF)</button>${o.mail_ready && !inFlow("angebot") && !o.ebay_order && !o.etsy_order ? `<button id="oquotemail" title="Angebot als PDF an den Kunden schicken">Angebot per Mail</button>` : ""}<button id="oinv">Rechnung schreiben</button></div></div>
     ${flowCard(flow)}
+    ${o.inbox.some((m) => !m.seen) ? orderMails(o.inbox) : ""}
     <div class="grid ordergrid" style="align-items:start">
       <form class="card" id="of"><h3>Kunde & Auftrag</h3><div class="form" style="grid-template-columns:1fr">
         <label class="f">Titel<input name="title" value="${esc(ord.title)}" placeholder="z. B. 20 Schlüsselanhänger"></label>
@@ -3097,7 +3219,8 @@ views.order = async (id) => {
             <td class="num">${isModel(f.name) ? `<button class="ghost" data-flib="${f.id}" title="Datei in die Modell-Bibliothek übernehmen">In Bibliothek</button>` : ""}<button class="ghost danger" data-fdel="${f.id}">Löschen</button></td></tr>`).join("")}</tbody></table>`
           : `<div class="muted small">Keine Dateien. Hier landen die 3D-Dateien aus Shop-Anfragen und deine Druckdateien. Aus einer Druckdatei liest Layra Druckzeit und Filament.</div>`}
         </div>
-        ${o.mails.length ? `<div class="card"><h3>E-Mails</h3><table><tbody>${o.mails.map((m) => `<tr><td class="small">${dt(m.created)}</td><td>${esc({ bestaetigung: "Eingangsbestätigung", benachrichtigung: "Benachrichtigung an dich", angebot: "Angebot", rueckfrage: "Rückfrage", erinnerung: "Erinnerung", absage: "Absage", rechnung: "Rechnung", bezahlt: "Zahlung erhalten", druck_start: "Druck läuft", druck_fertig: "Druck fertig", abholbereit: "Bereit zur Abholung", versendet: "Paket unterwegs" }[m.kind] || m.kind)}</td>
+        ${o.inbox.length && o.inbox.every((m) => m.seen) ? orderMails(o.inbox) : ""}
+        ${o.mails.length ? `<div class="card"><h3>Von Layra verschickt</h3><table><tbody>${o.mails.map((m) => `<tr><td class="small">${dt(m.created)}</td><td>${esc({ bestaetigung: "Eingangsbestätigung", benachrichtigung: "Benachrichtigung an dich", angebot: "Angebot", rueckfrage: "Rückfrage", antwort: "Antwort", erinnerung: "Erinnerung", absage: "Absage", rechnung: "Rechnung", bezahlt: "Zahlung erhalten", druck_start: "Druck läuft", druck_fertig: "Druck fertig", abholbereit: "Bereit zur Abholung", versendet: "Paket unterwegs" }[m.kind] || m.kind)}</td>
           <td class="small">${esc(m.recipient)}</td><td>${m.error ? `<span class="badge b-bad" title="${esc(m.error)}">fehlgeschlagen</span>` : `<span class="badge b-ok">gesendet</span>`}</td></tr>`).join("")}</tbody></table></div>` : ""}
         <div class="card"><h3>Rechnungen zu diesem Auftrag</h3>
           ${o.invoices.length ? `<table><thead><tr><th>Nr.</th><th>Datum</th><th class="num">Betrag</th><th>Status</th><th></th></tr></thead><tbody>
@@ -3114,6 +3237,7 @@ views.order = async (id) => {
   };
   $("#of").oninput = $("#of").onchange = () => { dirty = true; };
   bindFlow(flow);
+  if ($("#omails")) bindMails($("#omails"), o.inbox, async () => { await flow.flush(); todoAt = 0; route(); });
   $("#jobpick").onchange = async (e) => {
     if (!e.target.value) return;
     await api(`/orders/${id}/items`, { method: "POST", body: { job_id: +e.target.value } }); toast("Druck hinzugefügt"); route();
@@ -3217,7 +3341,7 @@ views.order = async (id) => {
   };
   $("#oinv").onclick = () => invoiceDialog(o, flow.flush);
   // bought, printed, shipped: show it without a reload, but never while something is being typed
-  const mark = (x) => JSON.stringify([x.order.status, x.flow.steps.map((s) => [s.key, s.state, s.hint]), x.flow.prints.map((p) => p.status), x.flow.mail && [x.flow.mail.kind, x.flow.mail.status], x.mails.length, x.ebay && x.ebay.status]);
+  const mark = (x) => JSON.stringify([x.order.status, x.flow.steps.map((s) => [s.key, s.state, s.hint]), x.flow.prints.map((p) => p.status), x.flow.mail && [x.flow.mail.kind, x.flow.mail.status], x.mails.length, x.inbox.map((m) => [m.id, m.seen]), x.ebay && x.ebay.status]);
   const seen = mark(o);
   timer = setInterval(async () => {
     const busy = () => dirty || $("#dlg").open || document.hidden || /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName);
@@ -5022,6 +5146,7 @@ views.settings = async () => {
           <strong class="small" style="margin-top:8px">E-Mails an dich</strong>
           <label class="small"><input type="checkbox" name="notify_owner" ${ml.notify_owner ? "checked" : ""}> Mich über neue Shop-Anfragen benachrichtigen (mit 3D-Datei im Anhang)</label>
           <label class="small"><input type="checkbox" name="notify_orders" ${ml.notify_orders ? "checked" : ""}> Mich über neue eBay- und Etsy-Bestellungen benachrichtigen</label>
+          <label class="small"><input type="checkbox" name="notify_replies" ${ml.notify_replies ? "checked" : ""}> Mich benachrichtigen, wenn ein Kunde antwortet (an die Adresse unter „Benachrichtigungen an“)</label>
           <label class="small"><input type="checkbox" name="bcc_self" ${ml.bcc_self ? "checked" : ""}> Kopie (BCC) jeder Mail an Kunden an mich</label>
           <label class="small"><input type="checkbox" name="remind_owner" ${ml.remind_owner ? "checked" : ""}> Mich erinnern, wenn unter „Zu tun“ noch etwas auf mich wartet</label>
         </div>
@@ -5031,7 +5156,16 @@ views.settings = async () => {
           <label class="f wide">Adresse von Layra für Links in den Mails an dich<input name="layra_url" value="${esc(ml.layra_url ?? location.origin)}" placeholder="leer = keine Links"></label>
           <div class="wide small muted">Es kommt höchstens eine Erinnerung am Tag, und nur, wenn etwas offen ist. Was bis morgen fällig oder schiefgegangen ist, meldet Layra schon am nächsten Morgen.</div>
         </div>
-        <div class="row" style="margin-top:14px;flex-wrap:wrap;gap:8px"><button type="button" id="mailtest">Testmail senden</button><button type="button" id="remindnow">Erinnerung jetzt schicken</button><span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
+        <strong class="small" style="display:block;margin-top:16px">Antworten von Kunden lesen</strong>
+        <div class="small muted" style="margin:4px 0 10px">Layra holt neue E-Mails aus dem Postfach und zeigt sie beim Auftrag, alles andere unter Postfach. Im Postfach selbst ändert Layra nichts. Es muss das Postfach der Absenderadresse sein. Bei Ondura Server heißt der IMAP-Server meist wie der SMTP-Server, bei Exchange muss IMAP eingeschaltet sein. Leerer Server = aus.</div>
+        <div class="form">
+          <label class="f">IMAP-Server<input name="imap_host" value="${esc(ml.imap_host)}" placeholder="z. B. ${esc(ml.host || "mail.example.de")}"></label>
+          <label class="f">Port<input type="number" name="imap_port" min="1" max="65535" value="${ml.imap_port}"></label>
+          <label class="f">Verschlüsselung<select name="imap_security">${[["tls", "SSL/TLS (meist Port 993)"], ["starttls", "STARTTLS (meist Port 143)"], ["none", "keine"]].map(([k, t]) => `<option value="${k}" ${ml.imap_security === k ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+          <label class="f">Benutzername<input name="imap_username" value="${esc(ml.imap_username)}" autocomplete="off" placeholder="leer = wie oben"></label>
+          <label class="f">Passwort<input type="password" name="imap_password" value="" autocomplete="new-password" placeholder="${ms.has_imap_password && ml.imap_username ? "gespeichert – leer lassen zum Behalten" : "leer = wie oben"}"></label>
+        </div>
+        <div class="row" style="margin-top:14px;flex-wrap:wrap;gap:8px"><button type="button" id="mailtest">Testmail senden</button><button type="button" id="imaptest">Postfach testen</button><button type="button" id="remindnow">Erinnerung jetzt schicken</button><span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
       </form>
       <form class="card" id="shopf"><h3>Shop-Anbindung</h3>
         <div class="small muted" style="margin-bottom:10px">Der Shop holt hier Materialien, Farben und den unverbindlichen Richtpreis für eigene 3D-Dateien und legt Anfragen als Auftrag an. Er meldet sich mit einem API-Token an (in der config.php des Shops eintragen).</div>
@@ -5327,6 +5461,13 @@ views.settings = async () => {
     return o;
   };
   $("#mailf").onsubmit = async (e) => { e.preventDefault(); await api("/mail-settings", { method: "PUT", body: mailBody() }); toast("E-Mail-Einstellungen gespeichert"); views.settings(); };
+  $("#imaptest").onclick = async () => {
+    if (!$("#mailf").elements.imap_host.value.trim()) { toast("Trag zuerst den IMAP-Server ein", true); return; }
+    await api("/mail-settings", { method: "PUT", body: mailBody() });
+    const { found } = await api("/inbox/fetch", { method: "POST" });
+    todoAt = 0; loadTodo().catch(() => {});
+    toast(`Das Postfach ist verbunden, ${found === 1 ? "eine neue E-Mail" : found ? `${found} neue E-Mails` : "nichts Neues"}`, false, 4000);
+  };
   $("#remindnow").onclick = async () => {
     await api("/mail-settings", { method: "PUT", body: mailBody() });
     const { points } = await api("/reminder", { method: "POST" });

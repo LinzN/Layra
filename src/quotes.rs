@@ -111,6 +111,7 @@ pub async fn send(db: &Db, order_id: i64, t: MailText) -> DbResult<Sent> {
         reply_to: None,
         attachments: vec![Attachment { name: format!("Angebot-{}.pdf", order_number(order_id)), content_type: "application/pdf".into(), data: pdf }],
         to_customer: true,
+        answers: None,
     };
     if let Err(e) = crate::mail::send_logged(db, Some(order_id), "angebot", m).await {
         return Err(if listing.is_some() { format!("Das Angebot steht bei eBay, aber die E-Mail ging nicht raus: {e}") } else { e });
@@ -194,7 +195,7 @@ pub async fn message(db: &Db, order_id: i64, kind: &str, t: MailText, mail: bool
         ended = true;
     }
     if !to.is_empty() {
-        let m = Mail { to, subject: t.subject, body: t.body, reply_to: None, attachments: Vec::new(), to_customer: true };
+        let m = Mail { to, subject: t.subject, body: t.body, reply_to: None, attachments: Vec::new(), to_customer: true, answers: None };
         crate::mail::send_logged(db, Some(order_id), kind, m)
             .await
             .map_err(|e| if ended { format!("Das eBay-Angebot ist beendet, aber die E-Mail ging nicht raus: {e}") } else { e })?;
@@ -328,8 +329,8 @@ async fn follow_up(db: &Db, o: &Order, sent: &str, today: chrono::NaiveDate) -> 
     let Some((day, until)) = period(db, sent) else { return Ok(false) };
     let over = auto.end_quotes && today > until;
     let mails = db.mail_log(o.id)?;
-    // one reminder per quote, none while a question is open
-    let asked = mails.iter().any(|m| matches!(m.kind.as_str(), "erinnerung" | "rueckfrage") && m.created.as_str() > sent);
+    // one reminder per quote, none while a question is open or after the customer wrote back
+    let asked = mails.iter().any(|m| matches!(m.kind.as_str(), "erinnerung" | "rueckfrage") && m.created.as_str() > sent) || db.last_answer(o.id)?.is_some_and(|t| t.as_str() > sent);
     let remind = auto.remind_after > 0
         && !asked
         && (today - day).num_days() >= auto.remind_after as i64
@@ -355,7 +356,7 @@ async fn follow_up(db: &Db, o: &Order, sent: &str, today: chrono::NaiveDate) -> 
     }
     let q = db.quote(o.id)?;
     let d = crate::mail::reminder_draft(&db.company(), o, q.total, &until.to_string(), active.as_ref().map(|l| l.url.as_str()));
-    let m = Mail { to: o.customer_email.trim().to_string(), subject: d.subject, body: d.body, reply_to: None, attachments: Vec::new(), to_customer: true };
+    let m = Mail { to: o.customer_email.trim().to_string(), subject: d.subject, body: d.body, reply_to: None, attachments: Vec::new(), to_customer: true, answers: None };
     crate::mail::send_logged(db, Some(o.id), "erinnerung", m).await?;
     Ok(true)
 }

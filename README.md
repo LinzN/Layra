@@ -52,6 +52,7 @@ It is developed for and used at [Mirra's PrintLab](https://www.mirras-printlab.d
 
 - Every order shows its steps from the request to the parcel, open tasks are collected in one list
 - Quotes, invoices and delivery notes as PDF, sent by e-mail if you like
+- Answers of customers from your mailbox (IMAP), shown with their order
 - Letter for the parcel with material, care and contact, written by AI or from a template
 - Tells customers by e-mail when their order is paid, printed and shipped
 - Discount codes, shipping methods by size and weight, label printing

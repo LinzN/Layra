@@ -223,7 +223,7 @@ async fn send_due(db: &Db) -> DbResult<usize> {
                 },
             },
         );
-        let m = Mail { to: n.to, subject: d.subject, body: d.body, reply_to: None, attachments: Vec::new(), to_customer: true };
+        let m = Mail { to: n.to, subject: d.subject, body: d.body, reply_to: None, attachments: Vec::new(), to_customer: true, answers: None };
         if crate::mail::send_logged(db, Some(order_id), &kind, m).await.is_ok() {
             db.set_customer_mail(order_id, &kind, "gesendet", tries + 1, &now())?;
             sent += 1;

@@ -275,6 +275,7 @@ fn erase(db: &Db, ebay_id: &str, order_id: i64) -> DbResult<()> {
             "UPDATE invoices SET customer_email = '' WHERE order_id = ?1",
             "UPDATE mail_log SET recipient = '', error = CASE WHEN error IS NULL THEN NULL ELSE 'nicht zugestellt' END,
                subject = CASE WHEN kind = 'benachrichtigung' THEN '' ELSE subject END WHERE order_id = ?1",
+            "DELETE FROM inbox WHERE order_id = ?1",
             "DELETE FROM customer_mails WHERE order_id = ?1",
             "DELETE FROM invoice_mails WHERE status = 'wartet' AND invoice_id IN (SELECT id FROM invoices WHERE order_id = ?1)",
             "DELETE FROM ship_labels WHERE order_id = ?1",
