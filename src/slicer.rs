@@ -346,15 +346,15 @@ fn needed(calcs: &[ItemCalc]) -> Vec<(&crate::item_calc::Filament, f64)> {
     out
 }
 
-/// The spool to load for each filament a print needs: the one that is in a printer, else the one
-/// with the least on it that is still enough. Filament without a spool is left out.
+/// The spool to load for each filament a print needs: the one that is in a printer, else the
+/// opened one with the least on it that is still enough, else a sealed one. Filament without a spool is left out.
 pub fn spools_to_load<'a>(calcs: &[ItemCalc], spools: &'a [Spool], loaded: &[i64]) -> Vec<(f64, &'a Spool)> {
     let pick = |(f, grams): (&crate::item_calc::Filament, f64)| {
         // without a color only the owner knows which one
         let list = if f.color.is_empty() { Vec::new() } else { spools_for(spools, &f.material, &f.color) };
         let enough = list.iter().filter(|s| s.remaining_g() >= grams).min_by(|a, b| {
             let first = |s: &Spool| !loaded.contains(&s.id);
-            first(a).cmp(&first(b)).then(a.remaining_g().total_cmp(&b.remaining_g()))
+            first(a).cmp(&first(b)).then(a.sealed.cmp(&b.sealed)).then(a.remaining_g().total_cmp(&b.remaining_g()))
         });
         let best = enough.or_else(|| list.iter().max_by(|a, b| a.remaining_g().total_cmp(&b.remaining_g())));
         best.map(|s| (grams, *s))

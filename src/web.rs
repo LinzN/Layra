@@ -812,6 +812,7 @@ async fn list_spools(State(st): State<AppState>, Query(q): Query<SpoolQuery>) ->
             "remaining_g": active.iter().map(|s| s.remaining_g).sum::<f64>(),
             "value": active.iter().map(|s| s.remaining_value).sum::<f64>(),
             "low": active.iter().filter(|s| s.low).count(),
+            "sealed": active.iter().filter(|s| s.spool.sealed).count(),
             "by_material": by_material.into_iter()
                 .map(|(m, (g, c, v))| json!({"material": m, "remaining_g": g, "count": c, "value": v}))
                 .collect::<Vec<_>>(),

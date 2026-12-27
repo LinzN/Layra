@@ -1016,6 +1016,8 @@ pub struct SpoolPlace {
     /// Storage place, empty if none is noted.
     pub location: String,
     pub dried: Option<String>,
+    /// Still closed, it has to be opened for the print.
+    pub sealed: bool,
 }
 
 /// Spools to load for what the order has to print.
@@ -1040,6 +1042,7 @@ pub fn spools_to_load(db: &Db, o: &Order) -> DbResult<Vec<SpoolPlace>> {
         loaded: place(s.id).unwrap_or_default(),
         location: s.location.trim().to_string(),
         dried: dried.get(&s.id).cloned(),
+        sealed: s.sealed,
     };
     Ok(crate::slicer::spools_to_load(&calcs, &spools, &loaded).into_iter().map(show).collect())
 }

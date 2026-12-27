@@ -244,7 +244,8 @@ fn spool_matches(db: &Db, spool_id: i64, ftype: &str, color: Option<&str>) -> bo
 /// Auto-assign spools from the filament the printer reports (RFID or touchscreen).
 ///
 /// - nothing loaded → assignment removed
-/// - loaded, no assignment → best matching spool from the inventory
+/// - loaded, no assignment → best matching spool from the inventory; a sealed one only if no
+///   opened one fits, it counts as opened then
 /// - automatic assignment that no longer matches (spool swapped) → re-matched
 /// - manual assignments are kept until the filament is unloaded
 fn sync_assignments(db: &Db, printer: &str, v: &Value) {
@@ -308,7 +309,7 @@ fn ensure_spool(db: &Db, printer: &str, toolhead: i64, v: &Value) {
         return;
     }
     let Some(id) = db.last_spool_on(printer, toolhead) else { return };
-    let usable = db.spool(id).ok().flatten().is_some_and(|s| !s.archived && s.remaining_g() > 0.0);
+    let usable = db.spool(id).ok().flatten().is_some_and(|s| !s.archived && !s.sealed && s.remaining_g() > 0.0);
     let free = db.assignments().map(|a| a.iter().all(|a| a.spool_id != id)).unwrap_or(false);
     if usable && free {
         tracing::info!("{printer} T{toolhead}: no spool assigned, using spool #{id} from the last print");
@@ -858,6 +859,27 @@ mod tests {
         assert!(db.assignment("u1", 0).unwrap().is_none());
         process_state(&db, "u1", &state("standby", 0.0, 0));
         assert_eq!(db.assignment("u1", 0).unwrap().unwrap().spool_id, red);
+    }
+
+    #[test]
+    fn sealed_spool_is_only_opened_without_an_opened_one() {
+        let db = Db::open_memory();
+        let sealed = spool(&db, "#ff0000", "Rot");
+        let open = spool(&db, "#ff0000", "Rot");
+        db.set_remaining(open, 600.0).unwrap();
+        process_state(&db, "u1", &state("printing", 0.0, 0));
+        process_state(&db, "u1", &state("printing", 1000.0, 0));
+        assert_eq!(db.assignment("u1", 0).unwrap().unwrap().spool_id, open);
+        let s = db.spool(sealed).unwrap().unwrap();
+        assert!(s.sealed && s.used_g == 0.0, "nothing is taken from the sealed one");
+        // the opened one is used up and another one is loaded
+        let mut empty = state("standby", 1000.0, 0);
+        empty["toolhead0FilamentLoaded"] = json!(false);
+        process_state(&db, "u1", &empty);
+        db.set_remaining(open, 0.0).unwrap();
+        process_state(&db, "u1", &state("standby", 0.0, 0));
+        assert_eq!(db.assignment("u1", 0).unwrap().unwrap().spool_id, sealed);
+        assert!(!db.spool(sealed).unwrap().unwrap().sealed);
     }
 
     #[test]

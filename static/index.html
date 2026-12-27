@@ -881,7 +881,7 @@ function spoolOptions(selected, filterType, forSlot = false) {
     ? [...list].sort((a, b) => (b.material.toLowerCase() === filterType.toLowerCase()) - (a.material.toLowerCase() === filterType.toLowerCase()))
     : list;
   return `<option value="">— keine Spule —</option>` + sorted.map((s) =>
-    `<option value="${s.id}" ${s.id === selected ? "selected" : ""}${forSlot && s.assigned && s.id !== selected ? " disabled" : ""}>${esc(s.label)} · ${grams(s.remaining_g)}${s.assigned && s.id !== selected ? ` · in ${esc(s.assigned.printer_name)} T${s.assigned.toolhead + 1}` : ""}</option>`).join("");
+    `<option value="${s.id}" ${s.id === selected ? "selected" : ""}${forSlot && s.assigned && s.id !== selected ? " disabled" : ""}>${esc(s.label)} · ${grams(s.remaining_g)}${s.sealed ? " · geschlossen" : ""}${s.assigned && s.id !== selected ? ` · in ${esc(s.assigned.printer_name)} T${s.assigned.toolhead + 1}` : ""}</option>`).join("");
 }
 
 views.printers = async () => {
@@ -1069,6 +1069,7 @@ views.stock = async () => {
     ${showTypes ? typesCard(types) : ""}
     <div class="chips">
       <span class="chip"><strong>${s.count}</strong> Spulen · <strong>${grams(s.remaining_g)}</strong> · <strong>${eur(s.value)}</strong></span>
+      ${s.count ? `<span class="chip">${s.sealed} geschlossen · ${s.count - s.sealed} angebrochen</span>` : ""}
       ${s.by_material.map((m) => `<span class="chip">${esc(m.material)}: ${grams(m.remaining_g)} (${m.count})</span>`).join("")}
     </div>
     <div class="card tablewrap">
@@ -1083,7 +1084,7 @@ views.stock = async () => {
         <td class="num">${eur(x.remaining_value)}</td>
         <td>${x.assigned ? `<span class="badge b-run">${esc(x.assigned.printer_name)} · T${x.assigned.toolhead + 1}</span>` : ""}
             ${inDryer[x.id] ? `<span class="badge b-run" title="trocknet gerade">${esc(inDryer[x.id])}</span>` : ""}
-            ${x.archived ? `<span class="badge">archiviert</span>` : ""}${x.low && !x.archived ? ` <span class="badge b-warn">fast leer</span>` : ""}
+            ${x.archived ? `<span class="badge">archiviert</span>` : x.sealed ? `<span class="badge" title="Noch verpackt. Layra öffnet sie erst, wenn sie im Drucker steckt und keine angebrochene passt">geschlossen</span>` : ""}${x.low && !x.archived ? ` <span class="badge b-warn">fast leer</span>` : ""}
             <div class="small muted">${esc(x.location)}</div>${dry.spools_dried[x.id] && !inDryer[x.id] ? `<div class="small muted">getrocknet ${agoDays(dry.spools_dried[x.id])}</div>` : ""}</td>
         <td class="num">
           <button class="ghost" data-weigh="${x.id}" title="Restgewicht korrigieren">Wiegen</button>
@@ -1117,7 +1118,7 @@ function typesCard(types) {
         <td class="num">${grams(t.initial_g)}<div class="small muted">Ø ${String(t.diameter).replace(".", ",")} mm</div></td>
         <td class="num">${eur(t.price)}</td>
         <td class="num">${eur(t.initial_g > 0 ? t.price / t.initial_g * 1000 : 0)}</td>
-        <td class="num">${t.spools ? `${t.spools} × · ${grams(t.remaining_g)}` : `<span class="muted">keine</span>`}</td>
+        <td class="num">${t.spools ? `${t.spools} × · ${grams(t.remaining_g)}${t.sealed ? `<div class="small muted">${t.sealed} geschlossen</div>` : ""}` : `<span class="muted">keine</span>`}</td>
         <td class="num"><button class="ghost" data-tspool="${t.id}">+ Spule</button> <button class="ghost" data-tedit="${t.id}">Bearbeiten</button></td>
       </tr>`).join("")}</tbody></table>`
     : `<div class="empty">Noch keine Filamenttypen. Lege mit „+ Typ anlegen“ z. B. „Elegoo PLA+ Schwarz“ an, oder speichere beim Einpflegen einer Spule ihre Daten als Typ.</div>`}
@@ -1190,8 +1191,9 @@ async function spoolDialog(sp, preset = null, types = null) {
     <label class="f">Durchmesser (mm)<input type="number" name="diameter" min="0.5" step="0.05" value="${v.diameter}"></label>
     <label class="f">Kaufdatum<input type="date" name="purchased" value="${esc(v.purchased || "")}"></label>
     <label class="f">Lagerort<input name="location" placeholder="z. B. Regal 2" value="${esc(v.location)}"></label>
-    ${sp ? `<label class="f">Status<select name="archived"><option value="0">aktiv</option><option value="1" ${sp.archived ? "selected" : ""}>archiviert (aufgebraucht)</option></select></label>`
-         : `<label class="f">Anzahl Spulen<input type="number" name="count" min="1" max="100" value="1"></label>`}
+    ${sp ? `<label class="f">Status<select name="status"><option value="sealed" ${sp.sealed ? "selected" : ""} ${sp.assigned ? "disabled" : ""}>geschlossen</option><option value="open" ${sp.sealed ? "" : "selected"}>angebrochen</option><option value="archived" ${sp.archived ? "selected" : ""}>archiviert (aufgebraucht)</option></select></label>`
+         : `<label class="f">Status<select name="status"><option value="sealed">geschlossen</option><option value="open">angebrochen</option></select></label>
+            <label class="f">Anzahl Spulen<input type="number" name="count" min="1" max="100" value="1"></label>`}
     <label class="f wide">Notiz<input name="note" value="${esc(v.note)}"></label>
     ${!sp ? `<label class="wide row small" id="saveTypeRow" ${preset ? 'style="display:none"' : ""}><input type="checkbox" name="save_type"> Auch als Filamenttyp speichern (für die nächste Spule dieser Sorte)</label>` : ""}
     <div class="wide small muted">Die Farbe wird mit der RFID-Farbe des Druckers verglichen, damit Layra die Spule beim Einlegen automatisch erkennt.</div>
@@ -1205,7 +1207,8 @@ async function spoolDialog(sp, preset = null, types = null) {
       initial_g: +g("initial_g"), price: +g("price"), empty_spool_g: +g("empty_spool_g") || 0, diameter: +g("diameter") || 1.75,
       purchased: g("purchased") || null, location: g("location"), note: g("note"),
     };
-    if (sp) o.archived = g("archived") === "1"; else o.count = +g("count") || 1;
+    if (g("status") !== "archived") o.sealed = g("status") === "sealed";
+    if (sp) o.archived = g("status") === "archived"; else o.count = +g("count") || 1;
     return o;
   };
   const buttons = [{ label: "Abbrechen" }];
@@ -2794,7 +2797,7 @@ function parcelNote(o, ships, id, add) {
 // Which spool goes into the printer and where it is.
 function spoolLines(o) {
   return o.spools.map((s) => `<div class="fcalc">${dotLabel({ label: s.label, color: s.color, grams: s.grams })}<span>${s.loaded ? `steckt in ${esc(s.loaded)}` : esc(s.location)}</span>
-    <span class="small muted">${grams(s.left)} drauf${s.dried && !s.loaded ? `, getrocknet ${agoDays(s.dried)}` : ""}</span></div>`).join("");
+    <span class="small muted">${grams(s.left)} drauf${s.sealed ? ", noch geschlossen" : ""}${s.dried && !s.loaded ? `, getrocknet ${agoDays(s.dried)}` : ""}</span></div>`).join("");
 }
 
 // Several positions from the shelf, each with its own button.
@@ -4775,7 +4778,7 @@ async function runDialog(d, r, past = false) {
   const coupledIds = past || (r && r.ended) ? [] : d.places.filter((p) => p.link && p.spool_id != null).map((p) => p.spool_id);
   const cur = (r ? r.spool_ids : past ? [] : d.spool_ids).filter((id) => !coupledIds.includes(id));
   const opts = (sel) => `<option value="">– frei –</option>` + spoolCache.filter((s) => !s.archived || s.id === sel).map((s) =>
-    `<option value="${s.id}" ${s.id === sel ? "selected" : ""} ${busy[s.id] && s.id !== sel ? "disabled" : ""}>${esc(s.label)} · ${grams(s.remaining_g)}${busy[s.id] ? ` · in ${esc(busy[s.id])}` : dried[s.id] ? ` · getrocknet ${agoDays(dried[s.id])}` : ""}</option>`).join("");
+    `<option value="${s.id}" ${s.id === sel ? "selected" : ""} ${busy[s.id] && s.id !== sel ? "disabled" : ""}>${esc(s.label)} · ${grams(s.remaining_g)}${s.sealed ? " · geschlossen" : ""}${busy[s.id] ? ` · in ${esc(busy[s.id])}` : dried[s.id] ? ` · getrocknet ${agoDays(dried[s.id])}` : ""}</option>`).join("");
   const slotSel = (n, lk = linked) => { let k = 0; return Array.from({ length: n }, (_, i) => {
     const l = lk.find((x) => x.slot === i);
     if (l) { const x = placeInfo(d.places[i]); return `<label class="f" title="gekoppelt mit ${linkLabel(l)}: am Drucker ändern">Platz ${i + 1} ↔ ${linkLabel(l)}<select disabled data-coupled="${esc(x.material || "")}"><option>${esc(x.label)}</option></select></label>`; }

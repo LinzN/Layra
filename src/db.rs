@@ -60,7 +60,8 @@ CREATE TABLE IF NOT EXISTS spools (
     location      TEXT NOT NULL DEFAULT '',
     note          TEXT NOT NULL DEFAULT '',
     archived      INTEGER NOT NULL DEFAULT 0,
-    created       TEXT NOT NULL
+    created       TEXT NOT NULL,
+    sealed        INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS printers (
     name         TEXT PRIMARY KEY,
@@ -133,6 +134,9 @@ pub struct Spool {
     pub created: String,
     /// Drying costs spread over the filament that was left at each drying (€ per gram).
     pub dry_cost_g: f64,
+    /// Still in its packaging. It is opened as soon as it goes into a printer or dryer or
+    /// filament is taken from it.
+    pub sealed: bool,
 }
 
 impl Spool {
@@ -183,6 +187,8 @@ pub struct SpoolInput {
     pub location: String,
     pub note: String,
     pub archived: bool,
+    /// Missing = new spools are sealed, existing ones stay as they are.
+    pub sealed: Option<bool>,
     /// Create several identical spools at once (create only).
     pub count: u32,
 }
@@ -203,6 +209,7 @@ impl Default for SpoolInput {
             location: String::new(),
             note: String::new(),
             archived: false,
+            sealed: None,
             count: 1,
         }
     }
@@ -418,11 +425,12 @@ fn row_spool(r: &crate::sql::Row) -> crate::sql::Result<Spool> {
         archived: r.get::<_, i64>(14)? != 0,
         created: r.get(15)?,
         dry_cost_g: r.get(16)?,
+        sealed: r.get::<_, i64>(17)? != 0,
     })
 }
 
 const SPOOL_COLS: &str = "id, material, subtype, vendor, color_name, color_hex, diameter, initial_g, used_g, \
-     price, empty_spool_g, purchased, location, note, archived, created, dry_cost_g";
+     price, empty_spool_g, purchased, location, note, archived, created, dry_cost_g, sealed";
 
 fn row_job(r: &crate::sql::Row) -> crate::sql::Result<Job> {
     Ok(Job {
@@ -679,6 +687,7 @@ impl Db {
             ("jobs", "archived", "INTEGER NOT NULL DEFAULT 0"),
             ("jobs", "private", "INTEGER NOT NULL DEFAULT 0"),
             ("mail_log", "message_id", "TEXT NOT NULL DEFAULT ''"),
+            ("spools", "sealed", "INTEGER NOT NULL DEFAULT 1"),
         ]
         .into_iter()
         .chain(crate::orders::MIGRATIONS.iter().copied())
@@ -703,6 +712,16 @@ impl Db {
                     // until 2.11 the stock only lived in the eBay settings of an article
                     conn.execute_batch(
                         "UPDATE products SET stock = COALESCE((SELECT quantity FROM ebay_products e WHERE e.product_id = products.id), 0)",
+                    )
+                    .map_err(err)?;
+                }
+                if (table, column) == ("spools", "sealed") {
+                    // spools that were in use before are open
+                    conn.execute_batch(
+                        "UPDATE spools SET sealed = 0 WHERE used_g > 0 OR archived = 1
+                            OR id IN (SELECT spool_id FROM assignments)
+                            OR id IN (SELECT spool_id FROM job_usage WHERE spool_id IS NOT NULL)
+                            OR id IN (SELECT spool_id FROM dryer_run_spools)",
                     )
                     .map_err(err)?;
                 }
@@ -831,8 +850,8 @@ impl Db {
         for _ in 0..input.count.clamp(1, 100) {
             tx.execute(
                 "INSERT INTO spools (material, subtype, vendor, color_name, color_hex, diameter, initial_g, price,
-                     empty_spool_g, purchased, location, note, archived, created)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13)",
+                     empty_spool_g, purchased, location, note, archived, created, sealed)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?14)",
                 params![
                     input.material.trim(),
                     input.subtype.trim(),
@@ -846,7 +865,8 @@ impl Db {
                     input.purchased,
                     input.location.trim(),
                     input.note,
-                    now()
+                    now(),
+                    input.sealed.unwrap_or(true) as i64
                 ],
             )
             .map_err(err)?;
@@ -865,11 +885,18 @@ impl Db {
         input.validate()?;
         let color = normalize_color(&input.color_hex).unwrap_or_else(|| "#888888".into());
         let c = self.c();
+        if input.sealed == Some(true) && !input.archived {
+            let loaded: i64 =
+                c.query_row("SELECT COUNT(*) FROM assignments WHERE spool_id = ?1", params![id], |r| r.get(0)).map_err(err)?;
+            if loaded > 0 {
+                return Err("Die Spule steckt in einem Drucker und kann nicht geschlossen sein".into());
+            }
+        }
         let n = c
             .execute(
                 "UPDATE spools SET material=?1, subtype=?2, vendor=?3, color_name=?4, color_hex=?5, diameter=?6,
-                     initial_g=?7, price=?8, empty_spool_g=?9, purchased=?10, location=?11, note=?12, archived=?13
-                 WHERE id=?14",
+                     initial_g=?7, price=?8, empty_spool_g=?9, purchased=?10, location=?11, note=?12, archived=?13, sealed=COALESCE(?14, sealed)
+                 WHERE id=?15",
                 params![
                     input.material.trim(),
                     input.subtype.trim(),
@@ -884,6 +911,7 @@ impl Db {
                     input.location.trim(),
                     input.note,
                     input.archived as i64,
+                    input.sealed.map(i64::from),
                     id
                 ],
             )
@@ -907,7 +935,8 @@ impl Db {
         let c = self.c();
         let n = c
             .execute(
-                "UPDATE spools SET used_g = MAX(0, initial_g - ?1) WHERE id = ?2",
+                "UPDATE spools SET used_g = MAX(0, initial_g - ?1), sealed = CASE WHEN initial_g > ?1 THEN 0 ELSE sealed END
+                 WHERE id = ?2",
                 params![remaining_g.max(0.0), id],
             )
             .map_err(err)?;
@@ -1141,7 +1170,8 @@ impl Db {
             .map_err(err)
     }
 
-    /// Assign a spool to a toolhead. A spool can only sit in one toolhead at a time.
+    /// Assign a spool to a toolhead. A spool can only sit in one toolhead at a time, and a
+    /// sealed one is opened by it.
     pub fn assign(&self, printer: &str, toolhead: i64, spool_id: Option<i64>, manual: bool) -> DbResult<()> {
         let c = self.c();
         match spool_id {
@@ -1163,6 +1193,7 @@ impl Db {
                     params![printer, toolhead, id, manual as i64],
                 )
                 .map_err(err)?;
+                c.execute("UPDATE spools SET sealed = 0 WHERE id = ?1", params![id]).map_err(err)?;
             }
         }
         drop(c);
@@ -1173,8 +1204,10 @@ impl Db {
     ///
     /// Material must match. The color may differ slightly (colors typed on the touchscreen or
     /// picked by hand are rarely identical to the RFID value): the closest color within a
-    /// tolerance wins. Then the reported variant (Matte, Silk …) and vendor narrow it down, and
-    /// the spool that was last used on this toolhead, then an opened spool, is preferred.
+    /// tolerance wins. Then the reported variant (Matte, Silk …) and vendor narrow it down.
+    /// An opened spool always comes before a sealed one, and of the opened ones the spool that
+    /// was last used on this toolhead. Unless a sealed spool has exactly the reported color, an
+    /// opened one with a similar color is preferred to it.
     #[cfg(test)]
     pub fn find_matching_spool(&self, ftype: &str, color: Option<&str>, vendor: Option<&str>) -> DbResult<Option<i64>> {
         self.match_spool(&SpoolQuery { ftype, color, vendor, ..SpoolQuery::default() })
@@ -1200,45 +1233,50 @@ impl Db {
             .map_err(err)?
             .collect::<Result<_, _>>()
             .map_err(err)?;
+        drop(st);
+        drop(c);
         let last = q.last_spool;
-        match &color {
-            Some(col) => {
-                // closest color within the tolerance; all spools with that color stay candidates
-                let dist = |s: &Spool| normalize_color(&s.color_hex).map_or(f64::MAX, |h| color_distance(&h, col));
-                let best = candidates.iter().map(dist).fold(f64::MAX, f64::min);
-                if best > COLOR_TOLERANCE {
-                    return Ok(None);
-                }
-                candidates.retain(|s| dist(s) <= best + 1.0);
+        let subtype = q.subtype.map(str::trim).filter(|v| !v.is_empty());
+        let dist = |s: &Spool| match &color {
+            Some(col) => normalize_color(&s.color_hex).map_or(f64::MAX, |h| color_distance(&h, col)),
+            None => 0.0,
+        };
+        // Without color information only an unambiguous match (or the spool that was last on
+        // this toolhead) is safe.
+        if color.is_none() {
+            if let Some(l) = last.filter(|l| candidates.iter().any(|s| s.id == *l && !s.sealed)) {
+                return Ok(Some(l));
             }
-            // Without color information only an unambiguous match (or the spool that was last on
-            // this toolhead) is safe.
-            None => {
-                if let Some(l) = last.filter(|l| candidates.iter().any(|s| s.id == *l)) {
-                    return Ok(Some(l));
-                }
-                if candidates.len() != 1 {
-                    return Ok(None);
-                }
+            if candidates.len() != 1 {
+                return Ok(None);
             }
         }
-        if let Some(st) = q.subtype.map(str::trim).filter(|v| !v.is_empty()) {
-            if candidates.iter().any(|s| s.subtype.eq_ignore_ascii_case(st)) {
-                candidates.retain(|s| s.subtype.eq_ignore_ascii_case(st));
+        candidates.retain(|s| dist(s) <= COLOR_TOLERANCE);
+        let pick = |mut list: Vec<&Spool>| -> Option<(i64, bool, f64)> {
+            // all spools with the closest color stay candidates
+            let best = list.iter().map(|s| dist(s)).fold(f64::MAX, f64::min);
+            list.retain(|s| dist(s) <= best + 1.0);
+            if let Some(st) = subtype {
+                if list.iter().any(|s| s.subtype.eq_ignore_ascii_case(st)) {
+                    list.retain(|s| s.subtype.eq_ignore_ascii_case(st));
+                }
+            }
+            if let Some(v) = vendor.map(str::trim).filter(|v| !v.is_empty()) {
+                if list.iter().any(|s| s.vendor.eq_ignore_ascii_case(v)) {
+                    list.retain(|s| s.vendor.eq_ignore_ascii_case(v));
+                }
+            }
+            let first = list.into_iter().min_by_key(|s| (s.sealed, Some(s.id) != last, s.used_g <= 0.0, s.id))?;
+            Some((first.id, first.sealed, dist(first)))
+        };
+        let Some((id, sealed, d)) = pick(candidates.iter().collect()) else { return Ok(None) };
+        if sealed && d > 1.0 {
+            let same_kind = |s: &&Spool| !s.sealed && subtype.is_none_or(|st| s.subtype.eq_ignore_ascii_case(st));
+            if let Some((open, ..)) = pick(candidates.iter().filter(same_kind).collect()) {
+                return Ok(Some(open));
             }
         }
-        if let Some(v) = vendor.filter(|v| !v.trim().is_empty()) {
-            if candidates.iter().any(|s| s.vendor.eq_ignore_ascii_case(v.trim())) {
-                candidates.retain(|s| s.vendor.eq_ignore_ascii_case(v.trim()));
-            }
-        }
-        candidates.sort_by(|a, b| {
-            (Some(b.id) == last)
-                .cmp(&(Some(a.id) == last))
-                .then((a.used_g <= 0.0).cmp(&(b.used_g <= 0.0)))
-                .then(a.id.cmp(&b.id))
-        });
-        Ok(candidates.first().map(|s| s.id))
+        Ok(Some(id))
     }
 
     /// Spool that was last used on this printer's toolhead (from the print history).
@@ -1533,7 +1571,7 @@ impl Db {
         }
         .map_err(err)?;
         if let Some(id) = spool_id {
-            tx.execute("UPDATE spools SET used_g = used_g + ?1 WHERE id = ?2", params![grams, id])
+            tx.execute("UPDATE spools SET used_g = used_g + ?1, sealed = 0 WHERE id = ?2", params![grams, id])
                 .map_err(err)?;
         }
         tx.commit().map_err(err)
@@ -1568,7 +1606,7 @@ impl Db {
             None => (mm_to_grams(u.mm, DEFAULT_DIAMETER, DEFAULT_DENSITY), 0.0),
         };
         if let Some(s) = &new {
-            tx.execute("UPDATE spools SET used_g = used_g + ?1 WHERE id = ?2", params![grams, s.id])
+            tx.execute("UPDATE spools SET used_g = used_g + ?1, sealed = 0 WHERE id = ?2", params![grams, s.id])
                 .map_err(err)?;
         }
         tx.execute(
@@ -1652,7 +1690,7 @@ impl Db {
             )
             .map_err(err)?;
             if let Some(id) = spool_id {
-                tx.execute("UPDATE spools SET used_g = used_g + ?1 WHERE id = ?2", params![f.grams, id])
+                tx.execute("UPDATE spools SET used_g = used_g + ?1, sealed = 0 WHERE id = ?2", params![f.grams, id])
                     .map_err(err)?;
             }
         }
@@ -1832,6 +1870,7 @@ mod tests {
         assert_eq!(db.match_spool(&SpoolQuery { color: Some("#FF8800"), ..q(None, None) }).unwrap(), Some(orange));
         assert_eq!(db.match_spool(&SpoolQuery { color: Some("#0000FF"), ..q(None, None) }).unwrap(), None);
         // without color the spool last used on this toolhead is taken
+        db.update_spool(red, &SpoolInput { color_hex: "#D32F2F".into(), sealed: Some(false), ..pla_red() }).unwrap();
         assert_eq!(db.match_spool(&SpoolQuery { color: None, ..q(None, Some(red)) }).unwrap(), Some(red));
 
         // backfill: a print ran without spool, then the spool is assigned
@@ -1871,5 +1910,62 @@ mod tests {
         let all = db.assignments().unwrap();
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].printer, "u2");
+    }
+
+    #[test]
+    fn sealed_spools_are_opened_only_when_needed() {
+        let db = Db::open_memory();
+        let sealed = |id: i64| db.spool(id).unwrap().unwrap().sealed;
+        let ids = db.create_spools(&SpoolInput { count: 2, ..pla_red() }).unwrap();
+        let open = db.create_spools(&SpoolInput { sealed: Some(false), ..pla_red() }).unwrap()[0];
+        assert!(sealed(ids[0]) && sealed(ids[1]) && !sealed(open), "sealed is the default");
+        // the opened one first, even if nothing was printed from it yet
+        assert_eq!(db.find_matching_spool("PLA", Some("#FF0000"), None).unwrap(), Some(open));
+        db.assign("u1", 0, Some(open), false).unwrap();
+        // the opened one is in another toolhead: a sealed one is taken and opened
+        assert_eq!(db.find_matching_spool("PLA", Some("#FF0000"), None).unwrap(), Some(ids[0]));
+        db.assign("u1", 1, Some(ids[0]), false).unwrap();
+        assert!(!sealed(ids[0]) && sealed(ids[1]));
+        // not sealed while it is in a printer; without the field nothing changes
+        assert!(db.update_spool(ids[0], &SpoolInput { sealed: Some(true), ..pla_red() }).is_err());
+        db.update_spool(ids[0], &pla_red()).unwrap();
+        db.update_spool(ids[1], &pla_red()).unwrap();
+        assert!(!sealed(ids[0]) && sealed(ids[1]));
+        db.assign("u1", 1, None, false).unwrap();
+        db.update_spool(ids[0], &SpoolInput { sealed: Some(true), ..pla_red() }).unwrap();
+        assert!(sealed(ids[0]));
+        // weighing a full one keeps it sealed, taking filament opens it
+        db.set_remaining(ids[1], 1000.0).unwrap();
+        assert!(sealed(ids[1]));
+        db.set_remaining(ids[1], 900.0).unwrap();
+        assert!(!sealed(ids[1]));
+        let job = db.create_job("u1", "a.gcode", Some(0)).unwrap();
+        db.add_usage(job, 0, Some(ids[0]), 10.0).unwrap();
+        assert!(!sealed(ids[0]));
+    }
+
+    #[test]
+    fn opened_spool_with_a_similar_color_comes_before_a_sealed_one() {
+        let db = Db::open_memory();
+        let near = db.create_spools(&SpoolInput { color_hex: "#D32F2F".into(), sealed: Some(false), ..pla_red() }).unwrap()[0];
+        let sealed = db.create_spools(&SpoolInput { color_hex: "#F02020".into(), subtype: "Matte".into(), ..pla_red() }).unwrap()[0];
+        let q = |color, subtype| db.match_spool(&SpoolQuery { ftype: "PLA", color: Some(color), subtype, ..Default::default() }).unwrap();
+        assert_eq!(q("#FF0000", None), Some(near));
+        assert_eq!(q("#F02020", None), Some(sealed), "exactly its color");
+        assert_eq!(q("#FF0000", Some("Matte")), Some(sealed), "another variant");
+    }
+
+    #[test]
+    fn spools_in_use_are_open_after_the_update() {
+        let db = Db::open_memory();
+        let ids = db.create_spools(&SpoolInput { count: 3, ..pla_red() }).unwrap();
+        db.set_remaining(ids[0], 500.0).unwrap();
+        db.assign("u1", 0, Some(ids[1]), true).unwrap();
+        let c = db.c();
+        c.execute_batch("ALTER TABLE spools DROP COLUMN sealed").unwrap();
+        Db::prepare(&c).unwrap();
+        drop(c);
+        let sealed: Vec<bool> = ids.iter().map(|i| db.spool(*i).unwrap().unwrap().sealed).collect();
+        assert_eq!(sealed, [false, false, true]);
     }
 }

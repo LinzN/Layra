@@ -209,7 +209,7 @@ Danach hat jeder Drucker eine Karte mit Status (druckt, pausiert, bereit, aus), 
   - Das **Material** muss stimmen (PLA, PETG …).
   - Die **Farbe** muss nicht exakt gleich sein. Layra nimmt die Spule mit der ähnlichsten Farbe, solange sie nah genug dran ist (ein Rot vom Touchscreen findet also auch deine „Rot #D32F2F“-Spule, aber nie die orange).
   - Meldet der Drucker eine Variante (Matte, Silk …) oder einen Hersteller, werden passende Spulen bevorzugt.
-  - Die Spule, die **zuletzt in diesem Druckkopf** war, gewinnt vor anderen, danach angebrochene Spulen.
+  - **Angebrochene Spulen** kommen immer vor geschlossenen, zuerst die, die **zuletzt in diesem Druckkopf** war. Eine **geschlossene Spule** nimmt Layra nur, wenn keine angebrochene passt. Sie gilt dann als geöffnet.
 - **AnkerMake-Drucker** (kein RFID) und **Fremdspulen** ordnest du einmal von Hand zu: im Auswahlfeld beim Druckkopf die Spule wählen. Danach merkt sich Layra die Spule: Startet ein Druck auf einem AnkerMake ohne Zuordnung, nimmt Layra automatisch wieder die zuletzt benutzte Spule (wenn sie noch Rest hat und nicht in einem anderen Drucker steckt).
 - **Eine Spule steckt immer nur in einem Druckkopf.** Spulen, die schon einem anderen Drucker oder Druckkopf zugeordnet sind, sind im Auswahlfeld ausgegraut (mit „in Drucker T1“). Willst du sie umstecken, stell sie dort zuerst auf „— keine Spule —“. Die automatische Zuordnung nimmt ebenfalls nur freie Spulen.
 - **Nachbuchen**: Lief ein Druck ohne zugeordnete Spule, ist der Verbrauch trotzdem erfasst. Ordnest du die Spule danach zu (von Hand oder automatisch), bucht Layra den Verbrauch des laufenden Drucks und der Drucke der letzten 6 Stunden auf diesem Druckkopf auf die Spule nach. Die Meldung zeigt dann, wie viel nachgebucht wurde.
@@ -231,9 +231,20 @@ Klicke auf **+ Spule einpflegen** und fülle aus:
 - **Kaufpreis (€)**: daraus rechnet Layra den Preis pro Gramm
 - **Leerspule (g)**: Gewicht der leeren Spule, nötig fürs Nachwiegen
 - Durchmesser, Kaufdatum, Lagerort
+- **Status**: **geschlossen** (Standard) oder **angebrochen**, siehe unten
 - **Anzahl Spulen**: legt mehrere gleiche Spulen auf einmal an
 
 Hast du Filamenttypen angelegt, wählst du oben im Feld **Filamenttyp** eine Vorlage, und alle Felder sind ausgefüllt. Mit dem Haken **Auch als Filamenttyp speichern** wird aus einer neuen Spule gleich eine Vorlage für die nächste.
+
+### Geschlossene und angebrochene Spulen
+
+Neue Spulen sind **geschlossen**, also noch verpackt. Layra ordnet eine geschlossene Spule nicht von sich aus zu und bucht nichts von ihr ab, solange eine passende angebrochene Spule frei ist.
+
+- Steckt im Drucker ein Filament, zu dem es keine freie angebrochene Spule gibt, nimmt Layra eine geschlossene und setzt sie auf **angebrochen**.
+- Hat eine angebrochene Spule nur eine ähnliche Farbe, die geschlossene aber genau die Farbe, die der Drucker meldet, nimmt Layra die geschlossene. Dasselbe gilt, wenn nur sie die gemeldete Variante hat (z. B. Matte).
+- Auch von Hand wird eine Spule geöffnet: wenn du sie einem Druckkopf zuordnest, in den Trockner legst, Verbrauch auf sie buchst oder beim Wiegen weniger als voll einträgst.
+- Unter **Bearbeiten → Status** stellst du den Zustand selbst um, zum Beispiel zurück auf geschlossen, falls Layra die falsche geöffnet hat. Solange eine Spule in einem Drucker steckt, geht das nicht.
+- Ist eine Spule leer, archiviere sie. Hat sie in Layra noch einen Rest, nimmt Layra sonst sie statt der neuen.
 
 ### Filamenttypen
 

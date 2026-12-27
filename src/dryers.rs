@@ -392,6 +392,8 @@ impl Db {
         tx.execute("DELETE FROM dryer_run_spools WHERE run_id = ?1", params![run_id]).map_err(err)?;
         for id in ids {
             tx.execute("INSERT OR IGNORE INTO dryer_run_spools (run_id, spool_id) VALUES (?1, ?2)", params![run_id, id]).map_err(err)?;
+            // nobody dries a spool in its packaging
+            tx.execute("UPDATE spools SET sealed = 0 WHERE id = ?1", params![id]).map_err(err)?;
         }
         tx.commit().map_err(err)
     }

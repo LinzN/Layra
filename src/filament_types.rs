@@ -76,6 +76,8 @@ pub struct FilamentType {
     pub note: String,
     /// Active spools of this type in stock and their remaining filament.
     pub spools: i64,
+    /// How many of them are still sealed.
+    pub sealed: i64,
     pub remaining_g: f64,
 }
 
@@ -116,6 +118,7 @@ fn row(r: &Row) -> crate::sql::Result<FilamentType> {
         empty_spool_g: r.get(9)?,
         note: r.get(10)?,
         spools: 0,
+        sealed: 0,
         remaining_g: 0.0,
     })
 }
@@ -144,6 +147,7 @@ impl Db {
         for t in &mut list {
             let mine: Vec<&Spool> = spools.iter().filter(|s| t.matches(s)).collect();
             t.spools = mine.len() as i64;
+            t.sealed = mine.iter().filter(|s| s.sealed).count() as i64;
             t.remaining_g = mine.iter().map(|s| s.remaining_g()).sum();
         }
         Ok(list)
@@ -228,7 +232,7 @@ mod tests {
         let list = db.filament_types().unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].label, "Elegoo PLA+ Schwarz");
-        assert_eq!(list[0].spools, 2);
+        assert_eq!((list[0].spools, list[0].sealed), (2, 2));
         assert!((list[0].remaining_g - 2000.0).abs() < 1e-6);
         db.update_filament_type(id, &FilamentTypeInput { price: 21.0, ..t }).unwrap();
         assert_eq!(db.filament_types().unwrap()[0].price, 21.0);
