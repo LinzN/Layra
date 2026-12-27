@@ -226,12 +226,13 @@ Hier verwaltest du deine Spulen.
 
 Klicke auf **+ Spule einpflegen** und fülle aus:
 
+- **Zustand**: **neu, geschlossen** (Standard) oder **gebraucht, angebrochen**, siehe unten
+- **Noch drauf (g)**: nur bei gebrauchten Spulen, der Rest, der jetzt noch drauf ist
 - **Material** (PLA, PETG …), **Typ / Variante** (Basic, Matte, Silk), **Hersteller**, **Farbname** und Farbe
-- **Filament netto (g)**: z. B. 1000 für eine 1-kg-Spule
-- **Kaufpreis (€)**: daraus rechnet Layra den Preis pro Gramm
+- **Volle Spule, Filament (g)**: was auf der neuen Spule war, z. B. 1000 für eine 1-kg-Spule, auch wenn sie schon angebrochen ist
+- **Kaufpreis volle Spule (€)**: daraus rechnet Layra den Preis pro Gramm
 - **Leerspule (g)**: Gewicht der leeren Spule, nötig fürs Nachwiegen
 - Durchmesser, Kaufdatum, Lagerort
-- **Status**: **geschlossen** (Standard) oder **angebrochen**, siehe unten
 - **Anzahl Spulen**: legt mehrere gleiche Spulen auf einmal an
 
 Hast du Filamenttypen angelegt, wählst du oben im Feld **Filamenttyp** eine Vorlage, und alle Felder sind ausgefüllt. Mit dem Haken **Auch als Filamenttyp speichern** wird aus einer neuen Spule gleich eine Vorlage für die nächste.
@@ -259,9 +260,13 @@ Filamenttypen sind Vorlagen für Sorten, die du immer wieder kaufst, zum Beispie
 
 ### Restmenge und Nachwiegen
 
-Jede Spule zeigt Füllstand, Restgewicht und Restwert. Spulen unter der Warngrenze (Einstellungen → „Warnung fast leer“) werden markiert.
+Das Lager ist aufgeteilt in **Angebrochen** und **Geschlossen**, jeweils mit Anzahl, Gewicht und Wert. Archivierte Spulen stehen darunter, wenn du sie einblendest.
+
+Jede angebrochene Spule zeigt Füllstand, Restgewicht und Restwert. Spulen unter der Warngrenze (Einstellungen → „Warnung fast leer“) werden markiert.
 
 Weicht der Bestand von der Wirklichkeit ab, klicke bei der Spule auf **Wiegen** und gib entweder das Gewicht **inklusive Spule** ein (das Leerspulengewicht wird abgezogen) oder direkt das Restgewicht.
+
+Steht bei einer angebrochenen Spule der Rest als Gewicht der vollen Spule (z. B. „23 g von 23 g“), sind €/kg, Restwert und Druckkosten zu hoch. Hat ihr Filamenttyp denselben Preis, aber mehr Gewicht, zeigt das Lager einen Hinweis. Mit **Richtigstellen** übernimmt Layra das volle Gewicht aus dem Typ, der Rest bleibt gleich, und die Kosten der Drucke mit dieser Spule werden neu gerechnet.
 
 Leere Spulen setzt du über **Bearbeiten → Status** auf **archiviert (aufgebraucht)**. Sie verschwinden aus den Auswahllisten, die Drucke behalten aber ihre Zuordnung. Mit dem Haken **Archivierte** blendest du sie wieder ein.
 

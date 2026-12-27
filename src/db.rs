@@ -189,6 +189,9 @@ pub struct SpoolInput {
     pub archived: bool,
     /// Missing = new spools are sealed, existing ones stay as they are.
     pub sealed: Option<bool>,
+    /// Filament left on an opened spool, `initial_g` is the full one. Missing = new spools are
+    /// full, existing ones keep what was taken from them.
+    pub remaining_g: Option<f64>,
     /// Create several identical spools at once (create only).
     pub count: u32,
 }
@@ -210,6 +213,7 @@ impl Default for SpoolInput {
             note: String::new(),
             archived: false,
             sealed: None,
+            remaining_g: None,
             count: 1,
         }
     }
@@ -223,10 +227,17 @@ impl SpoolInput {
         if self.initial_g <= 0.0 {
             return Err("Gewicht muss größer als 0 sein".into());
         }
+        if self.remaining_g.is_some_and(|g| !(0.0..=self.initial_g).contains(&g)) {
+            return Err("Der Rest muss zwischen 0 und dem Gewicht der vollen Spule liegen".into());
+        }
         if self.diameter <= 0.0 || self.price < 0.0 {
             return Err("Ungültiger Durchmesser oder Preis".into());
         }
         Ok(())
+    }
+
+    fn used_g(&self) -> Option<f64> {
+        self.remaining_g.map(|g| self.initial_g - g)
     }
 }
 
@@ -847,11 +858,12 @@ impl Db {
         let mut c = self.c();
         let tx = c.transaction().map_err(err)?;
         let mut ids = Vec::new();
+        let used = input.used_g().unwrap_or(0.0);
         for _ in 0..input.count.clamp(1, 100) {
             tx.execute(
                 "INSERT INTO spools (material, subtype, vendor, color_name, color_hex, diameter, initial_g, price,
-                     empty_spool_g, purchased, location, note, archived, created, sealed)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?14)",
+                     empty_spool_g, purchased, location, note, archived, created, sealed, used_g)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?14, ?15)",
                 params![
                     input.material.trim(),
                     input.subtype.trim(),
@@ -866,7 +878,8 @@ impl Db {
                     input.location.trim(),
                     input.note,
                     now(),
-                    input.sealed.unwrap_or(true) as i64
+                    (used <= 0.0 && input.sealed.unwrap_or(true)) as i64,
+                    used
                 ],
             )
             .map_err(err)?;
@@ -895,8 +908,9 @@ impl Db {
         let n = c
             .execute(
                 "UPDATE spools SET material=?1, subtype=?2, vendor=?3, color_name=?4, color_hex=?5, diameter=?6,
-                     initial_g=?7, price=?8, empty_spool_g=?9, purchased=?10, location=?11, note=?12, archived=?13, sealed=COALESCE(?14, sealed)
-                 WHERE id=?15",
+                     initial_g=?7, price=?8, empty_spool_g=?9, purchased=?10, location=?11, note=?12, archived=?13, sealed=COALESCE(?14, sealed),
+                     used_g=COALESCE(?15, used_g)
+                 WHERE id=?16",
                 params![
                     input.material.trim(),
                     input.subtype.trim(),
@@ -911,7 +925,8 @@ impl Db {
                     input.location.trim(),
                     input.note,
                     input.archived as i64,
-                    input.sealed.map(i64::from),
+                    if input.used_g().is_some_and(|u| u > 0.0) { Some(0) } else { input.sealed.map(i64::from) },
+                    input.used_g(),
                     id
                 ],
             )
@@ -944,6 +959,22 @@ impl Db {
             return Err("Spule nicht gefunden".into());
         }
         Ok(())
+    }
+
+    /// Corrects the weight of the full spool if the rest was entered there: what is left stays,
+    /// the price per gram and the costs of the prints from this spool are worked out again.
+    pub fn set_full_weight(&self, id: i64, initial_g: f64) -> DbResult<()> {
+        let mut c = self.c();
+        let tx = c.transaction().map_err(err)?;
+        let mut s = Self::spool_c(&tx, id)?.ok_or("Spule nicht gefunden")?;
+        let left = s.remaining_g();
+        if !initial_g.is_finite() || initial_g <= 0.0 || initial_g < left {
+            return Err("Die volle Spule kann nicht leichter sein als der Rest".into());
+        }
+        s.initial_g = initial_g;
+        tx.execute("UPDATE spools SET initial_g = ?1, used_g = ?2 WHERE id = ?3", params![initial_g, initial_g - left, id]).map_err(err)?;
+        tx.execute("UPDATE job_usage SET cost = grams * ?1 WHERE spool_id = ?2", params![s.price_per_g(), id]).map_err(err)?;
+        tx.commit().map_err(err)
     }
 
     /// Deletes a spool. Past usage stays in the print history (as "unknown spool").
@@ -1972,5 +2003,28 @@ mod tests {
         drop(c);
         let sealed: Vec<bool> = ids.iter().map(|i| db.spool(*i).unwrap().unwrap().sealed).collect();
         assert_eq!(sealed, [false, false, true]);
+    }
+
+    #[test]
+    fn opened_spool_with_its_rest() {
+        let db = Db::open_memory();
+        let get = |id: i64| db.spool(id).unwrap().unwrap();
+        let id = db.create_spools(&SpoolInput { initial_g: 1000.0, price: 13.0, remaining_g: Some(23.0), ..pla_red() }).unwrap()[0];
+        let s = get(id);
+        assert!(!s.sealed && (s.remaining_g() - 23.0).abs() < 1e-9 && (s.price_per_g() - 0.013).abs() < 1e-12);
+        assert!(db.create_spools(&SpoolInput { initial_g: 500.0, remaining_g: Some(501.0), ..pla_red() }).is_err());
+        // editing without the field keeps what was used
+        db.update_spool(id, &SpoolInput { initial_g: 1000.0, price: 13.0, ..pla_red() }).unwrap();
+        assert!((get(id).remaining_g() - 23.0).abs() < 1e-9);
+
+        // the rest was entered as the full weight
+        let wrong = db.create_spools(&SpoolInput { initial_g: 23.0, price: 13.0, sealed: Some(false), ..pla_red() }).unwrap()[0];
+        let job = db.create_job("u1", "a.gcode", Some(0)).unwrap();
+        db.add_usage(job, 0, Some(wrong), 1000.0).unwrap();
+        let (left, grams) = (get(wrong).remaining_g(), db.usages(job).unwrap()[0].grams);
+        assert!(db.set_full_weight(wrong, 5.0).is_err());
+        db.set_full_weight(wrong, 1000.0).unwrap();
+        assert!((get(wrong).remaining_g() - left).abs() < 1e-9);
+        assert!((db.usages(job).unwrap()[0].cost - grams * 0.013).abs() < 1e-9);
     }
 }

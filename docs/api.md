@@ -43,9 +43,10 @@ A token has one of two scopes:
 | `POST /api/packaging/{id}/restock` | `{"amount": 25, "total": 14.9}`: more was bought, the price becomes the average |
 | `POST /api/expenses`, `PUT/DELETE /api/expenses/{id}` | own costs `{name, amount, every: "einmalig"\|"monatlich"\|"jaehrlich", start, until, note}`; the list is in `GET /api/finance` |
 | `GET /api/overview` | printers, live state, toolheads with spools |
-| `GET/POST /api/spools` | inventory incl. summary / add spools (`count`, `sealed`: default true) |
-| `PUT/DELETE /api/spools/{id}` | edit / delete a spool (`sealed` left out = unchanged) |
+| `GET/POST /api/spools` | inventory incl. summary / add spools (`count`, `sealed`: default true, `remaining_g` of an opened spool) |
+| `PUT/DELETE /api/spools/{id}` | edit / delete a spool (`sealed`, `remaining_g` left out = unchanged) |
 | `POST /api/spools/{id}/remaining` | `{"remaining_g": 420}` or `{"gross_g": 580}` |
+| `POST /api/spools/{id}/full-weight` | `{"initial_g": 1000}`: correct the weight of the full spool, the rest stays |
 | `GET/POST /api/filament-types` | filament types (templates) with stock / add one |
 | `PUT/DELETE /api/filament-types/{id}` | edit / delete a filament type (spools stay) |
 | `POST /api/assign` | `{"printer":"u1","toolhead":0,"spool_id":3}`, opens a sealed spool |

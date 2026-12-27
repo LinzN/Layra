@@ -92,6 +92,7 @@ pub fn router(state: AppState) -> Router {
         .route("/spools", get(list_spools).post(create_spools))
         .route("/spools/{id}", put(update_spool).delete(delete_spool))
         .route("/spools/{id}/remaining", post(set_remaining))
+        .route("/spools/{id}/full-weight", post(set_full_weight))
         .route("/assign", post(assign))
         .route("/filament-types", get(list_filament_types).post(create_filament_type))
         .route("/filament-types/{id}", put(update_filament_type).delete(delete_filament_type))
@@ -738,6 +739,9 @@ struct SpoolView {
     remaining_value: f64,
     low: bool,
     assigned: Option<AssignedTo>,
+    /// Weight of a full spool according to the filament type, if the spool has less at the same
+    /// price: most likely the rest was entered as its weight.
+    full_g: Option<f64>,
 }
 
 #[derive(Serialize, Clone)]
@@ -776,6 +780,7 @@ fn spool_view(s: Spool, settings: &Settings, assignments: &[Assignment], names: 
         remaining_value: remaining * s.purchase_per_g(),
         low: !s.archived && remaining < settings.low_stock_g,
         assigned,
+        full_g: None,
         spool: s,
     }
 }
@@ -790,11 +795,17 @@ async fn list_spools(State(st): State<AppState>, Query(q): Query<SpoolQuery>) ->
     let settings = st.db.settings();
     let assignments = st.db.assignments()?;
     let names = printer_names(&st.db);
+    let types = st.db.filament_types()?;
+    let full = |s: &Spool| {
+        let t = types.iter().find(|t| t.matches(s))?;
+        let wrong = !s.archived && !s.sealed && s.price > 0.0 && s.initial_g < t.initial_g && (s.price - t.price).abs() < 0.005;
+        wrong.then_some(t.initial_g)
+    };
     let spools: Vec<SpoolView> = st
         .db
         .spools(q.archived)?
         .into_iter()
-        .map(|s| spool_view(s, &settings, &assignments, &names))
+        .map(|s| SpoolView { full_g: full(&s), ..spool_view(s, &settings, &assignments, &names) })
         .collect();
 
     let active: Vec<&SpoolView> = spools.iter().filter(|s| !s.spool.archived).collect();
@@ -850,6 +861,16 @@ async fn set_remaining(State(st): State<AppState>, Path(id): Path<i64>, Json(r):
         _ => return Err("remaining_g oder gross_g angeben".to_string().into()),
     };
     st.db.set_remaining(id, remaining)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct FullWeightInput {
+    initial_g: f64,
+}
+
+async fn set_full_weight(State(st): State<AppState>, Path(id): Path<i64>, Json(r): Json<FullWeightInput>) -> ApiResult<Value> {
+    st.db.set_full_weight(id, r.initial_g)?;
     Ok(Json(json!({ "ok": true })))
 }
 
