@@ -1477,6 +1477,57 @@ pub(crate) fn serve_waiting(db: &Db, product_id: i64, variant_id: Option<i64>) -
     Ok(served)
 }
 
+/// Links several prints to one order at once, all or none. Everything that follows from it (stock,
+/// real cost, mails) happens after the last one, so it never sees only a part of them.
+pub fn link_prints(db: &Db, job_ids: &[i64], order_id: i64) -> DbResult<()> {
+    let o = db.order(order_id)?.ok_or("Auftrag nicht gefunden")?;
+    free_prints(db, job_ids)?;
+    for id in job_ids {
+        db.set_job_order(*id, Some(o.id))?;
+    }
+    for id in job_ids {
+        crate::article_prints::rebook(db, *id)?;
+    }
+    if o.status == "offen" {
+        db.set_order_status(o.id, "in_arbeit")?;
+    }
+    if let Some(last) = job_ids.last() {
+        print_ended(db, *last);
+    }
+    crate::customer_mails::update(db, o.id, When::Soon);
+    Ok(())
+}
+
+/// The prints, if all of them can still go into an order.
+pub fn free_prints(db: &Db, job_ids: &[i64]) -> DbResult<Vec<crate::db::Job>> {
+    let mut jobs = Vec::new();
+    for (n, id) in job_ids.iter().enumerate() {
+        let job = db.job(*id)?.ok_or("Druck nicht gefunden")?;
+        if job.private {
+            return Err(PRIVATE.into());
+        }
+        if let Some(o) = db.job_order(*id)? {
+            return Err(format!("Der Druck „{}“ ist schon in Auftrag {}", file_label(&job.filename), crate::orders::order_number(o)));
+        }
+        if job_ids[..n].contains(id) {
+            return Err("Ein Druck ist doppelt ausgewählt".into());
+        }
+        jobs.push(job);
+    }
+    if jobs.is_empty() {
+        return Err("Kein Druck ausgewählt".into());
+    }
+    Ok(jobs)
+}
+
+/// Whether the position of the order carries the real cost of its prints, failed ones included
+/// (see `print_ended`).
+pub fn prints_in_cost(db: &Db, order_id: i64) -> DbResult<bool> {
+    let Some(o) = db.order(order_id)? else { return Ok(false) };
+    let f = Facts::load(db, &o)?;
+    Ok(print_items(&f.items).len() == 1 && f.print()?.state == State::Done)
+}
+
 /// Links a print to an order by hand (or takes the link away).
 pub fn link_print(db: &Db, job_id: i64, order_id: Option<i64>) -> DbResult<()> {
     let before = db.job_order(job_id)?;

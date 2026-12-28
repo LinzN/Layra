@@ -1611,7 +1611,7 @@ views.jobs = async () => {
     <div id="jselbar" class="card row" style="display:none;gap:12px;align-items:center;padding:10px 16px;margin-bottom:12px"></div>
     <div class="card tablewrap">
     ${r.jobs.length ? `<table class="jobs">
-      <thead><tr><th title="Mehrere Drucke auswählen, die zusammen ein Objekt ergeben"></th><th>Start</th><th>Drucker</th><th>Datei</th><th>Status</th><th class="num">Dauer</th><th>Filament</th><th class="num">Kosten</th><th class="num">VK-Vorschlag</th><th>Auftrag</th><th></th></tr></thead>
+      <thead><tr><th title="Mehrere Drucke auswählen, z. B. für einen Auftrag oder ein Objekt aus mehreren Teilen"></th><th>Start</th><th>Drucker</th><th>Datei</th><th>Status</th><th class="num">Dauer</th><th>Filament</th><th class="num">Kosten</th><th class="num">VK-Vorschlag</th><th>Auftrag</th><th></th></tr></thead>
       <tbody>${r.jobs.map((j) => `<tr>
         <td><input type="checkbox" data-jsel="${j.id}" ${jobSel.has(j.id) ? "checked" : ""} title="Auswählen"></td>
         <td class="small">${dt(j.started)}</td>
@@ -1656,7 +1656,7 @@ views.jobs = async () => {
       await api(`/jobs/${j.id}`, { method: "PUT", body: { note: f.note.value, cover: f.cover ? f.cover.checked : null } }); views.jobs();
     }}]);
   }));
-  view.querySelectorAll("[data-toorder]").forEach((b) => (b.onclick = () => addJobToOrder(byId(b.dataset.toorder))));
+  view.querySelectorAll("[data-toorder]").forEach((b) => (b.onclick = () => addJobsToOrder([byId(b.dataset.toorder)])));
   view.querySelectorAll("[data-jmodel]").forEach((b) => (b.onclick = (e) => { e.preventDefault(); jobModelDialog(byId(b.dataset.jmodel)); }));
   view.querySelectorAll("[data-stockjob]").forEach((b) => (b.onclick = () => stockJobDialog([byId(b.dataset.stockjob)])));
   for (const id of [...jobSel]) if (!byId(id)) jobSel.delete(id);
@@ -1666,8 +1666,9 @@ views.jobs = async () => {
     if (!sel.length) return;
     const allPriv = sel.every((j) => j.private);
     bar.innerHTML = `<strong>${sel.length} ${sel.length === 1 ? "Druck" : "Drucke"} ausgewählt</strong><span class="muted small">Kosten zusammen ${eur(sel.reduce((a, j) => a + j.cost.total, 0))}</span>
-      <span style="flex:1"></span>${sel.some((j) => j.private) ? "" : `<button class="primary" id="jselinv">Zusammen ins Inventar</button>`}<button id="jselpriv">${allPriv ? "Nicht privat" : "Privat"}</button><button id="jselarch">${jobArchive ? "Zurückholen" : "Archivieren"}</button><button class="ghost" id="jselclear">Auswahl aufheben</button>`;
+      <span style="flex:1"></span>${sel.some((j) => j.private) ? "" : `<button class="primary" id="jselinv">Zusammen ins Inventar</button>`}${sel.some((j) => j.private || j.order_id) ? "" : `<button id="jselorder">Zu Auftrag</button>`}<button id="jselpriv">${allPriv ? "Nicht privat" : "Privat"}</button><button id="jselarch">${jobArchive ? "Zurückholen" : "Archivieren"}</button><button class="ghost" id="jselclear">Auswahl aufheben</button>`;
     if ($("#jselinv")) $("#jselinv").onclick = () => stockJobDialog(sel);
+    if ($("#jselorder")) $("#jselorder").onclick = () => addJobsToOrder(sel);
     $("#jselpriv").onclick = () => privateJobs(sel.map((j) => j.id), !allPriv);
     $("#jselarch").onclick = () => archiveJobs(sel.map((j) => j.id), !jobArchive);
     $("#jselclear").onclick = () => { jobSel.clear(); views.jobs(); };
@@ -2173,32 +2174,56 @@ const dateDe = (iso) => iso ? iso.split("-").reverse().join(".") : "–";
 const today = () => new Date().toISOString().slice(0, 10);
 const jobName = (j) => `${dt(j.started)} · ${j.printer_name} · ${j.filename || "–"}`;
 
-async function addJobToOrder(job) {
-  const { orders } = await api("/orders");
-  const open = orders.filter((o) => !["abgerechnet", "storniert"].includes(o.order.status));
-  const body = `<p class="muted">${esc(jobName(job))}<br>Kosten ${eur(job.cost.total)} · Preisvorschlag ${eur(job.cost.suggested_price)}</p>
+// Puts prints into an order, one or several. With `into` (an order as the API gives it) they are
+// picked in the dialog.
+async function addJobsToOrder(jobs, into = null) {
+  const open = into ? [into] : (await api("/orders")).orders.filter((o) => !["abgerechnet", "storniert"].includes(o.order.status));
+  const pick = into ? jobs : null, goods = into ? into.positions.filter((p) => !isShipping(p.item) && !p.item.discount).length : 0;
+  const chosen = () => pick ? pick.filter((j) => $(`#dlgForm [data-pj="${j.id}"]`).checked) : jobs;
+  const row = (j) => `${esc(jobName(j))}${j.status === "running" ? " · läuft" : ""} <span class="small muted">${eur(j.cost.total)}</span>`;
+  const body = `${pick ? `<div style="display:grid;gap:8px;max-height:260px;overflow-y:auto;margin-bottom:12px">${pick.map((j) => `<label><input type="checkbox" data-pj="${j.id}"> ${row(j)}</label>`).join("")}</div>`
+      : `<div class="muted" style="max-height:180px;overflow-y:auto;margin-bottom:12px">${jobs.map((j) => `<div>${row(j)}</div>`).join("")}</div>`}
+    <p class="small muted" id="jobsum" aria-live="polite"></p>
     <div class="form">
-      <label class="f wide">Auftrag<select name="order"><option value="new">+ Neuer Auftrag</option>${open.map((o) => `<option value="${o.order.id}">${onr(o.order.id)} · ${esc(o.order.title || o.order.customer_name || "ohne Titel")}</option>`).join("")}</select></label>
-      <label class="f wide" id="newtitle">Titel des neuen Auftrags<input name="title" placeholder="z. B. Kundenname oder Projekt"></label>
-      <div class="wide" id="jobhow" style="display:grid;gap:8px" hidden>
-        <label><input type="radio" name="how" value="link"> Nur zuordnen <span class="small muted">Der Auftrag hat schon eine Position dafür, Preis und Positionen bleiben.</span></label>
-        <label><input type="radio" name="how" value="item"> Als neue Position mit Preisvorschlag eintragen</label></div>
+      ${into ? "" : `<label class="f wide">Auftrag<select name="order"><option value="new">+ Neuer Auftrag</option>${open.map((o) => `<option value="${o.order.id}">${onr(o.order.id)} · ${esc(o.order.title || o.order.customer_name || "ohne Titel")}</option>`).join("")}</select></label>
+      <label class="f wide" id="newtitle">Titel des neuen Auftrags<input name="title" placeholder="z. B. Kundenname oder Projekt"></label>`}
+      <div class="wide" style="display:grid;gap:8px">
+        <label id="howlink"><input type="radio" name="how" value="link"> Nur zuordnen <span class="small muted">Der Auftrag hat schon eine Position dafür, Preis und Positionen bleiben.</span></label>
+        <label><input type="radio" name="how" value="items"> <span id="howitems"></span></label>
+        <label id="howone"><input type="radio" name="how" value="one"> Zusammen als eine Position <span class="small muted">Die Drucke sind Teile von einem Objekt.</span></label></div>
+      <label class="f wide" id="onename">Beschreibung der Position<input name="desc" placeholder="z. B. Lampe, 3 Teile"></label>
     </div>`;
-  const p = dialog("Druck zu Auftrag hinzufügen", body, [{ label: "Abbrechen" }, { label: "Hinzufügen", cls: "primary", action: async () => {
-    const f = $("#dlgForm").elements;
-    let id = f.order.value;
-    const link = id !== "new" && f.how.value === "link";
+  const p = dialog(pick || jobs.length > 1 ? "Drucke zu Auftrag hinzufügen" : "Druck zu Auftrag hinzufügen", body, [{ label: "Abbrechen" }, { label: "Hinzufügen", cls: "primary", submit: true, action: async () => {
+    const f = $("#dlgForm").elements, list = chosen(), how = f.how.value;
+    if (!list.length) throw new Error("Wähle mindestens einen Druck aus");
+    if (!how) throw new Error("Wähle, wie die Drucke in den Auftrag kommen");
+    if (how === "one" && !f.desc.value.trim()) throw new Error("Gib der Position eine Beschreibung");
+    let id = into ? into.order.id : f.order.value;
     if (id === "new") id = (await api("/orders", { method: "POST", body: { title: f.title.value } })).id;
-    if (link) await api(`/jobs/${job.id}/order`, { method: "PUT", body: { order_id: +id } });
-    else await api(`/orders/${id}/items`, { method: "POST", body: { job_id: job.id } });
-    toast(link ? `Druck gehört jetzt zu ${onr(id)}` : `Zu Auftrag ${onr(id)} hinzugefügt`); route();
+    await api(`/orders/${id}/prints`, { method: "POST", body: { job_ids: list.map((j) => j.id), how, description: f.desc.value } });
+    list.forEach((j) => jobSel.delete(j.id)); todoAt = 0;
+    toast(list.length > 1 ? `${list.length} Drucke gehören jetzt zu ${onr(id)}` : how === "link" ? `Druck gehört jetzt zu ${onr(id)}` : `Zu Auftrag ${onr(id)} hinzugefügt`); route();
   }}]);
-  const f = $("#dlgForm").elements;
-  f.order.onchange = () => {
-    const o = open.find((x) => String(x.order.id) === f.order.value);
-    $("#newtitle").hidden = !!o; $("#jobhow").hidden = !o;
-    if (o) f.how.value = o.items ? "link" : "item";
+  const f = $("#dlgForm").elements, radio = (v) => $(`#dlgForm [name="how"][value="${v}"]`);
+  const show = () => {
+    const list = chosen(), many = list.length > 1, runs = list.some((j) => j.status === "running");
+    const sum = (k) => eur(list.reduce((a, j) => a + j.cost[k], 0));
+    $("#jobsum").textContent = list.length ? `Kosten${many ? " zusammen" : ""} ${sum("total")} · Preisvorschlag ${sum("suggested_price")}, ohne eBay-Gebühren und Versand${runs ? ". Ein Druck läuft noch, er lässt sich nur zuordnen" : ""}` : "Noch kein Druck ausgewählt.";
+    $("#howitems").textContent = many ? "Jeden Druck als eigene Position mit Preisvorschlag eintragen" : "Als neue Position mit Preisvorschlag eintragen";
+    $("#howone").hidden = !many;
+    radio("items").disabled = radio("one").disabled = runs;
+    if (runs || (f.how.value === "one" && !many)) f.how.value = runs ? "link" : "items";
+    $("#onename").hidden = f.how.value !== "one";
   };
+  const target = () => {
+    const o = into || open.find((x) => String(x.order.id) === f.order.value);
+    if (!into) $("#newtitle").hidden = !!o;
+    f.how.value = (into ? goods : o && o.items) ? "link" : "items";
+    show();
+  };
+  if (!into) f.order.onchange = target;
+  $("#dlgForm").querySelectorAll('[name="how"], [data-pj]').forEach((el) => (el.onchange = show));
+  target();
   return p;
 }
 
@@ -3135,7 +3160,7 @@ function flowPanel(c, s) {
     case "drucken": {
       const free = c.jobs.filter((j) => !j.order_id && !j.archived && !j.private).slice(0, 40);
       const known = o.calcs.some((x) => x.files.length), models = ["open", "problem"].includes(s.state) ? modelLinks(o, known) : "";
-      main = `${known ? "" : models}${calcLines(o)}${["open", "problem"].includes(s.state) ? spoolLines(o) : ""}${known ? models : ""}${printLines(o)}${free.length ? `<label class="f" style="max-width:460px">Druck von Hand zuordnen<select id="fjob"><option value="">Druck auswählen …</option>${free.map((j) => `<option value="${j.id}">${esc(jobName(j))}${j.status === "running" ? " · läuft" : ""}</option>`).join("")}</select></label>` : ""}`;
+      main = `${known ? "" : models}${calcLines(o)}${["open", "problem"].includes(s.state) ? spoolLines(o) : ""}${known ? models : ""}${printLines(o)}${free.length ? `<label class="f" style="max-width:460px">Druck von Hand zuordnen<select id="fjob"><option value="">Druck auswählen …</option>${free.map((j) => `<option value="${j.id}">${esc(jobName(j))}${j.status === "running" ? " · läuft" : ""}</option>`).join("")}</select></label>` : ""}${free.length > 1 ? `<div><button type="button" class="ghost small" id="fjobs">Mehrere Drucke zuordnen …</button></div>` : ""}`;
       b = done ? act("reprint", "Nochmal drucken", "ghost") : act("ok", "Ist gedruckt", s.state === "open" ? "primary" : "");
       break;
     }
@@ -3263,6 +3288,7 @@ function bindFlow(c) {
   }));
   card.querySelectorAll("[data-freprint]").forEach((b) => (b.onclick = () => reprint(+b.dataset.freprint)));
   card.querySelectorAll("[data-funlink]").forEach((b) => (b.onclick = () => go(() => api(`/jobs/${b.dataset.funlink}/order`, { method: "PUT", body: { order_id: null } }), "Druck gelöst")));
+  if ($("#fjobs")) $("#fjobs").onclick = () => $("#addprints").click();
   if ($("#fjob")) $("#fjob").onchange = (e) => { if (e.target.value) go(() => api(`/jobs/${e.target.value}/order`, { method: "PUT", body: { order_id: id } }), "Druck zugeordnet"); };
   if ($("#fqship")) {
     const total = () => {
@@ -3335,7 +3361,8 @@ views.order = async (id) => {
   const view = $("#view");
   const [o, jobs, { customers }, { products }, { methods: ships }] = await Promise.all([api(`/orders/${id}`), api("/jobs?limit=300"), api("/customers"), api("/products"), api("/shipping-methods")]);
   const ord = o.order;
-  const free = jobs.jobs.filter((j) => !j.order_id && !j.archived && !j.private && j.status !== "running");
+  const canLink = jobs.jobs.filter((j) => !j.order_id && !j.archived && !j.private);
+  const free = canLink.filter((j) => j.status !== "running");
   const inFlow = (key) => o.flow.steps.some((s) => s.key === key);
   // a part that is made for this order: the slicer's values belong to it
   const made = o.positions.find((p) => !isShipping(p.item) && !p.item.discount && !p.item.product_id);
@@ -3366,7 +3393,7 @@ views.order = async (id) => {
           <select id="jobpick" style="max-width:340px"><option value="">+ Druck als Position …</option>${free.map((j) => `<option value="${j.id}">${esc(jobName(j))} · ${eur(j.cost.suggested_price)}</option>`).join("")}</select>
           <button id="additem">+ Position</button></div>
           <div class="row" style="margin:-2px 0 10px;gap:6px;flex-wrap:wrap">
-            <button class="ghost" id="addmanual">+ Manueller Druck</button>
+            ${canLink.length > 1 ? `<button class="ghost" id="addprints">+ Mehrere Drucke …</button>` : ""}<button class="ghost" id="addmanual">+ Manueller Druck</button>
             ${products.some((p) => !p.archived) ? `<select id="prodpick" style="max-width:260px"><option value="">+ Artikel …</option>${products.filter((p) => !p.archived).map((p) => hasVar(p)
               ? `<optgroup label="${esc(p.name)}">${p.variants.map((v) => `<option value="${p.id}:${v.id}">${esc(p.name)} · ${esc(varName(v))} · ${eur(varPrice(p, v))}${v.stock ? ` · ${v.stock} auf Lager` : ""}</option>`).join("")}</optgroup>`
               : `<option value="${p.id}">${esc(p.name)} · ${eur(p.price)}${p.stock ? ` · ${p.stock} auf Lager` : ""}</option>`).join("")}</select>` : `<a class="small" href="#products">Artikel anlegen</a>`}
@@ -3429,6 +3456,7 @@ views.order = async (id) => {
     await api(`/orders/${id}/items`, { method: "POST", body: { job_id: +e.target.value } }); toast("Druck hinzugefügt"); route();
   };
   $("#additem").onclick = () => itemDialog(id, null);
+  if ($("#addprints")) $("#addprints").onclick = async () => { await flow.flush(); addJobsToOrder(canLink, o); };
   $("#addmanual").onclick = () => manualJobDialog(id);
   if ($("#prodpick")) $("#prodpick").onchange = async (e) => {
     if (!e.target.value) return;

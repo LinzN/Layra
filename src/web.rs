@@ -130,6 +130,7 @@ pub fn router(state: AppState) -> Router {
         .route("/slice/read", post(read_slices).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
         .route("/slice/calc", post(calc_print))
         .route("/orders/{id}/items", post(add_item))
+        .route("/orders/{id}/prints", post(add_prints))
         .route("/orders/{id}/products", post(add_product_item))
         .route("/orders/{id}/invoice", post(create_invoice))
         .route("/orders/{id}/direct-sale", post(sell_direct))
@@ -1974,6 +1975,67 @@ fn add_item_to(db: &Db, order_id: i64, mut i: ItemInput) -> Result<i64, String> 
         return Err("Beschreibung fehlt".to_string());
     }
     db.add_item(order_id, &i)
+}
+
+#[derive(Deserialize)]
+struct PrintsInput {
+    job_ids: Vec<i64>,
+    how: PrintsAs,
+    /// Text of the position for "one".
+    #[serde(default)]
+    description: String,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum PrintsAs {
+    /// Only linked, the positions stay as they are.
+    Link,
+    /// Each print is a position of its own.
+    Items,
+    /// Parts of one object: one position with the cost of all.
+    One,
+}
+
+async fn add_prints(State(st): State<AppState>, Path(id): Path<i64>, Json(p): Json<PrintsInput>) -> ApiResult<Value> {
+    add_prints_to(&st.db, id, &p)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// Puts several prints into one order.
+fn add_prints_to(db: &Db, order_id: i64, p: &PrintsInput) -> Result<(), String> {
+    db.order(order_id)?.ok_or("Auftrag nicht gefunden")?;
+    let jobs = crate::workflow::free_prints(db, &p.job_ids)?;
+    if p.how != PrintsAs::Link && jobs.iter().any(|j| j.status == "running") {
+        return Err("Ein Druck läuft noch, seine Kosten stehen erst am Ende fest. Ordne ihn nur zu.".into());
+    }
+    match p.how {
+        PrintsAs::Link => crate::workflow::link_prints(db, &p.job_ids, order_id)?,
+        PrintsAs::Items => {
+            for j in &p.job_ids {
+                add_item_to(db, order_id, ItemInput { job_id: Some(*j), ..ItemInput::default() })?;
+            }
+        }
+        PrintsAs::One => {
+            if p.description.trim().is_empty() {
+                return Err("Beschreibung fehlt".into());
+            }
+            crate::workflow::link_prints(db, &p.job_ids, order_id)?;
+            let settings = db.settings();
+            let (mut cost, mut price) = (0.0, 0.0);
+            for j in &jobs {
+                let filament: f64 = db.usages(j.id)?.iter().map(|u| u.cost).sum();
+                let c = cost_of(db, j, filament, &settings);
+                // without what went on stock
+                let share = 1.0 - db.split_off(j.id)?;
+                cost += c.total * share;
+                price += c.suggested_price * share;
+            }
+            let description = p.description.trim().to_string();
+            db.add_item(order_id, &ItemInput { description, unit_price: price, cost, ..ItemInput::default() })?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -4157,6 +4219,65 @@ struct Parcel {
 async fn put_parcel(State(st): State<AppState>, Path(id): Path<i64>, Json(p): Json<Parcel>) -> ApiResult<Value> {
     st.db.set_order_parcel(id, &p.carrier, &p.tracking)?;
     Ok(Json(json!({ "ok": true })))
+}
+
+#[cfg(test)]
+mod prints_tests {
+    use super::*;
+
+    fn print(db: &Db, name: &str, hours: f64, status: &str) -> i64 {
+        let m = ManualJob { name: name.into(), hours, ..Default::default() };
+        let id = db.create_manual_job(&m).unwrap();
+        db.c().execute("UPDATE jobs SET status = ?2 WHERE id = ?1", crate::sql::params![id, status]).unwrap();
+        id
+    }
+
+    fn put(db: &Db, order: i64, jobs: &[i64], how: PrintsAs) -> Result<(), String> {
+        add_prints_to(db, order, &PrintsInput { job_ids: jobs.to_vec(), how, description: "Lampe".into() })
+    }
+
+    #[test]
+    fn several_prints_pay_fee_and_shipping_once() {
+        let db = Db::open_memory();
+        let cost = |id: i64| cost_of(&db, &db.job(id).unwrap().unwrap(), 0.0, &db.settings()).total;
+        let ebay = db.ebay_settings();
+        let order = || db.create_order(&OrderInput { title: "Lampe".into(), ..Default::default() }).unwrap();
+        let (a, b, c) = (print(&db, "Fuß", 4.0, "finished"), print(&db, "Schirm", 6.0, "finished"), print(&db, "Ring", 2.0, "failed"));
+
+        // parts of one object: one position with the cost of all
+        let one = order();
+        put(&db, one, &[a, b, c], PrintsAs::One).unwrap();
+        let items = db.items(one).unwrap();
+        let all = cost(a) + cost(b) + cost(c);
+        assert!(items.len() == 1 && all > 0.0 && (items[0].cost - all).abs() < 0.01, "{items:?} {all}");
+        assert_eq!(db.order_prints(one).unwrap().len(), 3);
+        let fee = db.order_fees(one, &ebay).unwrap().amount;
+        assert_eq!(fee, ebay.estimate_fee(items[0].total()), "one fee on the sum");
+        assert_eq!(db.order(one).unwrap().unwrap().status, "in_arbeit");
+
+        // all or none
+        let d = print(&db, "Haken", 1.0, "finished");
+        let two = order();
+        assert!(put(&db, two, &[d, a], PrintsAs::Link).unwrap_err().contains("schon in Auftrag"));
+        assert!(put(&db, two, &[d, d], PrintsAs::Items).is_err() && put(&db, two, &[], PrintsAs::Link).is_err());
+        assert_eq!(db.job_order(d).unwrap(), None);
+        let e = print(&db, "Dose", 1.0, "running");
+        assert!(put(&db, two, &[d, e], PrintsAs::Items).is_err());
+
+        // each a position, still one fee
+        db.c().execute("UPDATE jobs SET status = 'finished' WHERE id = ?1", crate::sql::params![e]).unwrap();
+        put(&db, two, &[d, e], PrintsAs::Items).unwrap();
+        let total: f64 = db.items(two).unwrap().iter().map(|i| i.total()).sum();
+        assert_eq!((db.items(two).unwrap().len(), db.order_fees(two, &ebay).unwrap().amount), (2, ebay.estimate_fee(total)));
+
+        // only linked: the position gets the cost of all prints, its price stays
+        let three = order();
+        db.add_item(three, &ItemInput { description: "Regal".into(), unit_price: 30.0, cost: 1.0, ..Default::default() }).unwrap();
+        let (f, g) = (print(&db, "Brett", 3.0, "finished"), print(&db, "Winkel", 5.0, "finished"));
+        put(&db, three, &[f, g], PrintsAs::Link).unwrap();
+        let i = &db.items(three).unwrap()[0];
+        assert!(i.unit_price == 30.0 && (i.cost - cost(f) - cost(g)).abs() < 0.01, "{i:?}");
+    }
 }
 
 #[cfg(test)]

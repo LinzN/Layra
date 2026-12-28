@@ -258,10 +258,15 @@ impl Db {
             .map(|r| r.get(0usize))
             .collect::<Result<_, _>>()
             .map_err(err)?;
+        let linked: HashMap<i64, i64> = self.job_orders()?.into_iter().collect();
         let stocked: HashSet<i64> = self.stocked_jobs()?.into_iter().map(|(j, _)| j).collect();
         let mut out = Vec::new();
         for j in self.jobs(u32::MAX >> 1)? {
             if j.private || !matches!(j.status.as_str(), "cancelled" | "failed" | "interrupted") || sold.contains(&j.id) || stocked.contains(&j.id) {
+                continue;
+            }
+            // its cost is in the position of the order already
+            if linked.get(&j.id).map(|o| crate::workflow::prints_in_cost(self, *o)).transpose()?.unwrap_or(false) {
                 continue;
             }
             let Some(at) = local(&j.started) else { continue };
@@ -708,7 +713,17 @@ mod tests {
         assert_eq!(cost(&summary(&db, "2027-01", d("2027-01-31")).unwrap(), "fehldruck"), 0.0);
         crate::article_prints::set_private(&db, &[job], false).unwrap();
         assert!(cost(&summary(&db, "2027-01", d("2027-01-31")).unwrap(), "fehldruck") > 0.0);
+        // linked to an order: once the good print is there, the position has the cost of both
         let oid = db.create_order(&OrderInput::default()).unwrap();
+        let item = db.add_item(oid, &ItemInput { description: "a".into(), ..Default::default() }).unwrap();
+        crate::workflow::link_print(&db, job, Some(oid)).unwrap();
+        assert!(cost(&summary(&db, "2027-01", d("2027-01-31")).unwrap(), "fehldruck") > 0.0);
+        let good = db.create_job("u1", "a.gcode", Some(0)).unwrap();
+        db.c().execute("UPDATE jobs SET print_duration = 36000, status = 'finished' WHERE id = ?1", params![good]).unwrap();
+        crate::workflow::link_print(&db, good, Some(oid)).unwrap();
+        assert_eq!(cost(&summary(&db, "2027-01", d("2027-01-31")).unwrap(), "fehldruck"), 0.0);
+        db.delete_item(item).unwrap();
+        crate::workflow::link_print(&db, job, None).unwrap();
         db.add_item(oid, &ItemInput { job_id: Some(job), description: "a".into(), ..Default::default() }).unwrap();
         assert_eq!(cost(&summary(&db, "2027-01", d("2027-01-31")).unwrap(), "fehldruck"), 0.0);
     }

@@ -98,6 +98,7 @@ A token has one of two scopes:
 | `POST /api/orders/{id}/items` | `{"job_id": 7}` or `{"description":…,"unit_price":…}` |
 | `PUT/DELETE /api/items/{id}` | edit / remove a position |
 | `POST /api/items/{id}/move` | `{"dir": -1}` / `{"dir": 1}`: reorder |
+| `POST /api/orders/{id}/prints` | several prints at once: `{"job_ids": [3, 4], "how": "link"}` only links them, `items` makes each a position, `one` makes one position of all (`description`) |
 | `POST /api/orders/{id}/products` | `{"product_id": 3, "quantity": 2}` |
 | `POST /api/orders/{id}/copy` | copy an order |
 | `GET /api/orders/{id}/quote` | quote as PDF |

@@ -335,7 +335,7 @@ Fährst du mit der Maus über die Kosten, siehst du die Aufteilung: **F** Filame
 - **ändern**: Verbrauch auf eine andere Spule umbuchen (die alte bekommt ihn zurück).
 - **Modell**: Druck mit einem Modell aus der Bibliothek verknüpfen (siehe Modelle). Drucke, deren Datei so heißt wie ein Modell, verknüpft Layra von selbst. Das verknüpfte Modell steht mit kleinem Bild unter dem Dateinamen; ein Klick darauf ändert oder entfernt die Verknüpfung.
 - **Notiz**: z. B. Kundenname oder Zweck.
-- **+ Auftrag**: Druck in einen bestehenden oder neuen Auftrag übernehmen. **Nur zuordnen** passt, wenn der Auftrag schon eine Position dafür hat: Preis und Positionen bleiben, der Druck zählt für den Ablauf und die echten Kosten. **Als neue Position** trägt ihn mit dem Preisvorschlag ein. Ein Druck kann nur zu einem Auftrag gehören. Ist er schon zugeordnet, steht hier die Auftragsnummer als Link. Meistens musst du hier nichts tun, weil Layra den Auftrag am Dateinamen erkennt (siehe Aufträge → Drucke und Aufträge).
+- **+ Auftrag**: Druck in einen bestehenden oder neuen Auftrag übernehmen. **Nur zuordnen** passt, wenn der Auftrag schon eine Position dafür hat: Preis und Positionen bleiben, der Druck zählt für den Ablauf und die echten Kosten. **Als neue Position** trägt ihn mit dem Preisvorschlag ein. Ein Druck kann nur zu einem Auftrag gehören, ein Auftrag aber beliebig viele Drucke haben. Mehrere auf einmal hakst du links an und klickst oben auf **Zu Auftrag** (siehe Aufträge → Drucke und Aufträge). Ist er schon zugeordnet, steht hier die Auftragsnummer als Link. Meistens musst du hier nichts tun, weil Layra den Auftrag am Dateinamen erkennt (siehe Aufträge → Drucke und Aufträge).
 - **Privat**: für Drucke, die du für dich selbst machst. Sie zählen nicht bei den Kosten, weder auf der Startseite noch in den Kennzahlen über der Liste. Das Filament wird trotzdem von der Spule abgebucht, und Layra lernt aus ihnen weiter Stromverbrauch und Druckgeschwindigkeit. Das geht auch, während der Druck noch läuft, und für mehrere Drucke auf einmal, wenn du sie links anhakst. Private Drucke kommen nicht ins Inventar und in keinen Auftrag. Hat Layra die Teile schon selbst eingelagert, bucht es sie wieder aus. **Nicht privat** macht es rückgängig.
 - **Archivieren**: nimmt alte Drucke, z. B. Testdrucke, aus der Liste. Mehrere auf einmal hakst du links an und klickst oben auf **Archivieren**. Es ändert sich nur die Anzeige: Filament, Kosten und die gelernten Werte (Stromverbrauch, Druckgeschwindigkeit) bleiben genau gleich. Archivierte Drucke stehen auch nicht mehr in der Auswahl beim Auftrag und nicht mehr unter „Zu tun“. Mit dem Haken **Archiv** oben rechts siehst du sie, **Zurückholen** macht es rückgängig. Die Kennzahlen oben gelten immer für die Liste, die du gerade siehst.
 - **Löschen**: entfernt den Druck ganz, auch aus den Kosten und den gelernten Werten. Das Filament wird den Spulen wieder gutgeschrieben.
@@ -700,6 +700,14 @@ Bestellte Artikel, die gedruckt werden müssen, kennt Layra schon: Im Schritt **
 
 Im Schritt **Drucken** stehen alle Drucke des Auftrags. Mit **Lösen** nimmst du einen falschen heraus, unter **Druck von Hand zuordnen** wählst du einen anderen. Sind alle Drucke fertig, ersetzt Layra bei Aufträgen mit einer Position die geschätzten Kosten durch die echten, Fehldrucke eingerechnet. Der Preis für den Kunden ändert sich dadurch nie.
 
+**Mehrere Drucke in einem Auftrag**: Hak sie unter **Drucke** an und klick auf **Zu Auftrag**, oder nimm im Auftrag **+ Mehrere Drucke …**. Dann wählst du:
+
+- **Nur zuordnen**: Der Auftrag hat schon eine Position dafür. Preis und Positionen bleiben.
+- **Jeden Druck als eigene Position**: für verschiedene Teile, jedes mit seinen Kosten und seinem Preisvorschlag.
+- **Zusammen als eine Position**: für ein Objekt aus mehreren Teilen. Kosten und Preisvorschlag sind die Summe.
+
+Versand, Verpackung und eBay-Gebühren zählen je Auftrag nur einmal, egal wie viele Drucke dazugehören. Die eBay-Gebühr richtet sich nach der Summe des Auftrags mit Versand. Der Preisvorschlag eines Drucks enthält weder eBay-Gebühren noch Versand. Hat der Auftrag mehrere Positionen und du ordnest Drucke nur zu, bleiben die eingetragenen Kosten der Positionen stehen.
+
 ### Lieferschein, Rechnung und Infobrief
 
 Im Schritt **Kontrollieren und verpacken** öffnet **Lieferschein, Rechnung und Infobrief drucken** ein PDF mit allen Papieren für das Paket. Gibt es noch keine Rechnung, fehlt sie darin. Auf dem Lieferschein steht, was drin ist (ohne Preise), dazu die Nummer der eBay-Bestellung, dein Name mit Anschrift und E-Mail als Hersteller und zu jedem Artikel eine Modellnummer. Bei Sonderanfertigungen ist das die Auftragsnummer.
@@ -737,6 +745,7 @@ Rechts stehen die Positionen. Du kannst hinzufügen:
 | Knopf | Was passiert |
 | --- | --- |
 | + Druck hinzufügen … | erfassten Druck wählen. Beschreibung „3D-Druck: Dateiname“, Preis = Preisvorschlag, Kosten = echte Druckkosten |
+| + Mehrere Drucke … | mehrere Drucke auf einmal zuordnen oder eintragen (siehe Drucke und Aufträge) |
 | + Position | freie Position mit Beschreibung, Menge, Einzelpreis und Kosten |
 | + Manueller Druck | einen Druck von Hand eintragen (siehe oben) und direkt als Position übernehmen. Leerer Preis = Preisvorschlag |
 | + Artikel … | einen Artikel aus der Artikelliste übernehmen |
