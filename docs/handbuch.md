@@ -704,9 +704,9 @@ Im Schritt **Drucken** stehen alle Drucke des Auftrags. Mit **Lösen** nimmst du
 
 - **Nur zuordnen**: Der Auftrag hat schon eine Position dafür. Preis und Positionen bleiben.
 - **Jeden Druck als eigene Position**: für verschiedene Teile, jedes mit seinen Kosten und seinem Preisvorschlag.
-- **Zusammen als eine Position**: für ein Objekt aus mehreren Teilen. Kosten und Preisvorschlag sind die Summe.
+- **Zusammen als eine Position**: für ein Objekt aus mehreren Teilen. Die Kosten sind die Summe.
 
-Versand, Verpackung und eBay-Gebühren zählen je Auftrag nur einmal, egal wie viele Drucke dazugehören. Die eBay-Gebühr richtet sich nach der Summe des Auftrags mit Versand. Der Preisvorschlag eines Drucks enthält weder eBay-Gebühren noch Versand. Hat der Auftrag mehrere Positionen und du ordnest Drucke nur zu, bleiben die eingetragenen Kosten der Positionen stehen.
+Versand, Verpackung und eBay-Gebühren zählen je Auftrag nur einmal, egal wie viele Drucke dazugehören. Die eBay-Gebühr richtet sich nach der Summe des Auftrags mit Versand. Trägst du Drucke als Position ein, sind die eBay-Gebühren im Preisvorschlag schon drin, damit deine Marge bleibt: die feste Gebühr und die auf den Versand nur einmal je Auftrag. Kommt später ein Druck dazu, bleiben die Preise der anderen Positionen. Ohne Aufschlag bleibt es bei Aufträgen, die schon bei eBay gekauft sind oder nicht über eBay laufen. Der **VK-Vorschlag** in der Liste der Drucke ist ohne Gebühren. Hat der Auftrag mehrere Positionen und du ordnest Drucke nur zu, bleiben die eingetragenen Kosten der Positionen stehen.
 
 ### Lieferschein, Rechnung und Infobrief
 
@@ -744,7 +744,7 @@ Rechts stehen die Positionen. Du kannst hinzufügen:
 
 | Knopf | Was passiert |
 | --- | --- |
-| + Druck hinzufügen … | erfassten Druck wählen. Beschreibung „3D-Druck: Dateiname“, Preis = Preisvorschlag, Kosten = echte Druckkosten |
+| + Druck hinzufügen … | erfassten Druck wählen. Beschreibung „3D-Druck: Dateiname“, Preis = Preisvorschlag mit eBay-Gebühren, Kosten = echte Druckkosten |
 | + Mehrere Drucke … | mehrere Drucke auf einmal zuordnen oder eintragen (siehe Drucke und Aufträge) |
 | + Position | freie Position mit Beschreibung, Menge, Einzelpreis und Kosten |
 | + Manueller Druck | einen Druck von Hand eintragen (siehe oben) und direkt als Position übernehmen. Leerer Preis = Preisvorschlag |

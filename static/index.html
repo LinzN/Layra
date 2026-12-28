@@ -1611,7 +1611,7 @@ views.jobs = async () => {
     <div id="jselbar" class="card row" style="display:none;gap:12px;align-items:center;padding:10px 16px;margin-bottom:12px"></div>
     <div class="card tablewrap">
     ${r.jobs.length ? `<table class="jobs">
-      <thead><tr><th title="Mehrere Drucke auswählen, z. B. für einen Auftrag oder ein Objekt aus mehreren Teilen"></th><th>Start</th><th>Drucker</th><th>Datei</th><th>Status</th><th class="num">Dauer</th><th>Filament</th><th class="num">Kosten</th><th class="num">VK-Vorschlag</th><th>Auftrag</th><th></th></tr></thead>
+      <thead><tr><th title="Mehrere Drucke auswählen, z. B. für einen Auftrag oder ein Objekt aus mehreren Teilen"></th><th>Start</th><th>Drucker</th><th>Datei</th><th>Status</th><th class="num">Dauer</th><th>Filament</th><th class="num">Kosten</th><th class="num" title="Ohne eBay-Gebühren. Kommt der Druck in einen Auftrag, schlägt Layra sie auf.">VK-Vorschlag</th><th>Auftrag</th><th></th></tr></thead>
       <tbody>${r.jobs.map((j) => `<tr>
         <td><input type="checkbox" data-jsel="${j.id}" ${jobSel.has(j.id) ? "checked" : ""} title="Auswählen"></td>
         <td class="small">${dt(j.started)}</td>
@@ -2204,11 +2204,18 @@ async function addJobsToOrder(jobs, into = null) {
     list.forEach((j) => jobSel.delete(j.id)); todoAt = 0;
     toast(list.length > 1 ? `${list.length} Drucke gehören jetzt zu ${onr(id)}` : how === "link" ? `Druck gehört jetzt zu ${onr(id)}` : `Zu Auftrag ${onr(id)} hinzugefügt`); route();
   }}]);
+  const id0 = into && into.order.id; let priced = "";
   const f = $("#dlgForm").elements, radio = (v) => $(`#dlgForm [name="how"][value="${v}"]`);
   const show = () => {
     const list = chosen(), many = list.length > 1, runs = list.some((j) => j.status === "running");
-    const sum = (k) => eur(list.reduce((a, j) => a + j.cost[k], 0));
-    $("#jobsum").textContent = list.length ? `Kosten${many ? " zusammen" : ""} ${sum("total")} · Preisvorschlag ${sum("suggested_price")}, ohne eBay-Gebühren und Versand${runs ? ". Ein Druck läuft noch, er lässt sich nur zuordnen" : ""}` : "Noch kein Druck ausgewählt.";
+    const key = list.map((j) => j.id).join() + "|" + (into ? id0 : f.order.value);
+    if (list.length && key !== priced) {
+      priced = key;
+      const oid = into ? id0 : +f.order.value || null;
+      api("/orders/print-price", { method: "POST", body: { job_ids: list.map((j) => j.id), order_id: oid } }).then((r) => {
+        if (priced === key && $("#jobsum")) $("#jobsum").textContent = `Kosten${many ? " zusammen" : ""} ${eur(r.cost)} · Preisvorschlag ${eur(r.price)}${r.with_fees ? " mit eBay-Gebühren" : ""}, ohne Versand${runs ? ". Ein Druck läuft noch, er lässt sich nur zuordnen" : ""}`;
+      }).catch((e) => toast(e.message, true));
+    } else if (!list.length) { priced = ""; $("#jobsum").textContent = "Noch kein Druck ausgewählt."; }
     $("#howitems").textContent = many ? "Jeden Druck als eigene Position mit Preisvorschlag eintragen" : "Als neue Position mit Preisvorschlag eintragen";
     $("#howone").hidden = !many;
     radio("items").disabled = radio("one").disabled = runs;
@@ -3390,7 +3397,7 @@ views.order = async (id) => {
       </div><div class="row" style="margin-top:14px"><span class="spacer"></span><button class="primary" type="submit">Speichern</button></div></form>
       <div class="grid">
         <div class="card"><div class="row" style="margin-bottom:10px"><h3 style="margin:0">Positionen</h3><span class="spacer"></span>
-          <select id="jobpick" style="max-width:340px"><option value="">+ Druck als Position …</option>${free.map((j) => `<option value="${j.id}">${esc(jobName(j))} · ${eur(j.cost.suggested_price)}</option>`).join("")}</select>
+          <select id="jobpick" style="max-width:340px"><option value="">+ Druck als Position …</option>${free.map((j) => `<option value="${j.id}">${esc(jobName(j))} · Kosten ${eur(j.cost.total)}</option>`).join("")}</select>
           <button id="additem">+ Position</button></div>
           <div class="row" style="margin:-2px 0 10px;gap:6px;flex-wrap:wrap">
             ${canLink.length > 1 ? `<button class="ghost" id="addprints">+ Mehrere Drucke …</button>` : ""}<button class="ghost" id="addmanual">+ Manueller Druck</button>

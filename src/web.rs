@@ -130,6 +130,7 @@ pub fn router(state: AppState) -> Router {
         .route("/slice/read", post(read_slices).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
         .route("/slice/calc", post(calc_print))
         .route("/orders/{id}/items", post(add_item))
+        .route("/orders/print-price", post(print_price))
         .route("/orders/{id}/prints", post(add_prints))
         .route("/orders/{id}/products", post(add_product_item))
         .route("/orders/{id}/invoice", post(create_invoice))
@@ -1958,6 +1959,54 @@ async fn put_item_calc(State(st): State<AppState>, Path(id): Path<i64>, Json(r):
     Ok(Json(json!({ "calc": saved })))
 }
 
+/// Price of prints in an order (or a new one): `net` is their suggested price, the eBay fees come
+/// on top. The fixed fee and the fee on the shipping count once per order. Orders without eBay
+/// fees and those bought already keep `net`.
+fn order_price(db: &Db, order_id: Option<i64>, net: f64) -> Result<f64, String> {
+    let ebay = db.ebay_settings();
+    let applies = match order_id {
+        Some(o) => db.order_fees(o, &ebay).is_some_and(|f| f.source != "bestellung"),
+        None => ebay.fee_all_orders,
+    };
+    if !applies {
+        return Ok(crate::orders::round2(net));
+    }
+    let items = order_id.map(|o| db.items(o)).transpose()?.unwrap_or_default();
+    let (shipping, goods): (Vec<_>, Vec<_>) = items.iter().partition(|i| crate::discounts::is_shipping(&i.description));
+    let sum = |l: &[&crate::orders::Item]| l.iter().map(|i| i.total()).sum::<f64>();
+    let ship = if shipping.is_empty() { db.cheapest_shipping() } else { sum(&shipping) };
+    let (fees, goods) = (ebay.channel_fees(), sum(&goods));
+    Ok(if goods > 0.0 { fees.add_up(net, goods + ship) } else { fees.gross_up(net, ship) })
+}
+
+/// Cost and suggested price of a print, without what went on stock.
+fn print_cost(db: &Db, j: &Job, settings: &Settings) -> Result<(f64, f64), String> {
+    let filament: f64 = db.usages(j.id)?.iter().map(|u| u.cost).sum();
+    let c = cost_of(db, j, filament, settings);
+    let share = 1.0 - db.split_off(j.id)?;
+    Ok((c.total * share, c.suggested_price * share))
+}
+
+#[derive(Deserialize)]
+struct PrintPrice {
+    job_ids: Vec<i64>,
+    #[serde(default)]
+    order_id: Option<i64>,
+}
+
+/// What prints would cost the customer as positions of an order, nothing is stored.
+async fn print_price(State(st): State<AppState>, Json(p): Json<PrintPrice>) -> ApiResult<Value> {
+    let settings = st.db.settings();
+    let (mut cost, mut net) = (0.0, 0.0);
+    for j in crate::workflow::free_prints(&st.db, &p.job_ids)? {
+        let (c, n) = print_cost(&st.db, &j, &settings)?;
+        cost += c;
+        net += n;
+    }
+    let price = order_price(&st.db, p.order_id, net)?;
+    Ok(Json(json!({ "cost": cost, "price": price, "with_fees": price > crate::orders::round2(net) })))
+}
+
 /// Add a position; a print fills in description, price and costs.
 fn add_item_to(db: &Db, order_id: i64, mut i: ItemInput) -> Result<i64, String> {
     if let Some(job_id) = i.job_id {
@@ -1968,7 +2017,8 @@ fn add_item_to(db: &Db, order_id: i64, mut i: ItemInput) -> Result<i64, String> 
             i.description = format!("3D-Druck: {}", crate::workflow::part_name(&job.filename));
         }
         if i.unit_price <= 0.0 {
-            i.unit_price = crate::orders::round2(cost.suggested_price);
+            let qty = i.quantity.filter(|q| *q > 0.0).unwrap_or(1.0);
+            i.unit_price = crate::orders::round2(order_price(db, Some(order_id), cost.suggested_price * qty)? / qty);
         }
         i.cost = cost.total;
     } else if i.description.trim().is_empty() {
@@ -2012,8 +2062,17 @@ fn add_prints_to(db: &Db, order_id: i64, p: &PrintsInput) -> Result<(), String> 
     match p.how {
         PrintsAs::Link => crate::workflow::link_prints(db, &p.job_ids, order_id)?,
         PrintsAs::Items => {
-            for j in &p.job_ids {
-                add_item_to(db, order_id, ItemInput { job_id: Some(*j), ..ItemInput::default() })?;
+            // one fee for all, each print carries its share of it
+            let settings = db.settings();
+            let nets = jobs.iter().map(|j| Ok(print_cost(db, j, &settings)?.1)).collect::<Result<Vec<f64>, String>>()?;
+            let net: f64 = nets.iter().sum();
+            let price = order_price(db, Some(order_id), net)?;
+            let mut left = price;
+            for (n, j) in jobs.iter().enumerate() {
+                let own = if n + 1 == jobs.len() { left } else { price * nets[n] / net.max(f64::MIN_POSITIVE) };
+                let unit_price = crate::orders::round2(own);
+                left -= unit_price;
+                add_item_to(db, order_id, ItemInput { job_id: Some(j.id), unit_price, ..ItemInput::default() })?;
             }
         }
         PrintsAs::One => {
@@ -2024,13 +2083,11 @@ fn add_prints_to(db: &Db, order_id: i64, p: &PrintsInput) -> Result<(), String> 
             let settings = db.settings();
             let (mut cost, mut price) = (0.0, 0.0);
             for j in &jobs {
-                let filament: f64 = db.usages(j.id)?.iter().map(|u| u.cost).sum();
-                let c = cost_of(db, j, filament, &settings);
-                // without what went on stock
-                let share = 1.0 - db.split_off(j.id)?;
-                cost += c.total * share;
-                price += c.suggested_price * share;
+                let (c, n) = print_cost(db, j, &settings)?;
+                cost += c;
+                price += n;
             }
+            let price = order_price(db, Some(order_id), price)?;
             let description = p.description.trim().to_string();
             db.add_item(order_id, &ItemInput { description, unit_price: price, cost, ..ItemInput::default() })?;
         }
@@ -4255,6 +4312,11 @@ mod prints_tests {
         assert_eq!(fee, ebay.estimate_fee(items[0].total()), "one fee on the sum");
         assert_eq!(db.order(one).unwrap().unwrap().status, "in_arbeit");
 
+        // the price covers the fee once, on the price and the shipping
+        let margin = 1.0 + db.settings().margin_pct / 100.0;
+        let left = |o: i64| db.items(o).unwrap().iter().map(|i| i.total()).sum::<f64>() - db.order_fees(o, &ebay).unwrap().amount;
+        assert!((left(one) - all * margin).abs() < 0.03, "{} {}", left(one), all * margin);
+
         // all or none
         let d = print(&db, "Haken", 1.0, "finished");
         let two = order();
@@ -4269,6 +4331,25 @@ mod prints_tests {
         put(&db, two, &[d, e], PrintsAs::Items).unwrap();
         let total: f64 = db.items(two).unwrap().iter().map(|i| i.total()).sum();
         assert_eq!((db.items(two).unwrap().len(), db.order_fees(two, &ebay).unwrap().amount), (2, ebay.estimate_fee(total)));
+
+        assert!((left(two) - (cost(d) + cost(e)) * margin).abs() < 0.03, "{}", left(two));
+        // one more later: no second fixed fee, what is there keeps its price
+        let before = db.items(two).unwrap();
+        let h = print(&db, "Griff", 8.0, "finished");
+        add_item_to(&db, two, ItemInput { job_id: Some(h), ..Default::default() }).unwrap();
+        assert!((left(two) - (cost(d) + cost(e) + cost(h)) * margin).abs() < 0.04, "{}", left(two));
+        assert!(db.items(two).unwrap().iter().zip(&before).all(|(a, b)| a.unit_price == b.unit_price));
+        // a price by hand stays, and without eBay nothing comes on top
+        let own = order();
+        let k = print(&db, "Knopf", 2.0, "finished");
+        add_item_to(&db, own, ItemInput { job_id: Some(k), unit_price: 5.0, ..Default::default() }).unwrap();
+        assert_eq!(db.items(own).unwrap()[0].unit_price, 5.0);
+        crate::workflow::tick(&db, own, "kauf", true).unwrap();
+        if db.order_fees(own, &ebay).is_none() {
+            assert_eq!(order_price(&db, Some(own), 7.0).unwrap(), 7.0);
+        } else {
+            panic!("sold without eBay");
+        }
 
         // only linked: the position gets the cost of all prints, its price stays
         let three = order();

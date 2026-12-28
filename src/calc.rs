@@ -148,6 +148,19 @@ impl ChannelFees {
         total * self.rate + if total > self.limit { self.fixed_high } else { self.fixed }
     }
 
+    /// Lowest price (full cents) of something that is added to an order of `before` (shipping
+    /// included) and leaves `net`: the order pays its fixed fee already.
+    pub fn add_up(&self, net: f64, before: f64) -> f64 {
+        if net <= 0.0 || self.rate >= 1.0 {
+            return net.max(0.0);
+        }
+        let mut p = net / (1.0 - self.rate);
+        if before <= self.limit && before + p > self.limit {
+            p = (net + self.fixed_high - self.fixed) / (1.0 - self.rate);
+        }
+        (p * 100.0 - 1e-6).ceil() / 100.0
+    }
+
     /// Lowest price (full cents) that leaves `net` after the fees on price + `shipping`.
     pub fn gross_up(&self, net: f64, shipping: f64) -> f64 {
         if net <= 0.0 || self.rate >= 1.0 {
