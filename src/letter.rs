@@ -17,6 +17,9 @@ fn err(e: impl std::fmt::Display) -> String {
 /// Columns of other tables (table, column, definition). "" = no letter in the parcel.
 pub const MIGRATIONS: &[(&str, &str, &str)] = &[("orders", "letter", "TEXT NOT NULL DEFAULT ''")];
 
+/// The buyer's purchases on eBay, each with a button to leave feedback.
+const EBAY_PURCHASES: &str = "https://www.ebay.de/mye/myebay/purchase";
+
 /// Longest text that is saved, about two pages.
 const MAX_CHARS: usize = 6000;
 
@@ -28,7 +31,7 @@ Aufbau:
 - Zuerst ein bis zwei Sätze Dank für den Kauf.
 - Abschnitt „Material“: woraus die Teile sind und was dieses Material ausmacht, zwei bis drei Sätze.
 - Abschnitt „Darauf solltest du achten“: drei bis fünf kurze Listenpunkte zu Hitze, Reinigung, Belastung und was sonst zum Material und zum Artikel passt. Feine Schichtlinien sind beim 3D-Druck normal.
-- Abschnitt „Deine Bewertung hilft uns“: Wir sind ein Kleinunternehmen, darum bedeutet uns jede Bewertung viel, und wir freuen uns, wenn sich der Kunde kurz Zeit dafür nimmt.
+- Abschnitt „Deine Bewertung hilft uns“: Wir sind ein Kleinunternehmen, darum bedeutet uns jede Bewertung viel, und wir würden uns über eine Bewertung sehr freuen. Nenne, wo er uns bewerten kann.
 
 Regeln:
 - Höchstens 170 Wörter.
@@ -168,6 +171,42 @@ struct Facts {
     materials: Vec<&'static Care>,
     /// "eBay", "Etsy" or empty.
     market: &'static str,
+    /// Name of the company, to be found on Google.
+    company: String,
+    /// The letter has a QR code for the review on Google.
+    code: bool,
+}
+
+impl Facts {
+    /// Where customers can review: the marketplace they bought on, or Google.
+    fn review_at(&self) -> String {
+        match (self.market, self.english) {
+            ("", false) => "bei Google".into(),
+            ("", true) => "on Google".into(),
+            (m, false) => format!("bei {m} oder bei Google"),
+            (m, true) => format!("on {m} or on Google"),
+        }
+    }
+
+    /// What the QR codes lead to and how to find the company on Google, as far as it is known.
+    fn ways(&self) -> String {
+        let ebay = self.market == "eBay";
+        let codes = match (ebay, self.code, self.english) {
+            (true, true, false) => "Die QR-Codes unten führen zu deinen Käufen bei eBay und zur Bewertung bei Google.",
+            (true, true, true) => "The QR codes below take you to your purchases on eBay and to the review on Google.",
+            (true, false, false) => "Der QR-Code unten führt zu deinen Käufen bei eBay.",
+            (true, false, true) => "The QR code below takes you to your purchases on eBay.",
+            (false, true, false) => "Der QR-Code unten führt direkt zur Bewertung bei Google.",
+            (false, true, true) => "The QR code below takes you straight to the review on Google.",
+            (false, false, _) => "",
+        };
+        let name = match (self.code || self.company.is_empty(), self.english) {
+            (true, _) => String::new(),
+            (_, false) => format!("Bei Google findest du uns unter „{}“.", self.company),
+            (_, true) => format!("On Google you find us as “{}”.", self.company),
+        };
+        format!("{codes} {name}").trim().to_string()
+    }
 }
 
 fn facts(db: &Db, o: &Order) -> DbResult<Facts> {
@@ -201,6 +240,9 @@ fn facts(db: &Db, o: &Order) -> DbResult<Facts> {
             f.materials.push(c);
         }
     }
+    let c = db.company();
+    f.company = c.name.trim().to_string();
+    f.code = !c.google_review.trim().is_empty();
     f.market = if db.ebay_order_for(o.id).is_some() {
         "eBay"
     } else if db.etsy_order_for(o.id).is_some() {
@@ -225,16 +267,13 @@ fn standard(f: &Facts) -> String {
     out.push(["## Darauf solltest du achten", "## Please note"][l].into());
     out.push(list(&mut f.materials.iter().flat_map(|m| m.care[l].iter()).chain(GENERAL[l]).copied()));
     out.push(["## Deine Bewertung hilft uns", "## Your review helps us"][l].into());
-    let at = match (f.market, f.english) {
-        ("", _) => String::new(),
-        (m, false) => format!(" bei {m}"),
-        (m, true) => format!(" on {m}"),
-    };
-    out.push(if f.english {
-        format!("We are a small business, so every review means a lot to us. We would be happy if you took a moment to leave an honest one{at}.")
+    let at = f.review_at();
+    let review = if f.english {
+        format!("We are a small business, so every review means a lot to us. We would be happy if you took a moment to leave an honest one {at}. {}", f.ways())
     } else {
-        format!("Wir sind ein Kleinunternehmen, darum bedeutet uns jede Bewertung viel. Wir freuen uns, wenn du dir kurz Zeit nimmst und uns{at} ehrlich bewertest.")
-    });
+        format!("Wir sind ein Kleinunternehmen, darum bedeutet uns jede Bewertung viel. Wir würden uns über eine ehrliche Bewertung {at} sehr freuen. {}", f.ways())
+    };
+    out.push(review.trim_end().to_string());
     out.join("\n\n")
 }
 
@@ -288,10 +327,7 @@ fn user_text(f: &Facts, hint: &str) -> String {
         t += &format!("Material {}:\n- {}\n{}\n\n", m.names[0], m.about[l], m.care[l].iter().map(|c| format!("- {c}")).collect::<Vec<_>>().join("\n"));
     }
     t += &format!("Für alle Teile gilt:\n{}\n\n", GENERAL[l].iter().map(|c| format!("- {c}")).collect::<Vec<_>>().join("\n"));
-    t += &match f.market {
-        "" => "Nenne für die Bewertung keine Plattform.\n".to_string(),
-        m => format!("Gekauft wurde bei {m}, dort soll auch die Bewertung stehen.\n"),
-    };
+    t += &format!("Bitte den Kunden um eine Bewertung {}. {}\n", f.review_at(), f.ways());
     if f.english {
         t += "Schreib den ganzen Text auf Englisch, auch die Überschriften.\n";
     }
@@ -329,6 +365,8 @@ pub struct Letter {
     pub greeting: String,
     pub text: String,
     pub closing: String,
+    /// QR codes that lead to a review, with what is written below.
+    pub codes: Vec<(qrcodegen::QrCode, &'static str)>,
 }
 
 impl Db {
@@ -387,8 +425,20 @@ pub fn for_print(db: &Db, order_id: i64) -> DbResult<Option<Letter>> {
         return Ok(None);
     }
     let o = order(db, order_id)?;
+    let c = db.company();
     let title = if o.language == "en" { "Good to know" } else { "Gut zu wissen" };
-    Ok(Some(Letter { title, number: order_number(o.id), greeting: crate::mail::hello(&o), text, closing: crate::mail::bye(&db.company(), &o) }))
+    // no code without a word about it, the owner may have taken that out
+    let asks_at = |market: &str| text.lines().any(|l| l.contains(market) && ["bewert", "review"].iter().any(|w| l.to_lowercase().contains(w)));
+    let mut codes = Vec::new();
+    if db.ebay_order_for(o.id).is_some() && asks_at("eBay") {
+        codes.push((EBAY_PURCHASES, ["Bewertung bei eBay", "Review on eBay"]));
+    }
+    if !c.google_review.trim().is_empty() && asks_at("Google") {
+        codes.push((c.google_review.trim(), ["Bewertung bei Google", "Review on Google"]));
+    }
+    let en = (o.language == "en") as usize;
+    let codes = codes.into_iter().filter_map(|(link, caption)| Some((crate::labels::link_code(link).ok()?, caption[en]))).collect();
+    Ok(Some(Letter { title, number: order_number(o.id), greeting: crate::mail::hello(&o), text, closing: crate::mail::bye(&c, &o), codes }))
 }
 
 /// Has the AI write the text. It is not saved yet.
@@ -470,6 +520,28 @@ mod tests {
         assert!(db.save_letter(id, &"x".repeat(MAX_CHARS + 1)).is_err() && db.save_letter(1, "x").is_err());
         db.save_letter(id, "").unwrap();
         assert!(for_print(&db, id).unwrap().is_none());
+    }
+
+    #[test]
+    fn asks_for_a_review_on_the_marketplace_or_google() {
+        let ebay = Facts { market: "eBay", company: "Druckerei".into(), ..Default::default() };
+        let t = standard(&ebay);
+        assert!(t.contains("ehrliche Bewertung bei eBay oder bei Google sehr freuen. Der QR-Code unten führt zu deinen Käufen bei eBay. Bei Google findest du uns unter „Druckerei“."), "{t}");
+        assert!(user_text(&ebay, "").contains("um eine Bewertung bei eBay oder bei Google."));
+        let direct = Facts { code: true, english: true, ..Default::default() };
+        assert!(standard(&direct).ends_with("an honest one on Google. The QR code below takes you straight to the review on Google."));
+
+        let db = Db::open_memory();
+        let id = request(&db, "Halter", "de");
+        let mut c = db.company();
+        c.google_review = "kein Link".into();
+        assert!(db.save_company(&c).is_err());
+        c.google_review = "https://g.page/r/abc/review".into();
+        db.save_company(&c).unwrap();
+        db.save_letter(id, "Eine Nachricht bei eBay.\n\nWir freuen uns über eine Bewertung bei Google.").unwrap();
+        assert!(for_print(&db, id).unwrap().unwrap().codes.len() == 1);
+        db.save_letter(id, "Danke!").unwrap();
+        assert!(for_print(&db, id).unwrap().unwrap().codes.is_empty());
     }
 
     #[test]

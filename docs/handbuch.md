@@ -718,6 +718,8 @@ Der **Infobrief** ist eine eigene Seite für den Kunden: Dank für den Kauf, wor
 
 - Beim ersten Drucken schreibt die KI den Text passend zum Auftrag. Du liest ihn durch, änderst ihn, wenn du willst, und nimmst **Speichern und drucken**. Danach druckt der Knopf sofort. Über **Infobrief ansehen** kommst du wieder an den Text.
 - **✨ Neu schreiben** erstellt einen neuen Text, im Feld daneben kannst du Wünsche angeben. **Standardtext** setzt den Text von Layra ein. Den nimmt Layra auch, wenn keine KI eingerichtet ist oder sie nicht antwortet.
+- Um die Bewertung bittet der Brief bei eBay oder bei Google. Hat der Kunde nicht bei eBay gekauft, steht dort nur Google. Unten stehen dafür QR-Codes: der für eBay führt den Kunden zu seinen Käufen, wo er die Bewertung abgibt, der für Google direkt zur Bewertung. Für Google brauchst du dazu den **Google-Bewertungslink** unter Einstellungen → Firma & Rechnung, sonst steht im Text nur, unter welchem Namen man dich dort findet. Nimmst du eBay oder Google aus dem Text, fehlt auch der Code.
+- In den E-Mails steht keine Bitte um eine Bewertung, denn dort gilt sie als Werbung und braucht eine Einwilligung.
 - Das Material kennt Layra von den Spulen der Drucke, aus der Druckdatei oder aus der Beschreibung der Position. Bekannt sind PLA, PETG, ABS, ASA, TPU, Nylon und PC. Ist es nicht bekannt, fehlt der Abschnitt dazu.
 - An die KI gehen nur Artikel, Menge, Material, Marktplatz, deine Wünsche und dein Firmenname. Anrede, Kontakt und Unterschrift setzt Layra selbst ein. E-Mail und Telefon kommen aus Einstellungen → Firma & Rechnung.
 - Mit **Ohne Infobrief drucken** bleibt er weg.
@@ -1081,6 +1083,7 @@ Dichten für die Umrechnung von Millimetern in Gramm (PLA 1,24 g/cm³ …). Neue
 - **Firmenname** (das erste Wort wird fett gedruckt), **Zeile unter dem Namen**, Inhaber, Anschrift, Kontakt.
 - **Steuernummer**, **Bank**, **IBAN**, **BIC**: stehen in der Fußzeile. Ohne IBAN fehlt die Überweisungsbitte.
 - **PayPal**: E-Mail-Adresse oder paypal.me-Link. Steht auf Rechnungen, die per PayPal bezahlt werden.
+- **Google-Bewertungslink**: der Link aus deinem Google-Unternehmensprofil (**Rezensionen erhalten** oder **Um Rezensionen bitten**). Er steht als QR-Code unten auf dem Infobrief im Paket.
 - **Rechnungsnummer-Präfix**: `{YYYY}` wird zum Jahr, `{YY}` zur zweistelligen Jahreszahl, `{MM}` zum Monat und `{DD}` zum Tag der Rechnung. Dahinter setzt Layra fünf zufällige Ziffern: `RE-{YYYY}{MM}{DD}-` ergibt RE-20261225-48213.
 - **Zahlungsziel** in Tagen.
 - **Überschrift**, **Einleitung** (`{name}` wird zum Firmennamen) und **Schlusstext** der Rechnung.

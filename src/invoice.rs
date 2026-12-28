@@ -511,14 +511,34 @@ fn draw_letter(pdf: &mut Pdf, l: &Letter, company: &Company, logo: Logo) {
         out
     }
     const TOP: f64 = 48.0;
-    let fits = |size: &f64| TOP + lines(l, *size).iter().map(|l| l.0).sum::<f64>() <= BOTTOM;
+    /// Side of the QR codes next to the signature, and its height from the first line of the
+    /// signature down to the caption.
+    const QR: f64 = 24.0;
+    const QR_DOWN: f64 = QR + 0.5;
+    let signature = l.closing.lines().count();
+    let fits = |size: &f64| {
+        let all = lines(l, *size);
+        let height = |v: &[(f64, f64, Font, f64, String)]| v.iter().map(|l| l.0).sum::<f64>();
+        let code = if !l.codes.is_empty() { height(&all[..=all.len() - signature.max(1)]) + QR_DOWN } else { 0.0 };
+        TOP + height(&all).max(code) <= BOTTOM
+    };
     let size = [11.0, 10.5, 10.0, 9.5, 9.0].into_iter().find(fits).unwrap_or(10.0);
     let first_page = pdf.pages.len();
     let mut w = Writer { pdf, page: Page::default(), y: TOP, title: l.title, number: &l.number, company, priced: false };
     w.letterhead(logo);
-    for (gap, size, font, x, text) in lines(l, size) {
+    let all = lines(l, size);
+    let signed = all.len() - signature.max(1);
+    for (n, (gap, size, font, x, text)) in all.into_iter().enumerate() {
         w.y += gap;
         w.ensure(0.0);
+        if n == signed && !l.codes.is_empty() {
+            w.ensure(QR_DOWN);
+        }
+        for (i, (code, caption)) in l.codes.iter().rev().enumerate().filter(|_| n == signed) {
+            let (left, top) = (RIGHT - 2.0 - QR - i as f64 * (QR + 14.0), w.y - 4.0);
+            w.page.fill_rects(crate::labels::qr_runs(code).into_iter().map(|[x, y, bw, bh]| [left + x * QR, top + y * QR, bw * QR, bh * QR]));
+            w.page.text_right(left + (QR + text_width(caption, 8.0, Font::Regular)) / 2.0, top + QR + 4.0, 8.0, Font::Regular, caption);
+        }
         w.page.text(LEFT + x, w.y, size, font, &text);
     }
     w.finish(first_page);
@@ -644,13 +664,18 @@ mod tests {
     #[test]
     fn letter_goes_last_and_fits_one_page() {
         let inv = Invoice { number: "A-1".into(), items: vec![InvoiceItem { description: "Vase".into(), quantity: 1.0, unit_price: 0.0, total: 0.0 }], ..Default::default() };
-        let mut l = Letter { title: "Gut zu wissen", number: "A-1".into(), greeting: "Hallo Max,".into(), text: "danke!\n\n## Material\n- PLA\n- hart".into(), closing: "Viele Grüße\nNiklas".into() };
+        let mut l = Letter { title: "Gut zu wissen", number: "A-1".into(), greeting: "Hallo Max,".into(), text: "danke!\n\n## Material\n- PLA\n- hart".into(), closing: "Viele Grüße\nNiklas".into(), codes: Vec::new() };
         let of = |l: &Letter| pages(&render_docs(&[(&inv, Kind::DeliveryNote)], Some(l), &Company::default(), None).unwrap());
         let p = of(&l);
         assert!(p.len() == 2 && p[1].contains("(Hallo Max,)") && p[1].contains("(Material)") && !p[1].contains("##") && p[1].contains("(hart)"));
         l.text = "Ein Satz, der etwas länger ist und darum eine ganze Zeile auf dem Papier braucht, mindestens.\n".repeat(40);
         assert_eq!(of(&l).len(), 2, "smaller type");
-        l.text = l.text.repeat(3);
+        // the code needs more room than the signature
+        l.codes = vec![(crate::labels::link_code("https://g.page/r/abc/review").unwrap(), "Bewertung bei Google")];
+        l.text = "Zeile\n".repeat(39);
+        let p = of(&l);
+        assert!(p.len() == 2 && p[1].contains("(Bewertung bei Google)") && p[1].contains(" re"));
+        l.text = "Ein Satz, der etwas länger ist und darum eine ganze Zeile auf dem Papier braucht, mindestens.\n".repeat(120);
         assert!(of(&l).len() > 3);
     }
 }

@@ -180,6 +180,8 @@ pub struct Company {
     pub bic: String,
     /// Address or paypal.me link for customers who pay with PayPal.
     pub paypal: String,
+    /// Link to review the business on Google, as a QR code on the letter in the parcel.
+    pub google_review: String,
     /// Start of the invoice number, `{YYYY}`/`{YY}`, `{MM}` and `{DD}` become the invoice date:
     /// `PL-{YYYY}{MM}{DD}-` → `PL-20261225-48213`.
     pub invoice_prefix: String,
@@ -228,6 +230,7 @@ impl Default for Company {
             bank: String::new(),
             iban: String::new(),
             paypal: String::new(),
+            google_review: String::new(),
             bic: String::new(),
             invoice_prefix: "RE-{YYYY}{MM}{DD}-".into(),
             payment_days: 14,
@@ -567,6 +570,10 @@ impl Db {
     pub fn save_company(&self, c: &Company) -> DbResult<()> {
         if c.invoice_prefix.contains(['/', '\\']) {
             return Err("Das Präfix darf keinen Schrägstrich enthalten".into());
+        }
+        let review = c.google_review.trim();
+        if !review.is_empty() && (review.contains(char::is_whitespace) || !review.contains('.') || crate::labels::link_code(review).is_err()) {
+            return Err("Der Google-Bewertungslink ist kein gültiger Link".into());
         }
         self.set_setting("company", &serde_json::to_string(c).map_err(err)?)
     }

@@ -197,9 +197,14 @@ impl Design {
         if !self.qr || link.is_empty() {
             return Ok(None);
         }
-        let link = if link.contains("://") { link.to_string() } else { format!("https://{link}") };
-        QrCode::encode_text(&link, QrCodeEcc::Medium).map(Some).map_err(|e| e.to_string())
+        link_code(link).map(Some)
     }
+}
+
+/// QR code that opens a link.
+pub(crate) fn link_code(link: &str) -> DbResult<QrCode> {
+    let link = if link.contains("://") { link.to_string() } else { format!("https://{link}") };
+    QrCode::encode_text(&link, QrCodeEcc::Medium).map_err(|e| e.to_string())
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -573,7 +578,7 @@ fn frame(sheet: &Sheet) -> (f64, f64, f64) {
 }
 
 /// Black parts of the code as x, y, width, height in a square of size 1.
-fn qr_runs(code: &QrCode) -> Vec<[f64; 4]> {
+pub(crate) fn qr_runs(code: &QrCode) -> Vec<[f64; 4]> {
     let n = code.size();
     let m = 1.0 / n as f64;
     let mut out = Vec::new();

@@ -5375,6 +5375,7 @@ views.settings = async () => {
           ${cf("iban", "IBAN")}
           ${cf("bic", "BIC")}
           ${cf("paypal", "PayPal (E-Mail oder paypal.me-Link)")}
+          ${cf("google_review", "Google-Bewertungslink (QR-Code im Infobrief)", "https://g.page/r/…/review")}
           ${cf("invoice_prefix", "Rechnungsnummer-Präfix", "RE-{YYYY}{MM}{DD}-")}
           <label class="f">Zahlungsziel (Tage)<input type="number" min="0" step="1" name="payment_days" value="${c.payment_days}"></label>
           ${cf("greeting", "Überschrift", "", true)}
