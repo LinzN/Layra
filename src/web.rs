@@ -33,7 +33,7 @@ const ICON_180: &[u8] = include_bytes!("../static/app/icon-180.png");
 const ICON_192: &[u8] = include_bytes!("../static/app/icon-192.png");
 const ICON_512: &[u8] = include_bytes!("../static/app/icon-512.png");
 const ICON_MASKABLE: &[u8] = include_bytes!("../static/app/icon-maskable-512.png");
-const HANDBOOK: &str = include_str!("../docs/handbuch.md");
+const HANDBOOK: &str = include_str!("../docs/handbook.md");
 /// Largest upload (3D files).
 const UPLOAD_LIMIT: usize = 64 * 1024 * 1024;
 /// Largest backup ZIP that can be uploaded for a restore.

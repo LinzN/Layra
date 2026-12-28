@@ -1,6 +1,6 @@
 //! eBay's marketplace account deletion notices: who stores data of eBay users has to delete it
 //! when such a user closes the account. eBay posts to a public https address, the shop's
-//! `ebay-loeschung.php`, which hands everything over to Layra (`/api/shop/ebay-deletion`).
+//! `ebay-deletion.php`, which hands everything over to Layra (`/api/shop/ebay-deletion`).
 //!
 //! Invoices keep name and address, tax law asks for that. An order that is still open keeps its
 //! data until it is finished, at most [`OPEN_DAYS`].
@@ -26,7 +26,7 @@ const LIST: &str = "ebay_deleted_orders";
 /// An open order is worked off first, but its data are not kept longer than this.
 const OPEN_DAYS: i64 = 30;
 const TOPIC: &str = "MARKETPLACE_ACCOUNT_DELETION";
-const PAGE: &str = "/ebay-loeschung.php";
+const PAGE: &str = "/ebay-deletion.php";
 pub const NOTE: &str = "Der Käufer hat sein eBay-Konto gelöscht. Seine Daten sind entfernt.";
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -317,10 +317,10 @@ mod tests {
         let db = Db::open_memory();
         assert!(challenge(&db, "abc").is_err());
         db.save_shop_settings(&crate::shop::ShopSettings { url: "http://10.0.0.8:8080".into(), public_url: "https://www.example.de/".into(), ..Default::default() }).unwrap();
-        assert_eq!(db.ebay_deletion_url().as_deref(), Some("https://www.example.de/ebay-loeschung.php"));
+        assert_eq!(db.ebay_deletion_url().as_deref(), Some("https://www.example.de/ebay-deletion.php"));
         let token = db.ebay_deletion().unwrap().token;
         assert!(token.len() == 64 && token == db.ebay_deletion().unwrap().token);
-        assert_eq!(challenge(&db, "abc").unwrap(), hash("abc", &token, "https://www.example.de/ebay-loeschung.php"));
+        assert_eq!(challenge(&db, "abc").unwrap(), hash("abc", &token, "https://www.example.de/ebay-deletion.php"));
         assert!(!db.ebay_deletion().unwrap().checked.is_empty());
         assert_eq!(hash("a", "b", "c"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     }

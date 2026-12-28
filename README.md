@@ -19,7 +19,7 @@
 <p align="center">
   <a href="#installation">Installation</a> ·
   <a href="#configuration">Configuration</a> ·
-  <a href="docs/handbuch.md">Manual (German)</a> ·
+  <a href="docs/handbook.md">Manual (German)</a> ·
   <a href="docs/api.md">API</a> ·
   <a href="docs/development.md">Development</a>
 </p>
@@ -189,7 +189,7 @@ sudo -u layra layra --config /etc/layra/config.yml --reset-2fa USER      # switc
 
 ## Documentation
 
-- [Manual](docs/handbuch.md) (German), also under *Hilfe* in the web interface
+- [Manual](docs/handbook.md) (German), also under *Hilfe* in the web interface
 - [Printers and MQTT](docs/printers.md)
 - [HTTP API](docs/api.md)
 - [Development and releases](docs/development.md)

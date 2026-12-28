@@ -1790,7 +1790,7 @@ async function pictureDialog(title, sources, use) {
         <div id="picmodel" hidden><label class="f">Drehen<input type="range" name="turn" min="0" max="355" step="5" value="30"></label>
           <label class="f">Blick von oben<input type="range" name="down" min="5" max="80" step="1" value="25"></label>
           <div class="row"><button type="button" id="picside" title="Stellt das Modell auf eine andere Seite">Kippen</button></div><div id="picparts"></div></div>
-        <div id="picphoto" hidden><div class="row"><button type="button" data-brush="weg">Wegradieren</button><button type="button" data-brush="her">Zurückholen</button><label class="small row" style="flex:1;gap:8px;min-width:140px">Pinsel<input type="range" name="bsize" min="10" max="200" value="60" style="flex:1;min-width:60px"></label></div>
+        <div id="picphoto" hidden><div class="row"><button type="button" data-brush="erase">Wegradieren</button><button type="button" data-brush="restore">Zurückholen</button><label class="small row" style="flex:1;gap:8px;min-width:140px">Pinsel<input type="range" name="bsize" min="10" max="200" value="60" style="flex:1;min-width:60px"></label></div>
           <div class="small muted">Hat Layra etwas zu viel oder zu wenig ausgeschnitten, malst du es im Bild nach.</div></div></section>
       <section><h3>Hintergrund</h3><div class="row" id="picbg"></div>
         <textarea name="scene" rows="3" maxlength="600" placeholder="Eigene Szene beschreiben, z. B. Fensterbank aus Marmor mit Morgenlicht" aria-label="Szene für den KI-Hintergrund"></textarea>
@@ -1931,7 +1931,7 @@ async function pictureDialog(title, sources, use) {
   const at = (e) => { const r = cv.getBoundingClientRect(); return { x: (e.clientX - r.left) * PIC / r.width, y: (e.clientY - r.top) * PIC / r.height }; };
   const stroke = (a, b) => {
     const [x, y, k] = origin(), m = obj.mask, f = m.width / obj.photo.width / k, c = m.getContext("2d");
-    c.globalCompositeOperation = brush === "weg" ? "destination-out" : "source-over";
+    c.globalCompositeOperation = brush === "erase" ? "destination-out" : "source-over";
     c.strokeStyle = "#000"; c.lineCap = "round"; c.lineWidth = inp("bsize").value * f;
     c.beginPath(); c.moveTo((a.x - x) * f, (a.y - y) * f); c.lineTo((b.x - x) * f + 0.01, (b.y - y) * f); c.stroke();
     cutPhoto(); draw();
