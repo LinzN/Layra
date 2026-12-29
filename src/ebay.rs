@@ -8,9 +8,10 @@
 //! the database and is valid for 18 months.
 
 use crate::db::{Db, DbResult};
+use crate::many::{Of, IN_LIST};
 use crate::orders::Order;
 use base64::Engine;
-use crate::sql::{params, OptionalExtension};
+use crate::sql::params;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::Mutex;
@@ -394,7 +395,7 @@ impl Db {
     }
 
     pub fn ebay_listing(&self, order_id: i64) -> Option<Listing> {
-        self.c().query_row(&format!("SELECT {LISTING_COLS} FROM ebay_listings WHERE order_id = ?1"), params![order_id], row_listing).optional().ok().flatten()
+        self.select_of(Of::Order, "ebay_listing", order_id, &format!("SELECT {LISTING_COLS}, order_id FROM ebay_listings WHERE order_id {IN_LIST}"), row_listing).ok()?.pop()
     }
 
     /// Listings of orders that run on eBay.

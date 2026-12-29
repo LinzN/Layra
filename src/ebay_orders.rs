@@ -4,6 +4,7 @@
 
 use crate::customer_mails::When;
 use crate::db::{now, Db, DbResult};
+use crate::many::{Of, IN_LIST};
 use crate::ebay::Api;
 use crate::orders::{round2, ItemInput, OrderInput};
 use crate::sql::{params, OptionalExtension};
@@ -126,39 +127,35 @@ impl Db {
     /// The purchase an order is about: the latest one, a cancelled one only if there is no other
     /// and the order was not taken up again.
     pub fn ebay_order_for(&self, order_id: i64) -> Option<EbayOrder> {
-        self.c()
-            .query_row(
-                "SELECT ebay_order_id, order_id, buyer, total, payment, fulfillment, cancelled, carrier, tracking, shipped, created,
-                        payment_method, invoice_id, fee, ship_by, refunded, cancel_asked, updated, asked_name
-                 FROM ebay_orders WHERE order_id = ?1 AND dropped = 0 ORDER BY cancelled, created DESC LIMIT 1",
-                params![order_id],
-                |r| {
-                    Ok(EbayOrder {
-                        ebay_order_id: r.get(0)?,
-                        order_id: r.get(1)?,
-                        buyer: r.get(2)?,
-                        total: r.get(3)?,
-                        payment: r.get(4)?,
-                        fulfillment: r.get(5)?,
-                        cancelled: r.get::<_, i64>(6)? != 0,
-                        carrier: r.get(7)?,
-                        tracking: r.get(8)?,
-                        shipped: r.get(9)?,
-                        created: r.get(10)?,
-                        payment_method: r.get(11)?,
-                        invoice_id: r.get(12)?,
-                        fee: r.get(13)?,
-                        ship_by: r.get(14)?,
-                        refunded: r.get(15)?,
-                        cancel_asked: r.get::<_, i64>(16)? != 0,
-                        updated: r.get(17)?,
-                        asked_name: r.get(18)?,
-                    })
-                },
-            )
-            .optional()
-            .ok()
-            .flatten()
+        let sql = format!(
+            "SELECT ebay_order_id, order_id, buyer, total, payment, fulfillment, cancelled, carrier, tracking, shipped, created,
+                    payment_method, invoice_id, fee, ship_by, refunded, cancel_asked, updated, asked_name, order_id
+             FROM ebay_orders WHERE order_id {IN_LIST} AND dropped = 0 ORDER BY cancelled, created DESC"
+        );
+        let found = self.select_of(Of::Order, "ebay_order", order_id, &sql, |r| {
+            Ok(EbayOrder {
+                ebay_order_id: r.get(0)?,
+                order_id: r.get(1)?,
+                buyer: r.get(2)?,
+                total: r.get(3)?,
+                payment: r.get(4)?,
+                fulfillment: r.get(5)?,
+                cancelled: r.get::<_, i64>(6)? != 0,
+                carrier: r.get(7)?,
+                tracking: r.get(8)?,
+                shipped: r.get(9)?,
+                created: r.get(10)?,
+                payment_method: r.get(11)?,
+                invoice_id: r.get(12)?,
+                fee: r.get(13)?,
+                ship_by: r.get(14)?,
+                refunded: r.get(15)?,
+                cancel_asked: r.get::<_, i64>(16)? != 0,
+                updated: r.get(17)?,
+                asked_name: r.get(18)?,
+            })
+        });
+        found.ok()?.into_iter().next()
     }
 
     /// Whether an order was ever bought on eBay, also if the purchase was cancelled.

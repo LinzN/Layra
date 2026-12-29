@@ -7,6 +7,7 @@ use crate::customer_mails::When;
 use crate::db::{Assignment, Db, Job, ManualJob, Material, MeterConfig, Spool, SpoolInput};
 use crate::auth::{self, Caller, Login};
 use crate::guard;
+use crate::many::Of;
 use crate::preview::render_async;
 use crate::tracker::Live;
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Multipart, Path, Query, Request, State};
@@ -287,7 +288,7 @@ pub fn router(state: AppState) -> Router {
     let icon = |png: &'static [u8]| get(move || async move { ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "public, max-age=86400")], png) });
 
     Router::new()
-        .route("/", get(|| async { Html(INDEX_HTML) }))
+        .route("/", get(index))
         .route("/offline", get(|| async { Html(OFFLINE_HTML) }))
         .route("/manifest.webmanifest", get(|| async { ([(header::CONTENT_TYPE, "application/manifest+json"), (header::CACHE_CONTROL, "no-cache")], MANIFEST) }))
         .route("/sw.js", get(service_worker))
@@ -302,7 +303,13 @@ pub fn router(state: AppState) -> Router {
         .layer(middleware::from_fn(crate::tasks::detach))
         .layer(middleware::from_fn_with_state(state.clone(), require_login))
         .layer(middleware::from_fn(guard::headers))
+        .layer(middleware::from_fn(crate::gzip::answers))
         .with_state(state)
+}
+
+async fn index(headers: HeaderMap) -> Response {
+    static PAGE: LazyLock<crate::gzip::Page> = LazyLock::new(|| crate::gzip::Page::new(INDEX_HTML));
+    PAGE.answer(&headers)
 }
 
 fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -1133,7 +1140,17 @@ async fn overview(State(st): State<AppState>) -> ApiResult<Value> {
             })),
         }));
     }
-    Ok(Json(json!({ "printers": printers, "low_stock_g": settings.low_stock_g })))
+    Ok(Json(json!({ "printers": printers, "low_stock_g": settings.low_stock_g, "month": this_month(&st.db, &settings)? })))
+}
+
+/// Prints started since the first of the month, without private ones, and what they cost.
+fn this_month(db: &Db, settings: &Settings) -> crate::db::DbResult<Value> {
+    use chrono::{Datelike, Local, TimeZone, Utc};
+    let first = Local::now().date_naive().with_day(1).and_then(|d| d.and_hms_opt(0, 0, 0)).unwrap_or_default();
+    let first = Local.from_local_datetime(&first).earliest().map_or(first, |t| t.with_timezone(&Utc).naive_utc());
+    let jobs = db.jobs_since(&first.format("%Y-%m-%dT%H:%M:%SZ").to_string())?;
+    let cost: f64 = job_costs(db, &jobs, settings)?.iter().map(|(_, c)| c.total).sum();
+    Ok(json!({ "prints": jobs.len(), "cost": crate::orders::round2(cost) }))
 }
 
 // ---------- jobs ----------
@@ -1150,11 +1167,27 @@ pub(crate) fn cost_of(db: &Db, j: &Job, filament: f64, settings: &Settings) -> c
     calc::job_cost(filament, j.print_duration, power, j.heater_wh, metered, settings)
 }
 
+/// The filament of each of these prints and what it cost.
+pub(crate) fn job_costs(db: &Db, jobs: &[Job], settings: &Settings) -> crate::db::DbResult<Vec<(Vec<crate::db::Usage>, calc::JobCost)>> {
+    let ids: Vec<i64> = jobs.iter().map(|j| j.id).collect();
+    let one = |j: &Job| {
+        let usages = db.usages(j.id)?;
+        let cost = cost_of(db, j, usages.iter().map(|u| u.cost).sum(), settings);
+        Ok((usages, cost))
+    };
+    db.many(&[(Of::Job, &ids)], || jobs.iter().map(one).collect())
+}
+
 #[derive(Deserialize)]
 struct JobQuery {
     limit: Option<u32>,
     /// Only archived prints or only the others (left out = all).
     archived: Option<bool>,
+    /// Only prints of this model.
+    model: Option<i64>,
+    /// Only prints that can still go into an order.
+    #[serde(default)]
+    free: bool,
 }
 
 async fn list_jobs(State(st): State<AppState>, Query(q): Query<JobQuery>) -> ApiResult<Value> {
@@ -1180,15 +1213,15 @@ async fn list_jobs(State(st): State<AppState>, Query(q): Query<JobQuery>) -> Api
     // private prints are shown, but not part of the sums
     let (mut own, mut own_g, mut own_cost) = (0, 0.0, 0.0);
     let limit = q.limit.unwrap_or(200).min(5000);
-    let list = match q.archived {
-        Some(a) => st.db.jobs_archived(a, limit)?,
-        None => st.db.jobs(limit)?,
+    let list = match q {
+        JobQuery { model: Some(m), .. } => st.db.jobs_of_model(m, limit)?,
+        JobQuery { free: true, .. } => st.db.jobs_free(limit)?,
+        JobQuery { archived: Some(a), .. } => st.db.jobs_archived(a, limit)?,
+        _ => st.db.jobs(limit)?,
     };
-    for j in list {
-        let usages = st.db.usages(j.id)?;
-        let filament: f64 = usages.iter().map(|u| u.cost).sum();
+    let costs = job_costs(&st.db, &list, &settings)?;
+    for (j, (usages, cost)) in list.into_iter().zip(costs) {
         let grams: f64 = usages.iter().map(|u| u.grams).sum();
-        let cost = cost_of(&st.db, &j, filament, &settings);
         if j.private {
             own += 1;
             own_g += grams;
@@ -1440,7 +1473,7 @@ fn order_summary(db: &Db, ebay: &crate::ebay::EbaySettings, o: &crate::orders::O
 
 async fn list_orders(State(st): State<AppState>) -> ApiResult<Value> {
     let ebay = st.db.ebay_settings();
-    let orders: Vec<Value> = st.db.orders()?.iter().map(|o| order_summary(&st.db, &ebay, o)).collect();
+    let orders = st.db.each_order(&st.db.orders()?, |o| Ok(order_summary(&st.db, &ebay, o)))?;
     Ok(Json(json!({ "orders": orders })))
 }
 
@@ -1450,8 +1483,14 @@ async fn create_order(State(st): State<AppState>, Json(o): Json<OrderInput>) -> 
 
 async fn get_order(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
     let o = st.db.order(id)?.ok_or_else(|| "Auftrag nicht gefunden".to_string())?;
-    let items: Vec<Value> = st
-        .db
+    let mut view = st.db.each_order(&[o], |o| order_view(&st.db, o))?;
+    Ok(Json(view.remove(0)))
+}
+
+/// Everything the page of an order shows.
+fn order_view(db: &Db, o: &crate::orders::Order) -> crate::db::DbResult<Value> {
+    let id = o.id;
+    let items: Vec<Value> = db
         .items(id)?
         .into_iter()
         .map(|i| {
@@ -1459,60 +1498,59 @@ async fn get_order(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult
             json!({ "item": i, "total": total })
         })
         .collect();
-    let invoices: Vec<_> = st.db.invoices()?.into_iter().filter(|i| i.order_id == Some(id)).collect();
-    let ebay = st.db.ebay_settings();
-    let mut v = order_summary(&st.db, &ebay, &o);
+    let ebay = db.ebay_settings();
+    let mut v = order_summary(db, &ebay, o);
     v["positions"] = json!(items);
-    v["invoices"] = json!(invoices);
-    v["files"] = json!(st.db.files(id)?);
-    v["mails"] = json!(st.db.mail_log(id)?);
-    v["inbox"] = json!(st.db.order_inbox(id)?);
-    v["mail_ready"] = json!(st.db.mail_settings().configured());
-    v["ebay"] = json!(st.db.ebay_listing(id));
+    v["invoices"] = json!(db.order_invoices(id)?);
+    v["files"] = json!(db.files(id)?);
+    v["mails"] = json!(db.mail_log(id)?);
+    v["inbox"] = json!(db.order_inbox(id)?);
+    v["mail_ready"] = json!(db.mail_settings().configured());
+    v["ebay"] = json!(db.ebay_listing(id));
     v["ebay_ready"] = json!(ebay.ready());
     v["ebay_auto"] = json!(ebay.auto);
-    v["ship_labels"] = json!(st.db.ship_labels(id)?);
-    let purchase = st.db.ebay_order_for(id);
+    v["ship_labels"] = json!(db.ship_labels(id)?);
+    let purchase = db.ebay_order_for(id);
     v["ebay_order"] = json!(purchase);
     if let Some(e) = purchase {
         v["ebay_order"]["url"] = json!(crate::ebay_orders::order_url(&e.ebay_order_id, ebay.sandbox));
         v["ebay_order"]["asked_by"] = json!(e.asked_by_other(&o.customer_name));
     }
-    v["etsy_order"] = json!(st.db.etsy_order_for(id));
+    v["etsy_order"] = json!(db.etsy_order_for(id));
     v["carriers"] = json!(crate::ebay_orders::CARRIERS.iter().map(|(k, n)| json!({ "code": k, "name": n })).collect::<Vec<_>>());
-    v["ebay_price"] = json!(crate::ebay::texts(&ebay, &st.db, &o).ok().map(|t| t.2));
-    v["flow"] = json!(crate::workflow::flow(&st.db, &o)?);
-    v["wishes"] = json!(crate::article_requests::wishes(&st.db, &o)?);
-    let shipping = st.db.order_shipping(id);
+    v["ebay_price"] = json!(crate::ebay::texts(&ebay, db, o).ok().map(|t| t.2));
+    v["flow"] = json!(crate::workflow::flow(db, o)?);
+    v["wishes"] = json!(crate::article_requests::wishes(db, o)?);
+    let shipping = db.order_shipping(id);
     v["shipping_id"] = json!(shipping);
-    let (carrier, tracking) = st.db.order_parcel(id)?;
+    let (carrier, tracking) = db.order_parcel(id)?;
     v["shipment"] = json!({ "carrier": carrier, "tracking": tracking });
-    v["parcel"] = json!(crate::parcel::advise(&st.db, &st.db.order_load(id)?, shipping)?);
-    v["letter"] = json!(!st.db.letter_text(id)?.is_empty());
-    v["packing"] = json!(crate::packaging::packing(&st.db, id)?);
-    v["spools"] = json!(crate::workflow::spools_to_load(&st.db, &o)?);
-    let same = crate::workflow::same_parcel(&st.db, &o)?;
+    v["parcel"] = json!(crate::parcel::advise(db, &db.order_load(id)?, shipping)?);
+    v["letter"] = json!(!db.letter_text(id)?.is_empty());
+    v["packing"] = json!(crate::packaging::packing(db, id)?);
+    v["spools"] = json!(crate::workflow::spools_to_load(db, o)?);
+    let same = crate::workflow::same_parcel(db, o)?;
     v["same_parcel"] = json!(same.iter().map(|x| json!({ "id": x.id, "number": crate::orders::order_number(x.id), "title": x.title })).collect::<Vec<_>>());
     // models of ordered articles that have to be printed
     let mut models = Vec::new();
-    for i in st.db.items(id)?.iter().filter(|i| i.to_print) {
-        if let Some((p, m)) = i.product_id.and_then(|p| Some((p, st.db.product_model(p).ok().flatten()?))) {
+    for i in db.items(id)?.iter().filter(|i| i.to_print) {
+        if let Some((p, m)) = i.product_id.and_then(|p| Some((p, db.product_model(p).ok().flatten()?))) {
             models.push(json!({ "product_id": p, "name": m.name }));
         }
     }
     v["models"] = json!(models);
     // what the slicer or the estimate says about each position, for the owner only
-    v["calcs"] = json!(st.db.order_calcs(id)?.iter().map(|(item, c)| json!({
+    v["calcs"] = json!(db.order_calcs(id)?.iter().map(|(item, c)| json!({
         "item_id": item, "source": c.source, "edited": c.edited, "hours": c.hours, "quantity": c.quantity,
         "filaments": c.filaments, "files": c.files, "prints": c.prints, "printed": c.printed,
         "cost": c.result.as_ref().map(|r| r.total_cost), "price": c.result.as_ref().map(|r| r.price),
     })).collect::<Vec<_>>());
-    Ok(Json(v))
+    Ok(v)
 }
 
 /// What waits for the owner, over all orders.
 async fn get_todo(State(st): State<AppState>) -> ApiResult<Value> {
-    Ok(Json(json!({ "todo": crate::workflow::todo(&st.db)?, "inbox": inbox_state(&st.db)? })))
+    Ok(Json(json!({ "todo": crate::workflow::todo(&st.db)?, "inbox": inbox_state(&st.db)?, "version": env!("CARGO_PKG_VERSION") })))
 }
 
 async fn get_automation(State(st): State<AppState>) -> ApiResult<crate::workflow::Automation> {
@@ -1862,7 +1900,7 @@ fn price_lock(db: &Db, order_id: i64) -> (Option<String>, Option<String>) {
         return (Some("Der Auftrag läuft gerade als eBay-Angebot. Beende es zuerst, sonst passt der Preis bei eBay nicht mehr. Die Kosten kannst du trotzdem übernehmen.".into()), None);
     }
     let order = db.order(order_id).ok().flatten();
-    if db.invoices().unwrap_or_default().iter().any(|i| i.order_id == Some(order_id) && i.status != "storniert") {
+    if db.order_invoice(order_id).ok().flatten().is_some() {
         return (None, Some("Zu diesem Auftrag gibt es schon eine Rechnung. Sie bleibt unverändert.".into()));
     }
     if order.is_some_and(|o| o.status == "angebot") {
@@ -2189,8 +2227,9 @@ async fn list_products(State(st): State<AppState>) -> ApiResult<Value> {
     let ebay = st.db.ebay_products()?;
     let etsy = st.db.etsy_products()?;
     let settings = st.db.ebay_settings();
-    let mut products = Vec::new();
-    for p in st.db.products()? {
+    let list = st.db.products()?;
+    let ids: Vec<i64> = list.iter().map(|p| p.id).collect();
+    let one = |p: crate::orders::Product| -> Result<Value, String> {
         let mut v = json!(p);
         let listing = ebay.iter().find(|e| e.product_id == p.id);
         v["ebay"] = json!(listing);
@@ -2205,8 +2244,9 @@ async fn list_products(State(st): State<AppState>) -> ApiResult<Value> {
         v["variant_attrs"] = json!(st.db.variant_attrs(p.id));
         v["variants"] = json!(st.db.variants(p.id)?);
         v["calc"] = json!(st.db.product_calc(p.id)?);
-        products.push(v);
-    }
+        Ok(v)
+    };
+    let products = st.db.many(&[(Of::Product, &ids)], || list.into_iter().map(one).collect::<Result<Vec<_>, _>>())?;
     let s = settings;
     let es = st.db.etsy_settings();
     Ok(Json(json!({ "products": products, "ebay_connected": s.connected(), "ebay_missing": s.missing(), "etsy_connected": es.connected(), "etsy_missing": es.missing() })))
@@ -2422,15 +2462,11 @@ async fn list_models(State(st): State<AppState>) -> ApiResult<Value> {
     let mut stats: BTreeMap<i64, (i64, f64, f64, String)> = BTreeMap::new();
     let links = st.db.job_models()?;
     if !links.is_empty() {
-        for j in st.db.jobs(100_000)? {
-            let Some(m) = links.get(&j.id) else { continue };
-            let usages = st.db.usages(j.id)?;
-            let filament: f64 = usages.iter().map(|u| u.cost).sum();
-            let grams: f64 = usages.iter().map(|u| u.grams).sum();
-            let cost = cost_of(&st.db, &j, filament, &settings);
-            let e = stats.entry(*m).or_insert((0, 0.0, 0.0, String::new()));
+        let jobs: Vec<Job> = st.db.jobs(100_000)?.into_iter().filter(|j| links.contains_key(&j.id)).collect();
+        for (j, (usages, cost)) in jobs.iter().zip(job_costs(&st.db, &jobs, &settings)?) {
+            let e = stats.entry(links[&j.id]).or_insert((0, 0.0, 0.0, String::new()));
             e.0 += 1;
-            e.1 += grams;
+            e.1 += usages.iter().map(|u| u.grams).sum::<f64>();
             e.2 += cost.total;
             if j.started > e.3 {
                 e.3 = j.started.clone();
@@ -2796,19 +2832,21 @@ struct InventoryQuery {
 async fn inventory(State(st): State<AppState>, Query(q): Query<InventoryQuery>) -> ApiResult<Value> {
     let ebay = st.db.ebay_products()?;
     let etsy = st.db.etsy_products()?;
-    let mut items = Vec::new();
-    let (pieces, cost, value) = st.db.parts_on_stock()?;
-    for p in st.db.products()? {
-        let variants = st.db.variants(p.id)?;
+    let products = st.db.products()?;
+    let ids: Vec<i64> = products.iter().map(|p| p.id).collect();
+    let one = |p: &crate::orders::Product| -> Result<Value, String> {
         let mut v = json!(p);
         v["variant_attrs"] = json!(st.db.variant_attrs(p.id));
-        v["variants"] = json!(variants);
+        v["variants"] = json!(st.db.variants(p.id)?);
         v["ebay"] = json!(ebay.iter().find(|e| e.product_id == p.id));
         v["etsy"] = json!(etsy.iter().find(|e| e.product_id == p.id));
         v["images"] = json!(st.db.product_images(p.id)?);
         v["model"] = json!(st.db.product_model(p.id)?);
-        items.push(v);
-    }
+        Ok(v)
+    };
+    let ((pieces, cost, value), items) = st.db.many(&[(Of::Product, &ids)], || {
+        Ok::<_, String>((st.db.parts_on_stock()?, products.iter().map(one).collect::<Result<Vec<_>, _>>()?))
+    })?;
     Ok(Json(json!({
         "items": items,
         "pieces": pieces,
@@ -4578,6 +4616,48 @@ mod http_tests {
         let r = put("", json!({ "name": "Vase groß", "price": 10.0 })).await;
         assert!(r["ebay_error"].is_string(), "{r}");
         assert_eq!(waiting(), 4, "nothing of it has arrived");
+    }
+
+    #[tokio::test]
+    async fn pages_get_only_the_prints_they_show() {
+        let db = Arc::new(Db::open_memory());
+        let url = serve(&db).await;
+        let (_, token) = db.create_api_token("Test", "admin").unwrap();
+        let model = db.add_model(&Default::default(), "vase.stl", "model/stl", b"solid x", b"").unwrap();
+        let print = |name: &str, date: Option<&str>, model_id, private| {
+            let filaments = vec![crate::db::ManualFilament { grams: 100.0, price_per_kg: 20.0, ..Default::default() }];
+            db.create_manual_job(&ManualJob { name: name.into(), date: date.map(String::from), model_id, private, filaments, ..Default::default() }).unwrap()
+        };
+        print("alt", Some("2026-01-15"), Some(model), false);
+        print("privat", None, None, true);
+        let (stored, sold) = (print("archiv", None, None, false), print("verkauft", None, None, false));
+        print("neu", None, Some(model), false);
+        db.set_jobs_archived(&[stored], true).unwrap();
+        let order = db.create_order(&OrderInput { title: "Vase".into(), ..Default::default() }).unwrap();
+        db.add_item(order, &ItemInput { job_id: Some(sold), ..Default::default() }).unwrap();
+
+        let http = reqwest::Client::new();
+        let get = |path: String| {
+            let r = http.get(format!("{url}/api/{path}")).bearer_auth(&token).send();
+            async move { r.await.unwrap().json::<Value>().await.unwrap() }
+        };
+        for (query, want) in [
+            ("limit=200".to_string(), "neu verkauft archiv privat alt"),
+            ("limit=2".into(), "neu verkauft"),
+            ("archived=true".into(), "archiv"),
+            ("archived=false".into(), "neu verkauft privat alt"),
+            (format!("model={model}"), "neu alt"),
+            ("free=true".into(), "neu alt"),
+            ("free=true&limit=1".into(), "neu"),
+        ] {
+            let v = get(format!("jobs?{query}")).await;
+            let names: Vec<&str> = v["jobs"].as_array().unwrap().iter().map(|j| j["filename"].as_str().unwrap()).collect();
+            assert_eq!(names.join(" "), want, "{query}");
+        }
+        // started this month and not private
+        let v = get("overview".into()).await;
+        assert_eq!((&v["month"]["prints"], &v["month"]["cost"]), (&json!(3), &json!(6.0)), "{v}");
+        assert!(get("todo".into()).await["version"].is_string(), "tells an open page about an update");
     }
 }
 

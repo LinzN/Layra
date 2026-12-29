@@ -16,6 +16,7 @@
 //! The meter's last reading lives in the `dryers` row, so a restart of Layra loses nothing.
 
 use crate::db::{now, Db, DbResult, MeterConfig};
+use crate::many::{Of, IN_LIST};
 use crate::sql::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -380,10 +381,8 @@ impl Db {
     }
 
     fn run_spools(&self, run_id: i64) -> DbResult<Vec<i64>> {
-        let c = self.c();
-        let mut st = c.prepare("SELECT spool_id FROM dryer_run_spools WHERE run_id = ?1 ORDER BY spool_id").map_err(err)?;
-        let rows = st.query_map(params![run_id], |r| r.get(0)).map_err(err)?;
-        rows.collect::<Result<_, _>>().map_err(err)
+        let sql = format!("SELECT spool_id, run_id FROM dryer_run_spools WHERE run_id {IN_LIST} ORDER BY spool_id");
+        self.select_of(Of::DryerRun, "run_spools", run_id, &sql, |r| r.get(0))
     }
 
     fn set_run_spools(&self, run_id: i64, ids: &[i64]) -> DbResult<()> {
@@ -400,13 +399,17 @@ impl Db {
 
     /// Learned average power of a dryer from finished runs with meter data.
     fn dryer_learned_w(&self, id: i64) -> Option<f64> {
-        let runs = self.dryer_runs(Some(id), 200).ok()?;
-        let measured: Vec<&DryerRun> = runs.iter().filter(|r| r.ended.is_some() && r.meter_wh.is_some() && r.seconds >= LEARN_MIN_S).collect();
+        let runs = self.stored_runs(Some(id), 200).ok()?;
+        let measured: Vec<(f64, f64)> = runs
+            .iter()
+            .filter_map(|r| Some((r.meter_wh?, unix(r.ended.as_deref()?) - unix(&r.started))))
+            .filter(|(_, seconds)| *seconds >= LEARN_MIN_S)
+            .collect();
         if (measured.len() as i64) < LEARN_RUNS {
             return None;
         }
-        let wh: f64 = measured.iter().map(|r| r.meter_wh.unwrap_or(0.0)).sum();
-        let h: f64 = measured.iter().map(|r| r.seconds / 3600.0).sum();
+        let wh: f64 = measured.iter().map(|r| r.0).sum();
+        let h: f64 = measured.iter().map(|r| r.1 / 3600.0).sum();
         (h > 0.0).then_some(wh / h)
     }
 
@@ -428,17 +431,19 @@ impl Db {
         Ok(r)
     }
 
+    /// The newest runs without what `complete_run` adds.
+    fn stored_runs(&self, dryer_id: Option<i64>, limit: i64) -> DbResult<Vec<DryerRun>> {
+        let sql = format!("SELECT {RUN_COLS} FROM dryer_runs WHERE ?1 = 0 OR dryer_id = ?1 ORDER BY started DESC, id DESC LIMIT ?2");
+        self.c().query_all(&sql, params![dryer_id.unwrap_or(0), limit]).map_err(err)?.iter().map(|r| row_run(r).map_err(err)).collect()
+    }
+
     pub fn dryer_runs(&self, dryer_id: Option<i64>, limit: i64) -> DbResult<Vec<DryerRun>> {
-        let list: Vec<DryerRun> = {
-            let c = self.c();
-            let mut st = c
-                .prepare(&format!(
-                    "SELECT {RUN_COLS} FROM dryer_runs WHERE ?1 = 0 OR dryer_id = ?1 ORDER BY started DESC, id DESC LIMIT ?2"
-                ))
-                .map_err(err)?;
-            let rows = st.query_map(params![dryer_id.unwrap_or(0), limit], row_run).map_err(err)?;
-            rows.collect::<Result<_, _>>().map_err(err)?
-        };
+        let list = self.stored_runs(dryer_id, limit)?;
+        let ids: Vec<i64> = list.iter().map(|r| r.id).collect();
+        self.many(&[(Of::DryerRun, &ids)], || self.complete_runs(list))
+    }
+
+    fn complete_runs(&self, list: Vec<DryerRun>) -> DbResult<Vec<DryerRun>> {
         let price = self.settings().electricity_price_kwh;
         let now_s = unix_now();
         let mut out = Vec::with_capacity(list.len());
@@ -827,7 +832,10 @@ impl Db {
         let month = today.format("%Y-%m").to_string();
         let year = today.format("%Y").to_string();
         let mut s = DryerSummary::default();
-        for r in self.dryer_runs(None, 100_000)? {
+        let sql = format!("SELECT {RUN_COLS} FROM dryer_runs WHERE started >= ?1 ORDER BY id");
+        let runs: Vec<DryerRun> = self.c().query_all(&sql, params![year]).map_err(err)?.iter().map(|r| row_run(r).map_err(err)).collect::<DbResult<_>>()?;
+        let ids: Vec<i64> = runs.iter().map(|r| r.id).collect();
+        for r in self.many(&[(Of::DryerRun, &ids)], || self.complete_runs(runs))? {
             if r.started.starts_with(&year) {
                 s.year_kwh += r.energy_wh / 1000.0;
                 s.year_cost += r.cost;

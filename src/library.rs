@@ -310,12 +310,13 @@ impl Db {
         Ok(())
     }
 
-    /// job id → model id of all linked prints.
+    /// The model a print is linked to.
     pub fn job_model(&self, job_id: i64) -> DbResult<Option<i64>> {
         let model: Option<Option<i64>> = self.c().query_row("SELECT model_id FROM jobs WHERE id = ?1", params![job_id], |r| r.get(0)).optional().map_err(err)?;
         Ok(model.flatten())
     }
 
+    /// job id → model id of all linked prints.
     pub fn job_models(&self) -> DbResult<BTreeMap<i64, i64>> {
         let rows = self.c().query_all("SELECT id, model_id FROM jobs WHERE model_id IS NOT NULL", []).map_err(err)?;
         rows.iter().map(|r| Ok((r.get::<_, i64>(0).map_err(err)?, r.get::<_, i64>(1).map_err(err)?))).collect()

@@ -357,7 +357,7 @@ pub(crate) fn base(env: &str, default: &str) -> String {
 }
 
 pub(crate) fn client() -> reqwest::Client {
-    reqwest::Client::builder().timeout(std::time::Duration::from_secs(180)).build().unwrap_or_default()
+    reqwest::Client::builder().timeout(std::time::Duration::from_secs(180)).connect_timeout(std::time::Duration::from_secs(10)).build().unwrap_or_default()
 }
 
 /// Reads the model's JSON answer (tolerates a ```json fence).

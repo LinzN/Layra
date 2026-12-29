@@ -22,6 +22,8 @@ Die Oberfläche hat diese Bereiche (oben in der Leiste):
 | Einstellungen | Kosten, Firma & Rechnung, E-Mail, Automatik, Shop-Anbindung, Drucker, Strommessgeräte, Materialien |
 | Hilfe | dieses Handbuch |
 
+Hast du in einem Auftrag oder in den Einstellungen etwas geändert und noch nicht gespeichert, fragt Layra nach, bevor du die Seite verlässt: **Speichern**, **Verwerfen** oder **Zurück** zur Seite.
+
 **Auf Handy und Tablet** sind die Bereiche hinter dem Knopf mit dem Namen der aktuellen Seite und ☰ oben rechts. Tabellen werden auf dem Handy zu Karten: eine Karte pro Zeile, die Spaltennamen stehen links.
 
 ### Systemstatus
@@ -36,7 +38,7 @@ Rechts oben in der Leiste steht die Statusanzeige. Ihr Punkt fasst alles zusamme
 | **eBay** | Konto verbunden, Freigabe gültig | Freigabe läuft in weniger als 30 Tagen ab oder der letzte Abgleich ist fehlgeschlagen | nicht verbunden, Freigabe abgelaufen oder von eBay abgelehnt | eBay nicht eingerichtet |
 | **Etsy** | Shop verbunden | der letzte Abgleich ist fehlgeschlagen | nicht verbunden oder Freigabe von Etsy abgelehnt | Etsy nicht eingerichtet |
 
-Ein Klick auf ein System oder **Details** öffnet die Details (oben steht auch, welche Datenbank Layra nutzt): seit wann, welche Adresse, was eBay meldet, wann der Shop sich zuletzt bei Layra gemeldet hat. **Erneut prüfen** fragt Shop und eBay sofort neu ab. Ist Layra selbst nicht erreichbar (Dienst aus, Netzwerk weg), steht dort rot **Layra nicht erreichbar**.
+Ein Klick auf ein System oder **Details** öffnet die Details (oben steht auch, welche Datenbank Layra nutzt): seit wann, welche Adresse, was eBay meldet, wann der Shop sich zuletzt bei Layra gemeldet hat. **Erneut prüfen** fragt Shop und eBay sofort neu ab. Ist Layra selbst nicht erreichbar (Dienst aus, Netzwerk weg), steht dort rot **Layra nicht erreichbar**. Unten auf der Seite erscheint dann „Layra antwortet nicht“ mit der Uhrzeit, von der die angezeigten Daten sind. Sobald Layra wieder antwortet, verschwindet der Hinweis von selbst.
 
 **Erneut prüfen** gibt es auch direkt in der aufgeklappten Liste. Auf schmalen Bildschirmen zeigt die Anzeige nur den Punkt, die Liste klappt genauso auf. Ein Klick daneben oder Esc schließt sie.
 
@@ -201,7 +203,7 @@ Neue Spulen zählen nicht als Kosten, wenn du sie kaufst, sondern erst mit dem T
 
 Ganz oben steht **Zu tun**: alles, was bei deinen Aufträgen gerade auf dich wartet, das Dringendste zuerst (siehe Aufträge → Zu tun). Ist nichts offen, fehlt die Karte.
 
-Darunter siehst du Kennzahlen: Spulen im Lager, verfügbares Filament, Wert des Filaments, fast leere Spulen sowie Drucke und Kosten des laufenden Monats. Sind Spulen fast leer, stehen sie darunter mit ihrem Rest, die leerste zuerst.
+Darunter siehst du Kennzahlen: Spulen im Lager, verfügbares Filament, Wert des Filaments, fast leere Spulen sowie Drucke und Kosten des laufenden Monats (ohne private Drucke). Sind Spulen fast leer, stehen sie darunter mit ihrem Rest, die leerste zuerst.
 
 Danach hat jeder Drucker eine Karte mit Status (druckt, pausiert, bereit, aus), Fortschritt, Temperaturen und den Druckköpfen. Bei jedem Druckkopf steht die geladene Spule.
 
@@ -1143,7 +1145,7 @@ Einstellungen:
 - **Ordner auf dem Server**: leer lassen, dann landen die Backups in `/var/lib/layra/backups`. Für einen anderen Ordner (z. B. eine eingehängte NAS-Freigabe) muss der Dienst dort schreiben dürfen: `sudo systemctl edit layra`, dort `[Service]` und `ReadWritePaths=/mnt/nas/layra` eintragen, dann `sudo systemctl restart layra`.
 - **Kopie außer Haus (WebDAV)**: Ein Backup nur auf demselben Server hilft nicht, wenn der Server kaputtgeht. Trag einen WebDAV-Ordner ein (Nextcloud, Hetzner Storage Box, Synology/QNAP-NAS, Strato HiDrive …), dann schickt Layra jedes Backup zusätzlich dorthin und räumt dort genauso auf. **Verbindung testen** schreibt eine kleine Testdatei. Bei Nextcloud lautet die Adresse `https://deine-cloud/remote.php/dav/files/BENUTZER/Ordner/`, als Passwort am besten ein App-Passwort.
 
-**Backup jetzt** macht sofort ein Backup, z. B. vor einem Update. Unter **Vorhandene Backups** kannst du jedes herunterladen, löschen oder **einspielen**.
+**Backup jetzt** macht sofort ein Backup, z. B. vor einem Update. Während eines Backups kannst du normal weiterarbeiten, im Backup steht der Stand vom Beginn. Unter **Vorhandene Backups** kannst du jedes herunterladen, löschen oder **einspielen**.
 
 **Einspielen** setzt ganz Layra auf den Stand des Backups zurück. Alles, was danach dazukam, ist dann weg. Layra sichert den jetzigen Stand vorher als eigenes Backup („vor Wiederherstellung“), du kannst also zurück. Die Backup-Einstellungen dieses Servers bleiben, wie sie sind. Mit **Backup-Datei einspielen…** lädst du eine ZIP-Datei von deinem Rechner hoch, z. B. nach einem Umzug auf einen neuen Server.
 
@@ -1431,7 +1433,7 @@ Wenn deine eufymake2mqtt-Installation unter einem anderen Topic sendet (z. B. `a
 
 ## Updates und Datensicherung
 
-- **Update**: `sudo apt update && sudo apt upgrade`. Einstellungen, Lager, Aufträge und Rechnungen bleiben erhalten.
+- **Update**: `sudo apt update && sudo apt upgrade`. Einstellungen, Lager, Aufträge und Rechnungen bleiben erhalten. Ist Layra beim Update im Browser noch offen, lädt es sich beim nächsten Klick im Menü selbst neu.
 - **Datensicherung**: Layra macht automatisch Backups (siehe Einstellungen → Backups). Sie liegen in `/var/lib/layra/backups`. Richte die Kopie außer Haus per WebDAV ein, oder hol dir die ZIP-Dateien regelmäßig von dort ab. Vor einem Update lohnt sich **Backup jetzt**.
 - **Log** bei Problemen: `journalctl -u layra -f`.
 

@@ -3,10 +3,11 @@
 //! that a wrong click can still be taken back. Every kind goes out once per order.
 
 use crate::db::{now, Db, DbResult};
+use crate::many::{Of, IN_LIST};
 use crate::invoice_mail::{from_now, MAX_AGE_DAYS, RETRY_MINUTES};
 use crate::mail::{Mail, MailSettings, Progress};
 use crate::orders::{order_number, Order};
-use crate::sql::{params, OptionalExtension};
+use crate::sql::params;
 use chrono::{Duration, Local, NaiveDateTime, Timelike};
 use serde::Serialize;
 
@@ -82,16 +83,10 @@ impl MailSettings {
 impl Db {
     /// The mail an order waits for, if there is one.
     pub fn customer_mail(&self, o: &Order) -> DbResult<Option<Waiting>> {
-        let row = self
-            .c()
-            .query_row(
-                "SELECT kind, status, next_try FROM customer_mails WHERE order_id = ?1 AND (status = 'fehler' OR status = 'wartet' AND created >= ?2) LIMIT 1",
-                params![o.id, from_now(-Duration::days(MAX_AGE_DAYS))],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()
-            .map_err(err)?;
-        let Some((kind, status, at)) = row else { return Ok(None) };
+        let sql = format!("SELECT kind, status, next_try, created, order_id FROM customer_mails WHERE order_id {IN_LIST} AND status IN ('fehler', 'wartet') ORDER BY status, created");
+        let rows: Vec<(String, String, String, String)> = self.select_of(Of::Order, "customer_mail", o.id, &sql, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        let oldest = from_now(-Duration::days(MAX_AGE_DAYS));
+        let Some((kind, status, at, _)) = rows.into_iter().find(|(_, status, _, created)| status == "fehler" || *created >= oldest) else { return Ok(None) };
         let title = KINDS.iter().find(|(k, _)| *k == kind).map_or("", |(_, t)| t);
         Ok(Some(Waiting { kind, title, status, at, to: crate::workflow::news(self, o)?.to }))
     }

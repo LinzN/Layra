@@ -2,6 +2,7 @@
 //! assignments and tracked print jobs.
 
 use crate::calc::{mm_to_grams, Settings};
+use crate::many::{id_list, Of, IN_LIST};
 use crate::sql::{params, Conn, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -34,6 +35,18 @@ const DEFAULT_MATERIALS: &[(&str, f64)] = &[
     ("PVA", 1.23),
     ("HIPS", 1.04),
 ];
+
+/// Indexes on columns that may come from a migration, so they are created after it.
+const INDEXES: &str = r#"
+CREATE INDEX IF NOT EXISTS mail_log_order ON mail_log(order_id);
+CREATE INDEX IF NOT EXISTS mail_log_message ON mail_log(message_id);
+CREATE INDEX IF NOT EXISTS inbox_message ON inbox(message_id);
+CREATE INDEX IF NOT EXISTS invoices_order ON invoices(order_id);
+CREATE INDEX IF NOT EXISTS order_items_job ON order_items(job_id);
+CREATE INDEX IF NOT EXISTS stock_moves_order ON stock_moves(order_id);
+CREATE INDEX IF NOT EXISTS stock_move_jobs_job ON stock_move_jobs(job_id);
+CREATE INDEX IF NOT EXISTS job_usage_spool ON job_usage(spool_id);
+"#;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS settings (
@@ -423,6 +436,15 @@ pub struct Db {
     released: Condvar,
     /// The settings as they were read last, see [`Db::setting`].
     known: Mutex<HashMap<String, Option<String>>>,
+    source: Source,
+}
+
+/// Where the database is.
+enum Source {
+    #[cfg(test)]
+    Memory,
+    File(String),
+    Postgres(String),
 }
 
 /// Number of the running thread, never 0.
@@ -601,7 +623,7 @@ impl Db {
     /// SQLite database file.
     pub fn open(path: &str) -> DbResult<Self> {
         let conn = Conn::open_sqlite(path).map_err(err)?;
-        Self::init(conn)
+        Self::init(conn, Source::File(path.into()))
     }
 
     /// PostgreSQL. If the database is still empty and `import` names an existing SQLite
@@ -627,11 +649,22 @@ impl Db {
             }
             tracing::warn!("SQLite-Datenbank {path} nach PostgreSQL übernommen ({rows} Zeilen), alte Datei heißt jetzt {done}");
         }
-        Ok(Self::with(conn))
+        Ok(Self::with(conn, Source::Postgres(url.into())))
     }
 
-    fn with(conn: Conn) -> Self {
-        Self { conn: Mutex::new(conn), owner: AtomicU64::new(0), released: Condvar::new(), known: Mutex::default() }
+    fn with(conn: Conn, source: Source) -> Self {
+        Self { conn: Mutex::new(conn), owner: AtomicU64::new(0), released: Condvar::new(), known: Mutex::default(), source }
+    }
+
+    /// Another connection to the database for something that takes long, so nobody has to wait
+    /// for it. There is none to a database in memory.
+    pub(crate) fn second(&self) -> crate::sql::Result<Option<Conn>> {
+        match &self.source {
+            #[cfg(test)]
+            Source::Memory => Ok(None),
+            Source::File(path) => Conn::open_sqlite(path).map(Some),
+            Source::Postgres(url) => Conn::open_postgres(url).map(Some),
+        }
     }
 
     /// In-memory SQLite, or a fresh schema in PostgreSQL when `LAYRA_TEST_PG` is set
@@ -645,15 +678,15 @@ impl Db {
                 let schema = format!("t{}_{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
                 conn.execute_batch(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema}; SET search_path TO {schema}")).unwrap();
                 Self::setup(&conn).unwrap();
-                Self::with(conn)
+                Self::with(conn, Source::Postgres(format!("{url} options='-c search_path={schema}'")))
             }
-            _ => Self::init(Conn::open_sqlite_memory().unwrap()).unwrap(),
+            _ => Self::init(Conn::open_sqlite_memory().unwrap(), Source::Memory).unwrap(),
         }
     }
 
-    fn init(conn: Conn) -> DbResult<Self> {
+    fn init(conn: Conn, source: Source) -> DbResult<Self> {
         Self::setup(&conn)?;
-        Ok(Self::with(conn))
+        Ok(Self::with(conn, source))
     }
 
     pub fn is_postgres(&self) -> bool {
@@ -785,6 +818,7 @@ impl Db {
                 }
             }
         }
+        conn.execute_batch(INDEXES).map_err(err)?;
         for (name, density) in DEFAULT_MATERIALS {
             conn.execute(
                 "INSERT OR IGNORE INTO materials (name, density) VALUES (?1, ?2)",
@@ -869,13 +903,11 @@ impl Db {
 
     /// Whether a material needs a heated chamber (set in the settings, else from its name).
     pub fn needs_heater(&self, material: &str) -> DbResult<bool> {
-        let set: Option<i64> = self
-            .c()
-            .query_row("SELECT heater FROM materials WHERE name = ?1", params![material.trim()], |r| r.get(0))
-            .optional()
-            .map_err(err)?
-            .flatten();
-        Ok(set.map_or_else(|| heater_by_name(material), |h| h != 0))
+        self.once("needs_heater", material.trim(), || {
+            let c = self.c();
+            let set: Option<Option<i64>> = c.query_row("SELECT heater FROM materials WHERE name = ?1", params![material.trim()], |r| r.get(0)).optional().map_err(err)?;
+            Ok(set.flatten().map_or_else(|| heater_by_name(material), |h| h != 0))
+        })
     }
 
     /// `heater`: `None` = leave it as it is.
@@ -909,14 +941,11 @@ impl Db {
     // ---------- spools ----------
 
     pub fn spools(&self, include_archived: bool) -> DbResult<Vec<Spool>> {
-        let c = self.c();
-        let sql = format!(
-            "SELECT {SPOOL_COLS} FROM spools {} ORDER BY archived, material, color_name, id",
-            if include_archived { "" } else { "WHERE archived = 0" }
-        );
-        let mut st = c.prepare(&sql).map_err(err)?;
-        let rows = st.query_map([], row_spool).map_err(err)?;
-        rows.collect::<Result<_, _>>().map_err(err)
+        let which = if include_archived { "" } else { "WHERE archived = 0" };
+        self.once("spools", which, || {
+            let rows = self.c().query_all(&format!("SELECT {SPOOL_COLS} FROM spools {which} ORDER BY archived, material, color_name, id"), []).map_err(err)?;
+            rows.iter().map(row_spool).collect::<Result<_, _>>().map_err(err)
+        })
     }
 
     pub fn spool(&self, id: i64) -> DbResult<Option<Spool>> {
@@ -1101,10 +1130,9 @@ impl Db {
     }
 
     pub fn printer(&self, name: &str) -> DbResult<Option<Printer>> {
-        self.c()
-            .query_row(&format!("SELECT {PRINTER_COLS} FROM printers WHERE name = ?1"), params![name], row_printer)
-            .optional()
-            .map_err(err)
+        self.once("printer", name, || {
+            self.c().query_row(&format!("SELECT {PRINTER_COLS} FROM printers WHERE name = ?1"), params![name], row_printer).optional().map_err(err)
+        })
     }
 
     /// Printers whose power meter publishes on `topic`.
@@ -1559,16 +1587,16 @@ impl Db {
         rows.collect::<Result<_, _>>().map_err(err)
     }
 
-    /// Material with the most grams per job (only jobs with spools).
-    pub fn job_main_materials(&self) -> DbResult<std::collections::BTreeMap<i64, String>> {
+    /// Material with the most grams of each of these jobs (only of those with spools).
+    pub fn job_main_materials(&self, jobs: impl IntoIterator<Item = i64>) -> DbResult<std::collections::BTreeMap<i64, String>> {
         let c = self.c();
         let mut st = c
-            .prepare(
+            .prepare(&format!(
                 "SELECT u.job_id, s.material, SUM(u.grams) FROM job_usage u JOIN spools s ON s.id = u.spool_id
-                 GROUP BY u.job_id, s.material",
-            )
+                 WHERE u.job_id {IN_LIST} GROUP BY u.job_id, s.material"
+            ))
             .map_err(err)?;
-        let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, f64>(2)?))).map_err(err)?;
+        let rows = st.query_map(params![id_list(jobs)], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, f64>(2)?))).map_err(err)?;
         let mut best: std::collections::BTreeMap<i64, (String, f64)> = Default::default();
         for row in rows {
             let (id, mat, g) = row.map_err(err)?;
@@ -1622,22 +1650,42 @@ impl Db {
     }
 
     pub fn jobs(&self, limit: u32) -> DbResult<Vec<Job>> {
-        let c = self.c();
-        let mut st = c
-            .prepare(&format!("SELECT {JOB_COLS} FROM jobs ORDER BY id DESC LIMIT ?1"))
-            .map_err(err)?;
-        let rows = st.query_map(params![limit], row_job).map_err(err)?;
-        rows.collect::<Result<_, _>>().map_err(err)
+        self.jobs_where("1 = 1", limit)
+    }
+
+    /// The newest prints that fulfil a condition.
+    fn jobs_where(&self, condition: &str, limit: u32) -> DbResult<Vec<Job>> {
+        let sql = format!("SELECT {JOB_COLS} FROM jobs WHERE {condition} ORDER BY id DESC LIMIT ?1");
+        self.c().query_all(&sql, params![limit]).map_err(err)?.iter().map(|r| row_job(r).map_err(err)).collect()
+    }
+
+    /// The newest prints of a model.
+    pub fn jobs_of_model(&self, model: i64, limit: u32) -> DbResult<Vec<Job>> {
+        self.jobs_where(&format!("model_id = {model}"), limit)
+    }
+
+    /// The newest prints that can still go into an order.
+    pub fn jobs_free(&self, limit: u32) -> DbResult<Vec<Job>> {
+        let free = "archived = 0 AND private = 0 AND NOT EXISTS (SELECT 1 FROM order_items i WHERE i.job_id = jobs.id)
+                    AND NOT EXISTS (SELECT 1 FROM order_jobs o WHERE o.job_id = jobs.id)";
+        self.jobs_where(free, limit)
+    }
+
+    /// Prints that started at this time (UTC) or later, without private ones.
+    pub fn jobs_since(&self, from: &str) -> DbResult<Vec<Job>> {
+        let sql = format!("SELECT {JOB_COLS} FROM jobs WHERE started >= ?1 AND private = 0 ORDER BY id DESC");
+        self.c().query_all(&sql, params![from]).map_err(err)?.iter().map(|r| row_job(r).map_err(err)).collect()
     }
 
     /// The newest prints that are (not) archived.
     pub fn jobs_archived(&self, archived: bool, limit: u32) -> DbResult<Vec<Job>> {
-        let c = self.c();
-        let mut st = c
-            .prepare(&format!("SELECT {JOB_COLS} FROM jobs WHERE archived = ?1 ORDER BY id DESC LIMIT ?2"))
-            .map_err(err)?;
-        let rows = st.query_map(params![archived as i64, limit], row_job).map_err(err)?;
-        rows.collect::<Result<_, _>>().map_err(err)
+        self.jobs_where(&format!("archived = {}", archived as i64), limit)
+    }
+
+    /// Prints that ended too early, without private ones.
+    pub fn failed_jobs(&self) -> DbResult<Vec<Job>> {
+        let sql = format!("SELECT {JOB_COLS} FROM jobs WHERE status IN ('cancelled', 'failed', 'interrupted') AND private = 0 ORDER BY id DESC");
+        self.c().query_all(&sql, []).map_err(err)?.iter().map(|r| row_job(r).map_err(err)).collect()
     }
 
     pub fn archived_jobs_count(&self) -> DbResult<i64> {
@@ -1662,12 +1710,8 @@ impl Db {
     }
 
     pub fn usages(&self, job_id: i64) -> DbResult<Vec<Usage>> {
-        let c = self.c();
-        let mut st = c
-            .prepare("SELECT id, job_id, toolhead, spool_id, mm, grams, cost FROM job_usage WHERE job_id = ?1 ORDER BY toolhead, id")
-            .map_err(err)?;
-        let rows = st.query_map(params![job_id], row_usage).map_err(err)?;
-        rows.collect::<Result<_, _>>().map_err(err)
+        let sql = format!("SELECT id, job_id, toolhead, spool_id, mm, grams, cost, job_id FROM job_usage WHERE job_id {IN_LIST} ORDER BY toolhead, id");
+        self.select_of(Of::Job, "usages", job_id, &sql, row_usage)
     }
 
     /// Book `mm` of filament on a job/toolhead and deduct it from the spool (if any).

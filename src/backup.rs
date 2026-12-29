@@ -21,6 +21,8 @@ use std::time::Duration;
 pub const PREFIX: &str = "layra-backup-";
 const SETTINGS_KEY: &str = "backup";
 const STATE_KEY: &str = "backup_state";
+/// Copy of the database on its way into the ZIP file.
+const TMP_DB: &str = ".layra-backup.tmp.db";
 /// After a failed run, try again after this long (or the interval, if shorter).
 const RETRY_SECS: i64 = 3600;
 /// Path of the database file, set once at start-up.
@@ -105,23 +107,32 @@ impl Db {
         }
     }
 
-    /// Consistent copy of the whole database into a new file.
+    /// Consistent copy of the whole database into a new file, over a connection of its own:
+    /// Layra goes on working meanwhile.
     /// With PostgreSQL the data is copied into a new SQLite file, so a backup always holds
     /// a `layra.db` that works with either database.
     fn snapshot(&self, to: &Path) -> DbResult<()> {
         let _ = std::fs::remove_file(to);
         write_private(to, b"").map_err(|e| format!("{} lässt sich nicht anlegen: {e}", to.display()))?;
-        let c = self.c();
-        if c.is_postgres() {
-            let mut dst = crate::sql::Conn::open_sqlite(&to.to_string_lossy()).map_err(|e| e.to_string())?;
-            dst.execute_batch("PRAGMA journal_mode = DELETE").map_err(|e| e.to_string())?;
+        let failed = |e: crate::sql::Error| format!("Datenbank-Kopie fehlgeschlagen: {e}");
+        let copy = |c: &crate::sql::Conn| {
+            if !c.is_postgres() {
+                return c.execute("VACUUM INTO ?1", crate::sql::params![to.to_string_lossy().to_string()]).map(|_| ()).map_err(failed);
+            }
+            let mut dst = crate::sql::Conn::open_sqlite(&to.to_string_lossy()).map_err(failed)?;
+            // the file is only a step on the way into the ZIP: a crash leaves nothing to rescue
+            dst.execute_batch("PRAGMA journal_mode = MEMORY; PRAGMA synchronous = OFF").map_err(failed)?;
             Db::prepare(&dst)?;
-            crate::sql::copy_all(&c, &mut dst).map_err(|e| format!("Datenbank-Kopie fehlgeschlagen: {e}"))?;
-            return Ok(());
+            // everything as it is at this moment, whatever is saved in the meantime
+            c.execute_batch("BEGIN").map_err(failed)?;
+            c.execute_batch("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY").map_err(failed)?;
+            crate::sql::copy_all(c, &mut dst).map_err(failed)?;
+            c.execute_batch("COMMIT").map_err(failed)
+        };
+        match self.second().map_err(failed)? {
+            Some(c) => copy(&c),
+            None => copy(&self.c()),
         }
-        c.execute("VACUUM INTO ?1", crate::sql::params![to.to_string_lossy().to_string()])
-            .map_err(|e| format!("Datenbank-Kopie fehlgeschlagen: {e}"))?;
-        Ok(())
     }
 
     /// Replaces the whole database with the one in `from` and brings it up to this version.
@@ -231,14 +242,25 @@ rechnungen/   Alle Rechnungen als PDF, nach Jahr sortiert, und rechnungen.csv al
 info.json     Zeitpunkt und Layra-Version des Backups.\r\n\r\n\
 Das Backup enthält Kundendaten und Zugangsdaten (z. B. eBay, E-Mail). Bitte sicher aufbewahren.\r\n";
 
-/// Writes a file that other users of the machine can't read: it has customer data and logins.
-fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
+/// A new file that other users of the machine can't read: it has customer data and logins.
+fn private_file(path: &Path) -> std::io::Result<std::fs::File> {
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create(true).truncate(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o640);
-    o.open(path)?.write_all(data)
+    o.open(path)
+}
+
+fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    std::io::Write::write_all(&mut private_file(path)?, data)
+}
+
+/// Files of a backup that never got finished, because Layra was stopped meanwhile.
+fn remove_unfinished(dir: &Path) {
+    let old = |name: &str| (name.starts_with(&format!(".{PREFIX}")) && name.ends_with(".part")) || name.starts_with(TMP_DB);
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.file_name().to_str().is_some_and(old)) {
+        let _ = std::fs::remove_file(e.path());
+    }
 }
 
 /// Writes one backup file and returns it. `kind` ends up in the name ("" for automatic ones).
@@ -246,16 +268,29 @@ pub fn create(db: &Db, kind: &str) -> Result<BackupFile, String> {
     let s = db.backup_settings();
     let d = dir(&s);
     std::fs::create_dir_all(&d).map_err(|e| format!("Backup-Ordner {} lässt sich nicht anlegen: {e}", d.display()))?;
-    let now = chrono::Local::now();
-    let tmp = d.join(".layra-backup.tmp.db");
-    db.snapshot(&tmp)?;
-    let data = std::fs::read(&tmp).map_err(|e| e.to_string());
-    let _ = std::fs::remove_file(&tmp);
-    let data = data?;
+    remove_unfinished(&d);
+    let r = write_zip(db, kind, &d);
+    remove_unfinished(&d);
+    r
+}
 
-    let mut z = crate::zip::Writer::new(now.naive_local());
-    z.add("layra.db", &data)?;
-    drop(data);
+fn write_zip(db: &Db, kind: &str, d: &Path) -> Result<BackupFile, String> {
+    let now = chrono::Local::now();
+    let base = format!("{PREFIX}{}{}", now.format("%Y%m%d-%H%M%S"), if kind.is_empty() { String::new() } else { format!("-{kind}") });
+    let mut name = format!("{base}.zip");
+    let mut n = 2;
+    while d.join(&name).exists() {
+        name = format!("{base}-{n}.zip");
+        n += 1;
+    }
+    let part = d.join(format!(".{name}.part"));
+    let failed = |e: std::io::Error| format!("Backup lässt sich nicht schreiben ({}): {e}", d.display());
+    let mut z = crate::zip::Writer::to(std::io::BufWriter::new(private_file(&part).map_err(failed)?), now.naive_local());
+
+    let tmp = d.join(TMP_DB);
+    db.snapshot(&tmp)?;
+    z.add_from("layra.db", std::fs::File::open(&tmp).map_err(failed)?)?;
+    let _ = std::fs::remove_file(&tmp);
     let invoices = db.invoices()?;
     let company = db.company();
     let logo = db.logo();
@@ -275,19 +310,12 @@ pub fn create(db: &Db, kind: &str) -> Result<BackupFile, String> {
     });
     z.add("info.json", serde_json::to_string_pretty(&info).unwrap_or_default().as_bytes())?;
     z.add("LIESMICH.txt", README.as_bytes())?;
-    let zip = z.finish();
-
-    let base = format!("{PREFIX}{}{}", now.format("%Y%m%d-%H%M%S"), if kind.is_empty() { String::new() } else { format!("-{kind}") });
-    let mut name = format!("{base}.zip");
-    let mut n = 2;
-    while d.join(&name).exists() {
-        name = format!("{base}-{n}.zip");
-        n += 1;
-    }
-    let part = d.join(format!(".{name}.part"));
-    write_private(&part, &zip).map_err(|e| format!("Backup lässt sich nicht schreiben ({}): {e}", d.display()))?;
-    std::fs::rename(&part, d.join(&name)).map_err(|e| e.to_string())?;
-    Ok(BackupFile { created: created_of(&name), size: zip.len() as u64, name })
+    // it only gets its name once all of it is on the disk, also if the power fails right now
+    let file = z.close()?.into_inner().map_err(|e| failed(e.into_error()))?;
+    file.sync_all().map_err(failed)?;
+    let size = file.metadata().map_err(failed)?.len();
+    std::fs::rename(&part, d.join(&name)).map_err(failed)?;
+    Ok(BackupFile { created: created_of(&name), size, name })
 }
 
 fn webdav_file(s: &BackupSettings, name: &str) -> String {
@@ -295,15 +323,16 @@ fn webdav_file(s: &BackupSettings, name: &str) -> String {
 }
 
 fn client() -> reqwest::Client {
-    reqwest::Client::builder().timeout(Duration::from_secs(600)).build().unwrap_or_default()
+    reqwest::Client::builder().timeout(Duration::from_secs(600)).connect_timeout(Duration::from_secs(10)).build().unwrap_or_default()
 }
 
 /// Copies a backup to the WebDAV folder and deletes the pruned ones there.
 async fn upload(s: &BackupSettings, file: &Path, name: &str, pruned: &[String]) -> Result<(), String> {
     let file = file.to_path_buf();
     let body = tokio::task::spawn_blocking(move || std::fs::read(file)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+    let body = bytes::Bytes::from(body);
     let c = client();
-    let put = |body: Vec<u8>| {
+    let put = |body: bytes::Bytes| {
         c.put(webdav_file(s, name)).basic_auth(&s.webdav_user, Some(&s.webdav_password)).body(body).send()
     };
     let mut r = put(body.clone()).await.map_err(|e| format!("WebDAV nicht erreichbar: {e}"))?;
@@ -597,8 +626,18 @@ mod tests {
         });
         let sold = crate::ebay_orders::import(&db, &purchase).unwrap().unwrap();
 
+        // left over from a crash
+        let folder = dir.join("backups");
+        std::fs::create_dir_all(&folder).unwrap();
+        for f in [".layra-backup-20261201-010000.zip.part", ".layra-backup.tmp.db-journal", ".anderes"] {
+            std::fs::write(folder.join(f), b"x").unwrap();
+        }
         let file = run(db.clone(), "manuell").await.unwrap();
         assert!(file.name.ends_with("-manuell.zip"));
+        let mut left: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, [".anderes", file.name.as_str()]);
+        assert_eq!(file.size, folder.join(&file.name).metadata().unwrap().len());
         let zip = std::fs::read(dir.join("backups").join(&file.name)).unwrap();
         #[cfg(unix)]
         {
@@ -644,6 +683,38 @@ mod tests {
         z.add("layra.db", b"keine datenbank").unwrap();
         assert!(restore(db.clone(), z.finish()).await.is_err());
         assert_eq!(db.invoices().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn work_goes_on_during_a_backup() {
+        let dir = tmpdir("while");
+        // a database in memory has only one connection
+        let mut db = Db::open_memory();
+        if !db.is_postgres() {
+            db = Db::open(&dir.join("layra.db").to_string_lossy()).unwrap();
+        }
+        let p = db.create_product(&crate::orders::ProductInput { name: "Vase".into(), ..Default::default() }).unwrap();
+        let picture = |n: u8| [&b"\x89PNG\r\n\x1a\n"[..], &[n; 20_000]].concat();
+        for n in 0..12 {
+            db.add_product_image(p, &format!("{n}.png"), "image/png", &picture(n)).unwrap();
+        }
+        db.set_setting("test", "fertig").unwrap();
+        let copy = dir.join("kopie.db");
+        db.atomic(|| {
+            db.set_setting("test", "halb")?;
+            // would wait forever for the connection of this thread
+            std::thread::scope(|s| s.spawn(|| db.snapshot(&copy)).join().unwrap())
+        })
+        .unwrap();
+        assert_eq!(db.setting("test").as_deref(), Some("halb"));
+        let copy = Db::open(&copy.to_string_lossy()).unwrap();
+        assert_eq!(copy.setting("test").as_deref(), Some("fertig"), "nothing half done");
+        let images = copy.product_images(p).unwrap();
+        assert_eq!(images.len(), 12);
+        for (n, i) in images.iter().enumerate() {
+            assert!(copy.product_image(i.id).unwrap().unwrap().1 == picture(n as u8));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

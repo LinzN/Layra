@@ -5,6 +5,7 @@
 //! somebody buys it.
 
 use crate::db::{now, Db, DbResult};
+use crate::many::{Of, IN_LIST};
 use crate::ebay::{aspects_from, html, Api, LOCATION_KEY};
 use crate::orders::Product;
 use crate::sql::{params, OptionalExtension, Row};
@@ -303,22 +304,11 @@ impl Db {
     }
 
     pub fn product_model(&self, product_id: i64) -> DbResult<Option<ProductModel>> {
-        self.c()
-            .query_row(
-                "SELECT name, length(data), created, library_id, with_photos FROM product_models WHERE product_id = ?1",
-                params![product_id],
-                |r| {
-                    Ok(ProductModel {
-                        name: r.get(0)?,
-                        size: r.get(1)?,
-                        created: r.get(2)?,
-                        library_id: r.get(3)?,
-                        with_photos: r.get::<_, i64>(4)? != 0,
-                    })
-                },
-            )
-            .optional()
-            .map_err(err)
+        let sql = format!("SELECT name, length(data), created, library_id, with_photos, product_id FROM product_models WHERE product_id {IN_LIST}");
+        let found = self.select_of(Of::Product, "product_model", product_id, &sql, |r| {
+            Ok(ProductModel { name: r.get(0)?, size: r.get(1)?, created: r.get(2)?, library_id: r.get(3)?, with_photos: r.get::<_, i64>(4)? != 0 })
+        });
+        Ok(found?.pop())
     }
 
     /// (name, content type, file)
@@ -373,16 +363,10 @@ impl Db {
     }
 
     pub fn product_images(&self, product_id: i64) -> DbResult<Vec<ProductImage>> {
-        let c = self.c();
-        let mut st = c
-            .prepare("SELECT id, product_id, name, content_type, length(data) FROM product_images WHERE product_id = ?1 ORDER BY position, id")
-            .map_err(err)?;
-        let rows = st
-            .query_map(params![product_id], |r| {
-                Ok(ProductImage { id: r.get(0)?, product_id: r.get(1)?, name: r.get(2)?, content_type: r.get(3)?, size: r.get(4)? })
-            })
-            .map_err(err)?;
-        rows.collect::<Result<_, _>>().map_err(err)
+        let sql = format!("SELECT id, product_id, name, content_type, length(data), product_id FROM product_images WHERE product_id {IN_LIST} ORDER BY position, id");
+        self.select_of(Of::Product, "product_images", product_id, &sql, |r| {
+            Ok(ProductImage { id: r.get(0)?, product_id: r.get(1)?, name: r.get(2)?, content_type: r.get(3)?, size: r.get(4)? })
+        })
     }
 
     pub fn add_product_image(&self, product_id: i64, name: &str, content_type: &str, data: &[u8]) -> DbResult<i64> {

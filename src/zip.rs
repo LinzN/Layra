@@ -2,6 +2,7 @@
 //! so a single archive stays below 4 GB, which is far more than a Layra database.
 
 use std::collections::HashMap;
+use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 
 const LOCAL: u32 = 0x0403_4b50;
 const CENTRAL: u32 = 0x0201_4b50;
@@ -9,21 +10,29 @@ const END: u32 = 0x0605_4b50;
 /// General purpose flag: file names are UTF-8.
 const UTF8: u16 = 1 << 11;
 
-fn crc_table() -> [u32; 256] {
+static CRC: [u32; 256] = {
     let mut t = [0u32; 256];
-    for (i, e) in t.iter_mut().enumerate() {
+    let mut i = 0;
+    while i < 256 {
         let mut c = i as u32;
-        for _ in 0..8 {
+        let mut bit = 0;
+        while bit < 8 {
             c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            bit += 1;
         }
-        *e = c;
+        t[i] = c;
+        i += 1;
     }
     t
+};
+
+/// The checksum of what came before (0 = nothing) together with `data`.
+fn crc_on(before: u32, data: &[u8]) -> u32 {
+    !data.iter().fold(!before, |c, &b| CRC[((c ^ b as u32) & 0xff) as usize] ^ (c >> 8))
 }
 
 pub fn crc32(data: &[u8]) -> u32 {
-    let t = crc_table();
-    !data.iter().fold(!0u32, |c, &b| t[((c ^ b as u32) & 0xff) as usize] ^ (c >> 8))
+    crc_on(0, data)
 }
 
 struct Entry {
@@ -35,9 +44,9 @@ struct Entry {
     offset: u32,
 }
 
-/// Builds an archive in memory.
-pub struct Writer {
-    out: Vec<u8>,
+/// Builds an archive in memory or in a file.
+pub struct Writer<W = Cursor<Vec<u8>>> {
+    out: W,
     entries: Vec<Entry>,
     /// MS-DOS time and date of all entries.
     time: u16,
@@ -46,27 +55,33 @@ pub struct Writer {
 
 impl Writer {
     pub fn new(at: chrono::NaiveDateTime) -> Self {
+        Self::to(Cursor::default(), at)
+    }
+
+    pub fn finish(self) -> Vec<u8> {
+        self.close().expect("memory").into_inner()
+    }
+}
+
+fn io(e: std::io::Error) -> String {
+    format!("ZIP: {e}")
+}
+
+/// A size or place in the archive.
+fn small(n: u64) -> Result<u32, String> {
+    u32::try_from(n).map_err(|_| "Zu groß für ZIP (über 4 GB)".into())
+}
+
+impl<W: Write + Seek> Writer<W> {
+    pub fn to(out: W, at: chrono::NaiveDateTime) -> Self {
         use chrono::{Datelike, Timelike};
         let time = ((at.hour() << 11) | (at.minute() << 5) | (at.second() / 2)) as u16;
         let date = (((at.year().max(1980) - 1980) as u32) << 9 | (at.month() << 5) | at.day()) as u16;
-        Self { out: Vec::new(), entries: Vec::new(), time, date }
+        Self { out, entries: Vec::new(), time, date }
     }
 
-    pub fn add(&mut self, name: &str, data: &[u8]) -> Result<(), String> {
-        if data.len() > u32::MAX as usize / 2 || self.out.len() > u32::MAX as usize / 2 {
-            return Err("Backup zu groß für ZIP (über 2 GB)".into());
-        }
-        let deflated = miniz_oxide::deflate::compress_to_vec(data, 6);
-        let (method, body): (u16, &[u8]) = if deflated.len() < data.len() { (8, &deflated) } else { (0, data) };
-        let e = Entry {
-            name: name.to_string(),
-            crc: crc32(data),
-            method,
-            csize: body.len() as u32,
-            size: data.len() as u32,
-            offset: self.out.len() as u32,
-        };
-        let o = &mut self.out;
+    fn head(&self, e: &Entry) -> Vec<u8> {
+        let mut o = Vec::with_capacity(30 + e.name.len());
         o.extend_from_slice(&LOCAL.to_le_bytes());
         o.extend_from_slice(&20u16.to_le_bytes()); // version needed
         o.extend_from_slice(&UTF8.to_le_bytes());
@@ -79,14 +94,76 @@ impl Writer {
         o.extend_from_slice(&(e.name.len() as u16).to_le_bytes());
         o.extend_from_slice(&0u16.to_le_bytes()); // extra
         o.extend_from_slice(e.name.as_bytes());
-        o.extend_from_slice(body);
+        o
+    }
+
+    pub fn add(&mut self, name: &str, data: &[u8]) -> Result<(), String> {
+        let deflated = miniz_oxide::deflate::compress_to_vec(data, 6);
+        let (method, body): (u16, &[u8]) = if deflated.len() < data.len() { (8, &deflated) } else { (0, data) };
+        let e = Entry {
+            name: name.to_string(),
+            crc: crc32(data),
+            method,
+            csize: small(body.len() as u64)?,
+            size: small(data.len() as u64)?,
+            offset: small(self.out.stream_position().map_err(io)?)?,
+        };
+        self.out.write_all(&self.head(&e)).map_err(io)?;
+        self.out.write_all(body).map_err(io)?;
         self.entries.push(e);
         Ok(())
     }
 
-    pub fn finish(mut self) -> Vec<u8> {
-        let start = self.out.len() as u32;
-        let o = &mut self.out;
+    /// Adds everything `from` has to give, without ever having all of it in memory.
+    pub fn add_from(&mut self, name: &str, mut from: impl Read) -> Result<(), String> {
+        use miniz_oxide::deflate::{core::CompressorOxide, stream::deflate};
+        use miniz_oxide::{MZFlush, MZStatus};
+        let offset = self.out.stream_position().map_err(io)?;
+        let mut e = Entry { name: name.to_string(), crc: 0, method: 8, csize: 0, size: 0, offset: small(offset)? };
+        self.out.write_all(&self.head(&e)).map_err(io)?;
+        let mut packer = Box::new(CompressorOxide::default());
+        packer.set_format_and_level(miniz_oxide::DataFormat::Raw, 6);
+        let (mut input, mut output) = (vec![0u8; 1 << 17], vec![0u8; 1 << 17]);
+        let (mut size, mut csize) = (0u64, 0u64);
+        loop {
+            let n = match from.read(&mut input) {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                r => r.map_err(io)?,
+            };
+            e.crc = crc_on(e.crc, &input[..n]);
+            size += n as u64;
+            let (mut rest, flush) = (&input[..n], if n == 0 { MZFlush::Finish } else { MZFlush::None });
+            let done = loop {
+                let r = deflate(&mut packer, rest, &mut output, flush);
+                self.out.write_all(&output[..r.bytes_written]).map_err(io)?;
+                csize += r.bytes_written as u64;
+                rest = &rest[r.bytes_consumed..];
+                match r.status {
+                    Ok(MZStatus::StreamEnd) => break true,
+                    // everything taken, and nothing waits for more room
+                    Ok(_) if n > 0 && rest.is_empty() && r.bytes_written < output.len() => break false,
+                    Ok(_) => {}
+                    Err(_) if n > 0 && rest.is_empty() => break false,
+                    Err(e) => return Err(format!("ZIP: {e:?}")),
+                }
+            };
+            if done {
+                break;
+            }
+        }
+        (e.size, e.csize) = (small(size)?, small(csize)?);
+        // only now the sizes are known
+        self.out.seek(SeekFrom::Start(offset)).map_err(io)?;
+        self.out.write_all(&self.head(&e)).map_err(io)?;
+        self.out.seek(SeekFrom::End(0)).map_err(io)?;
+        self.entries.push(e);
+        Ok(())
+    }
+
+    /// Writes the list of contents, the archive is complete then.
+    pub fn close(mut self) -> Result<W, String> {
+        let start = small(self.out.stream_position().map_err(io)?)?;
+        let o = &mut Vec::new();
         for e in &self.entries {
             o.extend_from_slice(&CENTRAL.to_le_bytes());
             o.extend_from_slice(&20u16.to_le_bytes()); // made by
@@ -104,8 +181,8 @@ impl Writer {
             o.extend_from_slice(&e.offset.to_le_bytes());
             o.extend_from_slice(e.name.as_bytes());
         }
-        let size = o.len() as u32 - start;
-        let n = self.entries.len() as u16;
+        let size = o.len() as u32;
+        let n = u16::try_from(self.entries.len()).map_err(|_| "Zu viele Dateien für ZIP")?;
         o.extend_from_slice(&END.to_le_bytes());
         o.extend_from_slice(&[0; 4]); // disk numbers
         o.extend_from_slice(&n.to_le_bytes());
@@ -113,7 +190,9 @@ impl Writer {
         o.extend_from_slice(&size.to_le_bytes());
         o.extend_from_slice(&start.to_le_bytes());
         o.extend_from_slice(&0u16.to_le_bytes()); // comment
-        self.out
+        self.out.write_all(o).map_err(io)?;
+        self.out.flush().map_err(io)?;
+        Ok(self.out)
     }
 }
 
@@ -251,6 +330,25 @@ mod tests {
         let mut lie = z.clone();
         lie[dir + 24..dir + 28].copy_from_slice(&10u32.to_le_bytes());
         assert!(Reader::new(&lie, 1000).unwrap().read("layra.db", 1000).is_err());
+        // written piece by piece: well and badly compressible, longer than the buffers, and empty
+        let mut seed = 7u32;
+        let noise: Vec<u8> = (0..700_000)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 24) as u8
+            })
+            .collect();
+        let long: Vec<u8> = [&noise[..], big.as_bytes(), &vec![0; 900_000], &noise[..200_000]].concat();
+        let mut w = Writer::new(at);
+        w.add("vorher", b"x").unwrap();
+        w.add_from("lang", &long[..]).unwrap();
+        w.add_from("leer", std::io::empty()).unwrap();
+        w.add("nachher", big.as_bytes()).unwrap();
+        let z = w.finish();
+        assert!(z.len() < 1_000_000, "{}", z.len());
+        for (name, want) in [("vorher", &b"x"[..]), ("lang", &long), ("leer", b""), ("nachher", big.as_bytes())] {
+            assert!(read(&z, name).unwrap().unwrap() == want, "{name}");
+        }
         // Python's / Info-ZIP's unzip can read it as well
         if let Ok(p) = std::env::var("LAYRA_SAMPLE_ZIP") {
             std::fs::write(p, &z).unwrap();

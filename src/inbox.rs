@@ -3,6 +3,7 @@
 //! read, everything done here (read, deleted, assigned) stays in Layra.
 
 use crate::db::{now, Db, DbResult};
+use crate::many::{Of, IN_LIST};
 use crate::imap::{Account, Imap, Which};
 use crate::mail::{Draft, Mail, MailSettings};
 use crate::orders::{order_number, Order};
@@ -348,7 +349,8 @@ impl Db {
 
     /// When the customer of an order last wrote.
     pub fn last_answer(&self, order_id: i64) -> DbResult<Option<String>> {
-        self.c().query_row("SELECT MAX(sent) FROM inbox WHERE order_id = ?1 AND kind = 'mail'", params![order_id], |r| r.get(0)).map_err(err)
+        let sql = format!("SELECT MAX(sent), order_id FROM inbox WHERE order_id {IN_LIST} AND kind = 'mail' GROUP BY order_id");
+        Ok(self.select_of(Of::Order, "last_answer", order_id, &sql, |r| r.get(0))?.pop())
     }
 
     pub fn set_inbox_seen(&self, id: i64, seen: bool) -> DbResult<()> {

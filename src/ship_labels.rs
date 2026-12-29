@@ -6,6 +6,7 @@
 //! sheet (no picture of it), so the bar codes stay sharp.
 
 use crate::db::{now, Db, DbResult};
+use crate::many::{Of, IN_LIST};
 use crate::labels::Sheet;
 use crate::sql::{params, OptionalExtension};
 use hayro::hayro_interpret::InterpreterSettings;
@@ -82,24 +83,18 @@ impl Db {
     }
 
     pub fn ship_labels(&self, order_id: i64) -> DbResult<Vec<ShipLabel>> {
-        let c = self.c();
-        let mut st = c
-            .prepare("SELECT id, order_id, name, content_type, size, created, old FROM ship_labels WHERE order_id = ?1 ORDER BY id")
-            .map_err(err)?;
-        let rows = st
-            .query_map(params![order_id], |r| {
-                Ok(ShipLabel {
-                    id: r.get(0)?,
-                    order_id: r.get(1)?,
-                    name: r.get(2)?,
-                    content_type: r.get(3)?,
-                    size: r.get(4)?,
-                    created: r.get(5)?,
-                    old: r.get::<_, i64>(6)? != 0,
-                })
+        let sql = format!("SELECT id, order_id, name, content_type, size, created, old, order_id FROM ship_labels WHERE order_id {IN_LIST} ORDER BY id");
+        self.select_of(Of::Order, "ship_labels", order_id, &sql, |r| {
+            Ok(ShipLabel {
+                id: r.get(0)?,
+                order_id: r.get(1)?,
+                name: r.get(2)?,
+                content_type: r.get(3)?,
+                size: r.get(4)?,
+                created: r.get(5)?,
+                old: r.get::<_, i64>(6)? != 0,
             })
-            .map_err(err)?;
-        rows.collect::<Result<_, _>>().map_err(err)
+        })
     }
 
     /// Order, type and content of a label.

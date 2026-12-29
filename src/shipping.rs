@@ -165,19 +165,16 @@ fn check(m: &ShippingInput) -> DbResult<()> {
 
 impl Db {
     pub fn shipping_methods(&self) -> DbResult<Vec<ShippingMethod>> {
-        let c = self.c();
-        let mut st = c
-            .prepare(&format!("SELECT {COLS} FROM shipping_methods ORDER BY archived, position, id"))
-            .map_err(err)?;
-        let rows = st.query_map([], row).map_err(err)?;
-        rows.collect::<Result<_, _>>().map_err(err)
+        self.once("shipping_methods", "", || {
+            let rows = self.c().query_all(&format!("SELECT {COLS} FROM shipping_methods ORDER BY archived, position, id"), []).map_err(err)?;
+            rows.iter().map(row).collect::<Result<_, _>>().map_err(err)
+        })
     }
 
     pub fn shipping_method(&self, id: i64) -> DbResult<Option<ShippingMethod>> {
-        self.c()
-            .query_row(&format!("SELECT {COLS} FROM shipping_methods WHERE id = ?1"), params![id], row)
-            .optional()
-            .map_err(err)
+        self.once("shipping_method", &id.to_string(), || {
+            self.c().query_row(&format!("SELECT {COLS} FROM shipping_methods WHERE id = ?1"), params![id], row).optional().map_err(err)
+        })
     }
 
     pub fn create_shipping_method(&self, m: &ShippingInput) -> DbResult<i64> {

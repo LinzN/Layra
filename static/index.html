@@ -359,6 +359,7 @@ dialog .db { padding: 20px 22px; }
 dialog .df { padding: 14px 22px; border-top: 1px solid var(--line); background: var(--panel2); display: flex; justify-content: flex-end; gap: 8px; border-radius: 0 0 18px 18px; }
 #toast { position: fixed; inset: auto 24px calc(24px + env(safe-area-inset-bottom)) auto; margin: 0; border: 0; background: #141b35; color: #fff; padding: 12px 18px; border-radius: var(--radius-in); box-shadow: 0 8px 24px rgba(15,23,42,.2); opacity: 0; transform: translateY(10px); transition: .2s; pointer-events: none; z-index: 100; max-width: min(420px, calc(100vw - 48px)); }
 #toast.show { opacity: 1; transform: none; }
+#stale { position: fixed; left: 50%; bottom: calc(14px + env(safe-area-inset-bottom)); transform: translateX(-50%); background: var(--warn); color: #fff; padding: 8px 16px; border-radius: 999px; font-size: 14px; box-shadow: 0 8px 24px rgba(15,23,42,.2); z-index: 90; max-width: calc(100vw - 32px); }
 .finhint { background: #fff7e6; color: #7c3a06; border-radius: 10px; padding: 9px 14px; margin-bottom: 8px; }
 .fincols { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 16px; align-items: start; margin-top: 16px; } .finside { display: grid; gap: 16px; }
 .fincols h3 { margin-top: 0; }
@@ -457,6 +458,7 @@ a.fin { color: inherit; text-decoration: none; } a.fin::before { display: none; 
 <dialog id="filedlg"><div class="dh" id="filename"></div><div id="filebody"></div>
   <div class="df"><button type="button" id="fileshare" hidden>Teilen, drucken, sichern</button><button type="button" class="primary" id="fileclose">Schließen</button></div></dialog>
 <div id="toast"></div>
+<div id="stale" role="status" hidden></div>
 
 <script>
 "use strict";
@@ -721,20 +723,78 @@ async function route() {
   $("#menucur").textContent = cur ? cur.firstChild.textContent.trim() : "Menü";
   setMenu(false);
   clearInterval(timer);
+  timer = null;
+  stale(false);
   loadTodo().catch(() => {});
   if (m) return views.order(+m[1]);
   await (views[v] || views.overview)();
 }
-window.addEventListener("hashchange", () => { page++; route(); });
-// Keeps the page current: never two rounds at once, none in a hidden tab, and no message if one fails.
+// ---------- typed, but not saved yet ----------
+// A field that was changed in a form with the button "Speichern" carries data-typed until it is saved.
+const typedIn = (root = $("#view")) => [...root.querySelectorAll("form [data-typed]")];
+const forget = (fields) => fields.forEach((x) => delete x.dataset.typed);
+$("#view").addEventListener("input", (e) => { const x = e.target; if (x.name && x.type !== "file" && x.form && x.form.save) x.dataset.typed = ""; });
+// Runs `save` for a form. What is typed meanwhile, or if it fails (false: called off), still has to be saved.
+async function saving(f, save) {
+  const fields = typedIn(f);
+  let ok = false;
+  forget(fields);
+  try { const r = await save(); ok = r !== false; return r; } finally { if (!ok) fields.forEach((x) => { x.dataset.typed = ""; }); }
+}
+// `after` is for the button only, not if the page is left anyway
+function onSave(f, save, after) {
+  f.save = () => saving(f, save);
+  f.onsubmit = async (e) => { e.preventDefault(); if ((await f.save()) !== false && after) after(); };
+}
+// Drawing a page again after one of its forms was saved: call the result to get back what is typed in the others.
+function keepTyped() {
+  const like = (x, form) => [...form.elements].filter((y) => y.name === x.name);
+  const kept = typedIn().map((x) => ({ name: x.name, form: x.form.id, at: like(x, x.form).indexOf(x), value: x.value, checked: x.checked }));
+  return () => kept.forEach((k) => {
+    const form = document.getElementById(k.form), x = form && like(k, form)[k.at];
+    if (!x) return;
+    if (x.type === "checkbox") x.checked = k.checked; else x.value = k.value;
+    x.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+// Layra was updated while the page was open: the next click in the menu gets the new page.
+let version = null, updated = false, leaving = false;
+window.addEventListener("hashchange", async (e) => {
+  if (leaving) return;
+  const forms = [...new Set(typedIn().map((x) => x.form))];
+  if (forms.length && !$("#dlg").open) {
+    leaving = true;
+    const go = await dialog("Noch nicht gespeichert", `<p>Auf dieser Seite hast du etwas geändert, das noch nicht gespeichert ist.</p>`,
+      [{ label: "Zurück", value: "" }, { label: "Verwerfen", value: "drop" }, { label: "Speichern", cls: "primary", value: "save" }]);
+    let ok = !!go;
+    if (go === "save") { try { for (const f of forms) ok = ok && (await f.save()) !== false; } catch { ok = false; } }
+    leaving = false;
+    if (!ok) return history.replaceState(null, "", new URL(e.oldURL).hash || "#overview");
+    forget(typedIn());
+  }
+  if (updated) return location.reload();
+  page++; route();
+});
+// The same for closing the window. A link to a file does not close it.
+let fileAt = 0;
+document.addEventListener("click", (e) => { if (e.target.closest?.('a[href^="/api/"]')) fileAt = Date.now(); }, true);
+window.addEventListener("beforeunload", (e) => { if (typedIn().length && Date.now() - fileAt > 1000) e.preventDefault(); });
+// Keeps the page current: never two rounds at once, none in a hidden tab. A failed round is tried
+// again, after the second one the page says how old it is.
 function keepFresh(ms, fn) {
-  let runs = false;
+  let runs = false, failed = 0, last = new Date();
   clearInterval(timer);
-  timer = setInterval(async () => {
+  const mine = timer = setInterval(async () => {
     if (runs || document.hidden) return;
     runs = true;
-    try { await fn(); } catch { /* the next round tries again */ } finally { runs = false; }
+    try { await fn(); failed = 0; last = new Date(); } catch { failed++; } finally { runs = false; }
+    if (timer === mine) stale(failed > 1 && last);
   }, ms);
+}
+function stale(since) {
+  const s = $("#stale");
+  s.hidden = !since;
+  if (since) s.textContent = `Layra antwortet nicht. Stand ${since.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })} Uhr`;
 }
 // in the background: no message if it fails
 const quiet = (path) => fetch("/api" + path).then((r) => (r.ok ? r.json() : Promise.reject(new Error(r.statusText))));
@@ -745,7 +805,10 @@ let todoAsk = null, todoAt = 0;
 function loadTodo() {
   if (!todoAsk || Date.now() - todoAt > 1500) {
     todoAt = Date.now();
-    todoAsk = quiet("/todo").then((r) => { showTodoCount(r.todo); showInbox(r.inbox); return r.todo; });
+    todoAsk = quiet("/todo").then((r) => {
+      updated = version !== null && r.version !== version; version ??= r.version;
+      showTodoCount(r.todo); showInbox(r.inbox); return r.todo;
+    });
     todoAsk.catch(() => {});
   }
   return todoAsk;
@@ -963,23 +1026,22 @@ function spoolOptions(selected, filterType, forSlot = false) {
 
 views.printers = async () => {
   const view = $("#view");
-  const render = async () => {
-    const [ov, st, jobs, dry] = await Promise.all([api("/overview"), loadSpools(), api("/jobs?limit=500"), loadDryers().catch(() => ({ dryers: [] }))]);
-    ovCache = ov;
+  let shown = "";
+  const render = async (get = api) => {
+    const [ov, st, dry] = await Promise.all([get("/overview"), get("/spools"), get("/dryers").catch(() => dryerData || { dryers: [] })]);
+    ovCache = ov; spoolCache = st.spools; dryerData = dry;
     if (location.hash !== "#printers") return;
     if (document.activeElement && document.activeElement.tagName === "SELECT" && view.contains(document.activeElement)) return;
     const box = $("#ovlive"); if (!box) return;
-    const now = new Date();
-    const month = jobs.jobs.filter((j) => { const d = new Date(j.started); return d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear(); });
     const s = st.summary, low = st.spools.filter((x) => x.low && !x.archived).sort((a, b) => a.remaining_g - b.remaining_g);
-    box.innerHTML = `
+    const html = `
       <div class="tiles">
         <div class="tile"><div class="k">Spulen im Lager</div><div class="v">${s.count}</div></div>
         <div class="tile"><div class="k">Filament verfügbar</div><div class="v">${grams(s.remaining_g)}</div></div>
         <div class="tile"><div class="k">Wert des Filaments</div><div class="v">${eur(s.value)}</div></div>
         <div class="tile"><div class="k">Fast leer</div><div class="v" style="color:${s.low ? "var(--warn)" : "inherit"}">${s.low}</div></div>
-        <div class="tile"><div class="k">Drucke diesen Monat</div><div class="v">${month.length}</div></div>
-        <div class="tile"><div class="k">Kosten diesen Monat</div><div class="v">${eur(month.reduce((a, j) => a + j.cost.total, 0))}</div></div>
+        <div class="tile"><div class="k">Drucke diesen Monat</div><div class="v">${ov.month.prints}</div></div>
+        <div class="tile"><div class="k">Kosten diesen Monat</div><div class="v">${eur(ov.month.cost)}</div></div>
       </div>
       ${low.length ? `<div class="card" id="lowspools" style="margin-bottom:16px"><div class="row" style="flex-wrap:wrap;gap:8px 16px"><strong>Fast leere Spulen</strong>
         ${low.map((x) => `<span class="small row" style="gap:6px"><span class="sw" style="background:${esc(x.color_hex)}"></span>${esc(x.label)} ${x.remaining_g < 0.5 ? lowBadge(x) : `<strong>${grams(x.remaining_g)}</strong>`}</span>`).join("")}
@@ -987,7 +1049,10 @@ views.printers = async () => {
       ${ov.printers.length ? `<div class="printers">${printerCards(ov.printers)}</div>`
         : `<div class="card empty">Noch kein Drucker gesehen.<br><span class="small">Layra wartet auf Nachrichten von snapmaker2mqtt – prüfe die MQTT-Einstellungen in <code>config.yml</code>.</span></div>`}
       ${dry.dryers.length ? `<div class="printers" style="margin-top:16px">${dry.dryers.map((d) => `<a href="#dryers" style="color:inherit;text-decoration:none">${dryerCard(d, false)}</a>`).join("")}</div>` : ""}`;
+    if (html === shown) return;
+    box.innerHTML = shown = html;
     view.querySelectorAll("select[data-assign]").forEach((sel) => sel.addEventListener("change", async () => {
+      shown = ""; // the page shows something else now
       const [printer, th] = sel.dataset.assign.split("|");
       const r = await api("/assign", { method: "POST", body: { printer, toolhead: +th, spool_id: sel.value ? +sel.value : null } });
       toast(r && r.backfilled_g > 0 ? `Zuordnung gespeichert · ${grams(r.backfilled_g)} nachgebucht` : "Zuordnung gespeichert"); render();
@@ -997,7 +1062,7 @@ views.printers = async () => {
   todoCard($("#ovtodo"), true);
   await render();
   let round = 0;
-  timer = setInterval(() => { render().catch(() => {}); if (++round % 10 === 0) todoCard($("#ovtodo"), true); }, 3000);
+  keepFresh(3000, async () => { if (++round % 10 === 0) todoCard($("#ovtodo"), true); await render(quiet); });
 };
 
 // Two single-toolhead printers in a row are paired next to bigger ones (.pstack).
@@ -2168,8 +2233,7 @@ views.models = async () => {
 };
 
 async function modelDialog(m, categories = []) {
-  const [{ jobs }, { products }] = await Promise.all([api("/jobs?limit=5000"), api("/products")]);
-  const prints = jobs.filter((j) => j.model_id === m.id);
+  const [{ jobs: prints }, { products }] = await Promise.all([api(`/jobs?model=${m.id}&limit=12`), api("/products")]);
   const prods = products.filter((p) => !p.archived);
   const p = dialog(m.name, `<div class="grid" style="grid-template-columns:minmax(0,320px) minmax(0,1fr);gap:18px;align-items:start" id="mdgrid">
       <div>${m.has_preview ? `<a href="/api/models/${m.id}/preview" target="_blank" rel="noopener">${modelImg(m, "mbig")}</a>` : `<div class="mbig" style="display:flex;align-items:center;justify-content:center" class="muted small">keine Vorschau</div>`}
@@ -2187,9 +2251,9 @@ async function modelDialog(m, categories = []) {
           ${prods.length ? `<select id="mprod" style="max-width:220px"><option value="">Als 3D-Modell für Artikel …</option>${prods.map((x) => `<option value="${x.id}">${esc(x.name)}${x.model && x.model.library_id === m.id ? " ✓" : ""}</option>`).join("")}</select>` : ""}
         </div>
         ${m.products.length ? `<div class="small"><span class="muted">Artikel mit diesem Modell:</span> ${m.products.map((x) => esc(x.name)).join(", ")}</div>` : ""}
-        <div><h3 style="margin:8px 0 4px">Drucke${prints.length ? ` (${prints.length})` : ""}</h3>
-          ${prints.length ? `<table class="nostack"><tbody>${prints.slice(0, 12).map((j) => `<tr><td class="small">${dt(j.started)}</td><td class="small">${esc(j.printer_name)}</td><td class="small">${badge(statusBadge, j.status)}</td><td class="num small">${grams(j.grams)}</td><td class="num small">${eur(j.cost.total)}</td></tr>`).join("")}</tbody></table>
-            ${prints.length > 12 ? `<div class="small muted">… und ${prints.length - 12} weitere unter Drucke</div>` : ""}
+        <div><h3 style="margin:8px 0 4px">Drucke${m.prints ? ` (${m.prints})` : ""}</h3>
+          ${prints.length ? `<table class="nostack"><tbody>${prints.map((j) => `<tr><td class="small">${dt(j.started)}</td><td class="small">${esc(j.printer_name)}</td><td class="small">${badge(statusBadge, j.status)}</td><td class="num small">${grams(j.grams)}</td><td class="num small">${eur(j.cost.total)}</td></tr>`).join("")}</tbody></table>
+            ${m.prints > prints.length ? `<div class="small muted">… und ${m.prints - prints.length} weitere unter Drucke</div>` : ""}
             <div class="small muted" style="margin-top:4px">Ø ${grams(m.avg_grams)} Filament · Ø ${eur(m.avg_cost)} Kosten pro Druck</div>`
           : `<div class="small muted">Noch keine Drucke verknüpft. Drucke mit demselben Dateinamen werden automatisch zugeordnet, sonst unter Drucke → Modell.</div>`}</div>
       </div></div>`,
@@ -3301,7 +3365,7 @@ function flowPanel(c, s) {
       b = done ? (main ? "" : act("reprint", "Doch drucken", "ghost")) : act("ok", main ? "Alles geholt" : "Geholt", "primary") + (main ? "" : act("reprint", "Nicht da, stattdessen drucken", "ghost"));
       break;
     case "drucken": {
-      const free = c.jobs.filter((j) => !j.order_id && !j.archived && !j.private).slice(0, 40);
+      const free = c.jobs.slice(0, 40);
       const known = o.calcs.some((x) => x.files.length), models = ["open", "problem"].includes(s.state) ? modelLinks(o, known) : "";
       main = `${known ? "" : models}${calcLines(o)}${["open", "problem"].includes(s.state) ? spoolLines(o) : ""}${known ? models : ""}${printLines(o)}${free.length ? `<label class="f" style="max-width:460px">Druck von Hand zuordnen<select id="fjob"><option value="">Druck auswählen …</option>${free.map((j) => `<option value="${j.id}">${esc(jobName(j))}${j.status === "running" ? " · läuft" : ""}</option>`).join("")}</select></label>` : ""}${free.length > 1 ? `<div><button type="button" class="ghost small" id="fjobs">Mehrere Drucke zuordnen …</button></div>` : ""}`;
       b = done ? act("reprint", "Nochmal drucken", "ghost") : act("ok", "Ist gedruckt", s.state === "open" ? "primary" : "");
@@ -3502,21 +3566,19 @@ function bindLabels(card) {
 
 views.order = async (id) => {
   const view = $("#view");
-  const [o, jobs, { customers }, { products }, { methods: ships }] = await Promise.all([api(`/orders/${id}`), api("/jobs?limit=300"), api("/customers"), api("/products"), api("/shipping-methods")]);
+  const [o, jobs, { customers }, { products }, { methods: ships }] = await Promise.all([api(`/orders/${id}`), api("/jobs?free=true&limit=200"), api("/customers"), api("/products"), api("/shipping-methods")]);
   const ord = o.order;
-  const canLink = jobs.jobs.filter((j) => !j.order_id && !j.archived && !j.private);
-  const free = canLink.filter((j) => j.status !== "running");
+  const canLink = jobs.jobs, free = canLink.filter((j) => j.status !== "running");
   const inFlow = (key) => o.flow.steps.some((s) => s.key === key);
   // a part that is made for this order: the slicer's values belong to it
   const made = o.positions.find((p) => !isShipping(p.item) && !p.item.discount && !p.item.product_id);
-  let dirty = false;
-  const save = async () => {
+  const dirty = () => typedIn($("#of")).length > 0;
+  const save = () => saving($("#of"), () => {
     const f = $("#of").elements;
     const body = { title: f.title.value, customer_name: f.customer_name.value, customer_address: f.customer_address.value, customer_email: f.customer_email.value, status: f.status.value, note: f.note.value };
-    dirty = false;
-    try { return await api(`/orders/${id}`, { method: "PUT", body }); } catch (e) { dirty = true; throw e; }
-  };
-  const flow = { o, ships, jobs: jobs.jobs, calcItem: made && made.item.id, flush: async () => { if (dirty) await save(); } };
+    return api(`/orders/${id}`, { method: "PUT", body });
+  });
+  const flow = { o, ships, jobs: canLink, calcItem: made && made.item.id, flush: async () => { if (dirty()) await save(); } };
   typed = { page, save: flow.flush };
   view.innerHTML = `
     <div class="head"><div class="row"><a href="#orders" class="small" style="text-decoration:none">← Aufträge</a><h2 style="margin-left:8px">Auftrag ${o.number}</h2>${badge(orderStatus, ord.status)}</div>
@@ -3593,7 +3655,7 @@ views.order = async (id) => {
     const r = await save();
     toast(r.ebay_ended ? "Auftrag gespeichert, eBay-Angebot beendet" : "Auftrag gespeichert"); route();
   };
-  $("#of").oninput = $("#of").onchange = () => { dirty = true; };
+  $("#of").save = save;
   bindFlow(flow);
   if ($("#omails")) bindMails($("#omails"), o.inbox, async () => { await flow.flush(); todoAt = 0; route(); });
   $("#jobpick").onchange = async (e) => {
@@ -3697,14 +3759,14 @@ views.order = async (id) => {
   view.querySelectorAll("[data-rm]").forEach((b) => (b.onclick = async () => { await api(`/items/${b.dataset.rm}`, { method: "DELETE" }); route(); }));
   $("#odel").onclick = async () => {
     if (!(await confirmDlg("Auftrag löschen?", `Auftrag ${o.number} wird mit Positionen, Dateien und Mails gelöscht${o.ebay && o.ebay.status === "aktiv" ? ", das eBay-Angebot wird beendet" : ""}. Die Drucke und bereits erstellte Rechnungen bleiben erhalten.`))) return;
-    await api(`/orders/${id}`, { method: "DELETE" }); location.hash = "#orders";
+    await api(`/orders/${id}`, { method: "DELETE" }); forget(typedIn()); location.hash = "#orders";
   };
   $("#oinv").onclick = () => invoiceDialog(o, flow.flush);
   // bought, printed, shipped: show it without a reload, but never while something is being typed
   const mark = (x) => JSON.stringify([x.order.status, x.flow.steps.map((s) => [s.key, s.state, s.hint]), x.flow.prints.map((p) => p.status), x.flow.mail && [x.flow.mail.kind, x.flow.mail.status], x.mails.length, x.inbox.map((m) => [m.id, m.seen]), x.ebay && x.ebay.status]);
   const seen = mark(o);
   keepFresh(15000, async () => {
-    const busy = () => dirty || $("#dlg").open || /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName);
+    const busy = () => dirty() || $("#dlg").open || /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName);
     if (busy()) return;
     const now = await quiet(`/orders/${id}`);
     if (!busy() && location.hash === `#order-${id}` && mark(now) !== seen) route();
@@ -5494,6 +5556,7 @@ views.settings = async () => {
   const c = comp.company;
   const cf = (k, label, ph = "", wide = false) => `<label class="f"${wide ? ' style="grid-column:1/-1"' : ""}>${label}<input name="${k}" value="${esc(c[k] ?? "")}" placeholder="${esc(ph)}"></label>`;
   const field = (k, label, unit, step = "0.01") => `<label class="f">${label} (${unit})<input type="number" min="0" step="${step}" name="${k}" value="${s[k]}"></label>`;
+  const back = keepTyped();
   view.innerHTML = `
     <div class="head"><h2>Einstellungen</h2></div>
     <div class="grid">
@@ -5838,42 +5901,41 @@ views.settings = async () => {
         <div class="row" style="margin-top:12px"><span class="spacer"></span><button type="button" class="danger" id="resetbtn">Daten zurücksetzen…</button></div>
       </div>
     </div>`;
-  $("#cf").onsubmit = async (e) => {
-    e.preventDefault();
+  onSave($("#cf"), async () => {
     const o = { ...c };
-    for (const el of e.target.elements) {
+    for (const el of $("#cf").elements) {
       if (!el.name) continue;
       o[el.name] = el.type === "checkbox" ? el.checked : el.type === "number" ? +el.value : el.value;
     }
     await api("/company", { method: "PUT", body: o }); toast("Firmendaten gespeichert");
-  };
-  $("#autof").onsubmit = async (e) => {
-    e.preventDefault();
+  });
+  onSave($("#autof"), async () => {
     const o = { ...au };
-    for (const el of e.target.elements) { if (el.name) o[el.name] = el.type === "checkbox" ? el.checked : Math.max(0, Math.round(+el.value || 0)); }
+    for (const el of $("#autof").elements) { if (el.name) o[el.name] = el.type === "checkbox" ? el.checked : Math.max(0, Math.round(+el.value || 0)); }
     await api("/automation", { method: "PUT", body: o }); toast("Automatik gespeichert");
-  };
+  });
   const bkBody = () => {
     const o = {};
     for (const el of $("#bkf").elements) { if (!el.name) continue; o[el.name] = el.type === "checkbox" ? el.checked : el.type === "number" || el.name === "interval_hours" ? +el.value : el.value.trim(); }
     return o;
   };
-  $("#bkf").onsubmit = async (e) => { e.preventDefault(); await api("/backup-settings", { method: "PUT", body: bkBody() }); toast("Backup-Einstellungen gespeichert"); loadStatus(); views.settings(); };
+  const saveBackup = () => api("/backup-settings", { method: "PUT", body: bkBody() });
+  onSave($("#bkf"), async () => { await saveBackup(); toast("Backup-Einstellungen gespeichert"); }, () => { loadStatus(); views.settings(); });
   $("#bkdav").onclick = async () => { await api("/backup-webdav-test", { method: "POST", body: bkBody() }); toast("WebDAV-Ordner erreichbar, Testdatei geschrieben"); };
   $("#bknow").onclick = async () => {
-    await api("/backup-settings", { method: "PUT", body: bkBody() });
+    await saving($("#bkf"), saveBackup);
     try { const r = await api("/backups", { method: "POST" }); toast(r.state.remote_error ? "Backup gespeichert, aber die externe Kopie ging nicht" : `Backup gespeichert (${size(r.file.size)})`, !!r.state.remote_error); }
     finally { loadStatus(); views.settings(); }
   };
   view.querySelectorAll("[data-bkget]").forEach((a) => (a.onclick = async (e) => {
-    e.preventDefault(); await api("/auth/confirm"); if (homeApp) openFile(a.href); else location.href = a.href;
+    e.preventDefault(); await api("/auth/confirm"); if (homeApp) openFile(a.href); else { fileAt = Date.now(); location.href = a.href; }
   }));
   const bkRestore = async (what, upload) => {
     await api("/auth/confirm");
     if (!(await confirmDlg("Backup einspielen?", `Alle Daten in Layra werden durch den Stand von ${what} ersetzt. Alles, was danach dazukam, ist dann weg. Layra sichert den jetzigen Stand vorher als eigenes Backup, du kannst also zurück.`, "Einspielen"))) return;
     const r = await upload();
     await dialog("Backup eingespielt", `<p>Layra arbeitet jetzt mit dem Stand von ${what}.</p><p class="muted small">Der vorherige Stand liegt als <code>${esc(r.safety)}</code> bei den Backups. Falls du abgemeldet wirst: das Backup enthält die Benutzer von damals, melde dich mit dem damaligen Passwort an. Auch die Zwei-Faktor-Anmeldung ist auf dem Stand von damals, sieh unter Einstellungen → Benutzer nach.</p>`, [{ label: "OK", cls: "primary" }]);
-    location.reload();
+    forget(typedIn()); location.reload();
   };
   view.querySelectorAll("[data-bkres]").forEach((b) => (b.onclick = () => {
     const f = bk.files.find((x) => x.name === b.dataset.bkres);
@@ -5924,30 +5986,31 @@ views.settings = async () => {
     await dialog("Daten zurückgesetzt", `<p>Die ausgewählten Daten sind gelöscht, deine Einstellungen sind noch da.</p>
       ${done.left.length ? `<p>Diese Angebote ließen sich nicht beenden. Bitte beende sie selbst:</p><ul>${done.left.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
       <p class="muted small">Der vorherige Stand liegt als <code>${esc(done.backup)}</code> bei den Backups.</p>`, [{ label: "OK", cls: "primary" }]);
-    location.reload();
+    forget(typedIn()); location.reload();
   };
   const mailBody = () => {
     const o = { ...ml };
     for (const el of $("#mailf").elements) { if (!el.name) continue; o[el.name] = el.type === "checkbox" ? el.checked : el.type === "number" ? +el.value : el.value.trim(); }
     return o;
   };
-  $("#mailf").onsubmit = async (e) => { e.preventDefault(); await api("/mail-settings", { method: "PUT", body: mailBody() }); toast("E-Mail-Einstellungen gespeichert"); views.settings(); };
+  const saveMail = () => api("/mail-settings", { method: "PUT", body: mailBody() });
+  onSave($("#mailf"), async () => { await saveMail(); toast("E-Mail-Einstellungen gespeichert"); }, () => views.settings());
   $("#imaptest").onclick = async () => {
     if (!$("#mailf").elements.imap_host.value.trim()) { toast("Trag zuerst den IMAP-Server ein", true); return; }
-    await api("/mail-settings", { method: "PUT", body: mailBody() });
+    await saving($("#mailf"), saveMail);
     const { found } = await api("/inbox/fetch", { method: "POST" });
     todoAt = 0; loadTodo().catch(() => {});
     toast(`Das Postfach ist verbunden, ${found === 1 ? "eine neue E-Mail" : found ? `${found} neue E-Mails` : "nichts Neues"}`, false, 4000);
   };
   $("#remindnow").onclick = async () => {
-    await api("/mail-settings", { method: "PUT", body: mailBody() });
+    await saving($("#mailf"), saveMail);
     const { points } = await api("/reminder", { method: "POST" });
     toast(points ? `Erinnerung mit ${points === 1 ? "einem Punkt" : `${points} Punkten`} ist raus` : "Gerade wartet nichts auf dich, es ging keine Mail raus");
   };
   $("#mailtest").onclick = () => dialog("Testmail senden", `<p class="muted">Speichert die Einstellungen und schickt eine Testmail.</p><label class="f">An<input type="email" name="to" required value="${esc(ml.owner_email || ml.from_email)}"></label>`,
     [{ label: "Abbrechen" }, { label: "Senden", cls: "primary", submit: true, action: async () => {
       const to = $("#dlgForm").elements.to.value;
-      await api("/mail-settings", { method: "PUT", body: mailBody() });
+      await saving($("#mailf"), saveMail);
       await api("/mail-test", { method: "POST", body: { to } }); toast("Testmail gesendet");
     }}]);
   const saveShop = async (token) => {
@@ -5958,7 +6021,7 @@ views.settings = async () => {
     o.qualities = shop.qualities.map((q, i) => { const tr = view.querySelector(`tr[data-q="${i}"]`); return { ...q, name: $("[name=name]", tr).value, name_en: $("[name=name_en]", tr).value, layer_mm: +$("[name=layer_mm]", tr).value, infill_pct: +$("[name=infill_pct]", tr).value, speed_g_h: +$("[name=speed_g_h]", tr).value, learn: $("[name=learn]", tr).checked }; });
     await api("/shop-settings", { method: "PUT", body: o });
   };
-  $("#shopf").onsubmit = async (e) => { e.preventDefault(); await saveShop(); toast("Shop-Einstellungen gespeichert"); loadStatus(true); };
+  onSave($("#shopf"), async () => { await saveShop(); toast("Shop-Einstellungen gespeichert"); }, () => loadStatus(true));
   // category for custom prints and what eBay requires in it
   const ebCategory = async () => {
     const r = await api("/ebay/specifics", { method: "POST", body: { category_id: $("#ebayf").elements.category_id.value } });
@@ -6003,9 +6066,10 @@ views.settings = async () => {
   };
   for (const k of ["fee_transaction", "fee_payment_percent", "fee_payment_fixed", "fee_listing", "fee_regulatory", "fee_vat"]) $("#etsyf").elements[k].oninput = etFeeEx;
   etFeeEx();
-  $("#etsyf").onsubmit = async (e) => { e.preventDefault(); await api("/etsy-settings", { method: "PUT", body: etsyBody() }); toast("Etsy-Einstellungen gespeichert"); loadStatus(true); views.settings(); };
+  const saveEtsy = () => api("/etsy-settings", { method: "PUT", body: etsyBody() });
+  onSave($("#etsyf"), async () => { await saveEtsy(); toast("Etsy-Einstellungen gespeichert"); }, () => { loadStatus(true); views.settings(); });
   if ($("#etconn")) $("#etconn").onclick = async () => {
-    await api("/etsy-settings", { method: "PUT", body: etsyBody() });
+    await saving($("#etsyf"), saveEtsy);
     const { url } = await api("/etsy/consent");
     window.open(url, "_blank");
     dialog("Mit Etsy verbinden", `<p>Im neuen Tab meldest du dich bei Etsy an und erlaubst Layra den Zugriff auf deinen Shop.</p>
@@ -6052,12 +6116,11 @@ views.settings = async () => {
     q.onkeydown = (ev) => { if (ev.key === "Enter") ev.preventDefault(); };
     q.focus();
   };
-  $("#aif").onsubmit = async (e) => {
-    e.preventDefault();
+  onSave($("#aif"), async () => {
     const o = {};
     for (const el of $("#aif").elements) { if (!el.name) continue; o[el.name] = el.type === "checkbox" ? el.checked : el.name.endsWith("prompt") ? el.value : el.value.trim(); }
-    await api("/ai-settings", { method: "PUT", body: o }); toast("KI-Einstellungen gespeichert"); views.settings();
-  };
+    await api("/ai-settings", { method: "PUT", body: o }); toast("KI-Einstellungen gespeichert");
+  }, () => views.settings());
   $("#aif").elements.provider.onchange = (e) => {
     const p = e.target.value, f = $("#aif").elements;
     f.model.placeholder = "leer = " + (ai.default_models[p] || ai.default_models.openai);
@@ -6086,10 +6149,10 @@ views.settings = async () => {
     eb.sandbox = o.sandbox;
     return true;
   };
-  $("#ebayf").onsubmit = async (e) => { e.preventDefault(); if (!(await saveEbay())) return; toast("eBay-Einstellungen gespeichert"); loadStatus(true); views.settings(); };
+  onSave($("#ebayf"), async () => { if (!(await saveEbay())) return false; toast("eBay-Einstellungen gespeichert"); }, () => { loadStatus(true); views.settings(); });
   view.querySelectorAll("#ebayf [data-copy]").forEach((el) => el.onclick = async () => { el.select(); try { await navigator.clipboard.writeText(el.value); toast("Kopiert"); } catch { toast("Markiert, jetzt mit Strg+C kopieren"); } });
   if ($("#ebconn")) $("#ebconn").onclick = async () => {
-    if (!(await saveEbay())) return;
+    if (!(await saving($("#ebayf"), saveEbay))) return;
     const { url } = await api("/ebay/consent");
     window.open(url, "_blank");
     dialog("Mit eBay verbinden", `<p>Im neuen Tab meldest du dich bei eBay an und bestätigst den Zugriff. Danach landest du auf der Seite, die bei deinem RuName hinterlegt ist.</p>
@@ -6186,11 +6249,10 @@ views.settings = async () => {
     } catch (err) { toast("Logo: " + err.message, true); }
   };
   if ($("#logoDel")) $("#logoDel").onclick = async () => { await api("/company/logo", { method: "DELETE" }); views.settings(); };
-  $("#sf").onsubmit = async (e) => {
-    e.preventDefault();
-    const o = {}; for (const el of e.target.elements) if (el.name) o[el.name] = +el.value;
+  onSave($("#sf"), async () => {
+    const o = {}; for (const el of $("#sf").elements) if (el.name) o[el.name] = +el.value;
     await api("/settings", { method: "PUT", body: o }); toast("Einstellungen gespeichert");
-  };
+  });
   view.querySelectorAll("[data-pmove]").forEach((b) => (b.onclick = async () => {
     const names = printers.map((p) => p.name), i = names.indexOf(b.closest("tr").dataset.p), j = i + +b.dataset.pmove;
     if (j < 0 || j >= names.length) return;
@@ -6232,6 +6294,7 @@ views.settings = async () => {
     const name = $("#mn").value.trim(); if (!name) return;
     await api("/materials", { method: "PUT", body: { name, density: +$("#md").value, heater: $("#mheat").checked || null } }); views.settings();
   };
+  back();
 };
 
 // Converts any browser-readable image to a PNG (max 1200 px, transparent → white), optionally grayscale.

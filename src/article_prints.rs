@@ -3,6 +3,7 @@
 //! orders that wait for the article and then on stock.
 
 use crate::db::{Db, DbResult, Job};
+use crate::many::{Of, IN_LIST};
 use crate::inventory::Move;
 use crate::item_calc::ItemCalc;
 use crate::orders::Product;
@@ -36,9 +37,8 @@ const ASK_DAYS: i64 = 3;
 impl Db {
     /// Calculation of one print of the article; its quantity is the pieces the print gives.
     pub fn product_calc(&self, id: i64) -> DbResult<Option<ItemCalc>> {
-        let raw: Option<String> =
-            self.c().query_row("SELECT calc FROM products WHERE id = ?1", params![id], |r| r.get(0)).optional().map_err(err)?;
-        Ok(raw.filter(|s| !s.is_empty()).and_then(|s| serde_json::from_str(&s).ok()))
+        let raw: Vec<String> = self.select_of(Of::Product, "product_calc", id, &format!("SELECT calc, id FROM products WHERE id {IN_LIST}"), |r| r.get(0))?;
+        Ok(raw.first().filter(|s| !s.is_empty()).and_then(|s| serde_json::from_str(s).ok()))
     }
 
     pub fn set_product_calc(&self, id: i64, c: &ItemCalc) -> DbResult<()> {
@@ -108,24 +108,16 @@ pub fn articles_of(db: &Db, model: Option<i64>, filename: &str, strict: bool) ->
         return Ok(list.into_iter().map(|p| p.0).collect());
     }
     let print = words(filename);
-    let rows = db
-        .c()
-        .query_all("SELECT p.id, p.name, p.calc, COALESCE(m.name, '') FROM products p LEFT JOIN product_models m ON m.product_id = p.id", [])
-        .map_err(err)?;
     let mut best: (usize, Vec<i64>) = (0, Vec::new());
-    for r in &rows {
-        let id: i64 = r.get(0).map_err(err)?;
-        let calc: String = r.get(2).map_err(err)?;
-        let mut names = serde_json::from_str::<ItemCalc>(&calc).map(|c| c.files).unwrap_or_default();
-        names.push(r.get(3).map_err(err)?);
-        names.push(r.get(1).map_err(err)?);
-        let variants = if strict { variant_words(db, id)? } else { Vec::new() };
-        let fits = |name: &String| {
+    for (id, names) in article_names(db)? {
+        let mut score = 0;
+        for name in names.iter().filter(|n| same_file(&print, n)) {
             let n = words(name).len();
-            let rest = print.get(n..).unwrap_or(&[]);
-            (same_file(&print, name) && (!strict || rest.iter().all(|w| is_addition(w) || variants.contains(w)))).then_some(n)
-        };
-        let score = names.iter().filter_map(fits).max().unwrap_or(0);
+            let rest: Vec<&String> = print.iter().skip(n).filter(|w| strict && !is_addition(w)).collect();
+            if rest.is_empty() || variant_words(db, id).map(|v| rest.iter().all(|w| v.contains(w)))? {
+                score = score.max(n);
+            }
+        }
         if score > best.0 {
             best = (score, vec![id]);
         } else if score > 0 && score == best.0 {
@@ -133,6 +125,19 @@ pub fn articles_of(db: &Db, model: Option<i64>, filename: &str, strict: bool) ->
         }
     }
     Ok(best.1)
+}
+
+/// Every article with the names its prints may have: its sliced files, its 3D model, itself.
+fn article_names(db: &Db) -> DbResult<Vec<(i64, Vec<String>)>> {
+    db.once("article_names", "", || {
+        let sql = "SELECT p.id, p.name, p.calc, COALESCE(m.name, '') FROM products p LEFT JOIN product_models m ON m.product_id = p.id";
+        let row = |r: &crate::sql::Row| -> crate::sql::Result<_> {
+            let mut names = serde_json::from_str::<ItemCalc>(&r.get::<_, String>(2)?).map(|c| c.files).unwrap_or_default();
+            names.extend([r.get(3)?, r.get(1)?]);
+            Ok((r.get(0)?, names))
+        };
+        db.c().query_all(sql, []).map_err(err)?.iter().map(|r| row(r).map_err(err)).collect()
+    })
 }
 
 fn variant_words(db: &Db, product_id: i64) -> DbResult<Vec<String>> {
@@ -168,10 +173,11 @@ fn variant_of(db: &Db, product_id: i64, job: &Job) -> DbResult<Option<i64>> {
 
 /// The article a print is of, if there is exactly one.
 fn only_article(db: &Db, job: &Job) -> DbResult<Option<Product>> {
-    let model = db.job_models()?.get(&job.id).copied();
-    let ids = articles_of(db, model, &job.filename, true)?;
-    let mut list = db.products()?.into_iter().filter(|p| ids.contains(&p.id) && !p.archived);
-    Ok(list.next().filter(|p| list.next().is_none() && p.print_pieces > 0))
+    let mut list = Vec::new();
+    for id in articles_of(db, db.job_model(job.id)?, &job.filename, true)? {
+        list.extend(db.product(id)?.filter(|p| !p.archived));
+    }
+    Ok(list.pop().filter(|p| list.is_empty() && p.print_pieces > 0))
 }
 
 /// What a finished print means for the stock.
@@ -194,8 +200,7 @@ fn left_from(db: &Db, job: &Job) -> DbResult<Option<Booking>> {
         return Ok(Some(Booking { article: (p.id, variant), pieces: p.print_pieces, order: None }));
     };
     let crate::workflow::Printed { needed, prints } = crate::workflow::printed_for(db, order)?;
-    let models = db.job_models()?;
-    let of = |job: i64, file: &str| articles_of(db, models.get(&job).copied(), file, false);
+    let of = |job: i64, file: &str| articles_of(db, db.job_model(job)?, file, false);
     let mut fits: Vec<Ware> = Vec::new();
     for a in of(job.id, &job.filename)? {
         fits.extend(needed.iter().map(|n| n.0).filter(|n| n.0 == a));
@@ -383,17 +388,16 @@ pub fn unsorted(db: &Db) -> DbResult<Vec<Unsorted>> {
             params![since],
         )
         .map_err(err)?;
-    let mut out = Vec::new();
-    for r in &rows {
-        let Some(job) = db.job(r.get(0).map_err(err)?)? else { continue };
-        let Some(article) = only_article(db, &job)? else { continue };
+    let one = |id: i64| -> DbResult<Option<Unsorted>> {
+        let Some(job) = db.job(id)? else { return Ok(None) };
+        let Some(article) = only_article(db, &job)? else { return Ok(None) };
         let good = job.status == "finished";
         // a good print of a clear article was booked when it ended
-        if !good || (db.has_variants(article.id) && variant_of(db, article.id, &job)?.is_none()) {
-            out.push(Unsorted { job, article, good });
-        }
-    }
-    Ok(out)
+        let ask = !good || (db.has_variants(article.id) && variant_of(db, article.id, &job)?.is_none());
+        Ok(ask.then_some(Unsorted { job, article, good }))
+    };
+    let ids = rows.iter().map(|r| r.get(0).map_err(err)).collect::<DbResult<Vec<i64>>>()?;
+    db.many(&[], || ids.into_iter().filter_map(|id| one(id).transpose()).collect())
 }
 
 #[derive(serde::Serialize)]
@@ -506,12 +510,10 @@ pub fn from_files(db: &Db, files: &[(String, Sliced)], mode: &str) -> DbResult<O
 
 /// Articles that are being printed right now.
 pub fn printing(db: &Db) -> DbResult<Vec<i64>> {
-    let models = db.job_models()?;
-    let rows = db.c().query_all("SELECT id, filename FROM jobs WHERE status = 'running'", []).map_err(err)?;
+    let rows = db.c().query_all("SELECT model_id, filename FROM jobs WHERE status = 'running'", []).map_err(err)?;
     let mut out = Vec::new();
     for r in &rows {
-        let (id, file): (i64, String) = (r.get(0).map_err(err)?, r.get(1).map_err(err)?);
-        out.extend(articles_of(db, models.get(&id).copied(), &file, true)?);
+        out.extend(articles_of(db, r.get(0).map_err(err)?, &r.get::<_, String>(1).map_err(err)?, true)?);
     }
     Ok(out)
 }

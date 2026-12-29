@@ -5,6 +5,7 @@
 //! inventory item and offer per variant, SKU LAYRA-P{article}-V{variant}.
 
 use crate::db::{Db, DbResult};
+use crate::many::{Of, IN_LIST};
 use crate::inventory::Move;
 use crate::sql::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
@@ -116,19 +117,13 @@ pub fn split_attrs(s: &str) -> Vec<String> {
 
 impl Db {
     pub fn variants(&self, product_id: i64) -> DbResult<Vec<Variant>> {
-        let c = self.c();
-        let mut st = c
-            .prepare(&format!("SELECT {COLS} FROM product_variants WHERE product_id = ?1 ORDER BY position, id"))
-            .map_err(err)?;
-        let rows = st.query_map(params![product_id], row).map_err(err)?;
-        rows.collect::<Result<_, _>>().map_err(err)
+        self.select_of(Of::Product, "variants", product_id, &format!("SELECT {COLS}, product_id FROM product_variants WHERE product_id {IN_LIST} ORDER BY position, id"), row)
     }
 
     pub fn variant(&self, id: i64) -> DbResult<Option<Variant>> {
-        self.c()
-            .query_row(&format!("SELECT {COLS} FROM product_variants WHERE id = ?1"), params![id], row)
-            .optional()
-            .map_err(err)
+        self.once("variant", &id.to_string(), || {
+            self.c().query_row(&format!("SELECT {COLS} FROM product_variants WHERE id = ?1"), params![id], row).optional().map_err(err)
+        })
     }
 
     pub fn has_variants(&self, product_id: i64) -> bool {
@@ -140,10 +135,8 @@ impl Db {
 
     /// What the variants of an article differ in, e.g. ["Farbe"].
     pub fn variant_attrs(&self, product_id: i64) -> Vec<String> {
-        self.c()
-            .query_row("SELECT variant_attrs FROM products WHERE id = ?1", params![product_id], |r| r.get::<_, String>(0))
-            .map(|s| split_attrs(&s))
-            .unwrap_or_default()
+        let found: DbResult<Vec<String>> = self.select_of(Of::Product, "variant_attrs", product_id, &format!("SELECT variant_attrs, id FROM products WHERE id {IN_LIST}"), |r| r.get(0));
+        found.ok().and_then(|f| f.first().map(|s| split_attrs(s))).unwrap_or_default()
     }
 
     /// Replaces the variants of an article with the given list: known ids are updated, new

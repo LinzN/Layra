@@ -262,6 +262,11 @@ impl Row {
         T::from_value(v).map_err(|e| Error::Sql(format!("Spalte {i}: {e}")))
     }
 
+    /// The id in the last column.
+    pub fn last_id(&self) -> Result<i64> {
+        self.get(self.values.len().saturating_sub(1))
+    }
+
     pub fn into_values(self) -> Vec<Value> {
         self.values
     }
@@ -321,18 +326,7 @@ impl Conn {
                 let mut rows = st.raw_query();
                 let mut out = Vec::new();
                 while let Some(r) = rows.next()? {
-                    let values = (0..n)
-                        .map(|i| {
-                            r.get_ref(i).map(|v| match v {
-                                rusqlite::types::ValueRef::Null => Value::Null,
-                                rusqlite::types::ValueRef::Integer(i) => Value::Int(i),
-                                rusqlite::types::ValueRef::Real(f) => Value::Real(f),
-                                rusqlite::types::ValueRef::Text(t) => Value::Text(String::from_utf8_lossy(t).into_owned()),
-                                rusqlite::types::ValueRef::Blob(b) => Value::Blob(b.to_vec()),
-                            })
-                        })
-                        .collect::<rusqlite::Result<Vec<_>>>()?;
-                    out.push(Row { values });
+                    out.push(sqlite_row(r, n)?);
                 }
                 Ok((out, 0))
             }
@@ -344,11 +338,13 @@ impl Conn {
         if self.is_postgres() && skip_on_pg(sql) {
             return Ok(0);
         }
+        crate::many::end();
         Ok(self.run(sql, params.values())?.1 as usize)
     }
 
     /// Several statements without parameters.
     pub fn execute_batch(&self, sql: &str) -> Result<()> {
+        crate::many::end();
         match self {
             Conn::Sqlite(c) => Ok(c.execute_batch(sql)?),
             Conn::Pg(p) => {
@@ -575,6 +571,12 @@ pub fn translate(sql: &str) -> String {
         s = t + " ON CONFLICT DO NOTHING";
     }
     s = scalar_minmax(&s);
+    // a list of ids as one parameter, see many.rs
+    const LIST: &str = " IN (SELECT value FROM json_each($";
+    while let Some(p) = s.find(LIST) {
+        let n: String = s[p + LIST.len()..].chars().take_while(char::is_ascii_digit).collect();
+        s.replace_range(p..p + LIST.len() + n.len() + "))".len(), &format!(" = ANY(string_to_array(btrim(${n}, '[]'), ',')::bigint[])"));
+    }
     let upper = s.to_ascii_uppercase();
     if upper.contains("CREATE TABLE") || upper.contains("ALTER TABLE") {
         s = ddl(&s);
@@ -995,6 +997,53 @@ fn numeric_from_sql(raw: &[u8]) -> std::result::Result<Value, BoxErr> {
     Ok(if scale == 0 && v.abs() < 9.0e15 { Value::Int(v.round() as i64) } else { Value::Real(v) })
 }
 
+fn sqlite_row(r: &rusqlite::Row, columns: usize) -> rusqlite::Result<Row> {
+    use rusqlite::types::ValueRef;
+    let value = |i| {
+        Ok(match r.get_ref(i)? {
+            ValueRef::Null => Value::Null,
+            ValueRef::Integer(i) => Value::Int(i),
+            ValueRef::Real(f) => Value::Real(f),
+            ValueRef::Text(t) => Value::Text(String::from_utf8_lossy(t).into_owned()),
+            ValueRef::Blob(b) => Value::Blob(b.to_vec()),
+        })
+    };
+    Ok(Row { values: (0..columns).map(value).collect::<rusqlite::Result<_>>()? })
+}
+
+impl Conn {
+    /// Every row of a table, one after the other: pictures and 3D files of a whole table together
+    /// may not fit into the memory. With PostgreSQL it takes an open transaction.
+    fn each_row(&self, table: &str, cols: &str, mut f: impl FnMut(Row) -> Result<()>) -> Result<()> {
+        let sql = format!("SELECT {cols} FROM {table}");
+        match self {
+            Conn::Sqlite(c) => {
+                let mut st = c.prepare(&sql)?;
+                let n = st.column_count();
+                let mut rows = st.query([])?;
+                while let Some(r) = rows.next()? {
+                    f(sqlite_row(r, n)?)?;
+                }
+                Ok(())
+            }
+            Conn::Pg(_) => {
+                self.execute_batch(&format!("DECLARE copy_{table} NO SCROLL CURSOR FOR {sql}"))?;
+                let mut count = 5;
+                loop {
+                    let rows = self.query_all(&format!("FETCH {count} FROM copy_{table}"), [])?;
+                    if rows.is_empty() {
+                        return self.execute_batch(&format!("CLOSE copy_{table}"));
+                    }
+                    // many at once only while they are short
+                    let long = rows.iter().flat_map(|r| &r.values).any(|v| matches!(v, Value::Blob(b) if b.len() > 10_000));
+                    rows.into_iter().try_for_each(&mut f)?;
+                    count = if long { 5 } else { 500 };
+                }
+            }
+        }
+    }
+}
+
 /// Copies all rows of every table that exists in both databases from `from` into `to`
 /// (the tables in `to` are emptied first). Used for the SQLite → PostgreSQL import and
 /// for backups/restores with PostgreSQL.
@@ -1020,11 +1069,11 @@ pub fn copy_all(from: &Conn, to: &mut Conn) -> Result<usize> {
             let list = cols.join(", ");
             let marks: Vec<String> = (1..=cols.len()).map(|i| format!("?{i}")).collect();
             let insert = format!("INSERT INTO {t} ({list}) VALUES ({})", marks.join(", "));
-            for row in from.query_all(&format!("SELECT {list} FROM {t}"), [])? {
-                let vals = row.into_values();
-                tx.execute(&insert, vals.as_slice())?;
+            from.each_row(t, &list, |row| {
+                tx.execute(&insert, row.into_values().as_slice())?;
                 total += 1;
-            }
+                Ok(())
+            })?;
             if tx.is_postgres() && cols.iter().any(|c| c == "id") {
                 // identity columns continue after the copied ids
                 let _ = tx.query_all(
@@ -1080,6 +1129,10 @@ mod tests {
         assert_eq!(translate("ALTER TABLE jobs ADD COLUMN heater_wh REAL NOT NULL DEFAULT 0"), "ALTER TABLE jobs ADD COLUMN heater_wh DOUBLE PRECISION NOT NULL DEFAULT 0");
         assert_eq!(translate("SELECT 'Größe ?' || ?1"), "SELECT 'Größe ?' || $1");
         assert_eq!(translate("SELECT id FROM u WHERE spool_id IS ?3"), "SELECT id FROM u WHERE spool_id IS NOT DISTINCT FROM $3");
+        assert_eq!(
+            translate(&format!("SELECT a FROM t WHERE id {} AND b = ?2", crate::many::IN_LIST)),
+            "SELECT a FROM t WHERE id = ANY(string_to_array(btrim($1, '[]'), ',')::bigint[]) AND b = $2"
+        );
     }
 
     #[test]

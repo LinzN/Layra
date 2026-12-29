@@ -5,8 +5,9 @@
 //! Etsy), with all its costs on the same day. What eBay takes for a running listing is counted
 //! on every day the listing was put online or went on for another month.
 
-use crate::db::{now, Db, DbResult};
+use crate::db::{now, Db, DbResult, Job};
 use crate::ebay::EbaySettings;
+use crate::many::Of;
 use crate::orders::{order_number, round2};
 use crate::sql::params;
 use chrono::{DateTime, Datelike, Days, Local, Months, NaiveDate, NaiveDateTime};
@@ -211,10 +212,12 @@ impl Db {
                 [],
             )
             .map_err(err)?;
+        let known = c.query_all("SELECT listing_id, name FROM ebay_listing_times WHERE ended = ''", []).map_err(err)?;
+        let known: HashMap<String, String> = known.iter().map(|r| Ok((r.get(0)?, r.get(1)?))).collect::<crate::sql::Result<_>>().map_err(err)?;
         let mut online = HashSet::new();
         for r in rows {
             let (id, status, name): (String, String, String) = (r.get(0usize).map_err(err)?, r.get(1usize).map_err(err)?, r.get(2usize).map_err(err)?);
-            if status == "aktiv" {
+            if status == "aktiv" && known.get(&id) != Some(&name) {
                 c.execute(
                     "INSERT INTO ebay_listing_times (listing_id, name, sandbox, started) VALUES (?1, ?2, ?3, ?4)
                      ON CONFLICT(listing_id) DO UPDATE SET name = excluded.name, ended = ''",
@@ -224,11 +227,8 @@ impl Db {
             }
             online.insert(id);
         }
-        for r in c.query_all("SELECT listing_id FROM ebay_listing_times WHERE ended = ''", []).map_err(err)? {
-            let id: String = r.get(0usize).map_err(err)?;
-            if !online.contains(&id) {
-                c.execute("UPDATE ebay_listing_times SET ended = ?2 WHERE listing_id = ?1", params![id, now()]).map_err(err)?;
-            }
+        for id in known.keys().filter(|id| !online.contains(*id)) {
+            c.execute("UPDATE ebay_listing_times SET ended = ?2 WHERE listing_id = ?1", params![id, now()]).map_err(err)?;
         }
         Ok(())
     }
@@ -260,21 +260,20 @@ impl Db {
             .map_err(err)?;
         let linked: HashMap<i64, i64> = self.job_orders()?.into_iter().collect();
         let stocked: HashSet<i64> = self.stocked_jobs()?.into_iter().map(|(j, _)| j).collect();
-        let mut out = Vec::new();
-        for j in self.jobs(u32::MAX >> 1)? {
-            if j.private || !matches!(j.status.as_str(), "cancelled" | "failed" | "interrupted") || sold.contains(&j.id) || stocked.contains(&j.id) {
-                continue;
-            }
-            // its cost is in the position of the order already
-            if linked.get(&j.id).map(|o| crate::workflow::prints_in_cost(self, *o)).transpose()?.unwrap_or(false) {
-                continue;
-            }
-            let Some(at) = local(&j.started) else { continue };
-            let filament = self.usages(j.id)?.iter().map(|u| u.cost).sum();
-            let cost = crate::web::cost_of(self, &j, filament, &settings).total;
-            out.push(Entry { kind: "fehldruck", date: at.date(), name: j.filename, amount: cost, order_id: None, estimated: false });
-        }
-        Ok(out)
+        let mut failed = self.failed_jobs()?;
+        failed.retain(|j| !sold.contains(&j.id) && !stocked.contains(&j.id));
+        // the cost of some is in the position of their order already
+        let orders: HashSet<i64> = failed.iter().filter_map(|j| linked.get(&j.id).copied()).collect();
+        let orders: Vec<i64> = orders.into_iter().collect();
+        let paid = self.many(&[(Of::Order, &orders)], || orders.iter().map(|o| crate::workflow::prints_in_cost(self, *o)).collect::<DbResult<Vec<bool>>>())?;
+        let paid: HashSet<i64> = orders.into_iter().zip(paid).filter(|o| o.1).map(|o| o.0).collect();
+        failed.retain(|j| linked.get(&j.id).is_none_or(|o| !paid.contains(o)));
+        let costs = crate::web::job_costs(self, &failed, &settings)?;
+        let entry = |(j, (_, cost)): (Job, (_, crate::calc::JobCost))| {
+            let date = local(&j.started)?.date();
+            Some(Entry { kind: "fehldruck", date, name: j.filename, amount: cost.total, order_id: None, estimated: false })
+        };
+        Ok(failed.into_iter().zip(costs).filter_map(entry).collect())
     }
 }
 
@@ -300,7 +299,8 @@ fn sales(db: &Db, ebay: &EbaySettings, notes: &mut Notes) -> DbResult<Vec<Entry>
     let mut invoices: HashMap<i64, Vec<crate::orders::Invoice>> = HashMap::new();
     let mut out = Vec::new();
     let orders = db.orders()?;
-    let known: HashSet<i64> = orders.iter().map(|o| o.id).collect();
+    let ids: Vec<i64> = orders.iter().map(|o| o.id).collect();
+    let known: HashSet<i64> = ids.iter().copied().collect();
     for i in db.invoices()?.into_iter().filter(|i| i.status != "storniert") {
         let Some(date) = day(&i.date) else { continue };
         if i.status == "offen" {
@@ -312,59 +312,62 @@ fn sales(db: &Db, ebay: &EbaySettings, notes: &mut Notes) -> DbResult<Vec<Entry>
             None => out.push(Entry { kind: "umsatz", date, name: format!("Rechnung {}", i.number), amount: i.total, order_id: None, estimated: false }),
         }
     }
-    for o in orders {
-        let bought = db.ebay_order_for(o.id).filter(|e| !e.cancelled);
-        let etsy = db.etsy_order_for(o.id).filter(|e| !e.cancelled);
-        let items = db.items(o.id)?;
-        let sale = match invoices.get(&o.id) {
-            Some(list) => list.iter().filter_map(|i| day(&i.date)).min().map(|d| (d, list.iter().map(|i| i.total).sum())),
-            None if o.status == "storniert" => None,
-            None => match (&bought, &etsy) {
-                (Some(e), _) => local(&e.created).map(|t| (t.date(), e.total)),
-                (_, Some(e)) => local(&e.created).map(|t| (t.date(), e.total)),
-                _ => None,
-            },
-        };
-        let Some((date, revenue)) = sale else {
-            if !matches!(o.status.as_str(), "storniert" | "anfrage" | "angebot") && !items.is_empty() {
-                notes.open_orders += 1;
-                notes.open_value += items.iter().map(|i| i.total()).sum::<f64>();
+    db.many(&[(Of::Order, &ids)], || -> DbResult<()> {
+        for o in orders {
+            let bought = db.ebay_order_for(o.id).filter(|e| !e.cancelled);
+            let etsy = db.etsy_order_for(o.id).filter(|e| !e.cancelled);
+            let items = db.items(o.id)?;
+            let sale = match invoices.get(&o.id) {
+                Some(list) => list.iter().filter_map(|i| day(&i.date)).min().map(|d| (d, list.iter().map(|i| i.total).sum())),
+                None if o.status == "storniert" => None,
+                None => match (&bought, &etsy) {
+                    (Some(e), _) => local(&e.created).map(|t| (t.date(), e.total)),
+                    (_, Some(e)) => local(&e.created).map(|t| (t.date(), e.total)),
+                    _ => None,
+                },
+            };
+            let Some((date, revenue)) = sale else {
+                if !matches!(o.status.as_str(), "storniert" | "anfrage" | "angebot") && !items.is_empty() {
+                    notes.open_orders += 1;
+                    notes.open_value += items.iter().map(|i| i.total()).sum::<f64>();
+                }
+                continue;
+            };
+            let title = if o.title.is_empty() { o.customer_name.as_str() } else { o.title.as_str() };
+            let name = format!("{} {title}", order_number(o.id)).trim().to_string();
+            let mut add = |kind, amount: f64, estimated| {
+                if amount.abs() >= 0.005 {
+                    out.push(Entry { kind, date, name: name.clone(), amount, order_id: Some(o.id), estimated });
+                }
+            };
+            add("umsatz", revenue, false);
+            if let Some(e) = &bought {
+                add("erstattung", e.refunded, false);
             }
-            continue;
-        };
-        let title = if o.title.is_empty() { o.customer_name.as_str() } else { o.title.as_str() };
-        let name = format!("{} {title}", order_number(o.id)).trim().to_string();
-        let mut add = |kind, amount: f64, estimated| {
-            if amount.abs() >= 0.005 {
-                out.push(Entry { kind, date, name: name.clone(), amount, order_id: Some(o.id), estimated });
+            let (shipping, goods): (Vec<_>, Vec<_>) = items.iter().filter(|i| !i.discount).partition(|i| crate::discounts::is_shipping(&i.description));
+            let cost = |list: &[&crate::orders::Item]| list.iter().map(|i| i.cost * i.quantity).sum::<f64>();
+            add("herstellung", cost(&goods), false);
+            add("porto", cost(&shipping), false);
+            if goods.iter().any(|i| i.cost <= 0.0 && i.unit_price > 0.0) {
+                notes.no_cost.push(date);
             }
-        };
-        add("umsatz", revenue, false);
-        if let Some(e) = &bought {
-            add("erstattung", e.refunded, false);
+            // a position for the shipping, or it went through a marketplace: a parcel
+            let parcel = !shipping.is_empty() || bought.is_some() || etsy.is_some();
+            match packed.get(&o.id) {
+                Some(cost) => add("verpackung", *cost, false),
+                None if parcel && packaging > 0.0 => add("verpackung", packaging, true),
+                None if parcel => notes.no_packaging.push(date),
+                None => {}
+            }
+            if parcel && cost(&shipping) <= 0.0 {
+                notes.no_postage.push(date);
+            }
+            if let Some(f) = db.order_fees(o.id, ebay) {
+                add(if f.platform == "etsy" { "etsy" } else { "ebay" }, f.amount, f.estimated);
+            }
         }
-        let (shipping, goods): (Vec<_>, Vec<_>) = items.iter().filter(|i| !i.discount).partition(|i| crate::discounts::is_shipping(&i.description));
-        let cost = |list: &[&crate::orders::Item]| list.iter().map(|i| i.cost * i.quantity).sum::<f64>();
-        add("herstellung", cost(&goods), false);
-        add("porto", cost(&shipping), false);
-        if goods.iter().any(|i| i.cost <= 0.0 && i.unit_price > 0.0) {
-            notes.no_cost.push(date);
-        }
-        // a position for the shipping, or it went through a marketplace: a parcel
-        let parcel = !shipping.is_empty() || bought.is_some() || etsy.is_some();
-        match packed.get(&o.id) {
-            Some(cost) => add("verpackung", *cost, false),
-            None if parcel && packaging > 0.0 => add("verpackung", packaging, true),
-            None if parcel => notes.no_packaging.push(date),
-            None => {}
-        }
-        if parcel && cost(&shipping) <= 0.0 {
-            notes.no_postage.push(date);
-        }
-        if let Some(f) = db.order_fees(o.id, ebay) {
-            add(if f.platform == "etsy" { "etsy" } else { "ebay" }, f.amount, f.estimated);
-        }
-    }
+        Ok(())
+    })?;
     Ok(out)
 }
 

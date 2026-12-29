@@ -3,6 +3,7 @@
 //! The eBay quantity of an article always follows its stock.
 
 use crate::db::{now, Db, DbResult};
+use crate::many::Of;
 use crate::sql::{params, OptionalExtension};
 use serde::Serialize;
 
@@ -124,8 +125,10 @@ impl Db {
     /// All finished pieces on stock: count, production cost and selling price (€).
     pub fn parts_on_stock(&self) -> DbResult<(i64, f64, f64)> {
         let (mut pieces, mut cost, mut value) = (0, 0.0, 0.0);
-        for p in self.products()?.into_iter().filter(|p| p.stock > 0) {
-            let variants = self.variants(p.id)?;
+        let products: Vec<_> = self.products()?.into_iter().filter(|p| p.stock > 0).collect();
+        let ids: Vec<i64> = products.iter().map(|p| p.id).collect();
+        let variants = self.many(&[(Of::Product, &ids)], || ids.iter().map(|p| self.variants(*p)).collect::<DbResult<Vec<_>>>())?;
+        for (p, variants) in products.iter().zip(variants) {
             pieces += p.stock;
             cost += p.cost * p.stock as f64;
             value += if variants.is_empty() {

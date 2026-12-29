@@ -2,6 +2,7 @@
 //! packed with leaves the stock and counts as its cost, with the price of that day.
 
 use crate::db::{now, Db, DbResult};
+use crate::many::{Of, IN_LIST};
 use crate::sql::{params, Row};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -235,12 +236,8 @@ impl Db {
     }
 
     pub fn order_packaging(&self, order_id: i64) -> DbResult<Vec<Used>> {
-        let c = self.c();
-        let mut st = c.prepare("SELECT packaging_id, name, unit, amount, price FROM order_packaging WHERE order_id = ?1 ORDER BY id").map_err(err)?;
-        let rows = st
-            .query_map(params![order_id], |r| Ok(Used { id: r.get(0)?, name: r.get(1)?, unit: r.get(2)?, amount: r.get(3)?, price: r.get(4)? }))
-            .map_err(err)?;
-        rows.collect::<Result<_, _>>().map_err(err)
+        let sql = format!("SELECT packaging_id, name, unit, amount, price, order_id FROM order_packaging WHERE order_id {IN_LIST} ORDER BY id");
+        self.select_of(Of::Order, "packaging", order_id, &sql, |r| Ok(Used { id: r.get(0)?, name: r.get(1)?, unit: r.get(2)?, amount: r.get(3)?, price: r.get(4)? }))
     }
 
     /// Cost of the material of every order that has some.

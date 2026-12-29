@@ -6,6 +6,7 @@
 //! number is ever used twice.
 
 use crate::db::{Db, DbResult};
+use crate::many::{Of, IN_LIST};
 use crate::sql::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
@@ -627,8 +628,8 @@ impl Db {
     /// A setting, None if there is none yet. Should the database not answer, it is the value read
     /// last: many settings are read, changed and written back, and that must not empty them.
     pub(crate) fn setting(&self, key: &str) -> Option<String> {
-        let read = self.c().query_row("SELECT value FROM settings WHERE key = ?1", params![key], |r| r.get::<_, String>(0)).optional();
-        self.last_setting(key, read.map_err(err))
+        let read = || self.c().query_row("SELECT value FROM settings WHERE key = ?1", params![key], |r| r.get::<_, String>(0)).optional();
+        self.once("setting", key, || Ok::<_, String>(self.last_setting(key, read().map_err(err)))).unwrap_or_default()
     }
 
     pub(crate) fn drop_setting(&self, key: &str) -> DbResult<()> {
@@ -684,10 +685,7 @@ impl Db {
     }
 
     pub fn order(&self, id: i64) -> DbResult<Option<Order>> {
-        self.c()
-            .query_row(&format!("SELECT {ORDER_COLS} FROM orders WHERE id = ?1"), params![id], row_order)
-            .optional()
-            .map_err(err)
+        Ok(self.select_of(Of::Order, "order", id, &format!("SELECT {ORDER_COLS}, id FROM orders WHERE id {IN_LIST}"), row_order)?.pop())
     }
 
     pub fn create_order(&self, o: &OrderInput) -> DbResult<i64> {
@@ -734,9 +732,8 @@ impl Db {
     /// Carrier (as eBay calls it) and tracking number of a parcel that Layra does not get from
     /// eBay or Etsy.
     pub fn order_parcel(&self, id: i64) -> DbResult<(String, String)> {
-        let c = self.c();
-        let row = c.query_row("SELECT carrier, tracking FROM orders WHERE id = ?1", params![id], |r| Ok((r.get(0)?, r.get(1)?)));
-        Ok(row.optional().map_err(err)?.unwrap_or_default())
+        let row = self.select_of(Of::Order, "parcel", id, &format!("SELECT carrier, tracking, id FROM orders WHERE id {IN_LIST}"), |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(row.into_iter().next().unwrap_or_default())
     }
 
     pub fn set_order_parcel(&self, id: i64, carrier: &str, tracking: &str) -> DbResult<()> {
@@ -838,12 +835,7 @@ impl Db {
     }
 
     pub fn items(&self, order_id: i64) -> DbResult<Vec<Item>> {
-        let c = self.c();
-        let mut st = c
-            .prepare(&format!("SELECT {ITEM_COLS} FROM order_items WHERE order_id = ?1 ORDER BY position, id"))
-            .map_err(err)?;
-        let rows = st.query_map(params![order_id], row_item).map_err(err)?;
-        rows.collect::<Result<_, _>>().map_err(err)
+        self.select_of(Of::Order, "items", order_id, &format!("SELECT {ITEM_COLS}, order_id FROM order_items WHERE order_id {IN_LIST} ORDER BY position, id"), row_item)
     }
 
     /// Order id of every print that is a position of an order or linked to one.
@@ -1011,14 +1003,16 @@ impl Db {
     // ---------- products ----------
 
     pub fn products(&self) -> DbResult<Vec<Product>> {
-        let c = self.c();
-        let mut st = c.prepare(&format!("SELECT {PRODUCT_COLS} FROM products ORDER BY archived, name COLLATE NOCASE")).map_err(err)?;
-        let rows = st.query_map([], row_product).map_err(err)?;
-        rows.collect::<Result<_, _>>().map_err(err)
+        self.once("products", "", || {
+            let rows = self.c().query_all(&format!("SELECT {PRODUCT_COLS} FROM products ORDER BY archived, name COLLATE NOCASE"), []).map_err(err)?;
+            rows.iter().map(row_product).collect::<Result<_, _>>().map_err(err)
+        })
     }
 
     pub fn product(&self, id: i64) -> DbResult<Option<Product>> {
-        self.c().query_row(&format!("SELECT {PRODUCT_COLS} FROM products WHERE id = ?1"), params![id], row_product).optional().map_err(err)
+        self.once("product", &id.to_string(), || {
+            self.c().query_row(&format!("SELECT {PRODUCT_COLS} FROM products WHERE id = ?1"), params![id], row_product).optional().map_err(err)
+        })
     }
 
     fn check_product(p: &ProductInput) -> DbResult<()> {
@@ -1262,16 +1256,15 @@ impl Db {
             .map_err(err)
     }
 
+    /// All invoices of an order, the newest first.
+    pub fn order_invoices(&self, order_id: i64) -> DbResult<Vec<Invoice>> {
+        let sql = format!("SELECT {INVOICE_COLS}, order_id FROM invoices WHERE order_id {IN_LIST} ORDER BY id DESC");
+        self.select_of(Of::Order, "invoices", order_id, &sql, row_invoice)
+    }
+
     /// Newest invoice of an order that is not cancelled.
     pub fn order_invoice(&self, order_id: i64) -> DbResult<Option<Invoice>> {
-        self.c()
-            .query_row(
-                &format!("SELECT {INVOICE_COLS} FROM invoices WHERE order_id = ?1 AND status <> 'storniert' ORDER BY id DESC LIMIT 1"),
-                params![order_id],
-                row_invoice,
-            )
-            .optional()
-            .map_err(err)
+        Ok(self.order_invoices(order_id)?.into_iter().find(|i| i.status != "storniert"))
     }
 
     /// Write an invoice for an order: numbers it and freezes customer and positions. The order is

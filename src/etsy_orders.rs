@@ -3,6 +3,7 @@
 //! shipping (carrier + tracking number) is reported back to Etsy.
 
 use crate::db::{now, Db, DbResult};
+use crate::many::{Of, IN_LIST};
 use crate::etsy::{id_of, money, Api};
 use crate::orders::{ItemInput, OrderInput};
 use crate::sql::{params, OptionalExtension};
@@ -70,36 +71,32 @@ pub struct EtsyOrder {
 
 impl Db {
     pub fn etsy_order_for(&self, order_id: i64) -> Option<EtsyOrder> {
-        self.c()
-            .query_row(
-                "SELECT receipt_id, order_id, buyer, total, pieces, status, paid, shipped, cancelled, payment_method, invoice_id, carrier, tracking, shipped_at, created
-                 FROM etsy_orders WHERE order_id = ?1 ORDER BY created DESC LIMIT 1",
-                params![order_id],
-                |r| {
-                    let id: String = r.get(0)?;
-                    Ok(EtsyOrder {
-                        url: format!("https://www.etsy.com/your/orders/sold?order_id={id}"),
-                        receipt_id: id,
-                        order_id: r.get(1)?,
-                        buyer: r.get(2)?,
-                        total: r.get(3)?,
-                        pieces: r.get(4)?,
-                        status: r.get(5)?,
-                        paid: r.get::<_, i64>(6)? != 0,
-                        shipped: r.get::<_, i64>(7)? != 0,
-                        cancelled: r.get::<_, i64>(8)? != 0,
-                        payment_method: r.get(9)?,
-                        invoice_id: r.get(10)?,
-                        carrier: r.get(11)?,
-                        tracking: r.get(12)?,
-                        shipped_at: r.get(13)?,
-                        created: r.get(14)?,
-                    })
-                },
-            )
-            .optional()
-            .ok()
-            .flatten()
+        let sql = format!(
+            "SELECT receipt_id, order_id, buyer, total, pieces, status, paid, shipped, cancelled, payment_method, invoice_id, carrier, tracking, shipped_at, created, order_id
+             FROM etsy_orders WHERE order_id {IN_LIST} ORDER BY created DESC"
+        );
+        let found = self.select_of(Of::Order, "etsy_order", order_id, &sql, |r| {
+            let id: String = r.get(0)?;
+            Ok(EtsyOrder {
+                url: format!("https://www.etsy.com/your/orders/sold?order_id={id}"),
+                receipt_id: id,
+                order_id: r.get(1)?,
+                buyer: r.get(2)?,
+                total: r.get(3)?,
+                pieces: r.get(4)?,
+                status: r.get(5)?,
+                paid: r.get::<_, i64>(6)? != 0,
+                shipped: r.get::<_, i64>(7)? != 0,
+                cancelled: r.get::<_, i64>(8)? != 0,
+                payment_method: r.get(9)?,
+                invoice_id: r.get(10)?,
+                carrier: r.get(11)?,
+                tracking: r.get(12)?,
+                shipped_at: r.get(13)?,
+                created: r.get(14)?,
+            })
+        });
+        found.ok()?.into_iter().next()
     }
 
     /// (Layra order, paid, shipped, cancelled, invoice)

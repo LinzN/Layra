@@ -3,9 +3,10 @@
 //! invoice is queued only once.
 
 use crate::db::{now, Db, DbResult};
+use crate::many::{Of, IN_LIST};
 use crate::mail::{Attachment, Draft, Mail};
 use crate::orders::{order_number, Invoice};
-use crate::sql::{params, OptionalExtension};
+use crate::sql::params;
 use std::time::Duration;
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -63,11 +64,11 @@ impl Db {
         }
     }
 
-    /// wartet, gesendet or fehler, empty if the invoice never was in the queue.
-    pub fn invoice_mail_state(&self, invoice_id: i64) -> DbResult<String> {
-        let c = self.c();
-        let row = c.query_row("SELECT status FROM invoice_mails WHERE invoice_id = ?1", params![invoice_id], |r| r.get(0));
-        Ok(row.optional().map_err(err)?.unwrap_or_default())
+    /// Of an invoice of this order: wartet, gesendet or fehler, empty if it never was in the queue.
+    pub fn order_invoice_mail(&self, order_id: i64, invoice_id: i64) -> DbResult<String> {
+        let sql = format!("SELECT m.invoice_id, m.status, i.order_id FROM invoice_mails m JOIN invoices i ON i.id = m.invoice_id WHERE i.order_id {IN_LIST}");
+        let mails: Vec<(i64, String)> = self.select_of(Of::Order, "invoice_mail", order_id, &sql, |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(mails.into_iter().find(|m| m.0 == invoice_id).map(|m| m.1).unwrap_or_default())
     }
 
     /// (invoice, attempts so far)

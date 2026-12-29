@@ -191,7 +191,7 @@ pub fn samples(db: &Db) -> DbResult<Vec<Sample>> {
     let printers: BTreeMap<String, bool> =
         db.printers()?.into_iter().map(|p| (p.name.clone(), p.meter.includes_heater)).collect();
     let rows = db.measured_jobs(MIN_SECONDS, MAX_PRINTS)?;
-    let materials = db.job_main_materials()?;
+    let materials = db.job_main_materials(rows.iter().map(|j| j.id))?;
     let known: Vec<String> = db.materials()?.into_iter().map(|m| m.name.to_uppercase()).collect();
     Ok(rows
         .into_iter()
@@ -273,11 +273,16 @@ pub fn heater_gaps(db: &Db) -> DbResult<Vec<String>> {
     if db.printers()?.is_empty() || rated_heater(db, None)?.is_some() {
         return Ok(Vec::new());
     }
-    let mut found: Vec<String> = Vec::new();
-    for s in db.spools(false)?.iter().filter(|s| s.remaining_g() > 0.0) {
-        if !found.iter().any(|m| m.eq_ignore_ascii_case(&s.material)) && db.needs_heater(&s.material)? {
+    let mut seen: Vec<String> = Vec::new();
+    let mut found = Vec::new();
+    for s in db.spools(false)?.into_iter().filter(|s| s.remaining_g() > 0.0) {
+        if seen.iter().any(|m| m.eq_ignore_ascii_case(&s.material)) {
+            continue;
+        }
+        if db.needs_heater(&s.material)? {
             found.push(s.material.clone());
         }
+        seen.push(s.material);
     }
     if !found.is_empty() {
         let st = stats(db);

@@ -114,9 +114,10 @@ impl ArticleRequest {
 
 impl Db {
     fn article_requests(&self) -> DbResult<Vec<ArticleRequest>> {
-        let c = self.c();
-        let rows = c.query_all(&format!("SELECT {COLS} FROM article_requests ORDER BY created, id"), []).map_err(err)?;
-        rows.iter().map(|r| row(r).map_err(err)).collect()
+        self.once("article_requests", "", || {
+            let rows = self.c().query_all(&format!("SELECT {COLS} FROM article_requests ORDER BY created, id"), []).map_err(err)?;
+            rows.iter().map(|r| row(r).map_err(err)).collect()
+        })
     }
 
     fn article_request(&self, id: i64) -> DbResult<ArticleRequest> {

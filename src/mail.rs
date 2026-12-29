@@ -1,6 +1,7 @@
 //! E-mail over SMTP: confirmation of shop requests, quotes and invoices as PDF.
 
 use crate::db::Db;
+use crate::many::{Of, IN_LIST};
 use crate::invoice::money;
 use crate::orders::{order_number, Company, Order};
 use crate::shop::Estimate;
@@ -258,24 +259,18 @@ impl Db {
     }
 
     pub fn mail_log(&self, order_id: i64) -> Result<Vec<MailLog>, String> {
-        let c = self.c();
-        let mut st = c
-            .prepare("SELECT id, order_id, kind, recipient, subject, error, created FROM mail_log WHERE order_id = ?1 ORDER BY id DESC")
-            .map_err(|e| e.to_string())?;
-        let rows = st
-            .query_map(params![order_id], |r| {
-                Ok(MailLog {
-                    id: r.get(0)?,
-                    order_id: r.get(1)?,
-                    kind: r.get(2)?,
-                    recipient: r.get(3)?,
-                    subject: r.get(4)?,
-                    error: r.get(5)?,
-                    created: r.get(6)?,
-                })
+        let sql = format!("SELECT id, order_id, kind, recipient, subject, error, created, order_id FROM mail_log WHERE order_id {IN_LIST} ORDER BY id DESC");
+        self.select_of(Of::Order, "mail_log", order_id, &sql, |r| {
+            Ok(MailLog {
+                id: r.get(0)?,
+                order_id: r.get(1)?,
+                kind: r.get(2)?,
+                recipient: r.get(3)?,
+                subject: r.get(4)?,
+                error: r.get(5)?,
+                created: r.get(6)?,
             })
-            .map_err(|e| e.to_string())?;
-        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+        })
     }
 }
 

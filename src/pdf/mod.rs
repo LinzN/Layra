@@ -12,17 +12,26 @@ pub const PAGE_H: f64 = 297.0;
 const PT_PER_MM: f64 = 72.0 / 25.4;
 
 /// An image ready to embed: 8-bit RGB pixels, already deflated.
+#[derive(Clone)]
 pub struct Image {
     pub width: u32,
     pub height: u32,
-    deflated_rgb: Vec<u8>,
+    deflated_rgb: std::sync::Arc<Vec<u8>>,
 }
 
 impl Image {
-    /// Decode a PNG; transparency is flattened onto white.
+    /// Decode a PNG; transparency is flattened onto white. The last one stays ready, it is the
+    /// logo in every document.
     pub fn from_png(data: &[u8]) -> Result<Self, String> {
+        static LAST: std::sync::Mutex<Option<(Vec<u8>, Image)>> = std::sync::Mutex::new(None);
+        let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some((_, img)) = last.as_ref().filter(|l| l.0 == data) {
+            return Ok(img.clone());
+        }
         let (w, h, rgb) = decode_rgb(data)?;
-        Ok(Self { width: w, height: h, deflated_rgb: miniz_oxide::deflate::compress_to_vec_zlib(&rgb, 6) })
+        let img = Self { width: w, height: h, deflated_rgb: miniz_oxide::deflate::compress_to_vec_zlib(&rgb, 6).into() };
+        *last = Some((data.to_vec(), img.clone()));
+        Ok(img)
     }
 }
 

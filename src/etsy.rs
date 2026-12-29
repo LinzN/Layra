@@ -298,7 +298,7 @@ pub(crate) fn clear_token() {
 }
 
 fn client() -> reqwest::Client {
-    reqwest::Client::builder().timeout(Duration::from_secs(60)).build().unwrap_or_default()
+    reqwest::Client::builder().timeout(Duration::from_secs(60)).connect_timeout(Duration::from_secs(10)).build().unwrap_or_default()
 }
 
 /// Etsy's error answer as one readable line.

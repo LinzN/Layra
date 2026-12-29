@@ -11,7 +11,8 @@ use crate::etsy_orders::EtsyOrder;
 use crate::inventory::Move;
 use crate::item_calc::ItemCalc;
 use crate::mail::MailLog;
-use crate::orders::{Invoice, Item, Order};
+use crate::many::{Of, IN_LIST};
+use crate::orders::{Invoice, Item, Order, Product};
 use crate::sql::{params, OptionalExtension};
 use chrono::{Datelike, Duration, NaiveDate};
 use serde::{Deserialize, Serialize};
@@ -205,8 +206,8 @@ impl Db {
 
     /// Steps ticked off by hand, with the time.
     fn ticks(&self, order_id: i64) -> DbResult<HashMap<String, String>> {
-        let rows = self.c().query_all("SELECT step, done FROM order_steps WHERE order_id = ?1", params![order_id]).map_err(err)?;
-        rows.iter().map(|r| Ok((r.get(0).map_err(err)?, r.get(1).map_err(err)?))).collect()
+        let sql = format!("SELECT step, done, order_id FROM order_steps WHERE order_id {IN_LIST}");
+        Ok(self.select_of(Of::Order, "ticks", order_id, &sql, |r| Ok((r.get(0)?, r.get(1)?)))?.into_iter().collect())
     }
 
     pub(crate) fn set_tick(&self, order_id: i64, step: &str, done: bool) -> DbResult<()> {
@@ -225,34 +226,27 @@ impl Db {
 
     /// Prints of an order, oldest first: linked ones and those that are positions of it.
     pub fn order_prints(&self, order_id: i64) -> DbResult<Vec<OrderPrint>> {
-        let rows = self
-            .c()
-            .query_all(
-                "SELECT j.id, j.printer, j.filename, j.status, j.started, j.ended, j.print_duration,
-                        COALESCE((SELECT SUM(u.grams) FROM job_usage u WHERE u.job_id = j.id), 0.0),
-                        CASE WHEN EXISTS (SELECT 1 FROM order_items i WHERE i.job_id = j.id) THEN 1 ELSE 0 END
-                 FROM jobs j
-                 WHERE j.id IN (SELECT job_id FROM order_jobs WHERE order_id = ?1)
-                    OR j.id IN (SELECT job_id FROM order_items WHERE order_id = ?1 AND job_id IS NOT NULL)
-                 ORDER BY j.id",
-                params![order_id],
-            )
-            .map_err(err)?;
-        rows.iter()
-            .map(|r| {
-                Ok(OrderPrint {
-                    job_id: r.get(0)?,
-                    printer: r.get(1)?,
-                    filename: r.get(2)?,
-                    status: r.get(3)?,
-                    started: r.get(4)?,
-                    ended: r.get(5)?,
-                    seconds: r.get(6)?,
-                    grams: r.get(7)?,
-                    position: r.get::<_, i64>(8)? != 0,
-                })
+        let sql = format!(
+            "SELECT j.id, j.printer, j.filename, j.status, j.started, j.ended, j.print_duration,
+                    COALESCE((SELECT SUM(u.grams) FROM job_usage u WHERE u.job_id = j.id), 0.0),
+                    CASE WHEN EXISTS (SELECT 1 FROM order_items i WHERE i.job_id = j.id) THEN 1 ELSE 0 END, x.order_id
+             FROM (SELECT job_id, order_id FROM order_jobs WHERE order_id {IN_LIST}
+                   UNION SELECT job_id, order_id FROM order_items WHERE order_id {IN_LIST} AND job_id IS NOT NULL) x
+             JOIN jobs j ON j.id = x.job_id ORDER BY j.id"
+        );
+        self.select_of(Of::Order, "order_prints", order_id, &sql, |r| {
+            Ok(OrderPrint {
+                job_id: r.get(0)?,
+                printer: r.get(1)?,
+                filename: r.get(2)?,
+                status: r.get(3)?,
+                started: r.get(4)?,
+                ended: r.get(5)?,
+                seconds: r.get(6)?,
+                grams: r.get(7)?,
+                position: r.get::<_, i64>(8)? != 0,
             })
-            .collect::<crate::sql::Result<_>>()
+        })
             .map_err(err)
     }
 
@@ -294,36 +288,32 @@ impl Db {
     /// Calculations of the positions, by the id of the position. For an article that has to be
     /// printed it is the one of its print.
     pub fn order_calcs(&self, order_id: i64) -> DbResult<Vec<(i64, ItemCalc)>> {
-        let rows = self
-            .c()
-            .query_all(
-                "SELECT i.id, i.calc, COALESCE(p.calc, ''), i.quantity FROM order_items i LEFT JOIN products p ON p.id = i.product_id AND i.to_print = 1
-                 WHERE i.order_id = ?1 AND (i.calc <> '' OR p.calc <> '') ORDER BY i.id",
-                params![order_id],
-            )
-            .map_err(err)?;
-        let read = |r: &crate::sql::Row| {
-            let (own, article): (String, String) = (r.get(1).ok()?, r.get(2).ok()?);
-            let calc = if own.is_empty() {
-                serde_json::from_str::<ItemCalc>(&article).ok()?.for_pieces(r.get::<_, f64>(3).ok()?.ceil() as u32)
+        let sql = format!(
+            "SELECT i.id, i.calc, COALESCE(p.calc, ''), i.quantity, i.order_id FROM order_items i LEFT JOIN products p ON p.id = i.product_id AND i.to_print = 1
+             WHERE i.order_id {IN_LIST} AND (i.calc <> '' OR p.calc <> '') ORDER BY i.id"
+        );
+        let read = |own: &str, article: &str, quantity: f64| {
+            if own.is_empty() {
+                Some(serde_json::from_str::<ItemCalc>(article).ok()?.for_pieces(quantity.ceil() as u32))
             } else {
-                serde_json::from_str(&own).ok()?
-            };
-            Some((r.get(0).ok()?, calc))
+                serde_json::from_str(own).ok()
+            }
         };
-        Ok(rows.iter().filter_map(read).collect())
+        let rows: Vec<(i64, Option<ItemCalc>)> = self.select_of(Of::Order, "order_calcs", order_id, &sql, |r| {
+            let (own, article): (String, String) = (r.get(1)?, r.get(2)?);
+            Ok((r.get(0)?, read(&own, &article, r.get(3)?)))
+        })?;
+        Ok(rows.into_iter().filter_map(|(id, c)| Some((id, c?))).collect())
     }
 
     /// Pieces of an article that left the stock for an order.
     fn taken_for(&self, order_id: i64, product_id: i64, variant_id: Option<i64>) -> DbResult<i64> {
-        self.c()
-            .query_row(
-                "SELECT COALESCE(-SUM(delta), 0) FROM stock_moves
-                 WHERE order_id = ?1 AND product_id = ?2 AND COALESCE(variant_id, 0) = ?3 AND reason <> 'druck'",
-                params![order_id, product_id, variant_id.unwrap_or(0)],
-                |r| r.get(0),
-            )
-            .map_err(err)
+        let sql = format!(
+            "SELECT product_id, COALESCE(variant_id, 0), -SUM(delta), order_id FROM stock_moves
+             WHERE order_id {IN_LIST} AND reason <> 'druck' GROUP BY order_id, product_id, COALESCE(variant_id, 0)"
+        );
+        let taken: Vec<(i64, i64, i64)> = self.select_of(Of::Order, "taken_for", order_id, &sql, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(taken.iter().find(|t| (t.0, t.1) == (product_id, variant_id.unwrap_or(0))).map_or(0, |t| t.2))
     }
 }
 
@@ -401,7 +391,7 @@ impl<'a> Facts<'a> {
             ebay: db.ebay_order_for(o.id),
             etsy: db.etsy_order_for(o.id),
             label: db.ship_labels(o.id)?.iter().any(|l| !l.old),
-            invoice_mail: invoice.as_ref().map(|i| db.invoice_mail_state(i.id)).transpose()?.unwrap_or_default(),
+            invoice_mail: invoice.as_ref().map(|i| db.order_invoice_mail(o.id, i.id)).transpose()?.unwrap_or_default(),
             invoice,
             answered: db.last_answer(o.id)?,
             sent_with: db.order_parcel(o.id)?,
@@ -686,11 +676,10 @@ impl<'a> Facts<'a> {
         if self.shelved().next().is_none() {
             return Ok(None);
         }
-        let products = self.db.products()?;
         let list = self.shelved().map(|i| {
             let name = i.description.lines().next().unwrap_or("").to_string();
             let variant = i.variant_id.and_then(|v| self.db.variant(v).ok().flatten()).map(|v| format!(" ({})", v.values.join(", ")));
-            let place = products.iter().find(|p| Some(p.id) == i.product_id).map(|p| p.location.trim().to_string()).filter(|l| !l.is_empty());
+            let place = i.product_id.and_then(|p| self.db.product(p).ok().flatten()).map(|p| p.location.trim().to_string()).filter(|l| !l.is_empty());
             let qty = if i.quantity > 1.0 { format!("{} × ", i.quantity) } else { String::new() };
             format!("{qty}{name}{}{}", variant.unwrap_or_default(), place.map(|p| format!(", Lagerort {p}")).unwrap_or_default())
         });
@@ -1057,13 +1046,10 @@ pub fn same_parcel(db: &Db, o: &Order) -> DbResult<Vec<Order>> {
     let who = |x: &Order| (key(&x.customer_name), key(&x.customer_address));
     let (mail, me) = (key(&o.customer_email), who(o));
     let same = |x: &Order| (!mail.is_empty() && key(&x.customer_email) == mail) || (!me.0.is_empty() && !me.1.is_empty() && who(x) == me);
-    let mut out = Vec::new();
-    for x in db.orders()?.into_iter().filter(|x| x.id != o.id && matches!(x.status.as_str(), "offen" | "in_arbeit" | "fertig") && same(x)) {
-        if matches!(flow(db, &x)?.current, "holen" | "drucken" | "packen" | "label" | "versand") {
-            out.push(x);
-        }
-    }
-    Ok(out)
+    let mut others = db.open_orders()?;
+    others.retain(|x| x.id != o.id && matches!(x.status.as_str(), "offen" | "in_arbeit" | "fertig") && same(x));
+    let waits = db.each_order(&others, |x| Ok(matches!(flow(db, x)?.current, "holen" | "drucken" | "packen" | "label" | "versand")))?;
+    Ok(others.into_iter().zip(waits).filter(|x| x.1).map(|x| x.0).collect())
 }
 
 // ---------- what the customer sees ----------
@@ -1187,7 +1173,7 @@ pub(crate) struct News {
     pub sold: bool,
     pub paid: bool,
     pub invoice: Option<Invoice>,
-    /// See [`Db::invoice_mail_state`].
+    /// See [`Db::order_invoice_mail`].
     pub invoice_mail: String,
 }
 
@@ -1453,8 +1439,10 @@ pub(crate) fn printed_for(db: &Db, order_id: i64) -> DbResult<Printed> {
 pub(crate) fn serve_waiting(db: &Db, product_id: i64, variant_id: Option<i64>) -> DbResult<Vec<i64>> {
     let mut served = Vec::new();
     let mut waiting = Vec::new();
-    for o in db.orders()?.into_iter().filter(|o| matches!(o.status.as_str(), "offen" | "in_arbeit")) {
-        let f = Facts::load(db, &o)?;
+    let mut orders = db.open_orders()?;
+    orders.retain(|o| matches!(o.status.as_str(), "offen" | "in_arbeit"));
+    db.each_order(&orders, |o| {
+        let f = Facts::load(db, o)?;
         let open: Vec<(i64, i64)> = f
             .items
             .iter()
@@ -1466,7 +1454,8 @@ pub(crate) fn serve_waiting(db: &Db, product_id: i64, variant_id: Option<i64>) -
         if !open.is_empty() && !own && (!f.sold() || f.paid()) && f.tick("drucken").is_none() {
             waiting.push((f.due("drucken").unwrap_or(NaiveDate::MAX), o.created.clone(), o.id, open));
         }
-    }
+        Ok(())
+    })?;
     waiting.sort();
     db.atomic(|| {
         for (_, _, order, items) in waiting {
@@ -1587,12 +1576,10 @@ pub fn todo(db: &Db) -> DbResult<Vec<Todo>> {
         .map_err(err)?;
     let recent: Vec<i64> = recent.iter().filter_map(|r| r.get(0).ok()).collect();
     let answers = db.unread_answers()?;
-    let mut list = Vec::new();
-    for o in db.orders()? {
-        if matches!(o.status.as_str(), "abgerechnet" | "storniert") && !recent.contains(&o.id) && !answers.iter().any(|m| m.order_id == Some(o.id)) {
-            continue;
-        }
-        let f = flow(db, &o)?;
+    let mut orders = db.orders()?;
+    orders.retain(|o| !matches!(o.status.as_str(), "abgerechnet" | "storniert") || recent.contains(&o.id) || answers.iter().any(|m| m.order_id == Some(o.id)));
+    let of_orders = db.each_order(&orders, |o| {
+        let f = flow(db, o)?;
         let step = f.steps.iter().find(|s| s.key == f.current);
         let answer = answers.iter().find(|m| m.order_id == Some(o.id)).map(answer_step);
         // what went wrong stays in front
@@ -1601,12 +1588,12 @@ pub fn todo(db: &Db) -> DbResult<Vec<Todo>> {
             (_, Some(a)) => (Some(a), None),
             (s, None) => (s.cloned(), None),
         };
-        let Some(s) = &step else { continue };
+        let Some(s) = &step else { return Ok(None) };
         let unsent = f.mail.as_ref().filter(|m| m.status == "fehler").map(|m| format!("Die E-Mail „{}“ ging nicht an den Kunden raus.", m.title));
         let days = f.due.as_deref().and_then(day).map(|d| (d - today()).num_days());
-        let wish = matches!(s.key, "holen" | "drucken") && !crate::article_requests::wishes(db, &o)?.is_empty();
+        let wish = matches!(s.key, "holen" | "drucken") && !crate::article_requests::wishes(db, o)?.is_empty();
         let wish = wish.then(|| "Vielleicht in einer Wunschfarbe, sieh im Auftrag nach".to_string());
-        list.push(Todo {
+        Ok(Some(Todo {
             order_id: o.id,
             number: crate::orders::order_number(o.id),
             name: o.title.clone(),
@@ -1622,8 +1609,9 @@ pub fn todo(db: &Db) -> DbResult<Vec<Todo>> {
             days,
             tick: quick_tick(s),
             ..Default::default()
-        });
-    }
+        }))
+    })?;
+    let mut list: Vec<Todo> = of_orders.into_iter().flatten().collect();
     list.extend(crate::article_requests::todo(db)?);
     list.extend(article_todo(db)?);
     list.extend(packaging_todo(db)?);
@@ -1676,8 +1664,11 @@ fn article_todo(db: &Db) -> DbResult<Vec<Todo>> {
     }
     let printing = crate::article_prints::printing(db)?;
     let spools = db.spools(false)?;
-    for p in db.products()?.into_iter().filter(|p| !p.archived && p.min_stock > 0) {
-        let variants = db.variants(p.id)?;
+    let products = db.products()?;
+    let kept: Vec<&Product> = products.iter().filter(|p| !p.archived && p.min_stock > 0).collect();
+    let ids: Vec<i64> = kept.iter().map(|p| p.id).collect();
+    let stock = db.many(&[(Of::Product, &ids)], || ids.iter().map(|p| Ok((db.variants(*p)?, db.product_calc(*p)?))).collect::<DbResult<Vec<_>>>())?;
+    for (p, (variants, calc)) in kept.into_iter().zip(stock) {
         let low: Vec<String> = if variants.is_empty() {
             (p.stock < p.min_stock).then(|| format!("{} auf Lager", p.stock)).into_iter().collect()
         } else {
@@ -1686,7 +1677,6 @@ fn article_todo(db: &Db) -> DbResult<Vec<Todo>> {
         if low.is_empty() {
             continue;
         }
-        let calc = db.product_calc(p.id)?;
         let mut hint = format!("{}, mindestens {} {} da sein.", low.join(", "), p.min_stock, if p.min_stock == 1 { "soll" } else { "sollen" });
         if let Some(c) = calc.as_ref().filter(|c| !c.files.is_empty()) {
             let label = if c.files.len() > 1 { "Druckdateien" } else { "Druckdatei" };
@@ -1703,7 +1693,7 @@ fn article_todo(db: &Db) -> DbResult<Vec<Todo>> {
             ..Default::default()
         });
     }
-    let names: HashMap<i64, String> = db.products()?.into_iter().map(|p| (p.id, p.name)).collect();
+    let names: HashMap<i64, String> = products.into_iter().map(|p| (p.id, p.name)).collect();
     for e in db.ebay_products()?.into_iter().filter(|e| e.enabled && !e.error.is_empty()) {
         let Some(name) = names.get(&e.product_id) else { continue };
         list.push(Todo {

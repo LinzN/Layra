@@ -20,6 +20,8 @@ const MIN_GRAMS: f64 = 20.0;
 /// A second toolhead with this share of the grams makes a print multi-color.
 const MULTI_COLOR_SHARE: f64 = 0.1;
 const MAX_PRINTS: usize = 200;
+/// Only the latest prints are looked at.
+const NEWEST: i64 = 1000;
 /// Fixed share of the shop's estimate (preparation, heat-up) in hours.
 pub const OVERHEAD_H: f64 = 0.1;
 
@@ -93,15 +95,17 @@ pub fn apply(shop: &ShopSettings, learned: &Learned) -> ShopSettings {
 }
 
 impl Db {
-    /// Finished, tracked prints of at least `min_seconds`, newest first, with grams per toolhead.
+    /// The latest finished, tracked prints of at least `min_seconds`, newest first, with grams per
+    /// toolhead.
     pub fn finished_prints_grams(&self, min_seconds: f64) -> DbResult<Vec<Print>> {
         let c = self.c();
         let rows = c
             .query_all(
-                "SELECT j.id, j.print_duration, u.toolhead, SUM(u.grams) FROM jobs j JOIN job_usage u ON u.job_id = j.id
-                 WHERE j.status = 'finished' AND j.manual = 0 AND j.print_duration >= ?1
+                "SELECT j.id, j.print_duration, u.toolhead, SUM(u.grams)
+                 FROM (SELECT id, print_duration FROM jobs WHERE status = 'finished' AND manual = 0 AND print_duration >= ?1 ORDER BY id DESC LIMIT ?2) j
+                 JOIN job_usage u ON u.job_id = j.id
                  GROUP BY j.id, j.print_duration, u.toolhead ORDER BY j.id DESC, u.toolhead",
-                crate::sql::params![min_seconds],
+                crate::sql::params![min_seconds, NEWEST],
             )
             .map_err(|e| e.to_string())?;
         let mut out: Vec<(i64, Print)> = Vec::new();
