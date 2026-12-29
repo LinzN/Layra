@@ -441,8 +441,9 @@ fn open_quotes(db: &Db, ware: (i64, Option<i64>)) -> DbResult<Vec<(Order, Offer)
 /// The request a purchase of `n` pieces of an article belongs to, if the name of the buyer
 /// leaves no doubt.
 pub fn request_of_buyer(db: &Db, ware: (i64, Option<i64>), n: i64, buyer: &str) -> DbResult<Option<i64>> {
-    let mut mine = open_quotes(db, ware)?.into_iter().filter(|(o, f)| f.quantity == n && same_person(&o.customer_name, buyer)).map(|(o, _)| o.id);
-    Ok(mine.next())
+    let mine = open_quotes(db, ware)?.into_iter().filter(|(o, f)| f.quantity == n && same_person(&o.customer_name, buyer));
+    // asked twice: the older request first
+    Ok(mine.map(|(o, _)| (o.created, o.id)).min().map(|(_, id)| id))
 }
 
 /// A purchase on eBay of what was asked for, by somebody with another name.
@@ -601,6 +602,10 @@ mod tests {
         crate::workflow::since(&db).unwrap();
         let p = article(&db);
         let ids: Vec<i64> = (0..2).map(|_| request(&db, &ask(p, 2)).unwrap().id).collect();
+        // the numbers are random, requests of the same second go by them
+        let mut ids: Vec<_> = ids.into_iter().map(|id| (db.order(id).unwrap().unwrap().created, id)).collect();
+        ids.sort();
+        let ids: Vec<i64> = ids.into_iter().map(|x| x.1).collect();
         for id in &ids {
             crate::quotes::send_now(&db, *id, true, None).await.unwrap();
         }
