@@ -55,12 +55,15 @@ struct Due {
 /// What is wrong with a running print: nothing, or the kind of notice and the words of the printer.
 /// `silent` is the time since its last message.
 fn trouble(p: Option<&LivePrinter>, silent: Duration) -> Option<(&'static str, String)> {
-    let Some(p) = p.filter(|p| p.online) else { return Some((GONE, String::new())) };
+    let Some(p) = p else { return Some((GONE, String::new())) };
     // nothing changes while a print stands still, so silence means nothing then
-    if p.state.get("printState").and_then(Value::as_str) == Some("paused") {
+    if p.online && p.state.get("printState").and_then(Value::as_str) == Some("paused") {
         return Some((PAUSED, words(&p.state)));
     }
-    (silent >= Duration::from_secs(GONE_MINUTES as u64 * 60)).then(|| (GONE, String::new()))
+    let gone = !p.online || silent >= Duration::from_secs(GONE_MINUTES as u64 * 60);
+    // switched off right after the end, only the last message got lost
+    let as_good_as_done = p.state.get("progress").and_then(Value::as_f64).is_some_and(|v| v >= 99.0);
+    (gone && !as_good_as_done).then(|| (GONE, String::new()))
 }
 
 /// The message of the printer, on one line.
@@ -295,6 +298,9 @@ mod tests {
         assert_eq!(kind(Some(printer(false, "printing")), short), Some(GONE));
         assert_eq!(kind(Some(printer(false, "paused")), short), Some(GONE));
         assert_eq!(kind(None, short), Some(GONE), "not a word since the start of Layra");
+        let mut done = printer(false, "printing");
+        done.state["progress"] = json!(99.6);
+        assert_eq!(kind(Some(done), long), None, "switched off after the end");
         assert_eq!(trouble(Some(&printer(true, "paused")), long), Some((PAUSED, "Filament runout".into())));
     }
 
