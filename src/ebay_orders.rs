@@ -397,9 +397,20 @@ fn sum_fits(db: &Db, order_id: i64, o: &Value) -> DbResult<bool> {
     Ok((db.items(order_id)?.iter().map(|i| i.total()).sum::<f64>() - amount(o, "/pricingSummary/total")).abs() < 0.01)
 }
 
+/// The article of a request was bought: it leaves the stock or has to be printed, unless it was
+/// printed or fetched for the order before.
+fn take_article(db: &Db, order_id: i64, (product, variant): (i64, Option<i64>), n: i64) -> DbResult<()> {
+    let Some(item) = db.items(order_id)?.into_iter().find(|i| i.product_id == Some(product)) else { return Ok(()) };
+    if db.taken_for(order_id, product, variant)? > 0 || (item.to_print && !db.order_prints(order_id)?.is_empty()) {
+        return crate::ebay_products::sold_from_order(db, product, variant, n);
+    }
+    let to_print = crate::ebay_products::sold(db, product, variant, n, order_id)?;
+    db.set_to_print(item.id, to_print)
+}
+
 /// Brings the positions of a bought custom listing in line with what was paid on eBay: the
 /// shipping costs of the listing and coupons. Returns whether the sum fits now.
-fn settle_custom_order(db: &Db, order_id: i64, o: &Value, items: &[Value]) -> DbResult<bool> {
+fn settle_custom_order(db: &Db, order_id: i64, o: &Value, items: &[Value], extra_shipping: bool) -> DbResult<bool> {
     let fits = || sum_fits(db, order_id, o);
     if fits()? {
         return Ok(true);
@@ -412,7 +423,7 @@ fn settle_custom_order(db: &Db, order_id: i64, o: &Value, items: &[Value]) -> Db
     let shipping = amount(o, "/pricingSummary/deliveryCost");
     let position = db.items(order_id)?.into_iter().find(|i| !i.discount && crate::discounts::is_shipping(&i.description));
     match position {
-        Some(i) if !fits()? && db.ebay_settings().exclude_shipping => {
+        Some(i) if !fits()? && (extra_shipping || db.ebay_settings().exclude_shipping) => {
             let input = ItemInput { job_id: i.job_id, description: i.description.clone(), quantity: Some(1.0), unit_price: shipping, cost: i.cost };
             db.update_item(i.id, &input)?;
         }
@@ -599,7 +610,18 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
 
     // purchase of a custom listing: link it to the Layra order
     let linked = items.iter().find_map(|l| custom_order_id(s(l, "/sku"))).filter(|oid| db.order(*oid).ok().flatten().is_some());
-    let order_id = if let Some(oid) = linked {
+    // or of an article that was asked for in the shop
+    let wanted = match &items[..] {
+        [l] if linked.is_none() && !cancelled => match crate::variants::parse_sku(s(l, "/sku")) {
+            Some(ware) => {
+                let n = l.get("quantity").and_then(Value::as_i64).unwrap_or(1);
+                crate::shop_articles::request_of_buyer(db, ware, n, &name)?.map(|oid| (oid, ware, n))
+            }
+            None => None,
+        },
+        _ => None,
+    };
+    let order_id = if let Some(oid) = linked.or(wanted.map(|w| w.0)) {
         let ord = db.order(oid)?.ok_or("Auftrag nicht gefunden")?;
         if !cancelled {
             if ord.status == "storniert" {
@@ -609,7 +631,10 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
             if matches!(ord.status.as_str(), "anfrage" | "angebot" | "storniert") {
                 db.set_order_status(oid, "offen")?;
             }
-            fits = settle_custom_order(db, oid, o, &items)?;
+            fits = settle_custom_order(db, oid, o, &items, wanted.is_some())?;
+            if let Some((_, ware, n)) = wanted {
+                take_article(db, oid, ware, n)?;
+            }
         }
         let mut lines = vec![ord.note.trim_end().to_string()];
         if !note.is_empty() {

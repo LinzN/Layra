@@ -559,6 +559,18 @@ Ist eBay verbunden (Einstellungen → eBay), hat jeder Artikel unten den Haken *
 - **Varianten**: Hat der Artikel Varianten, stellt Layra ihn als ein Angebot mit Auswahl ein. Jede Variante hat dort ihren eigenen Preis, Bestand und, wenn du eines zugeordnet hast, ihr eigenes Bild. Titel, Beschreibung, Versandart und die übrigen Merkmale gelten für alle. Das Merkmal, in dem sich die Varianten unterscheiden (zum Beispiel `Farbe`), setzt Layra pro Variante, ein gleichnamiges Artikelmerkmal gilt dann nicht. Bekommt ein Artikel, der schon bei eBay ist, zum ersten Mal Varianten, beendet Layra das bisherige Angebot und stellt ein neues mit Auswahl ein (neue eBay-Nummer). Umgekehrt genauso, wenn du alle Varianten entfernst. Der Shop zeigt Angebote mit Auswahl automatisch mit Auswahlfeld an.
 - **3D-Modell**: Mit **Modell wählen …** hängst du die Druckdatei an den Artikel (STL, 3MF, OBJ oder AMF), mit **oder aus Bibliothek …** nimmst du ein Modell aus der Modell-Bibliothek. Beim Speichern zeichnet Layra daraus ein Vorschaubild (1000 × 1000 px, schräg von vorne oben, rein weißer Hintergrund wie bei Produktfotos für eBay). Die Farben kommen aus der Datei: bei 3MF aus Bambu Studio, Orca Slicer oder PrusaSlicer die Filamentfarben je Objekt, Teil und bemalter Fläche, sonst die Materialfarben der 3MF; AMF-Materialien und OBJ-Farben ebenso. Eine STL hat keine Farben und erscheint grau. Solange der Artikel keine eigenen Bilder hat, ist diese Vorschau sein Bild: in der Artikelliste, bei eBay und damit im Shop. Sobald du Fotos hochlädst, nimmt Layra nur noch die Fotos. Willst du die Vorschau trotzdem dabeihaben, setz beim Modell den Haken **Auch neben Fotos zeigen**: Dann steht sie bei eBay und Etsy als weiteres Bild hinter deinen Fotos. Der Haken ist anfangs aus, bestehende Angebote ändern sich also erst, wenn du ihn setzt und speicherst. **×** entfernt das Modell, ein Klick auf den Dateinamen lädt es herunter.
 
+### Artikel nur auf Anfrage
+
+Für kleine Artikel, die nicht dauerhaft bei eBay stehen sollen, setzt du im Artikel den Haken **Nur auf Anfrage im Shop anbieten**. Dann kostet der Artikel keine Angebotsgebühr, solange niemand danach fragt:
+
+- **Im Shop** steht er mit Bildern, Beschreibung, Preis und Varianten wie jeder andere. Statt des Links zu eBay gibt es dort **Artikel anfragen**. Der Shop holt neue und geänderte Artikel alle 30 Minuten.
+- **Pflicht** sind ein Preis und eine Versandart. Kategorie und Artikelmerkmale für eBay kannst du schon ausfüllen, gebraucht werden sie erst bei der ersten Anfrage.
+- **Fragt jemand an**, bekommst du einen Auftrag mit dem Schritt **Anfrage bestätigen** (siehe Shop-Anfragen). Erst mit deiner Bestätigung stellt Layra den Artikel bei eBay ein.
+- **Danach bleibt er höchstens 28 Tage bei eBay**, denn die Angebotsgebühr für den Monat ist dann schon bezahlt. In dieser Zeit kann ihn im Shop jeder direkt kaufen. Layra beendet das Angebot, bevor eBay es verlängert und noch einmal berechnet. Danach steht im Shop wieder **Artikel anfragen**. Dafür muss Layra laufen: Ist es zu diesem Zeitpunkt aus, holt es das Beenden beim nächsten Start nach.
+- **Stand der Artikel schon dauerhaft bei eBay**, bleibt er nach dem Umstellen noch bis zum Ende des bezahlten Monats.
+
+In der Artikelliste steht **auf Anfrage**, solange der Artikel nur im Shop ist, und **bis TT.MM.**, solange er bei eBay läuft.
+
 ### Gebühren-Vorschau
 
 Ist eBay oder Etsy verbunden (oder der Haken **Bei Etsy anbieten** gesetzt), zeigt das Artikel-Fenster unter der Versandart, was pro Stück übrig bleibt: für den Direktverkauf (Shop, Auftrag), für Etsy und für eBay jeweils mit dem, was der Kunde zahlt (Preis + Versand der Versandart), den geschätzten Gebühren, dem Porto der Versandart und den Herstellungskosten. Die Zahlen ändern sich beim Tippen. Unter der Etsy-Zeile steht, woraus sich die Gebühren zusammensetzen (Transaktion, Zahlungsabwicklung, Einstellgebühr, USt auf die Etsy-Gebühren), unter der eBay-Zeile Provision und Fixgebühr. Gerechnet wird mit den Werten aus Einstellungen → Etsy und → eBay, bei Varianten mit dem Grundpreis.
@@ -1019,6 +1031,16 @@ Der Ablauf im Auftrag führt dich durch:
 3. **Angebot senden**: Preis und Versand prüfen, dann **Angebot senden**. Layra stellt es bei eBay ein und schickt dem Kunden PDF und Link.
 4. Der Kunde kauft bei eBay. Layra merkt das spätestens nach 10 Minuten, und unter **Zu tun** steht „Drucken“.
 5. Drucken, kontrollieren, verpacken, Label kaufen und abgeben. Die Rechnung schreibt und verschickt Layra.
+
+### Anfrage zu einem Artikel
+
+Bei Artikeln, die es nur auf Anfrage gibt, ist nichts zu prüfen oder zu slicen. Im Auftrag stehen Artikel, Stückzahl, Preis mit Versand und die Nachricht des Kunden:
+
+1. **Anfrage bestätigen**: Layra stellt den Artikel für höchstens 28 Tage bei eBay ein und schickt dem Kunden das Angebot als PDF und den Link zum Kaufen. Ist der Artikel schon bei eBay, nimmt Layra das laufende Angebot, solange es noch mindestens drei Tage läuft.
+2. Der Kunde kauft bei eBay. Passen Name, Artikel und Stückzahl zur Anfrage, geht es in diesem Auftrag weiter. Kauft jemand unter einem anderen Namen, legt Layra einen eigenen Auftrag an und fragt dich in der Anfrage, ob es derselbe Kunde war.
+3. Danach läuft alles wie bei jedem Verkauf: aus dem Lager holen oder drucken, verpacken, verschicken.
+
+Mit **Rückfrage stellen** und **Absagen** antwortest du, ohne dass bei eBay etwas passiert. Änderst du im Auftrag Preis oder Versand oder gibst einen Rabatt, stellt Layra statt des Artikels ein eigenes Angebot nur für diesen Auftrag ein. Dafür berechnet eBay eine eigene Angebotsgebühr.
 
 Der Kunde kann den Stand seiner Anfrage im Shop mit Auftragsnummer und E-Mail-Adresse abfragen (z. B. „Anfrage eingegangen, wird geprüft“, „Angebot verschickt“, „Wird gedruckt“).
 

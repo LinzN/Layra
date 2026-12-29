@@ -23,7 +23,7 @@ fn outdated(db: &Db, days: u32, now: DateTime<Utc>) -> DbResult<Vec<Order>> {
             continue;
         }
         let mails = db.mail_log(o.id)?;
-        let valid = crate::quotes::sent_at(&mails, listing.as_ref()).and_then(|t| crate::quotes::period(db, t)).is_some_and(|(_, until)| until >= now.date_naive());
+        let valid = crate::quotes::sent_at(&mails, listing.as_ref()).and_then(|t| crate::quotes::period(db, o.id, t)).is_some_and(|(_, until)| until >= now.date_naive());
         if !(valid && o.status == "angebot") {
             list.push(o);
         }

@@ -415,6 +415,8 @@ pub struct Product {
     pub min_stock: i64,
     /// Shown first on the start page of the shop.
     pub favorite: bool,
+    /// Not on eBay all the time: the shop shows it with a button to ask for it.
+    pub on_request: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -434,6 +436,8 @@ pub struct ProductInput {
     /// None keeps them.
     pub print_pieces: Option<i64>,
     pub min_stock: Option<i64>,
+    /// Only on request in the shop; None keeps it.
+    pub on_request: Option<bool>,
     /// What one print takes, e.g. from a sliced file; None keeps it.
     pub calc: Option<crate::item_calc::ItemCalc>,
 }
@@ -953,7 +957,7 @@ impl Db {
         let c = self.c();
         let mut st = c
             .prepare(
-                "SELECT id, name, description, price, cost, archived, stock, location, shipping_id, print_pieces, min_stock, favorite
+                "SELECT id, name, description, price, cost, archived, stock, location, shipping_id, print_pieces, min_stock, favorite, on_request
                  FROM products ORDER BY archived, name COLLATE NOCASE",
             )
             .map_err(err)?;
@@ -972,6 +976,7 @@ impl Db {
                     print_pieces: r.get(9)?,
                     min_stock: r.get(10)?,
                     favorite: r.get::<_, i64>(11)? != 0,
+                    on_request: r.get::<_, i64>(12)? != 0,
                 })
             })
             .map_err(err)?;
@@ -1026,6 +1031,9 @@ impl Db {
             self.set_product_shipping(id, Some(sid))?;
         }
         self.set_product_print(id, p)?;
+        if let Some(on) = p.on_request {
+            crate::shop_articles::save_choice(self, id, on, self.product_shipping(id))?;
+        }
         Ok(id)
     }
 
@@ -1060,7 +1068,11 @@ impl Db {
         if let Some(sid) = p.shipping_id {
             self.set_product_shipping(id, Some(sid).filter(|s| *s > 0))?;
         }
-        self.set_product_print(id, p)
+        self.set_product_print(id, p)?;
+        match p.on_request {
+            Some(on) => crate::shop_articles::save_choice(self, id, on, self.product_shipping(id)),
+            None => Ok(()),
+        }
     }
 
     pub fn delete_product(&self, id: i64) -> DbResult<()> {
@@ -1128,7 +1140,10 @@ impl Db {
             return Err("Der Auftrag hat keine Positionen".into());
         }
         let date = today();
-        let valid = date + chrono::Duration::days(self.company().quote_days as i64);
+        let valid = match crate::shop_articles::valid_until(self, &order)? {
+            Some(day) => day,
+            None => date + chrono::Duration::days(self.company().quote_days as i64),
+        };
         let frozen: Vec<InvoiceItem> = items
             .iter()
             .map(|i| InvoiceItem { description: i.description.clone(), quantity: i.quantity, unit_price: i.unit_price, total: i.total() })

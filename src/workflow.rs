@@ -202,7 +202,7 @@ impl Db {
     }
 
     /// Steps ticked off by hand, with the time.
-    fn ticks(&self, order_id: i64) -> DbResult<HashMap<String, String>> {
+    pub(crate) fn ticks(&self, order_id: i64) -> DbResult<HashMap<String, String>> {
         let rows = self.c().query_all("SELECT step, done FROM order_steps WHERE order_id = ?1", params![order_id]).map_err(err)?;
         rows.iter().map(|r| Ok((r.get(0).map_err(err)?, r.get(1).map_err(err)?))).collect()
     }
@@ -313,7 +313,7 @@ impl Db {
     }
 
     /// Pieces of an article that left the stock for an order.
-    fn taken_for(&self, order_id: i64, product_id: i64, variant_id: Option<i64>) -> DbResult<i64> {
+    pub(crate) fn taken_for(&self, order_id: i64, product_id: i64, variant_id: Option<i64>) -> DbResult<i64> {
         self.c()
             .query_row(
                 "SELECT COALESCE(-SUM(delta), 0) FROM stock_moves
@@ -467,6 +467,11 @@ impl<'a> Facts<'a> {
         crate::quotes::sent_at(&self.mails, self.listing.as_ref())
     }
 
+    /// Asked for an article in the shop: the owner confirms it, there is nothing to slice.
+    fn article_request(&self) -> bool {
+        crate::shop_articles::is_request(&self.o.source, &self.items)
+    }
+
     /// Made for this customer: needs a quote. Sold articles and those from the catalog do not.
     fn custom(&self) -> bool {
         let mut ware = self.items.iter().filter(|i| is_ware(i)).peekable();
@@ -605,7 +610,8 @@ impl<'a> Facts<'a> {
     }
 
     fn quote(&self) -> Step {
-        let mut s = self.step("angebot", "Angebot senden", "");
+        let article = self.article_request();
+        let mut s = self.step("angebot", if article { "Anfrage bestätigen" } else { "Angebot senden" }, "");
         if let Some(at) = self.quoted() {
             (s.state, s.at, s.ticked) = (State::Done, at.to_string(), false);
         } else if self.sold() || self.invoice.is_some() || self.tick("kauf").is_some() || !matches!(self.o.status.as_str(), "anfrage" | "angebot" | "offen") {
@@ -630,6 +636,7 @@ impl<'a> Facts<'a> {
                 "Das Angebot steht bei eBay, aber die E-Mail an den Kunden ging nicht raus. Schick es noch einmal.".into()
             }
             _ if price <= 0.0 => "Es fehlt noch ein Preis.".into(),
+            _ if article => "Jemand möchte den Artikel kaufen. Bestätigst du, bekommt der Kunde das Angebot mit dem Link zu eBay per E-Mail.".into(),
             _ if shipping > 0.0 => format!("{} und {} Versand.", crate::invoice::money(price), crate::invoice::money(shipping)),
             _ => format!("{}, noch ohne Versand.", crate::invoice::money(price)),
         };
@@ -654,7 +661,10 @@ impl<'a> Facts<'a> {
                     (State::Open, format!("Seit {} Tagen nicht bezahlt. Du kannst den Kauf bei eBay abbrechen. {NO_RELIST}", days_since(&t)))
                 }
                 (Some(t), _) => (State::Waiting, format!("Gekauft am {}, die Zahlung steht noch aus.", short(&t))),
-                (None, Some(t)) => self.waiting_for_purchase(t),
+                (None, Some(t)) => match crate::shop_articles::purchases(self.db, self.o, t).unwrap_or_default().first() {
+                    Some(p) => (State::Open, format!("{} hat den Artikel bei eBay gekauft ({}). Ist das dieser Kunde?", p.name, p.number)),
+                    None => self.waiting_for_purchase(t),
+                },
                 (None, None) => (State::Waiting, "Wartet auf den Kauf.".into()),
             };
         }
@@ -664,7 +674,7 @@ impl<'a> Facts<'a> {
     /// "Angebot vom 25.12., gültig bis 24.01. Layra erinnert am 01.01." A quote that ran out and
     /// is not ended by Layra is up to the owner.
     fn waiting_for_purchase(&self, sent: &str) -> (State, String) {
-        let Some((from, until)) = crate::quotes::period(self.db, sent) else { return (State::Waiting, String::new()) };
+        let Some((from, until)) = crate::quotes::period(self.db, self.o.id, sent) else { return (State::Waiting, String::new()) };
         let auto = self.db.automation();
         let show = |d: NaiveDate| d.format("%d.%m.").to_string();
         if until < today() && !crate::quotes::ends_by_itself(self.db, sent) {
@@ -882,18 +892,19 @@ impl<'a> Facts<'a> {
         if self.o.status == "storniert" {
             return Ok(self.back_to_stock()?.into_iter().collect());
         }
-        let custom = self.custom();
+        let article = !self.market() && self.article_request();
+        let custom = self.custom() || article;
         let mut agreed = false;
         let mut steps: Vec<Step> = self.cancel_request().into_iter().collect();
         if custom {
-            if self.o.source == "shop" {
+            if self.o.source == "shop" && !article {
                 steps.push(self.check());
             }
             steps.extend(self.answer());
             let quote = self.quote();
             let slice = self.slice();
             // sent without slicing: that comes with the print now
-            if slice.state == State::Done || quote.state != State::Done {
+            if !article && (slice.state == State::Done || quote.state != State::Done) {
                 steps.push(slice);
             }
             agreed = quote.ticked && !self.sold();
@@ -905,7 +916,7 @@ impl<'a> Facts<'a> {
             steps.push(self.purchase(false));
         }
         steps.extend(self.fetch()?);
-        if custom || self.items.iter().any(|i| i.to_print) || self.tick("nachdruck").is_some() || self.prints.iter().any(|p| !p.position) {
+        if (custom && !article) || self.items.iter().any(|i| i.to_print) || self.tick("nachdruck").is_some() || self.prints.iter().any(|p| !p.position) {
             steps.push(self.print()?);
         }
         let parcel = self.parcel();
@@ -1104,17 +1115,19 @@ pub struct CustomerView {
     pub steps: Vec<CustomerStep>,
     pub quote: Option<OpenQuote>,
     pub tracking: Option<Tracking>,
-    /// Why it does not go on: expired, declined or cancelled, else empty.
+    /// Why it does not go on: expired, declined, cancelled or bought (it goes on with the
+    /// purchase on eBay), else empty.
     pub closed: &'static str,
 }
 
 pub fn customer_view(db: &Db, o: &Order) -> DbResult<CustomerView> {
     let f = Facts::load(db, o)?;
     let date = |ts: &str| day(ts).map(|d| d.to_string()).unwrap_or_default();
-    let until = |sent: &str| crate::quotes::period(db, sent).map(|(_, until)| until);
+    let until = |sent: &str| crate::quotes::period(db, o.id, sent).map(|(_, until)| until);
     if o.status == "storniert" {
         let over = f.mail("angebot").and_then(|m| until(&m.created)).is_some_and(|d| d < today());
         let closed = match f.mail("absage") {
+            _ if f.tick(crate::shop_articles::BOUGHT).is_some() => "bought",
             Some(_) => "declined",
             None if over && !f.sold() => "expired",
             None => "cancelled",
@@ -1158,6 +1171,15 @@ pub fn customer_view(db: &Db, o: &Order) -> DbResult<CustomerView> {
         let valid = f.quoted().and_then(until).filter(|d| *d >= today());
         OpenQuote { total: crate::orders::round2(l.price + shipping), shipping, valid_until: valid.map(|d| d.to_string()).unwrap_or_default() }
     });
+    // an article with its regular listing
+    let quote = match quote {
+        None if o.status == "angebot" && !f.sold() && crate::shop_articles::url(db, o)?.is_some() => {
+            let valid = f.quoted().and_then(until).filter(|d| *d >= today());
+            let total = f.items.iter().map(Item::total).sum();
+            Some(OpenQuote { total: crate::orders::round2(total), shipping: f.shipping(), valid_until: valid.map(|d| d.to_string()).unwrap_or_default() })
+        }
+        q => q,
+    };
     let tracking = f.tracking().map(|(carrier, number)| Tracking { carrier: carrier.into(), number: number.into() });
     Ok(CustomerView { steps, quote, tracking, closed: "" })
 }

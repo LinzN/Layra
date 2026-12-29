@@ -53,6 +53,7 @@ mod retention;
 mod ship_labels;
 mod shipping;
 mod shop;
+mod shop_articles;
 mod slicer;
 mod spool_notice;
 mod sql;

@@ -117,6 +117,8 @@ pub struct EbayProduct {
     pub on_demand: i64,
     /// Not to be published yet.
     pub draft: bool,
+    /// Article on request: when Layra ends the listing (UTC), empty = it stays.
+    pub ends: String,
 }
 
 impl EbayProduct {
@@ -148,7 +150,7 @@ pub struct ProductImage {
     pub size: i64,
 }
 
-const COLS: &str = "product_id, enabled, quantity, title, description, category_id, aspects, sku, offer_id, listing_id, url, status, error, price, sold, synced, group_key, on_demand, draft";
+const COLS: &str = "product_id, enabled, quantity, title, description, category_id, aspects, sku, offer_id, listing_id, url, status, error, price, sold, synced, group_key, on_demand, draft, ends";
 
 fn row(r: &Row) -> crate::sql::Result<EbayProduct> {
     Ok(EbayProduct {
@@ -171,6 +173,7 @@ fn row(r: &Row) -> crate::sql::Result<EbayProduct> {
         group_key: r.get(16)?,
         on_demand: r.get(17)?,
         draft: r.get::<_, i64>(18)? != 0,
+        ends: r.get(19)?,
     })
 }
 
@@ -537,6 +540,22 @@ fn sent_key(variant: Option<&crate::variants::Variant>) -> String {
     variant.map_or("/quantity".into(), |v| format!("/variants/{}/quantity", v.sku()))
 }
 
+/// eBay lowers its quantity itself when somebody buys.
+fn lower_sent(db: &Db, product_id: i64, variant: Option<&crate::variants::Variant>, n: i64) -> DbResult<()> {
+    let mut pushed = db.pushed(product_id);
+    if let Some(q) = pushed.pointer_mut(&sent_key(variant)) {
+        *q = json!((q.as_i64().unwrap_or(0) - n).max(0));
+        db.set_pushed(product_id, &pushed)?;
+    }
+    Ok(())
+}
+
+/// `sold` for pieces that were printed for their order or taken from the shelf already.
+pub fn sold_from_order(db: &Db, product_id: i64, variant_id: Option<i64>, n: i64) -> DbResult<()> {
+    let variant = variant_id.map(|v| db.variant(v)).transpose()?.flatten();
+    lower_sent(db, product_id, variant.as_ref(), n)
+}
+
 /// Somebody bought `n` pieces on eBay: they leave the stock. Returns whether they have to be
 /// printed first, because the article is offered without stock and there are not enough.
 pub fn sold(db: &Db, product_id: i64, variant_id: Option<i64>, n: i64, order_id: i64) -> DbResult<bool> {
@@ -544,12 +563,7 @@ pub fn sold(db: &Db, product_id: i64, variant_id: Option<i64>, n: i64, order_id:
         Some(v) => Some(db.variant(v)?.ok_or("Variante nicht gefunden")?),
         None => None,
     };
-    // eBay has lowered its quantity itself
-    let mut pushed = db.pushed(product_id);
-    if let Some(q) = pushed.pointer_mut(&sent_key(variant.as_ref())) {
-        *q = json!((q.as_i64().unwrap_or(0) - n).max(0));
-        db.set_pushed(product_id, &pushed)?;
-    }
+    lower_sent(db, product_id, variant.as_ref(), n)?;
     let stock = match &variant {
         Some(v) => v.stock,
         None => product(db, product_id)?.stock,
@@ -1231,7 +1245,7 @@ fn html_to_text(h: &str) -> String {
 /// stock, then reads every listing back. Price, title, text, pictures and quantity are taken over
 /// when they were changed on eBay since Layra last sent them.
 pub async fn refresh_all(db: &Db) -> DbResult<usize> {
-    let mut changed = 0;
+    let mut changed = crate::shop_articles::end_due(db).await?;
     let is_draft = |e: &EbayProduct| e.enabled && e.status == "entwurf";
     let drafts: Vec<i64> = db.ebay_products()?.iter().filter(|e| is_draft(e)).map(|e| e.product_id).collect();
     if !drafts.is_empty() {

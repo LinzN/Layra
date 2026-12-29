@@ -270,7 +270,7 @@ pub async fn shop_image(db: &Db, product_id: i64, key: &str) -> DbResult<Option<
 
 /// Pictures the listing should have: (key, name, content type) in order. The key changes when
 /// the picture changes.
-fn wanted_images(db: &Db, product_id: i64) -> DbResult<Vec<(String, String, String)>> {
+pub(crate) fn wanted_images(db: &Db, product_id: i64) -> DbResult<Vec<(String, String, String)>> {
     let mut own: Vec<_> = db.product_images(product_id)?.into_iter().take(MAX_IMAGES).map(|i| (format!("i{}", i.id), i.name, i.content_type)).collect();
     let model = db.product_model(product_id)?;
     let preview = |m: &crate::ebay_products::ProductModel| (format!("m{}", m.created), "vorschau.png".to_string(), "image/png".to_string());
@@ -290,7 +290,7 @@ fn wanted_images(db: &Db, product_id: i64) -> DbResult<Vec<(String, String, Stri
     Ok(Vec::new())
 }
 
-async fn image_data(db: &Db, product_id: i64, key: &str) -> DbResult<Vec<u8>> {
+pub(crate) async fn image_data(db: &Db, product_id: i64, key: &str) -> DbResult<Vec<u8>> {
     if let Some(id) = key.strip_prefix('i').and_then(|x| x.parse::<i64>().ok()) {
         return db.product_image(id)?.map(|x| x.1).ok_or_else(|| "Bild nicht gefunden".into());
     }

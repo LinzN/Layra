@@ -197,6 +197,22 @@ pub async fn send_request(db: &Db, o: &Order, info: &RequestInfo<'_>, file: Opti
     let _ = crate::mail::send_logged(db, Some(o.id), KIND, first).await;
 }
 
+/// Tells the owner that somebody asked for an article in the shop.
+pub async fn send_article_request(db: &Db, o: &Order) -> DbResult<()> {
+    let settings = db.mail_settings();
+    let d = crate::mail::article_notification(o, &db.items(o.id)?, &settings.page(&format!("#order-{}", o.id)));
+    let m = Mail {
+        to: settings.owner_email_or_from(),
+        subject: d.subject,
+        body: d.body,
+        reply_to: Some(o.customer_email.clone()),
+        attachments: Vec::new(),
+        to_customer: false,
+        answers: None,
+    };
+    crate::mail::send_logged(db, Some(o.id), KIND, m).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
