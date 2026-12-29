@@ -12,6 +12,7 @@ use crate::sql::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -376,14 +377,24 @@ impl Db {
         if self.product_images(product_id)?.len() >= 12 {
             return Err("Höchstens 12 Bilder pro Artikel".into());
         }
+        self.insert_image(product_id, name, kind, data, "")
+    }
+
+    /// Browsers and the shop keep a picture under its number, so no number may come back: neither
+    /// when the last picture is deleted nor after a backup is restored. It is the time, in ms.
+    fn insert_image(&self, product_id: i64, name: &str, content_type: &str, data: &[u8], url: &str) -> DbResult<i64> {
+        static LAST: AtomicI64 = AtomicI64::new(0);
         let c = self.c();
+        let last: i64 = c.query_row("SELECT COALESCE(MAX(id), 0) FROM product_images", [], |r| r.get(0)).map_err(err)?;
+        let id = chrono::Utc::now().timestamp_millis().max(last + 1).max(LAST.load(Ordering::Relaxed) + 1);
+        LAST.store(id, Ordering::Relaxed);
         c.execute(
-            "INSERT INTO product_images (product_id, name, content_type, data, created, position)
-             VALUES (?1, ?2, ?3, ?4, ?5, (SELECT COALESCE(MAX(position), 0) + 1 FROM product_images WHERE product_id = ?1))",
-            params![product_id, name, kind, data, now()],
+            "INSERT INTO product_images (id, product_id, name, content_type, data, created, eps_url, position)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, (SELECT COALESCE(MAX(position), 0) + 1 FROM product_images WHERE product_id = ?2))",
+            params![id, product_id, name, content_type, data, now(), url],
         )
         .map_err(err)?;
-        Ok(c.last_insert_rowid())
+        Ok(id)
     }
 
     /// (image, data, eBay picture URL if already uploaded)
@@ -433,15 +444,7 @@ impl Db {
 
     /// A picture that already is on eBay (taken over from an eBay listing).
     fn add_ebay_image(&self, product_id: i64, url: &str, content_type: &str, data: &[u8]) -> DbResult<i64> {
-        let name = url.rsplit('/').next().unwrap_or("bild.jpg").to_string();
-        let c = self.c();
-        c.execute(
-            "INSERT INTO product_images (product_id, name, content_type, data, created, eps_url, position)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT COALESCE(MAX(position), 0) + 1 FROM product_images WHERE product_id = ?1))",
-            params![product_id, name, content_type, data, now(), url],
-        )
-        .map_err(err)?;
-        Ok(c.last_insert_rowid())
+        self.insert_image(product_id, url.rsplit('/').next().unwrap_or("bild.jpg"), content_type, data, url)
     }
 
     /// (id, eBay URL) of the pictures of an article, in order.
@@ -1560,6 +1563,8 @@ mod tests {
         assert_eq!(db.product_images(id).unwrap().iter().map(|i| i.id).collect::<Vec<_>>(), vec![img2, img]);
         db.delete_product_image(img2).unwrap();
         assert_eq!(db.delete_product_image(img).unwrap(), Some(id));
+        let next = db.add_product_image(id, "c.png", "", b"\x89PNG\r\n\x1a\n").unwrap();
+        assert!(next > img.max(img2), "the browser still knows the deleted ones by their number");
         db.delete_ebay_product(id).unwrap();
         assert!(db.ebay_product(id).unwrap().is_none());
     }

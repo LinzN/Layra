@@ -284,8 +284,8 @@ pub(crate) fn wanted_images(db: &Db, product_id: i64) -> DbResult<Vec<(String, S
     if let Some(m) = model {
         return Ok(vec![preview(&m)]);
     }
-    if db.logo().is_some() {
-        return Ok(vec![("logo".into(), "logo.png".into(), "image/png".into())]);
+    if let Some(logo) = db.logo() {
+        return Ok(vec![(format!("logo-{:08x}", crate::zip::crc32(&logo)), "logo.png".into(), "image/png".into())]);
     }
     Ok(Vec::new())
 }
@@ -726,8 +726,12 @@ mod tests {
         assert_eq!(c["items"].as_array().unwrap().len(), 1);
         let it = &c["items"][0];
         assert_eq!((it["title"].as_str(), it["url"].as_str(), it["price"].as_f64()), (Some("Vase"), Some("https://www.etsy.com/listing/111/vase"), Some(9.5)));
-        assert_eq!(it["images"], json!(["logo"]));
-        assert!(shop_image(&db, pid, "logo").await.unwrap().is_some());
+        let logo = it["images"][0].as_str().unwrap().to_string();
+        assert!(logo.starts_with("logo-") && it["images"].as_array().unwrap().len() == 1);
+        assert!(shop_image(&db, pid, &logo).await.unwrap().is_some());
+        db.set_setting("logo", "iVBORw0=").unwrap();
+        assert_ne!(wanted_images(&db, pid).unwrap()[0].0, logo, "the shop fetches the new one");
+        db.set_setting("logo", "iVBORw==").unwrap();
         assert!(shop_image(&db, pid, "i1").await.unwrap().is_none(), "only the article's own pictures");
         // nothing changed: nothing to do
         assert_eq!(refresh_all(&db).await.unwrap(), 0);
@@ -736,7 +740,7 @@ mod tests {
         assert_eq!(refresh_all(&db).await.unwrap(), 1);
         assert_eq!(db.etsy_product(pid).unwrap().unwrap().status, "ausverkauft");
         assert_eq!(shop_catalog(&db).unwrap()["items"], json!([]), "sold out: not in the shop");
-        assert!(shop_image(&db, pid, "logo").await.unwrap().is_none());
+        assert!(shop_image(&db, pid, &logo).await.unwrap().is_none());
         assert!(log.lock().unwrap().last().unwrap().contains("state=inactive"));
         std::env::remove_var("LAYRA_ETSY_API");
     }
