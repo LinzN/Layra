@@ -31,7 +31,7 @@ const PLACES: &[Place] = &[
         table: "ebay_products",
         key: "product_id",
         text: &["offer_id", "listing_id", "url", "status", "error", "synced", "group_key", "pushed", "ends"],
-        numbers: &["enabled", "draft", "sold", "price"],
+        numbers: &["enabled", "draft", "sold", "price", "waiting"],
     },
     Place { table: "product_variants", key: "id", text: &["offer_id"], numbers: &["sold"] },
     Place { table: "product_images", key: "id", text: &["eps_url", "eps_until"], numbers: &[] },

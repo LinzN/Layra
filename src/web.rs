@@ -2214,7 +2214,27 @@ async fn list_products(State(st): State<AppState>) -> ApiResult<Value> {
 
 /// Pushes an article to eBay if it is (or was) listed there. Returns the error, if any:
 /// saving the article itself has worked.
+/// `?later=true`: more changes of the same article follow. The last one brings eBay and Etsy up to
+/// date with all of them, and should it never come, the next look at eBay does.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Push {
+    later: bool,
+}
+
+impl Push {
+    async fn send(&self, db: &Db, id: i64) -> Option<String> {
+        if self.later {
+            return db.ebay_waits(id).err();
+        }
+        sync_if_listed(db, id).await
+    }
+}
+
 async fn sync_if_listed(db: &Db, id: i64) -> Option<String> {
+    if let Err(e) = db.ebay_waits(id) {
+        return Some(e);
+    }
     // Etsy follows too; its error stays with the article (badge, retried every 10 minutes)
     if let Some(e) = crate::etsy_products::sync_if_listed(db, id).await {
         tracing::warn!("Etsy: Artikel {id}: {e}");
@@ -2248,7 +2268,7 @@ async fn refresh_product_ebay(State(st): State<AppState>) -> ApiResult<Value> {
     Ok(Json(json!({ "changed": crate::ebay_products::refresh_all(&st.db).await? })))
 }
 
-async fn upload_product_images(State(st): State<AppState>, Path(id): Path<i64>, mut mp: Multipart) -> ApiResult<Value> {
+async fn upload_product_images(State(st): State<AppState>, Path(id): Path<i64>, Query(push): Query<Push>, mut mp: Multipart) -> ApiResult<Value> {
     let mut ids = Vec::new();
     while let Some(field) = mp.next_field().await.map_err(|e| bad(format!("Upload: {e}")))? {
         let name = field.file_name().unwrap_or("bild.jpg").to_string();
@@ -2256,7 +2276,7 @@ async fn upload_product_images(State(st): State<AppState>, Path(id): Path<i64>, 
         let bytes = field.bytes().await.map_err(|e| bad(format!("Upload: {e}")))?;
         ids.push(st.db.add_product_image(id, &name, &ct, &bytes)?);
     }
-    let error = sync_if_listed(&st.db, id).await;
+    let error = push.send(&st.db, id).await;
     Ok(Json(json!({ "ids": ids, "ebay_error": error })))
 }
 
@@ -2281,14 +2301,14 @@ async fn first_file(mp: &mut Multipart) -> Result<(String, String, Vec<u8>), Api
     Err(bad("Keine Datei hochgeladen"))
 }
 
-async fn upload_product_model(State(st): State<AppState>, Path(id): Path<i64>, mut mp: Multipart) -> ApiResult<Value> {
+async fn upload_product_model(State(st): State<AppState>, Path(id): Path<i64>, Query(push): Query<Push>, mut mp: Multipart) -> ApiResult<Value> {
     let (name, ct, data) = first_file(&mut mp).await?;
     if !crate::preview::is_model(&name) {
         return Err(bad(format!("{name} ist kein 3D-Modell (STL, 3MF, OBJ, AMF)")));
     }
     let preview = render_async(name.clone(), data.clone()).await.map_err(|e| bad(format!("Aus {name} ließ sich keine Vorschau erstellen: {e}")))?;
     st.db.set_product_model(id, &name, &ct, &data, &preview)?;
-    let error = if preview_in_listing(&st.db, id)? { sync_if_listed(&st.db, id).await } else { None };
+    let error = if preview_in_listing(&st.db, id)? { push.send(&st.db, id).await } else { None };
     Ok(Json(json!({ "model": st.db.product_model(id)?, "ebay_error": error })))
 }
 
@@ -2303,9 +2323,9 @@ struct ModelOptions {
 }
 
 /// `{with_photos}`: the preview also goes to eBay and Etsy after the article's own photos.
-async fn put_product_model(State(st): State<AppState>, Path(id): Path<i64>, Json(o): Json<ModelOptions>) -> ApiResult<Value> {
+async fn put_product_model(State(st): State<AppState>, Path(id): Path<i64>, Query(push): Query<Push>, Json(o): Json<ModelOptions>) -> ApiResult<Value> {
     st.db.set_product_model_with_photos(id, o.with_photos)?;
-    let error = if st.db.product_images(id)?.is_empty() { None } else { sync_if_listed(&st.db, id).await };
+    let error = if st.db.product_images(id)?.is_empty() { None } else { push.send(&st.db, id).await };
     Ok(Json(json!({ "model": st.db.product_model(id)?, "ebay_error": error })))
 }
 
@@ -2544,9 +2564,9 @@ struct ModelRef {
     model_id: i64,
 }
 
-async fn product_model_from_library(State(st): State<AppState>, Path(id): Path<i64>, Json(r): Json<ModelRef>) -> ApiResult<Value> {
+async fn product_model_from_library(State(st): State<AppState>, Path(id): Path<i64>, Query(push): Query<Push>, Json(r): Json<ModelRef>) -> ApiResult<Value> {
     st.db.set_product_model_from_library(id, r.model_id)?;
-    let error = if preview_in_listing(&st.db, id)? { sync_if_listed(&st.db, id).await } else { None };
+    let error = if preview_in_listing(&st.db, id)? { push.send(&st.db, id).await } else { None };
     Ok(Json(json!({ "model": st.db.product_model(id)?, "ebay_error": error })))
 }
 
@@ -2601,7 +2621,8 @@ async fn get_product_image(State(st): State<AppState>, Path(id): Path<i64>) -> R
     let (_, data, _) = st.db.product_image(id)?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Bild nicht gefunden".into()))?;
     // by content: the type sent along with an older upload may be anything
     let ct = crate::ebay::picture_type(&data).unwrap_or("application/octet-stream");
-    Ok(([(header::CONTENT_TYPE, ct)], data).into_response())
+    // another picture gets another number
+    Ok(([(header::CONTENT_TYPE, ct), (header::CACHE_CONTROL, "private, max-age=31536000, immutable")], data).into_response())
 }
 
 async fn delete_product_image(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
@@ -2718,11 +2739,11 @@ async fn create_product(State(st): State<AppState>, Json(p): Json<ProductInput>)
     Ok(Json(json!({ "id": st.db.create_product(&p)? })))
 }
 
-async fn update_product(State(st): State<AppState>, Path(id): Path<i64>, Json(p): Json<ProductInput>) -> ApiResult<Value> {
+async fn update_product(State(st): State<AppState>, Path(id): Path<i64>, Query(push): Query<Push>, Json(p): Json<ProductInput>) -> ApiResult<Value> {
     st.db.update_product(id, &p)?;
     crate::shop_articles::settle(&st.db, id)?;
     // price, text or archiving go to eBay right away
-    let error = sync_if_listed(&st.db, id).await;
+    let error = push.send(&st.db, id).await;
     let etsy_error = st.db.etsy_product(id)?.map(|e| e.error).filter(|e| !e.is_empty());
     Ok(Json(json!({ "ok": true, "ebay_error": error, "etsy_error": etsy_error })))
 }
@@ -2810,28 +2831,31 @@ async fn adjust_stock(State(st): State<AppState>, Path(id): Path<i64>, Json(c): 
         }
     }
     let m = crate::inventory::Move { reason, note: &c.note, job_id, order_id: c.order_id, more_jobs: &c.job_ids };
-    // a print of the article shows what it takes
-    if let Some(job) = job_id.filter(|_| reason == "druck" && c.job_ids.len() < 2).map(|j| st.db.job(j)).transpose()?.flatten() {
-        crate::article_prints::learn(&st.db, id, &job)?;
-    }
-    let mut stock = match c.variant_id {
-        Some(vid) => {
-            if st.db.variant(vid)?.map(|v| v.product_id) != Some(id) {
-                return Err("Variante nicht gefunden".to_string().into());
-            }
-            st.db.adjust_variant_stock(vid, c.delta, &m)?
+    let (stock, orders) = st.db.atomic(|| {
+        // a print of the article shows what it takes
+        if let Some(job) = job_id.filter(|_| reason == "druck" && c.job_ids.len() < 2).map(|j| st.db.job(j)).transpose()?.flatten() {
+            crate::article_prints::learn(&st.db, id, &job)?;
         }
-        None if st.db.has_variants(id) => return Err("Wähle die Variante, deren Bestand sich ändert".to_string().into()),
-        None => st.db.adjust_product_stock(id, c.delta, &m)?,
-    };
-    let mut orders = Vec::new();
-    if reason == "druck" && c.delta > 0 {
-        orders = crate::workflow::serve_waiting(&st.db, id, c.variant_id)?;
-        stock = match c.variant_id {
+        let stock = match c.variant_id {
+            Some(vid) => {
+                if st.db.variant(vid)?.map(|v| v.product_id) != Some(id) {
+                    return Err("Variante nicht gefunden".to_string());
+                }
+                st.db.adjust_variant_stock(vid, c.delta, &m)?
+            }
+            None if st.db.has_variants(id) => return Err("Wähle die Variante, deren Bestand sich ändert".to_string()),
+            None => st.db.adjust_product_stock(id, c.delta, &m)?,
+        };
+        if reason != "druck" || c.delta <= 0 {
+            return Ok((stock, Vec::new()));
+        }
+        let orders = crate::workflow::serve_waiting(&st.db, id, c.variant_id)?;
+        let stock = match c.variant_id {
             Some(v) => st.db.variant(v)?.map_or(0, |v| v.stock),
             None => st.db.product(id)?.map_or(0, |p| p.stock),
         };
-    }
+        Ok((stock, orders))
+    })?;
     let error = sync_if_listed(&st.db, id).await;
     let orders: Vec<String> = orders.into_iter().map(crate::orders::order_number).collect();
     Ok(Json(json!({ "stock": stock, "orders": orders, "ebay": st.db.ebay_product(id)?, "ebay_error": error })))
@@ -2839,7 +2863,9 @@ async fn adjust_stock(State(st): State<AppState>, Path(id): Path<i64>, Json(c): 
 
 /// Saves the variants of an article. eBay follows when the article itself is saved.
 async fn put_product_variants(State(st): State<AppState>, Path(id): Path<i64>, Json(v): Json<crate::variants::VariantsInput>) -> ApiResult<Value> {
-    Ok(Json(json!({ "variants": st.db.set_variants(id, &v)? })))
+    let variants = st.db.set_variants(id, &v)?;
+    st.db.ebay_waits(id)?;
+    Ok(Json(json!({ "variants": variants })))
 }
 
 async fn delete_product(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
@@ -2850,7 +2876,6 @@ async fn delete_product(State(st): State<AppState>, Path(id): Path<i64>) -> ApiR
                 .await
                 .map_err(|err| format!("Das Etsy-Angebot ließ sich nicht deaktivieren, der Artikel bleibt: {err}"))?;
         }
-        st.db.delete_etsy_product(id)?;
     }
     if let Some(e) = st.db.ebay_product(id)? {
         if matches!(e.status.as_str(), "aktiv" | "entwurf") {
@@ -2859,9 +2884,12 @@ async fn delete_product(State(st): State<AppState>, Path(id): Path<i64>) -> ApiR
                 .await
                 .map_err(|err| format!("Das eBay-Angebot ließ sich nicht beenden, der Artikel bleibt: {err}"))?;
         }
-        st.db.delete_ebay_product(id)?;
     }
-    st.db.delete_product(id)?;
+    st.db.atomic(|| {
+        st.db.delete_etsy_product(id)?;
+        st.db.delete_ebay_product(id)?;
+        st.db.delete_product(id)
+    })?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -4520,6 +4548,36 @@ mod http_tests {
         assert_eq!(status("PL-20261229-ABCDE", "other@example.org").await.0, 404);
         assert_eq!(status("PL-20261229-XXXXX", "max@example.org").await.0, 404);
         assert_eq!(http.get(format!("{url}/api/orders")).bearer_auth(&token).send().await.unwrap().status(), 403, "the shop sees no orders");
+    }
+
+    /// The dialog of an article saves it in several steps. eBay is asked once, with the last one.
+    #[tokio::test]
+    async fn an_article_goes_to_ebay_once() {
+        let db = Arc::new(Db::open_memory());
+        let url = serve(&db).await;
+        let (_, token) = db.create_api_token("Test", "admin").unwrap();
+        let http = reqwest::Client::new();
+        let id = db.create_product(&ProductInput { name: "Vase".into(), price: 9.0, stock: Some(3), ..Default::default() }).unwrap();
+        db.set_ebay_product(id, &crate::ebay_products::EbayProductInput { enabled: true, ..Default::default() }).unwrap();
+        let put = |path: &str, body: Value| {
+            let r = http.put(format!("{url}/api/products/{id}{path}")).bearer_auth(&token).json(&body).send();
+            async move { r.await.unwrap().json::<Value>().await.unwrap() }
+        };
+        let waiting = || db.c().query_row("SELECT waiting FROM ebay_products", [], |r| r.get::<_, i64>(0)).unwrap();
+        // sold while the dialog was open: the stock nobody touched is not sent
+        db.adjust_product_stock(id, -1, &crate::inventory::Move::new("verkauf")).unwrap();
+        let r = put("?later=true", json!({ "name": "Vase groß", "price": 10.0, "stock": null })).await;
+        assert!(r["ok"] == true && r["ebay_error"].is_null(), "{r}");
+        let p = db.product(id).unwrap().unwrap();
+        assert_eq!((p.name.as_str(), p.stock, waiting()), ("Vase groß", 2, 1));
+        let v = put("/variants?later=true", json!({ "attrs": "Farbe", "variants": [{ "values": ["Rot"], "stock": 4 }] })).await;
+        db.set_variant_stock(v["variants"][0]["id"].as_i64().unwrap(), 1, &crate::inventory::Move::new("verkauf")).unwrap();
+        let v = put("/variants", json!({ "attrs": "Farbe", "variants": [{ "id": v["variants"][0]["id"], "values": ["Rot"], "stock": null }] })).await;
+        assert_eq!((v["variants"][0]["stock"].as_i64(), waiting()), (Some(1), 3), "{v}");
+        // the last step asks eBay, which is not connected here
+        let r = put("", json!({ "name": "Vase groß", "price": 10.0 })).await;
+        assert!(r["ebay_error"].is_string(), "{r}");
+        assert_eq!(waiting(), 4, "nothing of it has arrived");
     }
 }
 

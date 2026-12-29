@@ -483,6 +483,9 @@ const dur = (sec) => { sec = Math.max(0, Math.round(sec || 0)); const h = Math.f
 const dt = (iso) => iso ? new Date(iso).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", year: "2-digit", hour: "2-digit", minute: "2-digit" }) : "–";
 const colorOf = (c) => { if (!c) return "#888"; const h = String(c).replace("#", ""); return "#" + h.replace(/[^0-9a-z]/gi, "").slice(0, 6); };
 
+// The day it is here (toISOString() is still in yesterday until 1 or 2 o'clock at night).
+const isoDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const today = () => isoDay(new Date());
 function toast(msg, err = false, ms = err ? 4500 : 2200) {
   const t = $("#toast"); t.textContent = msg; t.className = "show" + (err ? " err" : "");
   // shown again it lies on top of a dialog that was opened after it
@@ -520,9 +523,11 @@ const askPassword = () => (asking ??= new Promise((done) => {
   d.onclose = () => { if (!d.open) done(false); };
   openDialog(d);
 }).finally(() => (asking = null)));
+const noAnswer = "Layra antwortet gerade nicht. Versuch es gleich noch einmal.";
+const reach = (url, opts) => rawFetch(url, opts).catch((e) => { throw e.name === "AbortError" ? e : new Error(noAnswer); });
 const send = async (url, opts) => {
-  const r = await rawFetch(url, opts);
-  return r.status === 428 && (await askPassword()) ? rawFetch(url, opts) : r;
+  const r = await reach(url, opts);
+  return r.status === 428 && (await askPassword()) ? reach(url, opts) : r;
 };
 window.fetch = (url, opts) => {
   if (typeof url !== "string" || !url.startsWith("/api")) return rawFetch(url, opts);
@@ -537,14 +542,22 @@ window.fetch = (url, opts) => {
 // The user logged in
 let me = null;
 const loadMe = async () => { me = (await api("/auth/me")).user; $("#who").textContent = me ? me.username : ""; };
-async function api(path, opts = {}) {
+// Counts the pages opened. What a page asked for is of no use once it was left: the answer would be
+// drawn over the new page, so it never arrives.
+let page = 0;
+// `silent`: the caller shows the error itself, or tries again in a moment
+async function api(path, { silent, ...opts } = {}) {
+  const from = page, reads = !opts.method || opts.method === "GET";
   const o = { ...opts, headers: { "Content-Type": "application/json" } };
   if (o.body && typeof o.body !== "string") o.body = JSON.stringify(o.body);
-  const r = await fetch("/api" + path, o);
-  if (r.status === 401) { location.href = "/login" + location.hash; throw new Error("Bitte anmelden"); }
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) { const e = j.error || r.statusText; toast(e, true); throw new Error(e); }
-  return j;
+  const r = await fetch("/api" + path, o).catch(() => null), broken = {};
+  if (r && r.status === 401) { location.href = "/login" + location.hash; throw new Error("Bitte anmelden"); }
+  const j = r ? await r.json().catch(() => broken) : broken;
+  if (reads && from !== page) return new Promise(() => {});
+  if (r && r.ok && (j !== broken || r.status === 204)) return j;
+  const e = new Error((j && j.error) || (!r || r.ok || r.status > 501 ? noAnswer : r.statusText || `Fehler ${r.status}`));
+  if (!silent) { toast(e.message, true); e.shown = true; }
+  throw e;
 }
 function meter(pct, low) {
   const cls = pct <= 0.5 ? "zero" : low ? "low" : "";
@@ -631,7 +644,7 @@ function dialog(title, body, buttons) {
         if (el.disabled || el.classList.contains("busy")) return;
         if (b.action) {
           el.dataset.hold = "1"; el.classList.add("busy"); el.disabled = true;
-          try { if ((await b.action()) === false) return; } catch { return; } finally { delete el.dataset.hold; el.classList.remove("busy"); el.disabled = false; }
+          try { if ((await b.action()) === false) return; } catch (e) { if (!e.shown) toast(e.message, true); return; } finally { delete el.dataset.hold; el.classList.remove("busy"); el.disabled = false; }
         }
         d.close(); resolve(b.value);
       };
@@ -689,7 +702,11 @@ $("#menubtn").onclick = (e) => { e.stopPropagation(); setMenu(!document.querySel
 document.addEventListener("click", (e) => { if (!e.target.closest?.("header")) setMenu(false); }); // Escape sends a click without an element
 $("#nav").addEventListener("click", (e) => { if (e.target.closest("a")) setMenu(false); });
 let timer = null;
+// Typed into the page, but not saved yet: { page, save }. An action on that page that draws it again saves it first.
+let typed = null;
 async function route() {
+  if (typed && typed.page === page) { try { await typed.save(); } catch { return; } }
+  typed = null;
   let v = (location.hash || "#overview").slice(1);
   if (v.startsWith("settings?etsy=")) {
     // back from Etsy's sign-in (callback URL pointing at Layra)
@@ -708,7 +725,17 @@ async function route() {
   if (m) return views.order(+m[1]);
   await (views[v] || views.overview)();
 }
-window.addEventListener("hashchange", route);
+window.addEventListener("hashchange", () => { page++; route(); });
+// Keeps the page current: never two rounds at once, none in a hidden tab, and no message if one fails.
+function keepFresh(ms, fn) {
+  let runs = false;
+  clearInterval(timer);
+  timer = setInterval(async () => {
+    if (runs || document.hidden) return;
+    runs = true;
+    try { await fn(); } catch { /* the next round tries again */ } finally { runs = false; }
+  }, ms);
+}
 // in the background: no message if it fails
 const quiet = (path) => fetch("/api" + path).then((r) => (r.ok ? r.json() : Promise.reject(new Error(r.statusText))));
 
@@ -1319,8 +1346,7 @@ async function typeDialog(t) {
 async function spoolDialog(sp, preset = null, types = null) {
   const [mats, colors] = await Promise.all([api("/materials"), api("/filament-colors")]);
   if (!sp && !types) types = await api("/filament-types");
-  const today = new Date().toISOString().slice(0, 10);
-  const base = { material: "PLA", subtype: "", vendor: "", color_name: "", color_hex: "#ffffff", diameter: 1.75, initial_g: 1000, price: 20, empty_spool_g: 0, purchased: today, location: "", note: "" };
+  const base = { material: "PLA", subtype: "", vendor: "", color_name: "", color_hex: "#ffffff", diameter: 1.75, initial_g: 1000, price: 20, empty_spool_g: 0, purchased: today(), location: "", note: "" };
   const fromType = (t) => ({ ...base, material: t.material, subtype: t.subtype, vendor: t.vendor, color_name: t.color_name, color_hex: t.color_hex || base.color_hex, diameter: t.diameter, initial_g: t.initial_g, price: t.price || "", empty_spool_g: t.empty_spool_g });
   const v = sp || (preset ? fromType(preset) : base);
   const rest = sp ? String(Math.round(sp.remaining_g * 10) / 10) : "";
@@ -2232,8 +2258,14 @@ const orderStatus = {
 };
 const invoiceStatus = { offen: ["offen", "b-warn"], bezahlt: ["bezahlt", "b-ok"], storniert: ["storniert", "b-bad"] };
 const dateDe = (iso) => iso ? iso.split("-").reverse().join(".") : "–";
-const today = () => new Date().toISOString().slice(0, 10);
 const jobName = (j) => `${dt(j.started)} · ${j.printer_name} · ${j.filename || "–"}`;
+
+// Creates the order for "+ Neuer Auftrag" and selects it. Should the next step fail, trying again takes this one.
+async function newOrder(select, title) {
+  const { id } = await api("/orders", { method: "POST", body: { title } });
+  select.add(new Option(`${onr(id)} · ${title || "ohne Titel"}`, id, true, true));
+  return id;
+}
 
 // Puts prints into an order, one or several. With `into` (an order as the API gives it) they are
 // picked in the dialog.
@@ -2260,7 +2292,7 @@ async function addJobsToOrder(jobs, into = null) {
     if (!how) throw new Error("Wähle, wie die Drucke in den Auftrag kommen");
     if (how === "one" && !f.desc.value.trim()) throw new Error("Gib der Position eine Beschreibung");
     let id = into ? into.order.id : f.order.value;
-    if (id === "new") id = (await api("/orders", { method: "POST", body: { title: f.title.value } })).id;
+    if (id === "new") id = await newOrder(f.order, f.title.value);
     await api(`/orders/${id}/prints`, { method: "POST", body: { job_ids: list.map((j) => j.id), how, description: f.desc.value } });
     list.forEach((j) => jobSel.delete(j.id)); todoAt = 0;
     toast(list.length > 1 ? `${list.length} Drucke gehören jetzt zu ${onr(id)}` : how === "link" ? `Druck gehört jetzt zu ${onr(id)}` : `Zu Auftrag ${onr(id)} hinzugefügt`); route();
@@ -2329,7 +2361,7 @@ async function manualJobDialog(orderId, modelId = null) {
     };
     let target = orderId;
     if (req.private && f.order.value) throw new Error("Ein privater Druck gehört in keinen Auftrag");
-    if (!orderId && f.order.value === "new") target = (await api("/orders", { method: "POST", body: { title: f.name.value } })).id;
+    if (!orderId && f.order.value === "new") target = await newOrder(f.order, f.name.value);
     else if (!orderId && f.order.value) target = +f.order.value;
     if (target) { req.order_id = +target; if (orderId) { req.quantity = +f.qty.value || 1; if (f.price.value !== "") req.unit_price = +f.price.value; } }
     await api("/jobs/manual", { method: "POST", body: req });
@@ -2369,7 +2401,7 @@ async function pickOrder(title, info, fn, newTitle = "") {
     </div>`, [{ label: "Abbrechen" }, { label: "Hinzufügen", cls: "primary", action: async () => {
     const f = $("#dlgForm");
     let id = f.elements.order.value;
-    if (id === "new") id = (await api("/orders", { method: "POST", body: { title: f.elements.title.value } })).id;
+    if (id === "new") id = await newOrder(f.elements.order, f.elements.title.value);
     await fn(+id);
     toast(`Zu Auftrag ${onr(id)} hinzugefügt`); location.hash = `#order-${id}`;
   }}]);
@@ -2543,13 +2575,12 @@ views.inbox = async () => {
     todoAt = 0; loadTodo().catch(() => {});
   }));
   const seen = JSON.stringify(mails.map((m) => m.id));
-  clearInterval(timer);
-  timer = setInterval(async () => {
-    const idle = () => location.hash === "#inbox" && !$("#dlg").open && !document.hidden && !st.open;
+  keepFresh(20000, async () => {
+    const idle = () => location.hash === "#inbox" && !$("#dlg").open && !st.open;
     if (!idle()) return;
-    const now = await quiet("/inbox").catch(() => null);
-    if (now && idle() && JSON.stringify(now.mails.map((m) => m.id)) !== seen) again();
-  }, 20000);
+    const now = await quiet("/inbox");
+    if (idle() && JSON.stringify(now.mails.map((m) => m.id)) !== seen) await again();
+  });
 };
 
 views.discounts = async () => {
@@ -2563,9 +2594,9 @@ views.discounts = async () => {
     const m = { RUNNING: ["b-ok", "läuft"], SCHEDULED: ["b-warn", "geplant"], DRAFT: ["", "Entwurf"], PAUSED: ["", "pausiert"], ENDED: ["", "beendet"] }[d.ebay_status] || ["", "wird angelegt"];
     return `<span class="badge ${m[0]}">${m[1]}</span>`;
   };
-  const today = new Date().toISOString().slice(0, 10);
-  const state = (d) => !d.active ? ["", "inaktiv"] : d.valid_until && d.valid_until < today ? ["b-bad", "abgelaufen"]
-    : d.valid_from && d.valid_from > today ? ["b-warn", "ab " + dateDe(d.valid_from)] : d.max_uses && d.uses >= d.max_uses ? ["b-warn", "aufgebraucht"] : ["b-ok", "gültig"];
+  const day = today();
+  const state = (d) => !d.active ? ["", "inaktiv"] : d.valid_until && d.valid_until < day ? ["b-bad", "abgelaufen"]
+    : d.valid_from && d.valid_from > day ? ["b-warn", "ab " + dateDe(d.valid_from)] : d.max_uses && d.uses >= d.max_uses ? ["b-warn", "aufgebraucht"] : ["b-ok", "gültig"];
   const off = (d) => d.kind === "betrag" ? eur(d.value) : `${num(d.value, d.value % 1 ? 1 : 0)} %`;
   const period = (d) => d.valid_from || d.valid_until ? `${d.valid_from ? dateDe(d.valid_from) : "…"} bis ${d.valid_until ? dateDe(d.valid_until) : "…"}` : "unbegrenzt";
   const used = codes.reduce((a, d) => a + d.uses, 0);
@@ -2879,7 +2910,7 @@ function itemDialog(orderId, it) {
       <label class="f">Kosten je Stück (€)<input type="number" name="c" min="0" step="0.01" value="${+(v.cost || 0).toFixed(2)}" title="Nur für deine Gewinnübersicht, steht nicht auf der Rechnung"></label>
     </div>`, [{ label: "Abbrechen" }, { label: "Speichern", cls: "primary", submit: true, action: async () => {
       const f = $("#dlgForm").elements;
-      const body = { description: f.d.value, quantity: +f.q.value || 1, unit_price: +f.p.value || 0, cost: +f.c.value || 0 };
+      const body = { description: f.d.value, quantity: +f.q.value || 1, unit_price: +f.p.value || 0, cost: f.c.value === f.c.defaultValue ? v.cost || 0 : +f.c.value || 0 };
       if (it && it.id) await api(`/items/${it.id}`, { method: "PUT", body }); else await api(`/orders/${orderId}/items`, { method: "POST", body });
       route();
     }}]);
@@ -2936,7 +2967,7 @@ async function itemCalcDialog(itemId) {
     c.channel = f.ch.value; c.shipping = +f.sh.value || 0;
     return { ...c, result: null };
   };
-  let latest = null, timer = 0;
+  let asked = 0, timer = 0;
   const show = (n) => {
     const row = (k, v, cls = "") => `<div class="result-row ${cls}"><span>${k}</span><span>${v}</span></div>`;
     const ch = n.fee > 0 ? (c.channel === "etsy" ? "Etsy" : "eBay") : "";
@@ -2970,7 +3001,10 @@ async function itemCalcDialog(itemId) {
     const empty = !(n.total_cost > 0 && n.price > 0);
     $("#dlgFoot").querySelectorAll("button[data-apply]").forEach((b) => { b.disabled = empty; b.title = empty ? "Trag zuerst Druckzeit oder Filament ein" : ""; });
   };
-  const calc = () => { clearTimeout(timer); timer = setTimeout(async () => { const res = await api(`/items/${itemId}/calc`, { method: "PUT", body: { calc: read() } }); latest = res.result; show(latest); }, 250); };
+  const calc = () => { clearTimeout(timer); timer = setTimeout(async () => {
+    const nr = ++asked, res = await api(`/items/${itemId}/calc`, { method: "PUT", body: { calc: read() } }).catch(() => null);
+    if (res && nr === asked && $("#icres")) show(res.result);
+  }, 250); };
   const apply = async (mode) => {
     await api(`/items/${itemId}/calc`, { method: "PUT", body: { calc: read(), apply: mode } });
     toast(mode === "price" ? "Preis und Kosten übernommen" : "Kosten übernommen"); route();
@@ -3476,12 +3510,14 @@ views.order = async (id) => {
   // a part that is made for this order: the slicer's values belong to it
   const made = o.positions.find((p) => !isShipping(p.item) && !p.item.discount && !p.item.product_id);
   let dirty = false;
-  const save = () => {
+  const save = async () => {
     const f = $("#of").elements;
+    const body = { title: f.title.value, customer_name: f.customer_name.value, customer_address: f.customer_address.value, customer_email: f.customer_email.value, status: f.status.value, note: f.note.value };
     dirty = false;
-    return api(`/orders/${id}`, { method: "PUT", body: { title: f.title.value, customer_name: f.customer_name.value, customer_address: f.customer_address.value, customer_email: f.customer_email.value, status: f.status.value, note: f.note.value } });
+    try { return await api(`/orders/${id}`, { method: "PUT", body }); } catch (e) { dirty = true; throw e; }
   };
   const flow = { o, ships, jobs: jobs.jobs, calcItem: made && made.item.id, flush: async () => { if (dirty) await save(); } };
+  typed = { page, save: flow.flush };
   view.innerHTML = `
     <div class="head"><div class="row"><a href="#orders" class="small" style="text-decoration:none">← Aufträge</a><h2 style="margin-left:8px">Auftrag ${o.number}</h2>${badge(orderStatus, ord.status)}</div>
       <div class="row"><button class="danger" id="odel">Löschen</button><button id="ocopy" title="Neuer Auftrag mit denselben Positionen">Kopieren</button><button id="oquote" title="Angebot als PDF, wird nicht gespeichert">Angebot (PDF)</button>${o.mail_ready && !inFlow("angebot") && !o.ebay_order && !o.etsy_order ? `<button id="oquotemail" title="Angebot als PDF an den Kunden schicken">Angebot per Mail</button>` : ""}<button id="oinv">Rechnung schreiben</button></div></div>
@@ -3561,17 +3597,17 @@ views.order = async (id) => {
   bindFlow(flow);
   if ($("#omails")) bindMails($("#omails"), o.inbox, async () => { await flow.flush(); todoAt = 0; route(); });
   $("#jobpick").onchange = async (e) => {
-    if (!e.target.value) return;
-    await api(`/orders/${id}/items`, { method: "POST", body: { job_id: +e.target.value } }); toast("Druck hinzugefügt"); route();
+    const v = e.target.value; e.target.value = "";
+    if (!v) return;
+    await api(`/orders/${id}/items`, { method: "POST", body: { job_id: +v } }); toast("Druck hinzugefügt"); route();
   };
   $("#additem").onclick = () => itemDialog(id, null);
   if ($("#addprints")) $("#addprints").onclick = async () => { await flow.flush(); addJobsToOrder(canLink, o); };
   $("#addmanual").onclick = () => manualJobDialog(id);
   if ($("#prodpick")) $("#prodpick").onchange = async (e) => {
-    if (!e.target.value) return;
-    const [pid, vid] = e.target.value.split(":").map(Number);
-    const pr = products.find((p) => p.id === pid);
-    await api(`/orders/${id}/products`, { method: "POST", body: { product_id: pr.id, variant_id: vid || null } }); toast("Artikel hinzugefügt");
+    const [pid, vid] = e.target.value.split(":").map(Number); e.target.value = "";
+    if (!pid) return;
+    await api(`/orders/${id}/products`, { method: "POST", body: { product_id: pid, variant_id: vid || null } }); toast("Artikel hinzugefügt");
     route();
   };
   $("#adddisc").onclick = () => {
@@ -3613,7 +3649,7 @@ views.order = async (id) => {
     if (c && !f.customer_address.value.trim()) f.customer_address.value = c.address;
     if (c && !f.customer_email.value.trim()) f.customer_email.value = c.email;
   };
-  $("#ocopy").onclick = async () => { const r = await api(`/orders/${id}/copy`, { method: "POST" }); toast(`Kopie ${onr(r.id)} angelegt`); location.hash = `#order-${r.id}`; };
+  $("#ocopy").onclick = async () => { await flow.flush(); const r = await api(`/orders/${id}/copy`, { method: "POST" }); toast(`Kopie ${onr(r.id)} angelegt`); location.hash = `#order-${r.id}`; };
   if ($("#oquotemail")) $("#oquotemail").onclick = async () => {
     if (!o.positions.length) { toast("Der Auftrag hat keine Positionen", true); return; }
     await flow.flush(); quoteMailDialog(o, null);
@@ -3649,8 +3685,9 @@ views.order = async (id) => {
     if (!(await confirmDlg("Datei löschen?", "Die Datei wird aus dem Auftrag entfernt."))) return;
     await api(`/files/${b.dataset.fdel}`, { method: "DELETE" }); route();
   }));
-  $("#oquote").onclick = () => {
+  $("#oquote").onclick = async () => {
     if (!o.positions.length) { toast("Der Auftrag hat keine Positionen", true); return; }
+    await flow.flush();
     openFile(`/api/orders/${id}/quote`);
   };
   view.querySelectorAll("[data-edit]").forEach((b) => (b.onclick = () => itemDialog(id, o.positions.find((p) => p.item.id === +b.dataset.edit).item)));
@@ -3666,12 +3703,12 @@ views.order = async (id) => {
   // bought, printed, shipped: show it without a reload, but never while something is being typed
   const mark = (x) => JSON.stringify([x.order.status, x.flow.steps.map((s) => [s.key, s.state, s.hint]), x.flow.prints.map((p) => p.status), x.flow.mail && [x.flow.mail.kind, x.flow.mail.status], x.mails.length, x.inbox.map((m) => [m.id, m.seen]), x.ebay && x.ebay.status]);
   const seen = mark(o);
-  timer = setInterval(async () => {
-    const busy = () => dirty || $("#dlg").open || document.hidden || /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName);
+  keepFresh(15000, async () => {
+    const busy = () => dirty || $("#dlg").open || /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName);
     if (busy()) return;
-    const now = await quiet(`/orders/${id}`).catch(() => null);
-    if (now && !busy() && location.hash === `#order-${id}` && mark(now) !== seen) route();
-  }, 15000);
+    const now = await quiet(`/orders/${id}`);
+    if (!busy() && location.hash === `#order-${id}` && mark(now) !== seen) route();
+  });
 };
 
 views.invoices = async () => {
@@ -3943,6 +3980,7 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
         ${e.status ? `<div class="wide small">${ebayBadge(e)} ${e.url ? `<a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(e.url)}</a>` : ""}${e.sold ? ` · ${e.sold} verkauft` : ""}${e.error ? `<div style="color:var(--bad)">${esc(e.error)}</div>` : ""}</div>` : ""}
       </div>` : "";
   const made = []; // pictures with a new background, uploaded with the article
+  let created = null; // id of a new article after the first try to save it
   const p = dialog(pr ? "Artikel bearbeiten" : total > 1 ? `Neuer Artikel (${total - later.length} von ${total})` : "Neuer Artikel", `<div class="form">
       <div class="wide">${dropZone("pdrop", pr ? "Fotos, 3D-Modell oder neue Druckdatei ablegen" : "Druckdatei, 3D-Modell und Fotos ablegen", pr ? "Layra ordnet sie selbst zu" : "Alles auf einmal: Layra füllt Name, Druckzeit, Filament, Kosten und Preis aus", ".gcode,.gco,.3mf,.stl,.obj,.amf,image/jpeg,image/png,image/webp", true)}</div>
       <label class="f wide">Name *<input name="n" required autofocus value="${esc(v.name)}" placeholder="z. B. Schlüsselanhänger Wunschname"></label>
@@ -3987,32 +4025,35 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
     </div>`, [{ label: "Abbrechen" }, { label: "Speichern", cls: "primary", submit: true, value: true, action: async () => {
       const f = $("#dlgForm").elements;
       readVars();
-      const body = { name: f.n.value, description: f.d.value, price: +f.p.value || 0, cost: +f.c.value || 0, archived: f.a ? f.a.checked : false, stock: vrows.length ? null : Math.max(0, Math.round(+f.s.value || 0)), location: f.l.value, shipping_id: +f.sh.value || 0,
+      // Stock that nobody touched is not sent: a sale or a print may have changed it since the dialog opened.
+      const pieces = (x) => Math.max(0, Math.round(+x || 0));
+      const stock = vrows.length || (pr && !hasVar(pr) && f.s.value === f.s.defaultValue) ? null : pieces(f.s.value);
+      const body = { name: f.n.value, description: f.d.value, price: +f.p.value || 0, cost: +f.c.value || 0, archived: f.a ? f.a.checked : false, stock, location: f.l.value, shipping_id: +f.sh.value || 0,
         print_pieces: Math.max(0, Math.round(+f.pp.value || 0)), min_stock: Math.max(0, Math.round(+f.ms.value || 0)), on_request: f.oreq.checked, calc: calc || undefined };
       if (f.oreq.checked && !body.shipping_id) { toast("Wähl eine Versandart. Der Shop zeigt sie beim Artikel, und eBay braucht sie für das Angebot.", true); return false; }
-      const vbody = { attrs: vrows.length ? f.vattrs.value : "", variants: vrows.map((x) => ({ id: x.id || null, values: vattrs().map((_, i) => x.values[i] || ""), price: +x.price || 0, stock: Math.max(0, Math.round(+x.stock || 0)), image_id: +x.image_id || null })) };
-      const varsChanged = vrows.length || hasVar(pr);
-      let id = pr && pr.id, errs = [];
-      // variants first: saving the article brings eBay up to date with them
-      if (pr && varsChanged) await api(`/products/${pr.id}/variants`, { method: "PUT", body: vbody });
-      if (pr) { const r = await api(`/products/${pr.id}`, { method: "PUT", body }); if (r.ebay_error) errs.push(r.ebay_error); }
-      else { id = (await api("/products", { method: "POST", body })).id; if (varsChanged) await api(`/products/${id}/variants`, { method: "PUT", body: vbody }); }
+      const vbody = { attrs: vrows.length ? f.vattrs.value : "", variants: vrows.map((x) => ({ id: x.id || null, values: vattrs().map((_, i) => x.values[i] || ""), price: +x.price || 0, stock: x.id && +x.stock === x.was ? null : pieces(x.stock), image_id: +x.image_id || null })) };
+      // Should a step fail, the dialog stays open, and saving again goes on with the article that is there by then.
+      const again = created !== null, id = pr ? pr.id : (created ??= (await api("/products", { method: "POST", body })).id);
+      // eBay gets everything at once, with the last step
+      const step = (path, method, body) => api(`/products/${id}${path}?later=true`, { method, body });
+      const upload = async (path, field, list) => {
+        const fd = new FormData(); for (const x of list) fd.append(field, x, x.name);
+        const r = await fetch(`/api/products/${id}${path}?later=true`, { method: "POST", body: fd });
+        if (!r.ok) { const msg = (await r.json().catch(() => ({}))).error || "Upload fehlgeschlagen"; toast(msg, true); throw new Error(msg); }
+      };
+      if (vrows.length || hasVar(pr) || again) {
+        const r = await step("/variants", "PUT", vbody);
+        r.variants.forEach((x, i) => { vrows[i].id = x.id; vrows[i].was = x.stock; });
+      }
+      if (pr || again) await step("", "PUT", body);
       if (f.imgs.files.length || made.length) {
-        const fd = new FormData(); for (const x of [...f.imgs.files, ...made.map((m) => m.file)]) fd.append("image", x, x.name);
-        const r = await fetch(`/api/products/${id}/images`, { method: "POST", body: fd }); const j = await r.json().catch(() => ({}));
-        if (!r.ok) { toast(j.error || "Upload fehlgeschlagen", true); } else if (j.ebay_error) errs.push(j.ebay_error);
+        await upload("/images", "image", [...f.imgs.files, ...made.map((m) => m.file)]);
+        f.imgs.value = ""; f.imgs.onchange(); made.length = 0; drawMade(); imgChanged = true;
       }
-      if (!f.mdl.files.length && f.mlib && f.mlib.value) {
-        const r = await api(`/products/${id}/model/library`, { method: "POST", body: { model_id: +f.mlib.value } }); if (r.ebay_error) errs.push(r.ebay_error);
-      }
-      if (f.mdlwp && f.mdlwp.checked !== !!md.with_photos) {
-        const r = await api(`/products/${id}/model`, { method: "PUT", body: { with_photos: f.mdlwp.checked } }); if (r.ebay_error) errs.push(r.ebay_error);
-      }
-      if (f.mdl.files.length) {
-        const fd = new FormData(); fd.append("model", f.mdl.files[0], f.mdl.files[0].name);
-        const r = await fetch(`/api/products/${id}/model`, { method: "POST", body: fd }); const j = await r.json().catch(() => ({}));
-        if (!r.ok) { toast(j.error || "Modell-Upload fehlgeschlagen", true); } else if (j.ebay_error) errs.push(j.ebay_error);
-      }
+      if (!f.mdl.files.length && f.mlib && f.mlib.value) await step("/model/library", "POST", { model_id: +f.mlib.value });
+      if (f.mdlwp && f.mdlwp.checked !== !!md.with_photos) await step("/model", "PUT", { with_photos: f.mdlwp.checked });
+      if (f.mdl.files.length) await upload("/model", "model", [f.mdl.files[0]]);
+      let errs = [];
       const asked = f.oreq.checked; // on eBay only for a time, Layra starts and ends that
       if (f.eb && (f.eb.checked || asked || (pr && pr.ebay))) {
         const r = await api(`/products/${id}/ebay`, { method: "PUT", body: { enabled: asked ? !!e.enabled && e.status === "aktiv" : f.eb.checked, title: f.et.value, description: f.ed.value, category_id: f.ec.value, aspects: specs.text(), draft: asked ? false : f.edr ? f.edr.value === "1" : null, on_demand: asked ? null : f.eod.checked ? Math.min(50, Math.max(1, Math.round(+f.eodn.value || 1))) : 0 } });
@@ -4263,7 +4304,7 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
     f.elements.eb.addEventListener("change", () => { if (onEbay()) usualShipping(); if (calc) recalc(); });
   }
   // variants table: one column per name ("Farbe, Größe"), price (empty = article price), stock, picture
-  let vrows = ((pr && pr.variants) || []).map((x) => ({ id: x.id, values: [...x.values], price: x.price || "", stock: x.stock, image_id: x.image_id || "" }));
+  let vrows = ((pr && pr.variants) || []).map((x) => ({ id: x.id, values: [...x.values], price: x.price || "", stock: x.stock, was: x.stock, image_id: x.image_id || "" }));
   feePreview(); demandHint();
   const vattrs = () => f.elements.vattrs.value.split(/[,;/]/).map((x) => x.trim()).filter(Boolean);
   const readVars = () => {
@@ -5123,10 +5164,11 @@ views.dryers = async () => {
     [ids[i], ids[j]] = [ids[j], ids[i]];
     await api("/dryer-order", { method: "PUT", body: { ids } }); views.dryers();
   }));
-  timer = setInterval(async () => {
+  keepFresh(30000, async () => {
     if (location.hash !== "#dryers" || $("#dlg").open) return;
-    try { const d = await loadDryers(); if (d.dryers.some((x) => x.running) || dryers.some((x) => x.running)) views.dryers(); } catch { /* ignore */ }
-  }, 30000);
+    const d = await quiet("/dryers");
+    if (d.dryers.some((x) => x.running) || dryers.some((x) => x.running)) await views.dryers();
+  });
 };
 
 async function dryerDialog(d) {

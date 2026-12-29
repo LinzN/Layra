@@ -61,6 +61,8 @@ pub const MIGRATIONS: &[(&str, &str, &str)] =
     &[
         ("ebay_products", "on_demand", "INTEGER NOT NULL DEFAULT 0"),
         ("ebay_products", "draft", "INTEGER NOT NULL DEFAULT 0"),
+        // changes that eBay does not have yet
+        ("ebay_products", "waiting", "INTEGER NOT NULL DEFAULT 0"),
         // until when eBay keeps the picture if no listing uses it
         ("product_images", "eps_until", "TEXT NOT NULL DEFAULT ''"),
         ("product_models", "eps_until", "TEXT NOT NULL DEFAULT ''"),
@@ -240,6 +242,20 @@ impl Db {
             self.set_product_stock(product_id, n, &crate::inventory::Move::new("korrektur"))?;
         }
         Ok(())
+    }
+
+    /// The article changed, and eBay should get it. No matter if it is not on eBay.
+    pub fn ebay_waits(&self, product_id: i64) -> DbResult<()> {
+        self.c()
+            .execute("UPDATE ebay_products SET waiting = waiting + 1 WHERE product_id = ?1 AND (enabled <> 0 OR status IN ('aktiv', 'entwurf'))", params![product_id])
+            .map_err(err)?;
+        Ok(())
+    }
+
+    /// Articles with changes that eBay does not have yet, and how many.
+    fn ebay_waiting(&self) -> DbResult<HashMap<i64, i64>> {
+        let rows = self.c().query_all("SELECT product_id, waiting FROM ebay_products WHERE waiting <> 0", []).map_err(err)?;
+        rows.iter().map(|r| Ok((r.get(0usize)?, r.get(1usize)?))).collect::<crate::sql::Result<_>>().map_err(err)
     }
 
     fn set_ebay_draft(&self, product_id: i64, draft: bool) -> DbResult<()> {
@@ -617,10 +633,15 @@ pub async fn activate(db: &Db, product_id: i64) -> DbResult<EbayProduct> {
 async fn push(db: &Db, product_id: i64) -> DbResult<EbayProduct> {
     let Some(mut e) = db.ebay_product(product_id)? else { return Err("Der Artikel ist nicht für eBay eingerichtet".into()) };
     let was_draft = e.status == "entwurf";
+    let waiting = db.ebay_waiting()?.get(&product_id).copied().unwrap_or(0);
     let r = sync_inner(db, product_id, &mut e).await;
     e.synced = now();
     match &r {
-        Ok(()) => e.error.clear(),
+        Ok(()) => {
+            e.error.clear();
+            // what changed in the meantime goes on waiting
+            db.c().execute("UPDATE ebay_products SET waiting = waiting - ?2 WHERE product_id = ?1", params![product_id, waiting]).map_err(err)?;
+        }
         Err(msg) => {
             e.error = msg.clone();
             if !matches!(e.status.as_str(), "aktiv" | "entwurf") {
@@ -1319,9 +1340,13 @@ pub async fn refresh_all(db: &Db) -> DbResult<usize> {
     }
     let products = db.products()?;
     let has_pieces = |e: &EbayProduct| products.iter().any(|p| p.id == e.product_id && !p.archived && e.offered(p.stock) > 0);
-    for e in db.ebay_products()?.into_iter().filter(|e| e.enabled) {
+    let waiting = db.ebay_waiting()?;
+    for e in db.ebay_products()? {
         // a change in Layra that did not reach eBay (eBay down, token expired …), or sold out so far
-        if !e.error.is_empty() || (matches!(e.status.as_str(), "" | "ausverkauft") && has_pieces(&e)) {
+        let due = !e.error.is_empty() || waiting.contains_key(&e.product_id) || (matches!(e.status.as_str(), "" | "ausverkauft") && has_pieces(&e));
+        // not wanted any more, but it could not be ended
+        let over = !e.enabled && matches!(e.status.as_str(), "aktiv" | "entwurf");
+        if over || (e.enabled && due) {
             let _guard = UPDATE.lock().await;
             if push(db, e.product_id).await.is_ok() {
                 tracing::info!("eBay: Artikel {} nachträglich abgeglichen", e.product_id);
@@ -1794,6 +1819,8 @@ mod tests {
             /// Until when uploaded pictures are kept.
             until: String,
             stumble: usize,
+            /// How often an article was sent.
+            saved: usize,
         }
         let shop: Arc<Mutex<Shop>> = Arc::default();
         let on_ebay = shop.clone();
@@ -1802,6 +1829,7 @@ mod tests {
             let path = u.path().to_string();
             let offer = path.strip_prefix("/sell/inventory/v1/offer/").map(|p| p.split('/').next().unwrap_or_default().to_string()).filter(|p| p.starts_with('O'));
             let mut status = StatusCode::OK;
+            s.saved += (m == Method::PUT && path.contains("/inventory_item/")) as usize;
             let v = match path.as_str() {
                 _ if s.stumble > 0 && m == Method::PUT => {
                     s.stumble -= 1;
@@ -1903,6 +1931,23 @@ mod tests {
         set(id, false);
         assert_eq!(sync(&db, id).await.unwrap().status, "beendet");
 
+        // changes that wait reach eBay with the next look, once
+        let saved = || shop.lock().unwrap().saved;
+        set(id, true);
+        sync(&db, id).await.unwrap();
+        let before = saved();
+        db.ebay_waits(id).unwrap();
+        db.ebay_waits(id).unwrap();
+        refresh_all(&db).await.unwrap();
+        refresh_all(&db).await.unwrap();
+        assert_eq!((saved(), db.ebay_waiting().unwrap().len()), (before + 1, 0));
+        // so does the end of an offer that eBay did not answer to
+        set(id, false);
+        refresh_all(&db).await.unwrap();
+        assert_eq!(state(id).0, "beendet");
+        db.ebay_waits(id).unwrap();
+        assert!(db.ebay_waiting().unwrap().is_empty(), "it is not on eBay any more");
+
         // with variants: one offer lost, then all
         let id = db.create_product(&ProductInput { name: "Dose".into(), price: 5.0, ..Default::default() }).unwrap();
         db.add_product_image(id, "a.jpg", "", b"GIF89a").unwrap();
@@ -1911,16 +1956,16 @@ mod tests {
         set_enabled(&db, id);
         sync(&db, id).await.unwrap();
         let offers = || db.variants(id).unwrap().into_iter().map(|v| v.offer_id).collect::<Vec<_>>();
-        assert_eq!((offers(), state(id).0.as_str()), (vec!["O4".into(), "O5".into()], "aktiv"));
-        shop.lock().unwrap().offers.remove("O5");
+        assert_eq!((offers(), state(id).0.as_str()), (vec!["O5".into(), "O6".into()], "aktiv"));
+        shop.lock().unwrap().offers.remove("O6");
         refresh_all(&db).await.unwrap();
-        assert_eq!((offers(), state(id).0.as_str()), (vec!["O4".into(), "O6".into()], "aktiv"));
+        assert_eq!((offers(), state(id).0.as_str()), (vec!["O5".into(), "O7".into()], "aktiv"));
         shop.lock().unwrap().offers.clear();
         let published = count().1;
         refresh_all(&db).await.unwrap();
         assert_eq!((offers(), state(id).0.as_str(), count().1), (vec![String::new(), String::new()], "beendet", published));
         sync(&db, id).await.unwrap();
-        assert_eq!((offers(), state(id).0.as_str()), (vec!["O7".into(), "O8".into()], "aktiv"));
+        assert_eq!((offers(), state(id).0.as_str()), (vec!["O8".into(), "O9".into()], "aktiv"));
         std::env::remove_var("LAYRA_EBAY_API");
     }
 
