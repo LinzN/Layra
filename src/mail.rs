@@ -314,11 +314,8 @@ pub struct RequestInfo<'a> {
 
 /// Adds the eBay link to a mail body, before the greeting at the end.
 /// With a price (shop request at the guide price) the line says so.
-/// `reserved`: the listing was made for this customer.
-pub fn with_ebay_link(body: &str, url: &str, language: &str, price: Option<f64>, reserved: bool) -> String {
+pub fn with_ebay_link(body: &str, url: &str, language: &str, price: Option<f64>) -> String {
     let text = match (language == "en", price) {
-        (true, None) if !reserved => format!("You can buy and pay for it directly on eBay: {url}"),
-        (false, None) if !reserved => format!("Kaufen und bezahlen kannst du es direkt bei eBay: {url}"),
         (true, Some(p)) => format!("If you want to order right away at the estimated price of €{p:.2}, you can buy it directly on eBay (reserved for you): {url}"),
         (true, None) => format!("You can buy and pay for it directly on eBay, where it is reserved for you: {url}"),
         (false, Some(p)) => format!("Wenn du gleich zum voraussichtlichen Preis von {} bestellen möchtest, kannst du direkt auf eBay kaufen (für dich reserviert): {url}", money(p)),
@@ -345,7 +342,7 @@ const MESSAGE_MAX: usize = 1000;
 
 /// The customer's message as a quote for the confirmation. Nothing in it may become a link,
 /// for the same reason as in `plain_name`; the words themselves stay readable.
-fn quoted_message(message: &str) -> Option<String> {
+pub(crate) fn quoted_message(message: &str) -> Option<String> {
     let message = message.trim();
     if message.is_empty() {
         return None;
@@ -435,74 +432,6 @@ pub fn request_confirmation(c: &Company, o: &Order, r: &RequestInfo) -> (String,
     (subject, body)
 }
 
-/// The lines of a request for an article: "2 × Halter, Farbe: Rot" and what it costs.
-fn article_lines(db_items: &[crate::orders::Item], english: bool) -> (Vec<String>, f64, f64) {
-    let shipping: f64 = db_items.iter().filter(|i| crate::discounts::is_shipping(&i.description)).map(|i| i.total()).sum();
-    let goods: Vec<_> = db_items.iter().filter(|i| !crate::discounts::is_shipping(&i.description)).collect();
-    let show = |v: f64| if english { format!("€{v:.2}") } else { money(v) };
-    let lines = goods
-        .iter()
-        .map(|i| {
-            // name and variant, not the details of the article below them
-            let text = i.description.lines().map(str::trim).filter(|l| !l.is_empty()).take(1 + i.variant_id.is_some() as usize).collect::<Vec<_>>().join(", ");
-            format!("{} × {text}: {}", number(i.quantity, 0), show(i.total()))
-        })
-        .collect();
-    (lines, goods.iter().map(|i| i.total()).sum(), shipping)
-}
-
-/// Confirmation to the customer who asked for an article in the shop.
-pub fn article_confirmation(c: &Company, o: &Order, items: &[crate::orders::Item], status_url: Option<&str>) -> Draft {
-    let en = o.language == "en";
-    let number = crate::orders::order_number(o.id);
-    let greeting = plain_name(&o.customer_name).map(|n| format!(" {n}")).unwrap_or_default();
-    let (lines, goods, shipping) = article_lines(items, en);
-    let mut parts = Vec::new();
-    let subject;
-    if en {
-        subject = format!("Your request {number} at {}", if c.name.is_empty() { "our shop" } else { &c.name });
-        let postage = if shipping > 0.0 { format!("Shipping: €{shipping:.2}") } else { "Free shipping".into() };
-        let vat = if c.small_business { "\nNo VAT is charged (small business, § 19 UStG)." } else { "" };
-        parts.push(format!("Hello{greeting},"));
-        parts.push(format!("thank you for your request! We received it as number {number}."));
-        parts.push(format!("{}\n{postage}\nTotal: €{:.2}{vat}", lines.join("\n"), goods + shipping));
-        parts.extend(quoted_message(&o.message).map(|m| format!("Your message to us:\n{m}")));
-        parts.push("We will have a look and send you an offer by email with the link to buy it on eBay. Your request is not a purchase yet.".into());
-        parts.extend(status_url.map(|u| format!("You can check the status of your request here at any time: {u}")));
-        parts.push(format!("Best regards\n{}\n", signature(c)));
-    } else {
-        subject = format!("Deine Anfrage {number} bei {}", if c.name.is_empty() { "uns" } else { &c.name });
-        let postage = if shipping > 0.0 { format!("Versand: {}", money(shipping)) } else { "Kostenloser Versand".into() };
-        let vat = if c.small_business { "\nGemäß § 19 UStG wird keine Umsatzsteuer berechnet." } else { "" };
-        parts.push(format!("Hallo{greeting},"));
-        parts.push(format!("vielen Dank für deine Anfrage! Wir haben sie unter der Nummer {number} erhalten."));
-        parts.push(format!("{}\n{postage}\nZusammen: {}{vat}", lines.join("\n"), money(goods + shipping)));
-        parts.extend(quoted_message(&o.message).map(|m| format!("Deine Nachricht an uns:\n{m}")));
-        parts.push("Wir sehen uns die Anfrage an und schicken dir dann per E-Mail ein Angebot mit dem Link zum Kauf bei eBay. Mit der Anfrage hast du noch nichts gekauft.".into());
-        parts.extend(status_url.map(|u| format!("Wie weit deine Anfrage ist, siehst du jederzeit hier: {u}")));
-        parts.push(format!("Viele Grüße\n{}\n", signature(c)));
-    }
-    Draft { subject, body: parts.join("\n\n") }
-}
-
-/// Notification to the owner about a request for an article. `link`: its page in Layra.
-pub fn article_notification(o: &Order, items: &[crate::orders::Item], link: &str) -> Draft {
-    let number = crate::orders::order_number(o.id);
-    let (lines, goods, shipping) = article_lines(items, false);
-    let title = o.title.trim_start_matches("Anfrage:").trim();
-    let message = if o.message.trim().is_empty() { "–" } else { o.message.trim() };
-    let body = format!(
-        "Jemand möchte einen Artikel aus dem Shop\n\nAuftrag: {number}\nKunde: {} <{}>\n\n{}\nVersand: {}\nZusammen: {}\n\nNachricht:\n{message}\n\nBestätigst du die Anfrage in Layra, stellt Layra den Artikel bei eBay ein und schickt dem Kunden den Link.\n{}",
-        o.customer_name,
-        o.customer_email,
-        lines.join("\n"),
-        money(shipping),
-        money(goods + shipping),
-        if link.is_empty() { format!("Du findest sie unter Aufträge › {number}.\n") } else { format!("{link}\n") },
-    );
-    Draft { subject: format!("Neue Anfrage {number}: {title} ({})", o.customer_name), body }
-}
-
 /// Notification to the owner about a new request.
 /// `link`: page of the order in Layra, may be empty.
 pub fn request_notification(o: &Order, r: &RequestInfo, link: &str) -> (String, String) {
@@ -547,15 +476,23 @@ pub struct Draft {
 }
 
 pub(crate) fn hello(o: &Order) -> String {
-    let name = plain_name(&o.customer_name).map(|n| format!(" {n}")).unwrap_or_default();
-    if o.language == "en" { format!("Hello{name},") } else { format!("Hallo{name},") }
+    greet(&o.customer_name, o.language == "en")
+}
+
+pub(crate) fn greet(name: &str, english: bool) -> String {
+    let name = plain_name(name).map(|n| format!(" {n}")).unwrap_or_default();
+    if english { format!("Hello{name},") } else { format!("Hallo{name},") }
 }
 
 pub(crate) fn bye(c: &Company, o: &Order) -> String {
-    format!("{}\n{}", if o.language == "en" { "Best regards" } else { "Viele Grüße" }, signature(c))
+    sign_off(c, o.language == "en")
 }
 
-fn company_name(c: &Company, english: bool) -> &str {
+pub(crate) fn sign_off(c: &Company, english: bool) -> String {
+    format!("{}\n{}", if english { "Best regards" } else { "Viele Grüße" }, signature(c))
+}
+
+pub(crate) fn company_name(c: &Company, english: bool) -> &str {
     match c.name.trim() {
         "" if english => "us",
         "" => "uns",
@@ -573,29 +510,8 @@ pub fn ebay_line(english: bool, listed: bool) -> String {
     }
 }
 
-/// The same for an article that everybody can buy there: what to choose.
-pub fn article_line(english: bool, choice: &str, quantity: i64) -> String {
-    let choice = choice.trim();
-    if english {
-        let pick = match (choice.is_empty(), quantity > 1) {
-            (true, false) => String::new(),
-            (true, true) => format!(" Please choose a quantity of {quantity} there."),
-            (false, false) => format!(" Please choose “{choice}” there."),
-            (false, true) => format!(" Please choose “{choice}” and a quantity of {quantity} there."),
-        };
-        return format!("You can buy and pay for it directly on eBay: {EBAY_PLACEHOLDER}{pick}");
-    }
-    let pick = match (choice.is_empty(), quantity > 1) {
-        (true, false) => String::new(),
-        (true, true) => format!(" Wähl dort bitte {quantity} Stück."),
-        (false, false) => format!(" Wähl dort bitte „{choice}“."),
-        (false, true) => format!(" Wähl dort bitte „{choice}“ und {quantity} Stück."),
-    };
-    format!("Kaufen und bezahlen kannst du es direkt bei eBay: {EBAY_PLACEHOLDER}{pick}")
-}
-
-/// The quote as a mail; the PDF with the positions is attached. `ebay`: the line about buying.
-pub fn quote_draft(c: &Company, o: &Order, total: f64, shipping: f64, valid_until: &str, ebay: &str) -> Draft {
+/// The quote as a mail; the PDF with the positions is attached.
+pub fn quote_draft(c: &Company, o: &Order, total: f64, shipping: f64, valid_until: &str, listed: bool) -> Draft {
     let en = o.language == "en";
     let number = crate::orders::order_number(o.id);
     let firm = company_name(c, en);
@@ -615,13 +531,12 @@ pub fn quote_draft(c: &Company, o: &Order, total: f64, shipping: f64, valid_unti
             valid.map(|d| format!("Das Angebot gilt bis zum {}.", d.format("%d.%m.%Y"))),
         )
     };
-    let parts = [hello(o), first, ebay.to_string(), until.unwrap_or_default(), bye(c, o)];
+    let parts = [hello(o), first, ebay_line(en, listed), until.unwrap_or_default(), bye(c, o)];
     Draft { subject, body: parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n") }
 }
 
-/// Reminder that a quote is still open. It goes out once, `url` is the eBay listing, `reserved`
-/// if it was made for this customer.
-pub fn reminder_draft(c: &Company, o: &Order, total: f64, valid_until: &str, url: Option<&str>, reserved: bool) -> Draft {
+/// Reminder that a quote is still open. It goes out once, `url` is the eBay listing.
+pub fn reminder_draft(c: &Company, o: &Order, total: f64, valid_until: &str, url: Option<&str>) -> Draft {
     let en = o.language == "en";
     let number = crate::orders::order_number(o.id);
     let date = chrono::NaiveDate::parse_from_str(valid_until, "%Y-%m-%d").ok();
@@ -630,7 +545,7 @@ pub fn reminder_draft(c: &Company, o: &Order, total: f64, valid_until: &str, url
         (
             format!("Your quote {number} from {} is still open", company_name(c, true)),
             format!("we sent you our quote {number} of €{total:.2} a few days ago.{until}"),
-            url.map(|u| if reserved { format!("On eBay it is still reserved for you: {u}") } else { format!("You can still buy it on eBay: {u}") }),
+            url.map(|u| format!("On eBay it is still reserved for you: {u}")),
             "If you have a question or would like something changed, simply reply to this email. If you do not need it any more, there is nothing you have to do.",
         )
     } else {
@@ -638,7 +553,7 @@ pub fn reminder_draft(c: &Company, o: &Order, total: f64, valid_until: &str, url
         (
             format!("Dein Angebot {number} von {} ist noch offen", company_name(c, false)),
             format!("vor ein paar Tagen haben wir dir unser Angebot {number} über {} geschickt.{until}", money(total)),
-            url.map(|u| if reserved { format!("Bei eBay ist es weiterhin für dich reserviert: {u}") } else { format!("Bei eBay kannst du es weiterhin kaufen: {u}") }),
+            url.map(|u| format!("Bei eBay ist es weiterhin für dich reserviert: {u}")),
             "Wenn du noch eine Frage hast oder etwas geändert werden soll, antworte einfach auf diese E-Mail. Brauchst du es nicht mehr, musst du nichts tun.",
         )
     };
@@ -679,23 +594,18 @@ pub fn question_draft(c: &Company, o: &Order, text: &str) -> Draft {
     Draft { subject, body: [hello(o), first, text.trim().to_string(), last.into(), bye(c, o)].join("\n\n") }
 }
 
-/// Mail that says no to a request; `text` is the reason. `article`: it was for an article from
-/// the shop, not for a part to be made.
-pub fn decline_draft(c: &Company, o: &Order, text: &str, article: bool) -> Draft {
+/// Mail that says no to a request; `text` is the reason.
+pub fn decline_draft(c: &Company, o: &Order, text: &str) -> Draft {
     let (en, number, what) = (o.language == "en", crate::orders::order_number(o.id), about(o));
     let (subject, first, last) = if en {
         let what = if what.is_empty() { String::new() } else { format!(" “{what}”") };
-        if article {
-            (format!("Your request {number}"), format!("thank you for your request{what}. Unfortunately we cannot offer it at the moment."), "If you like another article in our shop, feel free to send us a new request.")
-        } else {
-            (format!("Your request {number}"), format!("thank you for your request{what}. Unfortunately we cannot make it."), "If you have another idea or a changed model, feel free to send us a new request.")
-        }
+        (format!("Your request {number}"), format!("thank you for your request{what}. Unfortunately we cannot make it."), "If you have another idea or a changed model, feel free to send us a new request.")
     } else {
         let what = if what.is_empty() { String::new() } else { format!(" „{what}“") };
         (
             format!("Deine Anfrage {number}"),
-            if article { format!("danke für deine Anfrage{what}. Leider können wir dir den Artikel gerade nicht anbieten.") } else { format!("danke für deine Anfrage{what}. Leider können wir sie nicht umsetzen.") },
-            if article { "Wenn dir etwas anderes aus unserem Shop gefällt, schick uns gern eine neue Anfrage." } else { "Wenn du eine andere Idee oder ein geändertes Modell hast, schick uns gern eine neue Anfrage." },
+            format!("danke für deine Anfrage{what}. Leider können wir sie nicht umsetzen."),
+            "Wenn du eine andere Idee oder ein geändertes Modell hast, schick uns gern eine neue Anfrage.",
         )
     };
     let parts = [hello(o), first, text.trim().to_string(), last.into(), bye(c, o)];
@@ -976,9 +886,9 @@ mod message_tests {
 mod ebay_link_tests {
     #[test]
     fn link_goes_before_the_greeting() {
-        let b = super::with_ebay_link("Hallo Max,\n\nText.\n\nViele Grüße\nNiklas\n", "https://e/1", "de", None, true);
+        let b = super::with_ebay_link("Hallo Max,\n\nText.\n\nViele Grüße\nNiklas\n", "https://e/1", "de", None);
         assert_eq!(b, "Hallo Max,\n\nText.\n\nKaufen und bezahlen kannst du es direkt bei eBay, dort ist es für dich reserviert: https://e/1\n\nViele Grüße\nNiklas\n");
-        let b = super::with_ebay_link("Hi", "https://e/1", "en", Some(9.5), true);
+        let b = super::with_ebay_link("Hi", "https://e/1", "en", Some(9.5));
         assert!(b.starts_with("Hi\n\nIf you want to order right away at the estimated price of €9.50"));
     }
 }
@@ -1001,18 +911,18 @@ mod draft_tests {
             q.body,
             "Hallo Max Muster,\n\ndanke für deine Anfrage „Halter V2“. Bevor wir dir ein Angebot schicken können, haben wir noch eine Frage:\n\nWelche Farbe soll der Ring haben?\n\nAntworte einfach auf diese E-Mail.\n\nViele Grüße\nNiklas\nMirra's PrintLab"
         );
-        let a = quote_draft(&c, &o, 21.36, 5.49, "2027-01-24", &ebay_line(o.language == "en", true));
+        let a = quote_draft(&c, &o, 21.36, 5.49, "2027-01-24", true);
         assert_eq!(a.subject, format!("Dein Angebot {nr} von Mirra's PrintLab"));
         assert!(a.body.contains("über 21,36 €, darin sind 5,49 € Versand enthalten.\n\nKaufen und bezahlen kannst du es direkt bei eBay"), "{}", a.body);
         assert!(a.body.contains(EBAY_PLACEHOLDER) && a.body.contains("gilt bis zum 24.01.2027."), "{}", a.body);
-        assert!(!quote_draft(&c, &o, 15.0, 0.0, "2027-01-24", &ebay_line(false, false)).body.contains(EBAY_PLACEHOLDER));
+        assert!(!quote_draft(&c, &o, 15.0, 0.0, "2027-01-24", false).body.contains(EBAY_PLACEHOLDER));
         // no reason given: no empty paragraph; a name that is none is left out
         o.customer_name = "www.boese.example".into();
-        let d = decline_draft(&c, &o, "", false);
+        let d = decline_draft(&c, &o, "");
         assert!(d.body.starts_with("Hallo,\n\ndanke für") && !d.body.contains("\n\n\n"), "{}", d.body);
         o.language = "en".into();
-        assert!(decline_draft(&c, &o, "It is too large.", false).body.contains("cannot make it.\n\nIt is too large.\n\nIf you"));
-        assert!(quote_draft(&c, &o, 21.36, 5.49, "2027-01-24", &ebay_line(o.language == "en", true)).body.contains("€21.36, including €5.49 for shipping"));
+        assert!(decline_draft(&c, &o, "It is too large.").body.contains("cannot make it.\n\nIt is too large.\n\nIf you"));
+        assert!(quote_draft(&c, &o, 21.36, 5.49, "2027-01-24", true).body.contains("€21.36, including €5.49 for shipping"));
     }
 }
 

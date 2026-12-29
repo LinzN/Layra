@@ -316,6 +316,7 @@ nav a .cnt.calm { background: var(--accent); }
 }
 .fcalc { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; }
 .fcalc .usage { display: inline-flex; margin: 0; }
+.areq { padding: 14px 0; border-top: 1px solid var(--line); } .areq p { margin: 10px 0; } .card > .row + .areq { margin-top: 12px; } .card > .row + details { margin-top: 12px; } .card > details > summary { cursor: pointer; margin-bottom: 8px; } .card > details .areq { padding: 10px 0; display: grid; gap: 4px; justify-items: start; }
 .ffacts { display: flex; gap: 14px; flex-wrap: wrap; align-items: flex-start; }
 .ffacts img { width: 84px; height: 84px; object-fit: contain; border-radius: 8px; border: 1px solid var(--line); background: #fff; }
 .ffacts .msg { background: #fff; max-height: 8.5em; overflow-y: auto; }
@@ -737,7 +738,7 @@ function showTodoCount(list) {
     if (a.innerHTML !== html) { a.innerHTML = html; fitHeader(); }
   };
   const mine = list.filter(myTurn);
-  count("orders", "Aufträge", mine.filter((t) => t.order_id), "Ein Auftrag wartet", "Aufträge warten");
+  count("orders", "Aufträge", mine.filter((t) => t.order_id || t.request_id), "Ein Auftrag wartet", "Aufträge warten");
   count("products", "Artikel", mine.filter((t) => t.product_id), "Ein Artikel wartet", "Artikel warten");
   count("stock", "Lager", mine.filter((t) => t.packaging_id), "Ein Verpackungsmaterial wartet", "Verpackungsmaterialien warten");
 }
@@ -751,7 +752,7 @@ function dueBadge(iso) {
 // `room`: some rows have a button that ticks the step off
 function todoRow(t, room) {
   const src = { shop: "Shop", ebay: "eBay", etsy: "Etsy" }[t.source];
-  const row = `<a class="todo" href="${t.order_id ? `#order-${t.order_id}` : t.packaging_id ? "#packaging" : t.material ? "#settings" : "#products"}"${!t.product_id ? "" : ` data-article="${t.product_id}" data-key="${t.key}" data-job="${t.job_id || ""}"`}><span class="dot t-${t.state}"></span>
+  const row = `<a class="todo" href="${t.order_id ? `#order-${t.order_id}` : t.request_id ? "#orders" : t.packaging_id ? "#packaging" : t.material ? "#settings" : "#products"}"${!t.product_id ? "" : ` data-article="${t.product_id}" data-key="${t.key}" data-job="${t.job_id || ""}"`}><span class="dot t-${t.state}"></span>
     <span><strong>${esc(t.title)}</strong>${t.hint || t.warn ? `<span class="small muted">${esc(t.hint)}${t.warn ? ` <span style="color:var(--warn)">${esc(t.warn)}.</span>` : ""}</span>` : ""}</span>
     <span class="to">${esc(t.name || "ohne Titel")}<span class="small muted">${[t.number, t.customer, src].filter(Boolean).map(esc).join(" · ")}</span></span>
     ${dueBadge(t.due)}</a>`;
@@ -2317,9 +2318,38 @@ async function pickOrder(title, info, fn, newTitle = "") {
   return p;
 }
 
+// Requests from the shop for articles on request. They are no orders: confirming one puts the
+// article on eBay and sends the link, the order comes with the purchase.
+function articleRequests(a) {
+  const pic = (r) => { const u = r.images.length ? `/api/product-images/${r.images[0]}` : r.model ? `/api/products/${r.product_id}/model/preview` : ""; return u ? `<img src="${u}" alt="" data-preview>` : ""; };
+  const what = (r) => `<strong>${num(r.quantity, 0)} × ${esc(r.title)}</strong>${r.custom_color ? ` <span class="badge b-warn">Wunschfarbe</span>` : ""}${((w) => (w ? ` <span class="muted">${esc(w)}</span>` : ""))(r.wanted.replace(/^Wunschfarbe(, )?/, ""))}`;
+  const from = (r) => `${r.name ? `${esc(r.name)}, ` : ""}<a href="mailto:${esc(r.email)}">${esc(r.email)}</a> · ${dt(r.created)}`;
+  const lead = (r) => r.problem ? `<span class="bad">${esc(r.problem)}. Du kannst die Anfrage nur noch absagen.</span>`
+    : !a.ebay_ready ? `Verbinde zuerst unter <a href="#settings">Einstellungen</a> dein eBay-Konto.` : !a.mail_ready ? `Richte zuerst unter <a href="#settings">Einstellungen</a> dein E-Mail-Konto ein.`
+      : (r.online ? `Der Artikel steht schon bei eBay${r.ends ? `, noch bis ${dateDe(r.ends)}` : ""}. Bestätigst du, bekommt der Kunde den Link.` : `Bestätigst du, stellt Layra den Artikel bis ${dateDe(r.ends)} bei eBay ein und schickt dem Kunden den Link.`)
+        + (r.custom_color ? ` Bei eBay wählt er „${esc(r.choice)}“, seine Farbe zeigt dir Layra später im Auftrag.` : "");
+  const card = (r) => `<div class="areq"><div class="ffacts">${pic(r)}<div style="flex:1;min-width:220px;display:grid;gap:8px"><div>${what(r)}
+        <div class="small muted">${r.problem ? "" : `${eur(r.price)} ${r.shipping > 0 ? `+ ${eur(r.shipping)} Versand` : "mit kostenlosem Versand"} · `}${from(r)}</div></div>
+        ${r.message ? `<div class="msg small">${esc(r.message)}</div>` : ""}</div></div>
+      <p class="small muted">${lead(r)}${r.asked ? ` Rückfrage gestellt am ${dt(r.asked)}.` : ""}</p>
+      <div class="row">${!r.problem && a.ebay_ready && a.mail_ready ? `<button class="primary" data-aok="${r.id}">Anfrage bestätigen</button>` : ""}${a.mail_ready ? `<button data-aask="${r.id}">Rückfrage stellen</button>` : ""}<button class="ghost" data-ano="${r.id}">Absagen</button></div></div>`;
+  const done = a.answered.length ? `<details><summary>${a.answered.length} ${a.answered.length === 1 ? "beantwortete Anfrage" : "beantwortete Anfragen"} der letzten 28 Tage</summary>${a.answered.map((r) => `<div class="areq small"><div>${badge({ bestaetigt: ["bestätigt", "b-ok"], abgesagt: ["abgesagt", ""] }, r.status)} ${what(r)}</div><div class="muted">${from(r)}${r.message ? ` · „${esc(r.message)}“` : ""}</div></div>`).join("")}</details>` : "";
+  return a.waiting.length || done ? `<div class="card" style="margin-bottom:10px"><div class="row"><h3 style="margin:0">Artikelanfragen</h3>${a.waiting.length ? `<span class="badge b-run">${a.waiting.length}</span>` : `<span class="small muted">Gerade ist keine offen.</span>`}</div>${a.waiting.map(card).join("")}${done}</div>` : "";
+}
+function bindArticleRequests(a) {
+  const box = $("#oarticles"), find = (id) => a.waiting.find((r) => r.id === +id);
+  box.querySelectorAll("[data-aok]").forEach((b) => (b.onclick = async () => {
+    b.disabled = true; b.textContent = "Geht zu eBay …";
+    try { await api(`/article-requests/${b.dataset.aok}/confirm`, { method: "POST" }); toast("Der Artikel steht bei eBay, der Link ist beim Kunden"); } catch { /* toast shown */ }
+    todoAt = 0; route();
+  }));
+  const ask = (r, kind) => customerDialog({ mail_ready: a.mail_ready }, kind, r);
+  box.querySelectorAll("[data-aask]").forEach((b) => (b.onclick = () => ask(find(b.dataset.aask), "rueckfrage")));
+  box.querySelectorAll("[data-ano]").forEach((b) => (b.onclick = () => ask(find(b.dataset.ano), "absage")));
+}
 views.orders = async () => {
   const view = $("#view");
-  const [{ orders: all }, todo] = await Promise.all([api("/orders"), loadTodo().catch(() => [])]);
+  const [{ orders: all }, todo, articles] = await Promise.all([api("/orders"), loadTodo().catch(() => []), api("/article-requests")]);
   const next = Object.fromEntries(todo.filter((t) => t.order_id).map((t) => [t.order_id, t]));
   const groups = {
     alle: ["Alle", () => true],
@@ -2336,9 +2366,10 @@ views.orders = async () => {
   const requests = all.filter((o) => o.order.status === "anfrage");
   view.innerHTML = `
     <div class="head"><h2>Aufträge</h2><div class="row"><button id="codes" title="Rabattcodes anlegen und sehen, wie oft sie eingelöst wurden">Rabattcodes</button><button class="primary" id="neworder">+ Neuer Auftrag</button></div></div>
+    <div id="oarticles">${articleRequests(articles)}</div>
     <div id="otodo"></div>
     <div class="tiles">
-      <div class="tile"><div class="k">Neue Anfragen</div><div class="v" style="color:${requests.length ? "var(--warn)" : "inherit"}">${requests.length}</div></div>
+      <div class="tile"><div class="k">Neue Anfragen</div><div class="v" style="color:${requests.length + articles.waiting.length ? "var(--warn)" : "inherit"}">${requests.length + articles.waiting.length}</div></div>
       <div class="tile"><div class="k">Offene Aufträge</div><div class="v">${active.length}</div></div>
       <div class="tile"><div class="k">Offener Auftragswert</div><div class="v">${eur(active.reduce((a, o) => a + o.total, 0))}</div></div>
       <div class="tile"><div class="k">Aufträge gesamt</div><div class="v">${all.length}</div></div>
@@ -2354,6 +2385,7 @@ views.orders = async () => {
       : `<div class="empty">Noch keine Aufträge. Lege einen an oder füge unter „Drucke“ einen Druck einem neuen Auftrag hinzu.</div>`}
     </div>`;
   todoCard($("#otodo"), true, (t) => t.order_id);
+  bindArticleRequests(articles);
   $("#codes").onclick = () => (location.hash = "#discounts");
   $("#neworder").onclick = async () => { const r = await api("/orders", { method: "POST", body: {} }); location.hash = `#order-${r.id}`; };
   view.querySelectorAll("tr[data-order]").forEach((tr) => (tr.onclick = () => (location.hash = `#order-${tr.dataset.order}`)));
@@ -2703,7 +2735,7 @@ const mailText = () => { const f = $("#dlgForm").elements; return { to: f.to.val
 async function quoteMailDialog(o, ship, onEbay) {
   const id = o.order.id;
   const d = await api(`/orders/${id}/message?kind=angebot${ship == null ? "" : `&shipping_id=${ship}`}`);
-  const canList = o.ebay_ready || (o.ebay && o.ebay.status === "aktiv") || (o.article && o.article.listing && o.article.ready);
+  const canList = o.ebay_ready || (o.ebay && o.ebay.status === "aktiv");
   const withLine = (body, on) => {
     const [want, other] = on ? [d.listed_line, d.later_line] : [d.later_line, d.listed_line];
     return body.split("\n").map((l) => (l === other ? want : l)).join("\n");
@@ -2741,26 +2773,27 @@ const declineTexts = [
 const askArticle = askTexts.filter((t) => ["Farbe", "Stückzahl"].includes(t[0]));
 const declineArticle = [
   ["Nicht mehr da", "Der Artikel ist ausverkauft, und wir drucken ihn nicht mehr.", "The article is sold out and we do not print it any more."],
-  ["Material", "Das Material dafür haben wir gerade nicht.", "We do not have the material for it right now."],
+  ["Farbe", "In dieser Farbe haben wir gerade kein Material.", "We do not have material in this colour at the moment."],
   ...declineTexts.filter((t) => t[0] === "Keine Zeit"),
 ];
 // Question to the customer ("rueckfrage") or a refusal ("absage", also takes a quote back).
-async function customerDialog(o, kind) {
-  const id = o.order.id, decline = kind === "absage", en = o.order.language === "en";
-  const says = decline ? (o.article ? declineArticle : declineTexts) : o.article ? askArticle : askTexts;
-  const d = await api(`/orders/${id}/message?kind=${kind}`);
+// `article`: request for an article from the shop, there is no order for it.
+async function customerDialog(o, kind, article = null) {
+  const decline = kind === "absage", en = (article || o.order).language === "en", path = article ? `/article-requests/${article.id}/message` : `/orders/${o.order.id}/message`;
+  const says = article ? (decline ? declineArticle : askArticle) : decline ? declineTexts : askTexts;
+  const d = await api(`${path}?kind=${kind}`);
   const send = (mail) => async () => {
     const t = mailText();
     if (mail && !decline && t.body.includes("\n\n\n\n")) { toast("Schreib zuerst deine Frage in die Lücke", true); return false; }
-    await api(`/orders/${id}/message`, { method: "POST", body: { kind, mail, ...t } });
-    flowSel.order = 0; toast(mail ? (decline ? "Absage gesendet" : "Rückfrage gesendet") : "Anfrage abgesagt"); route();
+    await api(path, { method: "POST", body: { kind, mail, ...t } });
+    flowSel.order = 0; todoAt = 0; toast(mail ? (decline ? "Absage gesendet" : "Rückfrage gesendet") : "Anfrage abgesagt"); route();
   };
   const buttons = [{ label: "Abbrechen" }];
   if (decline) buttons.push({ label: "Ohne E-Mail absagen", cls: o.mail_ready ? "" : "danger", action: send(false) });
   if (o.mail_ready) buttons.push({ label: decline ? "Absage senden" : "Senden", cls: "primary", submit: true, action: send(true) });
   const running = o.ebay && o.ebay.status === "aktiv";
   const p = dialog(decline ? (running ? "Angebot zurückziehen" : "Anfrage absagen") : "Rückfrage stellen", `
-      <p class="muted" style="margin-top:0">${decline ? `Der Auftrag wird storniert${running ? " und das eBay-Angebot beendet" : ""}. ` : ""}${o.mail_ready ? "Klick einen Satz an oder schreib selbst." : "E-Mail ist in Layra noch nicht eingerichtet (Einstellungen → E-Mail)."}</p>
+      <p class="muted" style="margin-top:0">${decline && !article ? `Der Auftrag wird storniert${running ? " und das eBay-Angebot beendet" : ""}. ` : ""}${o.mail_ready ? "Klick einen Satz an oder schreib selbst." : "E-Mail ist in Layra noch nicht eingerichtet (Einstellungen → E-Mail)."}</p>
       <div class="chips" style="margin-bottom:12px">${says.map((t, i) => `<button type="button" class="chip" data-say="${i}">${t[0]}</button>`).join("")}</div>
       ${mailFields(d.to, d.subject, d.body)}`, buttons);
   const t = $("#dlgForm").elements.body;
@@ -2991,11 +3024,10 @@ function modelLinks(o, sliced = false) {
   return `<p class="small">${files.length > 1 ? "Modelle" : "Modell"} zum Slicen: ${links}<br><span class="muted">Beim Herunterladen steht A${o.order.id % 1e5} vor dem Namen. Lass es stehen, daran erkennt Layra den Druck.</span></p>`;
 }
 function requestFacts(o) {
-  const files = o.files.filter((f) => isModel(f.name)).slice(0, 4), a = o.article;
-  const pics = !a ? [] : a.images.length ? a.images.slice(0, 4).map((i) => `/api/product-images/${i}`) : a.model ? [`/api/products/${a.product_id}/model/preview`] : [];
-  return `<div class="ffacts">${pics.map((u) => `<a href="${u}" target="_blank" rel="noopener"><img src="${u}" alt="Bild des Artikels" data-preview></a>`).join("")}${files.map((f) => `<a href="/api/files/${f.id}/preview" target="_blank" rel="noopener" title="${esc(f.name)}"><img src="/api/files/${f.id}/preview" alt="Vorschau von ${esc(f.name)}" data-preview></a>`).join("")}
+  const files = o.files.filter((f) => isModel(f.name)).slice(0, 4);
+  return `<div class="ffacts">${files.map((f) => `<a href="/api/files/${f.id}/preview" target="_blank" rel="noopener" title="${esc(f.name)}"><img src="/api/files/${f.id}/preview" alt="Vorschau von ${esc(f.name)}" data-preview></a>`).join("")}
     <div style="flex:1;min-width:220px;display:grid;gap:8px">${o.positions.filter((p) => !isShipping(p.item) && !p.item.discount).map((p) => `<div><strong>${num(p.item.quantity, 0)} × ${esc(firstLine(p.item.description).replace(/^3D-Druck:\s*/, ""))}</strong>
-      <div class="small muted">${((t) => esc(t) + (t ? " · " : ""))(p.item.description.split("\n").slice(1, p.item.product_id ? (p.item.variant_id ? 2 : 1) : undefined).join(", "))}${p.item.product_id ? "" : "geschätzt "}${eur(p.total)}</div></div>`).join("")}
+      <div class="small muted">${esc(p.item.description.split("\n").slice(1).join(", "))}${p.item.description.includes("\n") ? " · " : ""}geschätzt ${eur(p.total)}</div></div>`).join("")}
       ${o.order.message ? `<div class="msg small">${esc(o.order.message)}</div>` : ""}</div></div>`;
 }
 function printLines(o) {
@@ -3151,18 +3183,7 @@ function flowPanel(c, s) {
       const canList = o.ebay_ready || (o.ebay && o.ebay.status === "aktiv"), to = o.mail_ready && ord.customer_email;
       c.price = { sum, ship: ship ? ship.total : 0 };
       if (done) { main = calcLines(o); b = (sale ? "" : act("text", "Noch einmal senden")) + act("pdf", "PDF ansehen"); break; }
-      if (o.article && o.article.listing) {
-        const a = o.article, total = sum + (ship ? ship.total : 0), end = dateDe(a.ends), lead = !a.ready ? "eBay ist noch nicht verbunden. Der Kunde bekommt nur das Angebot als PDF, ohne Link zum Kauf."
-          : a.online ? `Der Artikel steht schon bei eBay${a.ends ? `, noch bis ${end}` : ""}. Das kostet keine neue Einstellgebühr.`
-            : `Layra stellt den Artikel bei eBay ein und beendet das Angebot am ${end}, bevor eBay es kostenpflichtig verlängert.`;
-        main = `${requestFacts(o)}<p>${eur(sum)}${ship && ship.total > 0 ? ` und ${eur(ship.total)} Versand, zusammen <strong>${eur(total)}</strong>` : ", Versand kostenlos"}.</p>
-          <p class="small">${lead}</p>${a.error ? `<p class="bad small">${esc(a.error)}</p>` : ""}
-          <p class="small muted">${to ? `Das Angebot geht an ${esc(ord.customer_email)}.` : o.mail_ready ? "Im Auftrag steht keine E-Mail-Adresse, trag sie unten ein." : "Richte zuerst unter Einstellungen → E-Mail dein E-Mail-Konto ein."}${o.profit ? ` Nach Kosten und Gebühren bleiben dir etwa ${eur(o.profit)}.` : ""} Änderst du unten Preis oder Versand, bekommt der Kunde ein eigenes, für ihn reserviertes Angebot.</p>`;
-        b = act("send", "Anfrage bestätigen", "primary") + act("ask", "Rückfrage stellen") + (to ? act("text", "Text ansehen") : "") + act("direct", "Kunde zahlt anders", "ghost", "Der Kunde hat zugesagt und kauft nicht bei eBay") + act("decline", "Absagen", no);
-        break;
-      }
-      if (o.article) main = requestFacts(o);
-      main += `${calcLines(o)}
+      main = `${calcLines(o)}
         <div class="form" style="max-width:640px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr))">
           ${one ? `<label class="f">${one.quantity > 1 ? `Preis je Stück (${num(one.quantity, 0)} Stück)` : "Preis"} (€)<input type="number" id="fqprice" min="0" step="0.01" value="${one.unit_price}"></label>` : `<div class="fcol">Preis<span style="font-size:14px;color:var(--text);padding:7px 0">${eur(sum)}, änderst du unten bei den Positionen</span></div>`}
           <label class="f">Versand<select id="fqship">${ship && !o.shipping_id ? `<option value="" selected>${esc(firstLine(ship.item.description.replace(/^versand\n/i, "")))} · ${eur(ship.total)}</option>` : ""}${ships.filter((m) => !m.archived || m.id === cur).map((m) => `<option value="${m.id}" data-price="${m.price}" ${m.id === cur ? "selected" : ""}>${esc(m.name)} · ${m.price > 0 ? eur(m.price) : "kostenlos"}${o.parcel.unfit[m.id] ? " · passt nicht" : ""}</option>`).join("")}<option value="0" data-price="0" ${cur === 0 ? "selected" : ""}>Kunde holt ab</option></select></label>
@@ -3178,13 +3199,7 @@ function flowPanel(c, s) {
     case "kauf":
       if (sale) { b = link(sale.url, o.ebay_order ? "Bei eBay öffnen" : "Bei Etsy öffnen"); break; }
       if (o.ebay && o.ebay.url) main = `<p>${link(o.ebay.url, esc(o.ebay.url), "")} <span class="small muted">${eur(o.ebay.price)} zzgl. Versand</span></p>`;
-      else if (o.article && o.article.url) main = `<p>${link(o.article.url, esc(o.article.url), "")} <span class="small muted">${eur(o.article.price)} zzgl. Versand${o.article.ends ? `, bei eBay bis ${dateDe(o.article.ends)}` : ""}</span></p>`;
-      if (!done && o.article && o.article.purchases.length) {
-        const p = o.article.purchases;
-        main += p.map((x) => `<div class="fcalc"><a href="#order-${x.order_id}">${esc(x.number)}</a><strong>${esc(x.name)}</strong><button type="button" data-fbought="${x.order_id}">Ist dieser Kunde</button></div>`).join("") + `<p class="small muted">Angefragt hat ${esc(ord.customer_name)}. Ist es dieselbe Person, wird die Anfrage geschlossen, und es geht im Auftrag von eBay weiter.</p>`;
-        b = act("others", p.length > 1 ? "Das waren andere Kunden" : "Das war jemand anderes");
-      }
-      if (!done) b += ((o.ebay && o.ebay.status === "aktiv") || (o.article && o.article.url) ? act("copylink", "Link kopieren") : "") + act("text", "Angebot noch einmal senden") + act("direct", "Kunde zahlt anders", "ghost", "Zusage ohne Kauf bei eBay") + act("decline", "Angebot zurückziehen", no);
+      if (!done) b = (o.ebay && o.ebay.status === "aktiv" ? act("copylink", "Link kopieren") : "") + act("text", "Angebot noch einmal senden") + act("direct", "Kunde zahlt anders", "ghost", "Zusage ohne Kauf bei eBay") + act("decline", "Angebot zurückziehen", no);
       break;
     case "holen":
       main = goodsLines(o, "Nicht da, drucken");
@@ -3239,7 +3254,7 @@ function flowPanel(c, s) {
       break;
   }
   if (s.ticked) b += act("undo", "Doch nicht erledigt", "ghost");
-  const warn = o.flow.warn && !done && ["pruefen", "slicen", "angebot", "drucken"].includes(s.key) ? `<p class="warn">Filament: ${esc(o.flow.warn)}.</p>` : "";
+  const warn = (o.flow.warn && !done && ["pruefen", "slicen", "angebot", "drucken"].includes(s.key) ? `<p class="warn">Filament: ${esc(o.flow.warn)}.</p>` : "") + (o.wishes.length && !done ? `<div class="msg small" style="white-space:normal"><strong>Vielleicht in einer Wunschfarbe.</strong> Danach gefragt ${o.wishes.length === 1 ? "hat" : "haben"}: ${o.wishes.map((w) => `<div style="margin-top:6px">${w.name ? `${esc(w.name)}, ` : ""}${esc(w.email)}: „${esc(w.message)}“</div>`).join("")}<div class="muted" style="margin-top:6px">Schau nach, ob das dieser Käufer ist. eBay kennt die Wunschfarbe nicht.</div></div>` : "");
   // everybody can buy the listing of a custom order
   const other = sale && sale.asked_by && s.key === o.flow.current ? `<p class="warn">Angefragt hatte ${esc(sale.asked_by)}, gekauft hat ${esc(ord.customer_name)}. Kennst du den Käufer nicht, brich den Kauf bei eBay ab und nimm bei „Artikel wiedereinstellen?“ Nein. Danach kannst du das Angebot neu senden.</p>` : "";
   // the price stands in the fields already
@@ -3280,7 +3295,6 @@ function bindFlow(c) {
     if (r.stock > 0) setTimeout(() => toast(`Layra führt davon noch ${num(r.stock, 0)} Stück im Bestand. Stimmt das nicht, korrigier es im Inventar.`, false, 6000), 50);
   });
   const savePack = $("#fpack") ? bindPacking($("#fpack"), o, c.ships, "done" in $("#fpack").dataset) : null;
-  const sellUrl = o.ebay && o.ebay.status === "aktiv" ? o.ebay.url : o.article && o.article.url;
   const acts = {
     ok: () => (savePack ? go(async () => { await savePack(); await api(`/orders/${id}/steps`, { method: "POST", body: { step } }); }) : tick(step)),
     packsave: () => go(savePack, "Material gespeichert"), undo: () => tick(step, { done: false }), reprint: () => reprint(),
@@ -3291,15 +3305,14 @@ function bindFlow(c) {
     direct: () => directSaleDialog(o, shipping(), c.flush), later: () => tick("spaeter"),
     parcel: () => go(sentWith, "Sendungsnummer gespeichert"),
     handed: () => go(async () => { await sentWith(); await api(`/orders/${id}/steps`, { method: "POST", body: { step } }); }),
-    copylink: async () => { try { await navigator.clipboard.writeText(sellUrl); toast("Link kopiert"); } catch { toast(sellUrl); } },
-    others: () => go(() => api(`/orders/${id}/purchase`, { method: "POST", body: { order_id: null } })),
+    copylink: async () => { try { await navigator.clipboard.writeText(o.ebay.url); toast("Link kopiert"); } catch { toast(o.ebay.url); } },
     text: async () => { await c.flush(); quoteMailDialog(o, shipping(), $("#fqebay") ? $("#fqebay").checked : undefined); },
     send: async () => {
       await c.flush();
       try {
-        const r = await api(`/orders/${id}/send-quote`, { method: "POST", body: { ebay: $("#fqebay") ? $("#fqebay").checked : !!(o.article && o.article.listing && o.article.ready), shipping_id: shipping() } });
+        const r = await api(`/orders/${id}/send-quote`, { method: "POST", body: { ebay: !!($("#fqebay") && $("#fqebay").checked), shipping_id: shipping() } });
         flowSel.order = 0;
-        toast(r.mailed ? `Angebot ist raus an ${r.to}${r.url ? " und steht bei eBay" : ""}` : "Angebot steht bei eBay");
+        toast(r.mailed ? `Angebot ist raus an ${r.to}${r.listing ? " und steht bei eBay" : ""}` : "Angebot steht bei eBay");
       } catch { /* toast shown, the step tells what is missing */ }
       route();
     },
@@ -3321,7 +3334,6 @@ function bindFlow(c) {
     const files = calc.files.map((n) => o.files.find((f) => f.name === n)).filter(Boolean).map((f) => f.id);
     if (+i.value > 0 && files.length) { flowSel.order = id; flowSel.step = step; await api(`/orders/${id}/slice`, { method: "POST", body: { files, item_id: calc.item_id, pieces: +i.value } }); route(); }
   }));
-  card.querySelectorAll("[data-fbought]").forEach((b) => (b.onclick = () => go(() => api(`/orders/${id}/purchase`, { method: "POST", body: { order_id: +b.dataset.fbought } }), "Anfrage geschlossen")));
   card.querySelectorAll("[data-freprint]").forEach((b) => (b.onclick = () => reprint(+b.dataset.freprint)));
   card.querySelectorAll("[data-funlink]").forEach((b) => (b.onclick = () => go(() => api(`/jobs/${b.dataset.funlink}/order`, { method: "PUT", body: { order_id: null } }), "Druck gelöst")));
   if ($("#fjobs")) $("#fjobs").onclick = () => $("#addprints").click();

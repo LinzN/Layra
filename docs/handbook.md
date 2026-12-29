@@ -565,7 +565,8 @@ Für kleine Artikel, die nicht dauerhaft bei eBay stehen sollen, setzt du im Art
 
 - **Im Shop** steht er mit Bildern, Beschreibung, Preis und Varianten wie jeder andere. Statt des Links zu eBay gibt es dort **Artikel anfragen**. Der Shop holt neue und geänderte Artikel alle 30 Minuten.
 - **Pflicht** sind ein Preis und eine Versandart. Kategorie und Artikelmerkmale für eBay kannst du schon ausfüllen, gebraucht werden sie erst bei der ersten Anfrage.
-- **Fragt jemand an**, bekommst du einen Auftrag mit dem Schritt **Anfrage bestätigen** (siehe Shop-Anfragen). Erst mit deiner Bestätigung stellt Layra den Artikel bei eBay ein.
+- **Fragt jemand an**, siehst du die Anfrage unter **Aufträge** (siehe Shop-Anfragen). Erst mit deiner Bestätigung stellt Layra den Artikel bei eBay ein. Ein Auftrag entsteht dabei nicht, der kommt wie bei jedem Artikel mit dem Kauf.
+- **Wunschfarbe**: Haben die Varianten ein Merkmal wie `Farbe`, kann der Kunde im Shop auch eine andere Farbe anfragen und muss sie dann in der Nachricht beschreiben.
 - **Danach bleibt er höchstens 28 Tage bei eBay**, denn die Angebotsgebühr für den Monat ist dann schon bezahlt. In dieser Zeit kann ihn im Shop jeder direkt kaufen. Layra beendet das Angebot, bevor eBay es verlängert und noch einmal berechnet. Danach steht im Shop wieder **Artikel anfragen**. Dafür muss Layra laufen: Ist es zu diesem Zeitpunkt aus, holt es das Beenden beim nächsten Start nach.
 - **Stand der Artikel schon dauerhaft bei eBay**, bleibt er nach dem Umstellen noch bis zum Ende des bezahlten Monats.
 
@@ -1032,17 +1033,20 @@ Der Ablauf im Auftrag führt dich durch:
 4. Der Kunde kauft bei eBay. Layra merkt das spätestens nach 10 Minuten, und unter **Zu tun** steht „Drucken“.
 5. Drucken, kontrollieren, verpacken, Label kaufen und abgeben. Die Rechnung schreibt und verschickt Layra.
 
+Der Kunde kann den Stand seiner Anfrage im Shop mit Auftragsnummer und E-Mail-Adresse abfragen (z. B. „Anfrage eingegangen, wird geprüft“, „Angebot verschickt“, „Wird gedruckt“).
+
 ### Anfrage zu einem Artikel
 
-Bei Artikeln, die es nur auf Anfrage gibt, ist nichts zu prüfen oder zu slicen. Im Auftrag stehen Artikel, Stückzahl, Preis mit Versand und die Nachricht des Kunden:
+Fragt jemand nach einem Artikel, den es nur auf Anfrage gibt, bekommst du eine E-Mail, und unter **Aufträge** steht oben eine Karte **Artikelanfragen**. Ein Auftrag wird dafür nicht angelegt. In der Karte stehen Artikel, Variante, Stückzahl, Preis mit Versand und die Nachricht des Kunden:
 
-1. **Anfrage bestätigen**: Layra stellt den Artikel für höchstens 28 Tage bei eBay ein und schickt dem Kunden das Angebot als PDF und den Link zum Kaufen. Ist der Artikel schon bei eBay, nimmt Layra das laufende Angebot, solange es noch mindestens drei Tage läuft.
-2. Der Kunde kauft bei eBay. Passen Name, Artikel und Stückzahl zur Anfrage, geht es in diesem Auftrag weiter. Kauft jemand unter einem anderen Namen, legt Layra einen eigenen Auftrag an und fragt dich in der Anfrage, ob es derselbe Kunde war.
-3. Danach läuft alles wie bei jedem Verkauf: aus dem Lager holen oder drucken, verpacken, verschicken.
+- **Anfrage bestätigen**: Layra stellt den Artikel für höchstens 28 Tage bei eBay ein und schickt dem Kunden den Link zum Kaufen. Ist der Artikel schon bei eBay, nimmt Layra das laufende Angebot, solange es noch mindestens drei Tage läuft.
+- **Rückfrage stellen** und **Absagen**: Du schreibst dem Kunden, bei eBay passiert nichts. Seine Antwort findest du unter **Postfach**, wenn Layra dein Postfach liest.
 
-Mit **Rückfrage stellen** und **Absagen** antwortest du, ohne dass bei eBay etwas passiert. Änderst du im Auftrag Preis oder Versand oder gibst einen Rabatt, stellt Layra statt des Artikels ein eigenes Angebot nur für diesen Auftrag ein. Dafür berechnet eBay eine eigene Angebotsgebühr.
+Kauft der Kunde, kommt der Auftrag wie jede andere Bestellung von eBay.
 
-Der Kunde kann den Stand seiner Anfrage im Shop mit Auftragsnummer und E-Mail-Adresse abfragen (z. B. „Anfrage eingegangen, wird geprüft“, „Angebot verschickt“, „Wird gedruckt“).
+**Wunschfarbe**: Bei eBay gibt es die Farbe nicht zur Auswahl. Der Kunde bekommt deshalb in der E-Mail gesagt, welche Variante er dort kaufen soll: die mit denselben übrigen Merkmalen und dem höchsten Preis. Außerdem soll er die Farbe beim Kauf noch einmal nennen. Kommt innerhalb von 28 Tagen ein Kauf dieser Variante, zeigt dir Layra im Auftrag die Wunschfarbe und wer danach gefragt hat. Prüf dort, ob es derselbe Käufer ist.
+
+Beantwortete Anfragen stehen noch 28 Tage in der Karte. Gelöscht werden sie zusammen mit den alten Shop-Anfragen, siehe **Shop-Anfragen ohne Kauf löschen** in den Einstellungen.
 
 ## Einstellungen
 

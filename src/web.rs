@@ -252,7 +252,9 @@ pub fn router(state: AppState) -> Router {
         .route("/files/{id}/preview", get(file_preview))
         .route("/orders/{id}/mail-quote", post(mail_quote))
         .route("/orders/{id}/send-quote", post(send_quote))
-        .route("/orders/{id}/purchase", post(answer_purchase))
+        .route("/article-requests", get(get_article_requests))
+        .route("/article-requests/{id}/confirm", post(confirm_article_request))
+        .route("/article-requests/{id}/message", get(get_article_message).post(post_article_message))
         .route("/orders/{id}/message", get(get_order_message).post(post_order_message))
         .route("/invoices/{id}/mail", get(get_invoice_mail).post(mail_invoice))
         .route("/handbook", get(|| async { ([(header::CONTENT_TYPE, "text/markdown; charset=utf-8")], HANDBOOK) }))
@@ -1476,7 +1478,7 @@ async fn get_order(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult
     v["carriers"] = json!(crate::ebay_orders::CARRIERS.iter().map(|(k, n)| json!({ "code": k, "name": n })).collect::<Vec<_>>());
     v["ebay_price"] = json!(crate::ebay::texts(&ebay, &st.db, &o).ok().map(|t| t.2));
     v["flow"] = json!(crate::workflow::flow(&st.db, &o)?);
-    v["article"] = json!(crate::shop_articles::details(&st.db, &o)?);
+    v["wishes"] = json!(crate::article_requests::wishes(&st.db, &o)?);
     let shipping = st.db.order_shipping(id);
     v["shipping_id"] = json!(shipping);
     let (carrier, tracking) = st.db.order_parcel(id)?;
@@ -3690,7 +3692,7 @@ async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResul
             if send_customer {
                 let (subject, mut body) = crate::mail::request_confirmation(&company, &o, &info);
                 if let Some((url, price)) = &ebay_url {
-                    body = crate::mail::with_ebay_link(&body, url, &o.language, Some(*price), true);
+                    body = crate::mail::with_ebay_link(&body, url, &o.language, Some(*price));
                 }
                 let m = crate::mail::Mail {
                     to: o.customer_email.clone(),
@@ -3720,27 +3722,35 @@ async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResul
 }
 
 /// Somebody asks for an article in the shop. It goes to eBay when the owner confirms it.
-async fn shop_article_request(State(st): State<AppState>, Json(r): Json<crate::shop_articles::RequestInput>) -> ApiResult<Value> {
-    let o = crate::shop_articles::request(&st.db, &r)?;
+async fn shop_article_request(State(st): State<AppState>, Json(r): Json<crate::article_requests::RequestInput>) -> ApiResult<Value> {
+    let (r, new) = crate::article_requests::create(&st.db, &r)?;
     let mail = st.db.mail_settings();
     let send_customer = mail.configured() && mail.confirm_requests;
     let send_owner = mail.configured() && mail.notify_owner;
-    let number = crate::orders::order_number(o.id);
-    // in the background, the shop does not wait for the mail server
-    let db = st.db.clone();
-    tokio::spawn(async move {
-        if send_customer {
-            let url = db.shop_settings().status_url(&crate::orders::order_number(o.id));
-            let Ok(items) = db.items(o.id) else { return };
-            let d = crate::mail::article_confirmation(&db.company(), &o, &items, url.as_deref());
-            let m = crate::mail::Mail { to: o.customer_email.clone(), subject: d.subject, body: d.body, reply_to: None, attachments: Vec::new(), to_customer: true, answers: None };
-            let _ = crate::mail::send_logged(&db, Some(o.id), "bestaetigung", m).await;
-        }
-        if send_owner {
-            let _ = crate::order_notice::send_article_request(&db, &o).await;
-        }
-    });
-    Ok(Json(json!({ "number": number, "status": "anfrage", "mail": { "customer": send_customer, "owner": send_owner } })))
+    if new {
+        // in the background, the shop does not wait for the mail server
+        let db = st.db.clone();
+        tokio::spawn(async move { crate::article_requests::notify(&db, &r, send_customer, send_owner).await });
+    }
+    Ok(Json(json!({ "ok": true, "mail": { "customer": send_customer, "owner": send_owner } })))
+}
+
+async fn get_article_requests(State(st): State<AppState>) -> ApiResult<Value> {
+    Ok(Json(crate::article_requests::overview(&st.db)?))
+}
+
+/// The article goes to eBay and the customer gets the link.
+async fn confirm_article_request(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    Ok(Json(json!({ "url": crate::article_requests::confirm(&st.db, id).await? })))
+}
+
+async fn get_article_message(State(st): State<AppState>, Path(id): Path<i64>, Query(q): Query<MessageKind>) -> ApiResult<Value> {
+    Ok(Json(json!(crate::article_requests::message(&st.db, id, &q.kind)?)))
+}
+
+async fn post_article_message(State(st): State<AppState>, Path(id): Path<i64>, Json(m): Json<crate::article_requests::Answer>) -> ApiResult<Value> {
+    crate::article_requests::answer(&st.db, id, &m).await?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 #[derive(Deserialize)]
@@ -3767,11 +3777,7 @@ async fn shop_request_status(State(st): State<AppState>, Path(number): Path<Stri
         return Err(not_found());
     }
     let (_, de, en) = STATUS_TEXT.iter().find(|(k, _, _)| *k == o.status).copied().unwrap_or(("", "", ""));
-    let ebay_url = match st.db.ebay_listing(id).filter(|l| l.status == "aktiv") {
-        Some(l) => Some(l.url),
-        None if o.status == "angebot" => crate::shop_articles::url(&st.db, &o)?,
-        None => None,
-    };
+    let ebay_url = st.db.ebay_listing(id).filter(|l| l.status == "aktiv").map(|l| l.url);
     let mut v = json!(crate::workflow::customer_view(&st.db, &o)?);
     v["number"] = json!(crate::orders::order_number(id));
     v["status"] = json!(o.status);
@@ -4251,26 +4257,15 @@ struct MessageKind {
     shipping_id: Option<i64>,
 }
 
-#[derive(Deserialize)]
-struct PurchaseAnswer {
-    /// Order of the purchase, None if somebody else made it.
-    order_id: Option<i64>,
-}
-
-/// Whether the customer of a request bought the article with another order.
-async fn answer_purchase(State(st): State<AppState>, Path(id): Path<i64>, Json(a): Json<PurchaseAnswer>) -> ApiResult<Value> {
-    crate::shop_articles::answer(&st.db, id, a.order_id)?;
-    Ok(Json(json!({ "ok": true })))
-}
-
 /// Suggested mail to the customer. A quote comes with the two lines about eBay, the text of the
 /// first one is in the body.
 async fn get_order_message(State(st): State<AppState>, Path(id): Path<i64>, Query(q): Query<MessageKind>) -> ApiResult<Value> {
     let o = st.db.order(id)?.ok_or_else(|| "Auftrag nicht gefunden".to_string())?;
     let d = crate::quotes::draft(&st.db, &o, &q.kind, true, q.shipping_id)?;
+    let en = o.language == "en";
     Ok(Json(json!({
         "to": o.customer_email, "subject": d.subject, "body": d.body,
-        "listed_line": crate::quotes::ebay_line(&st.db, &o, true)?, "later_line": crate::quotes::ebay_line(&st.db, &o, false)?,
+        "listed_line": crate::mail::ebay_line(en, true), "later_line": crate::mail::ebay_line(en, false),
     })))
 }
 

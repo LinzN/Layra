@@ -58,6 +58,8 @@ impl Point {
         let problem = t.state == State::Problem;
         let (id, page) = if t.order_id > 0 {
             (t.order_id.to_string(), format!("#order-{}", t.order_id))
+        } else if let Some(r) = t.request_id {
+            (format!("artikelanfrage-{r}"), "#orders".to_string())
         } else if let Some(m) = t.packaging_id {
             (format!("verpackung-{m}"), "#packaging".to_string())
         } else if t.material.is_some() {

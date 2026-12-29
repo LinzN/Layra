@@ -1140,10 +1140,7 @@ impl Db {
             return Err("Der Auftrag hat keine Positionen".into());
         }
         let date = today();
-        let valid = match crate::shop_articles::valid_until(self, &order)? {
-            Some(day) => day,
-            None => date + chrono::Duration::days(self.company().quote_days as i64),
-        };
+        let valid = date + chrono::Duration::days(self.company().quote_days as i64);
         let frozen: Vec<InvoiceItem> = items
             .iter()
             .map(|i| InvoiceItem { description: i.description.clone(), quantity: i.quantity, unit_price: i.unit_price, total: i.total() })

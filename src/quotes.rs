@@ -31,8 +31,6 @@ pub struct Sent {
     pub mailed: bool,
     pub to: String,
     pub listing: Option<Listing>,
-    /// Where it can be bought on eBay.
-    pub url: Option<String>,
 }
 
 fn is_shipping(description: &str) -> bool {
@@ -67,22 +65,12 @@ pub fn draft(db: &Db, o: &Order, kind: &str, listed: bool, method: Option<i64>) 
                 Some(m) => db.shipping_method(m)?.ok_or("Versandart nicht gefunden")?.price,
                 None => now,
             };
-            let line = ebay_line(db, o, listed)?;
-            Ok(crate::mail::quote_draft(&c, o, q.total - now + shipping, shipping, &q.due_date, &line))
+            Ok(crate::mail::quote_draft(&c, o, q.total - now + shipping, shipping, &q.due_date, listed))
         }
         "rueckfrage" => Ok(crate::mail::question_draft(&c, o, "")),
-        "absage" => Ok(crate::mail::decline_draft(&c, o, "", crate::shop_articles::is_request(&o.source, &db.items(o.id)?))),
+        "absage" => Ok(crate::mail::decline_draft(&c, o, "")),
         _ => Err("Diese E-Mail gibt es nicht".into()),
     }
-}
-
-/// The line of a quote about buying on eBay, with a placeholder for the link if it is `listed`.
-pub fn ebay_line(db: &Db, o: &Order, listed: bool) -> DbResult<String> {
-    let en = o.language == "en";
-    Ok(match crate::shop_articles::offer(db, o)?.filter(|_| listed) {
-        Some(f) => crate::mail::article_line(en, &f.choice, f.quantity),
-        None => crate::mail::ebay_line(en, listed),
-    })
 }
 
 fn recipient(o: &Order, to: &str) -> DbResult<String> {
@@ -99,20 +87,23 @@ pub async fn send(db: &Db, order_id: i64, t: MailText) -> DbResult<Sent> {
     if let Some(m) = t.shipping_id {
         change_shipping(db, order_id, m, t.ebay).await?;
     }
+    let q = db.quote(order_id)?;
+    let pdf = crate::invoice::render_doc(&q, &db.company(), db.logo().as_deref(), crate::invoice::Kind::Quote)?;
     let to = recipient(&o, &t.to)?;
-    db.quote(order_id)?;
-    let (listing, url) = if t.ebay { list(db, &o).await? } else { (None, None) };
-    let body = if let Some(url) = &url {
-        if t.body.contains(EBAY_PLACEHOLDER) {
-            t.body.replace(EBAY_PLACEHOLDER, url)
+    let mut listing = None;
+    let body = if t.ebay {
+        let l = crate::ebay::create_listing(db, order_id).await?;
+        let body = if t.body.contains(EBAY_PLACEHOLDER) {
+            t.body.replace(EBAY_PLACEHOLDER, &l.url)
         } else {
-            crate::mail::with_ebay_link(&t.body, url, &o.language, None, listing.is_some())
-        }
+            crate::mail::with_ebay_link(&t.body, &l.url, &o.language, None)
+        };
+        listing = Some(l);
+        body
     } else {
         // drop the line with the placeholder
         t.body.lines().filter(|l| !l.contains(EBAY_PLACEHOLDER)).collect::<Vec<_>>().join("\n")
     };
-    let pdf = crate::invoice::render_doc(&db.quote(order_id)?, &db.company(), db.logo().as_deref(), crate::invoice::Kind::Quote)?;
     let m = Mail {
         to: to.clone(),
         subject: t.subject,
@@ -123,26 +114,12 @@ pub async fn send(db: &Db, order_id: i64, t: MailText) -> DbResult<Sent> {
         answers: None,
     };
     if let Err(e) = crate::mail::send_logged(db, Some(order_id), "angebot", m).await {
-        return Err(if url.is_some() { format!("Das Angebot steht bei eBay, aber die E-Mail ging nicht raus: {e}") } else { e });
+        return Err(if listing.is_some() { format!("Das Angebot steht bei eBay, aber die E-Mail ging nicht raus: {e}") } else { e });
     }
     if moves_status(db, &o) {
         db.set_order_status(order_id, "angebot")?;
     }
-    Ok(Sent { mailed: true, to, listing, url })
-}
-
-/// Puts the order on eBay: an article on request with its regular listing, everything else with
-/// one that is reserved for the customer. Returns that one and the link.
-async fn list(db: &Db, o: &Order) -> DbResult<(Option<Listing>, Option<String>)> {
-    let Some(f) = crate::shop_articles::offer(db, o)? else {
-        let l = crate::ebay::create_listing(db, o.id).await?;
-        db.set_offer_until(o.id, None)?;
-        let url = l.url.clone();
-        return Ok((Some(l), Some(url)));
-    };
-    let e = crate::shop_articles::put_online(db, &f).await?;
-    db.set_offer_until(o.id, crate::shop_articles::valid_until(db, o)?)?;
-    Ok((None, Some(e.url)))
+    Ok(Sent { mailed: true, to, listing })
 }
 
 /// Sets the shipping of an order to this method (0 = the customer picks it up).
@@ -190,14 +167,11 @@ pub async fn send_now(db: &Db, order_id: i64, ebay: bool, shipping: Option<i64>)
     if !ebay {
         return Err("Für ein Angebot per E-Mail fehlt die Adresse des Kunden oder dein E-Mail-Konto (Einstellungen → E-Mail)".into());
     }
-    if crate::shop_articles::offer(db, &o)?.is_some() {
-        return Err("Für das Angebot fehlt die E-Mail-Adresse des Kunden oder dein E-Mail-Konto (Einstellungen → E-Mail)".into());
-    }
-    let (listing, url) = list(db, &o).await?;
+    let listing = crate::ebay::create_listing(db, order_id).await?;
     if moves_status(db, &o) {
         db.set_order_status(order_id, "angebot")?;
     }
-    Ok(Sent { mailed: false, to: String::new(), listing, url })
+    Ok(Sent { mailed: false, to: String::new(), listing: Some(listing) })
 }
 
 /// A question to the customer ("rueckfrage") or a refusal ("absage"). A refusal ends the eBay
@@ -315,11 +289,10 @@ pub fn write_invoice(db: &Db, order_id: i64, input: &InvoiceInput) -> DbResult<i
 
 // ---------- reminder and end ----------
 
-/// When the quote of an order went out and until when it is valid.
-pub fn period(db: &Db, order_id: i64, sent: &str) -> Option<(chrono::NaiveDate, chrono::NaiveDate)> {
+/// When the quote went out and until when it is valid.
+pub fn period(db: &Db, sent: &str) -> Option<(chrono::NaiveDate, chrono::NaiveDate)> {
     let day = chrono::DateTime::parse_from_rfc3339(sent).ok()?.with_timezone(&chrono::Local).date_naive();
-    let until = day + chrono::Duration::days(db.company().quote_days as i64);
-    Some((day, db.offer_until(order_id).map_or(until, |d| d.min(until))))
+    Some((day, day + chrono::Duration::days(db.company().quote_days as i64)))
 }
 
 /// When the latest quote went out: the mail (`mails` newest first), or the eBay listing without
@@ -334,7 +307,7 @@ pub fn sent_at<'a>(mails: &'a [MailLog], listing: Option<&'a Listing>) -> Option
     }
 }
 
-pub(crate) fn add_note(db: &Db, o: &Order, status: &str, line: &str) -> DbResult<()> {
+fn add_note(db: &Db, o: &Order, status: &str, line: &str) -> DbResult<()> {
     let note = [o.note.trim_end(), line].iter().filter(|l| !l.is_empty()).copied().collect::<Vec<_>>().join("\n");
     db.update_order(
         o.id,
@@ -353,7 +326,7 @@ pub(crate) fn add_note(db: &Db, o: &Order, status: &str, line: &str) -> DbResult
 /// something happened.
 async fn follow_up(db: &Db, o: &Order, sent: &str, today: chrono::NaiveDate) -> DbResult<bool> {
     let auto = db.automation();
-    let Some((day, until)) = period(db, o.id, sent) else { return Ok(false) };
+    let Some((day, until)) = period(db, sent) else { return Ok(false) };
     let over = auto.end_quotes && today > until;
     let mails = db.mail_log(o.id)?;
     // one reminder per quote, none while a question is open or after the customer wrote back
@@ -381,14 +354,8 @@ async fn follow_up(db: &Db, o: &Order, sent: &str, today: chrono::NaiveDate) -> 
         tracing::info!("Angebot zu {} ist abgelaufen", order_number(o.id));
         return Ok(true);
     }
-    let article = db.offer_until(o.id).is_some();
-    let url = if article { crate::shop_articles::url(db, o)? } else { active.map(|l| l.url) };
-    // sold out, or bought by somebody who may be this customer: nothing to remind of
-    if article && (url.is_none() || !crate::shop_articles::purchases(db, o, sent)?.is_empty()) {
-        return Ok(false);
-    }
     let q = db.quote(o.id)?;
-    let d = crate::mail::reminder_draft(&db.company(), o, q.total, &until.to_string(), url.as_deref(), !article);
+    let d = crate::mail::reminder_draft(&db.company(), o, q.total, &until.to_string(), active.as_ref().map(|l| l.url.as_str()));
     let m = Mail { to: o.customer_email.trim().to_string(), subject: d.subject, body: d.body, reply_to: None, attachments: Vec::new(), to_customer: true, answers: None };
     crate::mail::send_logged(db, Some(o.id), "erinnerung", m).await?;
     Ok(true)
@@ -447,7 +414,7 @@ pub(crate) mod tests {
     }
 
     /// Mock eBay that takes everything and counts what was sold.
-    pub(crate) async fn ebay() -> (tokio::sync::MutexGuard<'static, ()>, Arc<Mutex<(Vec<String>, i64)>>) {
+    pub async fn ebay() -> (tokio::sync::MutexGuard<'static, ()>, Arc<Mutex<(Vec<String>, i64)>>) {
         use axum::http::{Method, StatusCode, Uri};
         let state: Arc<Mutex<(Vec<String>, i64)>> = Arc::default();
         let st = state.clone();
@@ -478,7 +445,7 @@ pub(crate) mod tests {
         (guard, state)
     }
 
-    pub(crate) fn connected() -> Db {
+    pub fn connected() -> Db {
         let db = Db::open_memory();
         db.write_ebay(&crate::ebay::EbaySettings {
             client_id: "app".into(), client_secret: "sec".into(), ru_name: "ru".into(), refresh_token: "rt".into(),

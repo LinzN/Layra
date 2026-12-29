@@ -37,7 +37,7 @@ pub const AREAS: &[Area] = &[
         hint: "auch hochgeladene Dateien, Versandlabels, eBay- und Etsy-Bestellungen, das Mail-Protokoll und die E-Mails unter Postfach (im Postfach selbst bleiben sie)",
         on: true,
         main: "orders",
-        tables: &["order_steps", "order_jobs", "order_items", "order_packaging", "order_files", "ship_labels", "ebay_listings", "ebay_orders", "etsy_orders", "mail_log", "inbox_files", "inbox", "order_notices", "invoice_mails", "customer_mails", "invoices", "ebay_listing_times", "orders"],
+        tables: &["order_steps", "order_jobs", "order_items", "order_packaging", "order_files", "ship_labels", "ebay_listings", "ebay_orders", "etsy_orders", "mail_log", "inbox_files", "inbox", "order_notices", "invoice_mails", "customer_mails", "invoices", "ebay_listing_times", "article_requests", "orders"],
     },
     Area {
         key: "jobs",

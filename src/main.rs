@@ -6,6 +6,7 @@
 mod ai;
 mod anker;
 mod article_prints;
+mod article_requests;
 mod backup;
 mod auth;
 mod calc;

@@ -23,7 +23,7 @@ fn outdated(db: &Db, days: u32, now: DateTime<Utc>) -> DbResult<Vec<Order>> {
             continue;
         }
         let mails = db.mail_log(o.id)?;
-        let valid = crate::quotes::sent_at(&mails, listing.as_ref()).and_then(|t| crate::quotes::period(db, o.id, t)).is_some_and(|(_, until)| until >= now.date_naive());
+        let valid = crate::quotes::sent_at(&mails, listing.as_ref()).and_then(|t| crate::quotes::period(db, t)).is_some_and(|(_, until)| until >= now.date_naive());
         if !(valid && o.status == "angebot") {
             list.push(o);
         }
@@ -51,6 +51,9 @@ pub async fn run(db: Arc<Db>) {
         tokio::time::sleep(std::time::Duration::from_secs(600)).await;
         if let Err(e) = clean_up(&db, Utc::now()) {
             tracing::warn!("Alte Anfragen löschen: {e}");
+        }
+        if let Err(e) = crate::article_requests::clean_up(&db, Utc::now()) {
+            tracing::warn!("Alte Artikelanfragen löschen: {e}");
         }
         if let Err(e) = crate::ebay_deletion::clean_up(&db, Utc::now()) {
             tracing::warn!("Daten gelöschter eBay-Konten: {e}");

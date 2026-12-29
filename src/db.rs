@@ -653,6 +653,7 @@ impl Db {
         conn.execute_batch(crate::inventory::SCHEMA).map_err(err)?;
         conn.execute_batch(crate::discounts::SCHEMA).map_err(err)?;
         conn.execute_batch(crate::shipping::SCHEMA).map_err(err)?;
+        conn.execute_batch(crate::article_requests::SCHEMA).map_err(err)?;
         conn.execute_batch(crate::library::SCHEMA).map_err(err)?;
         conn.execute_batch(crate::variants::SCHEMA).map_err(err)?;
         conn.execute_batch(crate::etsy_products::SCHEMA).map_err(err)?;
