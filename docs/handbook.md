@@ -1184,13 +1184,15 @@ Die Daten bekommst du von deinem Mail-Anbieter (SMTP-Server, Port, Benutzername,
 | SMTP-Server, Port, Verschlüsselung | z. B. Port 587 mit STARTTLS oder Port 465 mit SSL/TLS |
 | Benutzername, Passwort | Zugang zum Postfach. Das gespeicherte Passwort wird nicht angezeigt, ein leeres Feld behält es |
 | Absendername, Absenderadresse | so erscheinen die Mails beim Kunden |
-| Benachrichtigungen an | wohin Hinweise auf neue Anfragen, Bestellungen und fast leere Spulen gehen, dazu die Erinnerungen (leer = Absenderadresse) |
+| Benachrichtigungen an | wohin Hinweise auf neue Anfragen, Bestellungen, Drucke und fast leere Spulen gehen, dazu die Erinnerungen (leer = Absenderadresse) |
 | Shop-Anfrage ist eingegangen | Eingangsbestätigung mit unverbindlichem Preis an den Kunden |
 | Zahlung ist da, Druck läuft, Druck ist fertig, Paket ist unterwegs | E-Mails an den Kunden zum Stand des Auftrags (Standard: alle an, siehe Aufträge → E-Mails) |
 | Über neue Anfragen benachrichtigen | Mail an dich, mit der 3D-Datei im Anhang (bis 20 MB; lehnt der Mailserver sie ab, kommt die Mail ohne Datei) |
 | Über neue eBay- und Etsy-Bestellungen benachrichtigen | Mail an dich mit Artikeln, Betrag, Zahlungsstand und Lieferadresse, spätestens gut 10 Minuten nach der Bestellung (so oft fragt Layra eBay und Etsy ab). Klappt der Versand nicht, versucht Layra es mehrmals erneut |
 | Benachrichtigen, wenn beim Drucken eine Spule fast leer wird | Mail an dich mit Spule, Rest, Druck und Drucker, etwa eine Minute nachdem der Rest die Grenze erreicht (siehe Lager → Restmenge und Nachwiegen) |
 | Mail bei fast leerer Spule ab (g) | ab welchem Rest diese Mail kommt (Standard: 80) |
+| Benachrichtigen, wenn ein Druck stehen bleibt oder fehlschlägt | Mail an dich mit Druck, Drucker, Auftrag und der Meldung des Druckers (Standard: an). Sie kommt, wenn ein Druck 5 Minuten angehalten ist oder Layra 15 Minuten nichts mehr vom Drucker hört, und etwa eine Minute nachdem er fehlgeschlagen oder ohne Ergebnis zu Ende gegangen ist. Brichst du selbst ab, kommt keine |
+| Benachrichtigen, wenn ein Druck fertig ist | Mail an dich, etwa eine Minute nach dem Ende (Standard: aus) |
 | Benachrichtigen, wenn ein Kunde antwortet | Mail an dich mit seinem Text. Geht nur raus, wenn unter **Benachrichtigungen an** eine andere Adresse steht als die des Postfachs |
 | Kopie (BCC) an mich | jede Mail an Kunden auch an dich |
 | Mich erinnern, wenn unter „Zu tun“ noch etwas auf mich wartet | Mail mit allem, was offen ist, höchstens einmal am Tag (Standard: an, siehe Aufträge → Erinnerung per E-Mail) |

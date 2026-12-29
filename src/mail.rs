@@ -43,6 +43,10 @@ pub struct MailSettings {
     /// Tell the owner when a print runs on a spool with at most this many grams left.
     pub notify_spool: bool,
     pub notify_spool_g: f64,
+    /// Tell the owner when a print stands still or fails.
+    pub notify_print: bool,
+    /// Tell the owner when a print is done.
+    pub notify_done: bool,
     /// Read the inbox and show what customers answer. Empty = off.
     pub imap_host: String,
     pub imap_port: u16,
@@ -84,6 +88,8 @@ impl Default for MailSettings {
             notify_orders: true,
             notify_spool: true,
             notify_spool_g: 80.0,
+            notify_print: true,
+            notify_done: false,
             imap_host: String::new(),
             imap_port: 993,
             imap_security: "tls".into(),

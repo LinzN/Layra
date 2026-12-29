@@ -5659,7 +5659,7 @@ views.settings = async () => {
         <div class="row" style="margin-top:14px"><span class="small muted">0 schaltet das Erinnern oder das Löschen aus. Deine eigene Erinnerung stellst du unter E-Mail ein.</span><span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
       </form>
       <form class="card" id="mailf"><h3>E-Mail</h3>
-        <div class="small muted" style="margin-bottom:10px">Damit verschickt Layra alle E-Mails an deine Kunden: Eingangsbestätigung, Angebot, Rechnung und wie weit der Auftrag ist. Außerdem sagt Layra dir Bescheid, wenn eine Anfrage oder Bestellung eingeht oder beim Drucken eine Spule fast leer wird, und erinnert dich an Offenes. Die Zugangsdaten bekommst du von deinem Mail-Anbieter (SMTP).</div>
+        <div class="small muted" style="margin-bottom:10px">Damit verschickt Layra alle E-Mails an deine Kunden: Eingangsbestätigung, Angebot, Rechnung und wie weit der Auftrag ist. Außerdem sagt Layra dir Bescheid, wenn eine Anfrage oder Bestellung eingeht, ein Druck stehen bleibt oder eine Spule fast leer wird, und erinnert dich an Offenes. Die Zugangsdaten bekommst du von deinem Mail-Anbieter (SMTP).</div>
         <div class="form">
           <label class="f">SMTP-Server<input name="host" value="${esc(ml.host)}" placeholder="z. B. smtp.strato.de"></label>
           <label class="f">Port<input type="number" name="port" min="1" max="65535" value="${ml.port}"></label>
@@ -5682,6 +5682,8 @@ views.settings = async () => {
           <label class="small"><input type="checkbox" name="notify_owner" ${ml.notify_owner ? "checked" : ""}> Mich über neue Shop-Anfragen benachrichtigen (mit 3D-Datei im Anhang)</label>
           <label class="small"><input type="checkbox" name="notify_orders" ${ml.notify_orders ? "checked" : ""}> Mich über neue eBay- und Etsy-Bestellungen benachrichtigen</label>
           <label class="small"><input type="checkbox" name="notify_spool" ${ml.notify_spool ? "checked" : ""}> Mich benachrichtigen, wenn beim Drucken eine Spule fast leer wird</label>
+          <label class="small"><input type="checkbox" name="notify_print" ${ml.notify_print ? "checked" : ""}> Mich benachrichtigen, wenn ein Druck stehen bleibt oder fehlschlägt</label>
+          <label class="small"><input type="checkbox" name="notify_done" ${ml.notify_done ? "checked" : ""}> Mich benachrichtigen, wenn ein Druck fertig ist</label>
           <label class="small"><input type="checkbox" name="notify_replies" ${ml.notify_replies ? "checked" : ""}> Mich benachrichtigen, wenn ein Kunde antwortet (an die Adresse unter „Benachrichtigungen an“)</label>
           <label class="small"><input type="checkbox" name="bcc_self" ${ml.bcc_self ? "checked" : ""}> Kopie (BCC) jeder Mail an Kunden an mich</label>
           <label class="small"><input type="checkbox" name="remind_owner" ${ml.remind_owner ? "checked" : ""}> Mich erinnern, wenn unter „Zu tun“ noch etwas auf mich wartet</label>

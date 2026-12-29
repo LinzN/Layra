@@ -50,6 +50,7 @@ mod pictures;
 mod preview;
 mod pdf;
 mod power_stats;
+mod print_notice;
 mod quotes;
 mod recolor;
 mod reminder;
@@ -208,6 +209,10 @@ async fn main() {
     keep!("Vorschaubilder", library::redraw_previews);
     keep!("Modelle vermessen", parcel::run);
     keep!("Trockner", dryers::scheduler);
+    {
+        let (db, live) = (db.clone(), live.clone());
+        tasks::keep("Hinweise auf Drucke", move || print_notice::run(db.clone(), live.clone()));
+    }
     {
         let (db, live, meters_changed) = (db.clone(), live.clone(), meters_changed.clone());
         let (mqtt, eufy) = (cfg.mqtt.clone(), cfg.eufymake.clone());
