@@ -274,7 +274,8 @@ fn s<'a>(v: &'a Value, ptr: &str) -> &'a str {
 }
 
 fn amount(v: &Value, ptr: &str) -> f64 {
-    v.pointer(ptr).and_then(|a| a.get("value")).and_then(|x| x.as_str().and_then(|t| t.parse().ok()).or(x.as_f64())).unwrap_or(0.0)
+    let n: Option<f64> = v.pointer(ptr).and_then(|a| a.get("value")).and_then(|x| x.as_str().and_then(|t| t.parse().ok()).or(x.as_f64()));
+    n.filter(|n| n.is_finite()).unwrap_or(0.0)
 }
 
 /// Names and total discount of the promotions (coupons) applied to the line items. A coupon
@@ -339,9 +340,9 @@ fn invoice_note(id: &str, method: &str, paid: bool) -> String {
 /// Writes the invoice for an eBay order, paid or open as eBay says. `asked`: name of the
 /// customer of a custom order before eBay's took its place.
 fn write_invoice(db: &Db, order_id: i64, o: &Value, asked: Option<&str>) -> DbResult<Option<i64>> {
-    let (ebay_id, paid) = (s(o, "/orderId"), s(o, "/orderPaymentStatus") == "PAID");
+    let (ebay_id, paid) = (s(o, "/orderId"), is_paid(s(o, "/orderPaymentStatus")));
     // already written by hand: no second one for the same purchase
-    let inv = match db.invoices()?.into_iter().find(|i| i.order_id == Some(order_id) && i.status != "storniert") {
+    let inv = match db.order_invoice(order_id)? {
         Some(i) if (i.total - amount(o, "/pricingSummary/total")).abs() < 0.01 => i.id,
         Some(_) => return Ok(None),
         None => match db.create_invoice(order_id, &crate::orders::InvoiceInput { note: invoice_note(ebay_id, &payment_method(o), paid), ..Default::default() }) {
@@ -373,8 +374,7 @@ const NOT_SHIPPED: &[&str] = &["offen", "in_arbeit", "fertig"];
 
 /// Status of a shipped order: "abgerechnet" once it has an invoice, else "fertig".
 fn shipped_status(db: &Db, order_id: i64) -> &'static str {
-    let invoiced = db.invoices().map(|l| l.iter().any(|i| i.order_id == Some(order_id) && i.status != "storniert")).unwrap_or(false);
-    if invoiced {
+    if db.order_invoice(order_id).ok().flatten().is_some() {
         "abgerechnet"
     } else {
         "fertig"
@@ -495,8 +495,18 @@ fn product_id(sku: &str) -> Option<i64> {
     crate::variants::parse_sku(sku).map(|(p, _)| p)
 }
 
-/// Takes one order from eBay into Layra. Returns the Layra order id if something changed.
+/// The money arrived. Paid orders stay paid when a part of it goes back.
+fn is_paid(payment: &str) -> bool {
+    matches!(payment, "PAID" | "PARTIALLY_REFUNDED")
+}
+
+/// Takes one order from eBay into Layra, completely or not at all. Returns the Layra order id if
+/// something changed.
 pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
+    db.atomic(|| take(db, o))
+}
+
+fn take(db: &Db, o: &Value) -> DbResult<Option<i64>> {
     let id = s(o, "/orderId").to_string();
     if id.is_empty() {
         return Ok(None);
@@ -515,12 +525,12 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
     let cancel_asked = !cancelled && s(o, "/cancelStatus/cancelState") == "IN_PROGRESS";
 
     let method = payment_method(o);
-    let paid = payment == "PAID";
+    let paid = is_paid(&payment);
     let settings = db.ebay_settings();
     let auto_invoice = settings.auto_invoice;
     let mail_invoice = |inv: i64| {
         if settings.auto_invoice && settings.mail_invoice && paid && !cancelled {
-            if let Err(e) = db.queue_invoice_mail(inv) {
+            if let Err(e) = db.atomic(|| db.queue_invoice_mail(inv)) {
                 tracing::warn!("eBay: Rechnung {inv} nicht zum Versand vorgemerkt: {e}");
             }
         }
@@ -563,23 +573,25 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
         // the invoice follows eBay: paid when the money arrived, cancelled with the order
         if let Some(inv) = invoice.and_then(|i| db.invoice(i).ok().flatten()) {
             if cancelled && !old_cancel && inv.status != "storniert" {
-                let _ = db.set_invoice_status(inv.id, "storniert", None);
-            } else if paid && old_pay != "PAID" && inv.status != "storniert" {
+                db.set_invoice_status(inv.id, "storniert", None)?;
+            } else if paid && !is_paid(&old_pay) && inv.status != "storniert" {
                 if inv.status == "offen" {
-                    let _ = db.set_invoice_status(inv.id, "bezahlt", paid_date(o).as_deref());
+                    db.set_invoice_status(inv.id, "bezahlt", paid_date(o).as_deref())?;
                 }
                 // the PDF must not say any more that the payment is open
-                let _ = db.c().execute(
-                    "UPDATE invoices SET note = ?2 WHERE id = ?1 AND note LIKE '%Die Zahlung ist noch offen.%'",
-                    params![inv.id, invoice_note(&id, &method, true)],
-                );
+                db.c()
+                    .execute(
+                        "UPDATE invoices SET note = ?2 WHERE id = ?1 AND note LIKE '%Die Zahlung ist noch offen.%'",
+                        params![inv.id, invoice_note(&id, &method, true)],
+                    )
+                    .map_err(err)?;
                 mail_invoice(inv.id);
             }
         } else if auto_invoice && !cancelled && invoice.is_none() && (paid || payment == "PENDING") && old_pay != payment {
             // a custom order bought at another price still has no invoice, unless it was put right
             let custom = items.iter().any(|l| custom_order_id(s(l, "/sku")).is_some());
             if let Some(inv) = if custom && !sum_fits(db, order_id, o)? { None } else { write_invoice(db, order_id, o, asked.as_deref())? } {
-                let _ = db.c().execute("UPDATE ebay_orders SET invoice_id = ?2 WHERE ebay_order_id = ?1", params![id, inv]);
+                db.c().execute("UPDATE ebay_orders SET invoice_id = ?2 WHERE ebay_order_id = ?1", params![id, inv]).map_err(err)?;
                 mail_invoice(inv);
             }
         }
@@ -587,7 +599,7 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
         return Ok(Some(order_id));
     }
     // checkout not completed (or payment failed), nothing to do yet
-    if payment != "PAID" && payment != "PENDING" && !cancelled {
+    if !paid && payment != "PENDING" && !cancelled {
         return Ok(None);
     }
     let (name, address, email) = ship_to(o);
@@ -660,17 +672,17 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
             note: format!("eBay-Bestellung {id}\nKäufer: {buyer}"),
         };
         let oid = db.create_request(&input, "ebay", &id, note, "de")?;
-        let products = db.products()?;
+        let article = |l: &Value| product_id(s(l, "/sku")).map(|pid| db.product(pid)).transpose().map(Option::flatten);
         for l in &items {
             let qty = l.get("quantity").and_then(Value::as_f64).unwrap_or(1.0).max(1.0);
             let line = amount(l, "/lineItemCost");
-            let product = product_id(s(l, "/sku")).and_then(|pid| products.iter().find(|p| p.id == pid));
+            let product = article(l)?;
             // a variant: "Farbe: Rot" below the name
             let variant = crate::variants::parse_sku(s(l, "/sku"))
                 .and_then(|(_, v)| v)
                 .and_then(|vid| db.variant(vid).ok().flatten())
                 .map(|v| v.label(&db.variant_attrs(v.product_id)));
-            let description = match product {
+            let description = match &product {
                 Some(p) => [Some(p.name.clone()), variant, Some(p.description.trim().to_string()).filter(|d| !d.is_empty())]
                     .into_iter()
                     .flatten()
@@ -680,12 +692,12 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
             };
             let item = db.add_item(
                 oid,
-                &ItemInput { job_id: None, description, quantity: Some(qty), unit_price: (line / qty * 100.0).round() / 100.0, cost: product.map(|p| p.cost).unwrap_or(0.0) },
+                &ItemInput { job_id: None, description, quantity: Some(qty), unit_price: (line / qty * 100.0).round() / 100.0, cost: product.as_ref().map_or(0.0, |p| p.cost) },
             )?;
             if let Some(p) = product {
                 let variant = crate::variants::parse_sku(s(l, "/sku")).and_then(|(_, v)| v);
                 let to_print = !cancelled
-                    && crate::ebay_products::sold(db, p.id, variant, qty as i64, oid).unwrap_or_else(|e| {
+                    && db.atomic(|| crate::ebay_products::sold(db, p.id, variant, qty as i64, oid)).unwrap_or_else(|e| {
                         tracing::warn!("eBay: Bestand von {} nicht angepasst: {e}", p.name);
                         false
                     });
@@ -707,8 +719,7 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
             // named after the shipping method of the (first) article, with its postage as cost
             let method = items
                 .iter()
-                .filter_map(|l| product_id(s(l, "/sku")))
-                .find_map(|pid| products.iter().find(|p| p.id == pid).and_then(|p| p.shipping_id))
+                .find_map(|l| article(l).ok().flatten()?.shipping_id)
                 .and_then(|sid| db.shipping_method(sid).ok().flatten());
             let (description, cost) = match &method {
                 Some(m) => (m.item_text(), m.cost),
@@ -756,12 +767,36 @@ pub fn import(db: &Db, o: &Value) -> DbResult<Option<i64>> {
 
 /// Fetches new and changed eBay orders and tracking numbers. Returns how many Layra orders changed.
 pub async fn sync(db: &Db) -> DbResult<usize> {
-    let changed = fetch(db).await?;
-    Ok(changed + fetch_tracking(db, &Api::new(db).await?).await)
+    let (changed, failed) = take_orders(db).await?;
+    let changed = changed + fetch_tracking(db, &Api::new(db).await?).await;
+    failed.map_or(Ok(changed), Err)
 }
 
 /// Takes new and changed orders from eBay. Returns how many Layra orders changed.
 pub async fn fetch(db: &Db) -> DbResult<usize> {
+    let (changed, failed) = take_orders(db).await?;
+    failed.map_or(Ok(changed), Err)
+}
+
+/// Takes a page of orders. `failed`: what went wrong with the first one that did not work.
+fn import_all(db: &Db, orders: &[Value], failed: &mut Option<String>) -> usize {
+    let mut changed = 0;
+    for o in orders {
+        match import(db, o) {
+            Ok(Some(_)) => changed += 1,
+            Ok(None) => {}
+            Err(e) => {
+                tracing::error!("eBay: Bestellung {} nicht übernommen: {e}", s(o, "/orderId"));
+                failed.get_or_insert_with(|| format!("Bestellung {} nicht übernommen: {e}", s(o, "/orderId")));
+            }
+        }
+    }
+    changed
+}
+
+/// Goes through all new and changed orders of eBay: how many Layra orders changed, and what went
+/// wrong with one of them. That one is asked for again the next time and does not hold up the others.
+async fn take_orders(db: &Db) -> DbResult<(usize, Option<String>)> {
     // two at once would both take the same new order
     static FETCH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _guard = FETCH.lock().await;
@@ -771,25 +806,24 @@ pub async fn fetch(db: &Db) -> DbResult<usize> {
         .unwrap_or_else(|| (chrono::Utc::now() - chrono::Duration::days(30)).format("%Y-%m-%dT%H:%M:%S.000Z").to_string());
     let started = (chrono::Utc::now() - chrono::Duration::minutes(5)).format("%Y-%m-%dT%H:%M:%S.000Z").to_string();
     let mut changed = 0;
+    let mut failed = None;
     let mut offset = 0;
     loop {
         let filter = format!("lastmodifieddate:%5B{since}..%5D");
         let v = api.get(&format!("/sell/fulfillment/v1/order?filter={filter}&limit=200&offset={offset}")).await?;
         let orders = v.get("orders").and_then(Value::as_array).cloned().unwrap_or_default();
-        for o in &orders {
-            if import(db, o)?.is_some() {
-                changed += 1;
-            }
-        }
+        changed += import_all(db, &orders, &mut failed);
         let total = v.get("total").and_then(Value::as_u64).unwrap_or(0) as usize;
         offset += orders.len();
         if orders.is_empty() || offset >= total {
             break;
         }
     }
-    db.set_setting("ebay_orders_since", &started)?;
+    if failed.is_none() {
+        db.set_setting("ebay_orders_since", &started)?;
+    }
     db.set_setting("ebay_orders_checked", &now())?;
-    Ok(changed)
+    Ok((changed, failed))
 }
 
 /// Carrier and tracking number of orders shipped on eBay itself, e.g. with a label bought there:
@@ -860,6 +894,7 @@ pub async fn run(db: std::sync::Arc<Db>) {
     tokio::time::sleep(Duration::from_secs(20)).await;
     loop {
         if db.ebay_settings().connected() {
+            let _busy = crate::tasks::busy().await;
             let mut error = None;
             match sync(&db).await {
                 Ok(n) if n > 0 => tracing::info!("eBay: {n} Bestellung(en) übernommen"),
@@ -998,7 +1033,7 @@ mod tests {
         let pid = db.create_product(&ProductInput { name: "Vase".into(), description: "PLA".into(), price: 6.9, ..Default::default() }).unwrap();
         let input = crate::variants::VariantsInput {
             attrs: "Farbe".into(),
-            variants: vec![crate::variants::VariantInput { values: vec!["Rot".into()], stock: 2, ..Default::default() }],
+            variants: vec![crate::variants::VariantInput { values: vec!["Rot".into()], stock: Some(2), ..Default::default() }],
         };
         let v = db.set_variants(pid, &input).unwrap().remove(0);
         let oid = import(&db, &order("5-5", &v.sku(), "PAID")).unwrap().unwrap();
@@ -1157,6 +1192,49 @@ mod tests {
         for (a, b) in [("Erika", "Max Muster"), ("Erika M.", "Max Muster"), ("", "Max Muster"), ("Bo", "Max Muster")] {
             assert!(!may_be_same(a, b) && !may_be_same(b, a), "{a} / {b}");
         }
+    }
+
+    #[test]
+    fn an_order_that_fails_leaves_nothing_behind_and_does_not_hold_up_others() {
+        let db = Db::open_memory();
+        let pid = db.create_product(&ProductInput { name: "Halter".into(), price: 6.9, stock: Some(10), ..Default::default() }).unwrap();
+        let sku = format!("LAYRA-P{pid}");
+        let buyer = |id: &str, name: &str| {
+            let mut o = order(id, &sku, "PAID");
+            o["buyer"] = json!({ "username": name });
+            o
+        };
+        // the last statement of the import fails for the second purchase of a buyer
+        db.c().execute("CREATE UNIQUE INDEX one_buyer ON ebay_orders(buyer)", []).unwrap();
+        let mut failed = None;
+        assert_eq!(import_all(&db, &[buyer("1-1", "a"), buyer("2-2", "a"), buyer("3-3", "b")], &mut failed), 2);
+        assert!(failed.as_deref().unwrap().starts_with("Bestellung 2-2 nicht übernommen: "), "{failed:?}");
+        assert_eq!(db.orders().unwrap().len(), 2, "no half order");
+        assert_eq!(db.invoices().unwrap().len(), 2);
+        assert_eq!(db.product(pid).unwrap().unwrap().stock, 6, "two pieces each, the failed one takes nothing from the shelf");
+        assert_eq!(db.waiting_order_notices().len(), 2);
+        // the next time it works
+        db.c().execute("DROP INDEX one_buyer", []).unwrap();
+        let mut failed = None;
+        assert_eq!(import_all(&db, &[buyer("1-1", "a"), buyer("2-2", "a"), buyer("3-3", "b")], &mut failed), 1);
+        assert_eq!((failed, db.product(pid).unwrap().unwrap().stock), (None, 4));
+    }
+
+    #[test]
+    fn a_partly_refunded_order_counts_as_paid() {
+        let db = Db::open_memory();
+        let mut o = order("1-1", "x", "PARTIALLY_REFUNDED");
+        let oid = import(&db, &o).unwrap().expect("Layra was not running when it was bought");
+        let inv = db.order_invoice(oid).unwrap().unwrap();
+        assert_eq!(inv.status, "bezahlt");
+        assert_eq!(db.waiting_invoice_mails(), vec![inv.id]);
+        // the same money does not arrive twice
+        db.set_invoice_status(inv.id, "offen", None).unwrap();
+        o["orderPaymentStatus"] = json!("PAID");
+        import(&db, &o).unwrap();
+        assert_eq!(db.order_invoice(oid).unwrap().unwrap().status, "offen", "set by hand, stays");
+        o["pricingSummary"]["total"]["value"] = json!("NaN");
+        assert_eq!(amount(&o, "/pricingSummary/total"), 0.0);
     }
 
     #[test]

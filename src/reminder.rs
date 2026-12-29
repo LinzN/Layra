@@ -302,6 +302,7 @@ pub async fn run(db: Arc<Db>) {
             continue;
         }
         last = Some(hour);
+        let _busy = crate::tasks::busy().await;
         let systems = crate::status::all(&db, false).await;
         if let Err(e) = check(&db, &systems, t).await {
             tracing::warn!("Erinnerung an offene Punkte: {e}");

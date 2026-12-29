@@ -137,6 +137,7 @@ async fn check(db: &Db) -> DbResult<usize> {
 pub async fn run(db: std::sync::Arc<Db>) {
     loop {
         tokio::time::sleep(Duration::from_secs(60)).await;
+        let _busy = crate::tasks::busy().await;
         if let Err(e) = check(&db).await {
             tracing::warn!("Hinweis auf fast leere Spulen: {e}");
         }

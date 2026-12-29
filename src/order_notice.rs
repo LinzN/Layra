@@ -162,6 +162,7 @@ async fn send_due(db: &Db) -> DbResult<usize> {
 pub async fn run(db: std::sync::Arc<Db>) {
     loop {
         tokio::time::sleep(Duration::from_secs(60)).await;
+        let _busy = crate::tasks::busy().await;
         if let Err(e) = send_due(&db).await {
             tracing::warn!("Hinweise auf neue Bestellungen: {e}");
         }

@@ -287,14 +287,16 @@ impl Db {
 
     /// Deletes a user and its sessions. The last user stays.
     pub fn delete_user(&self, id: i64) -> DbResult<()> {
-        if self.users()?.len() <= 1 {
-            return Err("Der letzte Benutzer kann nicht gelöscht werden".into());
-        }
-        let c = self.c();
-        c.execute("DELETE FROM sessions WHERE user_id = ?1", params![id]).map_err(err)?;
-        c.execute("DELETE FROM recovery_codes WHERE user_id = ?1", params![id]).map_err(err)?;
-        c.execute("DELETE FROM users WHERE id = ?1", params![id]).map_err(err)?;
-        Ok(())
+        self.atomic(|| {
+            if self.users()?.len() <= 1 {
+                return Err("Der letzte Benutzer kann nicht gelöscht werden".into());
+            }
+            let c = self.c();
+            c.execute("DELETE FROM sessions WHERE user_id = ?1", params![id]).map_err(err)?;
+            c.execute("DELETE FROM recovery_codes WHERE user_id = ?1", params![id]).map_err(err)?;
+            c.execute("DELETE FROM users WHERE id = ?1", params![id]).map_err(err)?;
+            Ok(())
+        })
     }
 
     /// Checks a login from `client`: name, password and, with two-factor authentication, the code

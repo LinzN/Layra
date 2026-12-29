@@ -154,7 +154,7 @@ fn next_try(when: When) -> String {
 
 /// Queues the mail that fits where the order is now, and drops one that does not fit any more.
 pub fn update(db: &Db, order_id: i64, when: When) {
-    if let Err(e) = queue(db, order_id, when) {
+    if let Err(e) = db.atomic(|| queue(db, order_id, when)) {
         tracing::warn!("Mail zum Stand von {}: {e}", order_number(order_id));
     }
 }
@@ -242,6 +242,7 @@ pub async fn run(db: std::sync::Arc<Db>) {
             _ = tokio::time::sleep(std::time::Duration::from_secs(30)) => {}
             _ = QUEUED.notified() => {}
         }
+        let _busy = crate::tasks::busy().await;
         if let Err(e) = send_due(&db).await {
             tracing::warn!("Mails an Kunden: {e}");
         }

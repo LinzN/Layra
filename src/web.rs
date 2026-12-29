@@ -299,6 +299,7 @@ pub fn router(state: AppState) -> Router {
         .route("/assets/inter.woff2", get(|| async { ([(header::CONTENT_TYPE, "font/woff2"), (header::CACHE_CONTROL, "public, max-age=2592000")], FONT) }))
         .route("/etsy/callback", get(etsy_callback))
         .nest("/api", api)
+        .layer(middleware::from_fn(crate::tasks::detach))
         .layer(middleware::from_fn_with_state(state.clone(), require_login))
         .layer(middleware::from_fn(guard::headers))
         .with_state(state)

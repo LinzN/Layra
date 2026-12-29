@@ -152,10 +152,12 @@ impl Db {
     }
 
     pub fn disable_two_factor(&self, user: i64) -> DbResult<()> {
-        let c = self.c();
-        c.execute("UPDATE users SET totp = '', code_fails = 0 WHERE id = ?1", params![user]).map_err(err)?;
-        c.execute("DELETE FROM recovery_codes WHERE user_id = ?1", params![user]).map_err(err)?;
-        Ok(())
+        self.atomic(|| {
+            let c = self.c();
+            c.execute("UPDATE users SET totp = '', code_fails = 0 WHERE id = ?1", params![user]).map_err(err)?;
+            c.execute("DELETE FROM recovery_codes WHERE user_id = ?1", params![user]).map_err(err)?;
+            Ok(())
+        })
     }
 
     /// Replaces the recovery codes.

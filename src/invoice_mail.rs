@@ -191,6 +191,7 @@ pub async fn run(db: std::sync::Arc<Db>) {
             _ = tokio::time::sleep(Duration::from_secs(60)) => {}
             _ = QUEUED.notified() => {}
         }
+        let _busy = crate::tasks::busy().await;
         if let Err(e) = send_due(&db).await {
             tracing::warn!("Rechnungsversand: {e}");
         }

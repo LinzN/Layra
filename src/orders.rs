@@ -501,6 +501,25 @@ fn row_item(r: &crate::sql::Row) -> crate::sql::Result<Item> {
 }
 const ITEM_COLS: &str = "id, order_id, job_id, description, quantity, unit_price, cost, position, discount, product_id, variant_id, to_print";
 
+fn row_product(r: &crate::sql::Row) -> crate::sql::Result<Product> {
+    Ok(Product {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        description: r.get(2)?,
+        price: r.get(3)?,
+        cost: r.get(4)?,
+        archived: r.get::<_, i64>(5)? != 0,
+        stock: r.get(6)?,
+        location: r.get(7)?,
+        shipping_id: r.get(8)?,
+        print_pieces: r.get(9)?,
+        min_stock: r.get(10)?,
+        favorite: r.get::<_, i64>(11)? != 0,
+        on_request: r.get::<_, i64>(12)? != 0,
+    })
+}
+const PRODUCT_COLS: &str = "id, name, description, price, cost, archived, stock, location, shipping_id, print_pieces, min_stock, favorite, on_request";
+
 fn row_invoice(r: &crate::sql::Row) -> crate::sql::Result<Invoice> {
     let items: String = r.get(9)?;
     Ok(Invoice {
@@ -649,32 +668,36 @@ impl Db {
     }
 
     pub fn create_order(&self, o: &OrderInput) -> DbResult<i64> {
-        let status = o.status.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "offen".into());
-        if !ORDER_STATUS.contains(&status.as_str()) {
-            return Err("Ungültiger Status".into());
-        }
-        let c = self.c();
-        let id = free_order_id(&c, today())?;
-        c.execute(
-            "INSERT INTO orders (id, title, customer_name, customer_address, customer_email, note, status, created)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![id, o.title.trim(), o.customer_name.trim(), o.customer_address.trim(), o.customer_email.trim(), o.note, status, crate::db::now()],
-        )
-        .map_err(err)?;
-        Ok(id)
+        self.atomic(|| {
+            let status = o.status.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "offen".into());
+            if !ORDER_STATUS.contains(&status.as_str()) {
+                return Err("Ungültiger Status".into());
+            }
+            let c = self.c();
+            let id = free_order_id(&c, today())?;
+            c.execute(
+                "INSERT INTO orders (id, title, customer_name, customer_address, customer_email, note, status, created)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![id, o.title.trim(), o.customer_name.trim(), o.customer_address.trim(), o.customer_email.trim(), o.note, status, crate::db::now()],
+            )
+            .map_err(err)?;
+            Ok(id)
+        })
     }
 
     /// A request from the shop: an order with the status "anfrage".
     pub fn create_request(&self, o: &OrderInput, source: &str, reference: &str, message: &str, language: &str) -> DbResult<i64> {
-        let id = self.create_order(&OrderInput { status: Some("anfrage".into()), ..o.clone() })?;
-        let lang = if language.eq_ignore_ascii_case("en") { "en" } else { "de" };
-        self.c()
-            .execute(
-                "UPDATE orders SET source = ?1, reference = ?2, message = ?3, language = ?4 WHERE id = ?5",
-                params![source, reference.trim(), message.trim(), lang, id],
-            )
-            .map_err(err)?;
-        Ok(id)
+        self.atomic(|| {
+            let id = self.create_order(&OrderInput { status: Some("anfrage".into()), ..o.clone() })?;
+            let lang = if language.eq_ignore_ascii_case("en") { "en" } else { "de" };
+            self.c()
+                .execute(
+                    "UPDATE orders SET source = ?1, reference = ?2, message = ?3, language = ?4 WHERE id = ?5",
+                    params![source, reference.trim(), message.trim(), lang, id],
+                )
+                .map_err(err)?;
+            Ok(id)
+        })
     }
 
     pub fn set_order_status(&self, id: i64, status: &str) -> DbResult<()> {
@@ -773,20 +796,22 @@ impl Db {
         Ok(())
     }
 
-    /// Deletes an order and its positions (the prints stay). Invoices are kept.
-    /// With positions, files, mails and all else that names the customer. Invoices stay.
+    /// Deletes an order with its positions, files, mails and all else that names the customer. The
+    /// prints and invoices stay.
     pub fn delete_order(&self, id: i64) -> DbResult<()> {
-        let c = self.c();
-        for sql in [
-            "DELETE FROM mail_log WHERE order_id = ?1",
-            "DELETE FROM inbox WHERE order_id = ?1",
-            "DELETE FROM ebay_listings WHERE order_id = ?1",
-            "UPDATE ebay_orders SET asked_name = NULL WHERE order_id = ?1",
-            "DELETE FROM orders WHERE id = ?1",
-        ] {
-            c.execute(sql, params![id]).map_err(err)?;
-        }
-        Ok(())
+        self.atomic(|| {
+            let c = self.c();
+            for sql in [
+                "DELETE FROM mail_log WHERE order_id = ?1",
+                "DELETE FROM inbox WHERE order_id = ?1",
+                "DELETE FROM ebay_listings WHERE order_id = ?1",
+                "UPDATE ebay_orders SET asked_name = NULL WHERE order_id = ?1",
+                "DELETE FROM orders WHERE id = ?1",
+            ] {
+                c.execute(sql, params![id]).map_err(err)?;
+            }
+            Ok(())
+        })
     }
 
     pub fn items(&self, order_id: i64) -> DbResult<Vec<Item>> {
@@ -809,9 +834,11 @@ impl Db {
     }
 
     pub fn add_item(&self, order_id: i64, i: &ItemInput) -> DbResult<i64> {
-        let id = self.insert_item(order_id, i)?;
-        self.refresh_discount(order_id)?;
-        Ok(id)
+        self.atomic(|| {
+            let id = self.insert_item(order_id, i)?;
+            self.refresh_discount(order_id)?;
+            Ok(id)
+        })
     }
 
     fn insert_item(&self, order_id: i64, i: &ItemInput) -> DbResult<i64> {
@@ -851,21 +878,23 @@ impl Db {
     }
 
     pub fn update_item(&self, id: i64, i: &ItemInput) -> DbResult<()> {
-        let (order_id, discount) = self.item_order(id)?;
-        if discount {
-            return Err("Diese Position kommt vom Rabattcode. Ändere oder entferne den Code im Auftrag.".into());
-        }
-        let qty = i.quantity.unwrap_or(1.0);
-        if !qty.is_finite() || qty <= 0.0 || !i.unit_price.is_finite() || !i.cost.is_finite() {
-            return Err("Ungültige Menge oder ungültiger Preis".into());
-        }
-        self.c()
-            .execute(
-                "UPDATE order_items SET description = ?1, quantity = ?2, unit_price = ?3, cost = ?4 WHERE id = ?5",
-                params![i.description.trim(), qty, round2(i.unit_price), i.cost.max(0.0), id],
-            )
-            .map_err(err)?;
-        self.refresh_discount(order_id)
+        self.atomic(|| {
+            let (order_id, discount) = self.item_order(id)?;
+            if discount {
+                return Err("Diese Position kommt vom Rabattcode. Ändere oder entferne den Code im Auftrag.".into());
+            }
+            let qty = i.quantity.unwrap_or(1.0);
+            if !qty.is_finite() || qty <= 0.0 || !i.unit_price.is_finite() || !i.cost.is_finite() {
+                return Err("Ungültige Menge oder ungültiger Preis".into());
+            }
+            self.c()
+                .execute(
+                    "UPDATE order_items SET description = ?1, quantity = ?2, unit_price = ?3, cost = ?4 WHERE id = ?5",
+                    params![i.description.trim(), qty, round2(i.unit_price), i.cost.max(0.0), id],
+                )
+                .map_err(err)?;
+            self.refresh_discount(order_id)
+        })
     }
 
     /// Order of a position and whether it is the discount position.
@@ -907,27 +936,29 @@ impl Db {
 
     /// Copy an order with its positions (without the link to prints) as a new open order.
     pub fn copy_order(&self, id: i64) -> DbResult<i64> {
-        let o = self.order(id)?.ok_or("Auftrag nicht gefunden")?;
-        let new = self.create_order(&OrderInput {
-            title: if o.title.is_empty() { format!("Kopie von {}", order_number(id)) } else { format!("{} (Kopie)", o.title) },
-            customer_name: o.customer_name,
-            customer_address: o.customer_address,
-            customer_email: o.customer_email,
-            status: None,
-            note: o.note,
-        })?;
-        // without the discount code: it may be limited, use it again in the copy if wanted
-        for i in self.items(id)?.into_iter().filter(|i| !i.discount) {
-            let item = self.add_item(
-                new,
-                &ItemInput { job_id: None, description: i.description, quantity: Some(i.quantity), unit_price: i.unit_price, cost: i.cost },
-            )?;
-            if let Some(p) = i.product_id {
-                self.set_item_product(item, p, i.variant_id, i.to_print)?;
+        self.atomic(|| {
+            let o = self.order(id)?.ok_or("Auftrag nicht gefunden")?;
+            let new = self.create_order(&OrderInput {
+                title: if o.title.is_empty() { format!("Kopie von {}", order_number(id)) } else { format!("{} (Kopie)", o.title) },
+                customer_name: o.customer_name,
+                customer_address: o.customer_address,
+                customer_email: o.customer_email,
+                status: None,
+                note: o.note,
+            })?;
+            // without the discount code: it may be limited, use it again in the copy if wanted
+            for i in self.items(id)?.into_iter().filter(|i| !i.discount) {
+                let item = self.add_item(
+                    new,
+                    &ItemInput { job_id: None, description: i.description, quantity: Some(i.quantity), unit_price: i.unit_price, cost: i.cost },
+                )?;
+                if let Some(p) = i.product_id {
+                    self.set_item_product(item, p, i.variant_id, i.to_print)?;
+                }
             }
-        }
-        self.set_order_shipping(new, self.order_shipping(id))?;
-        Ok(new)
+            self.set_order_shipping(new, self.order_shipping(id))?;
+            Ok(new)
+        })
     }
 
     /// Customers of earlier orders, newest data first, one entry per name.
@@ -958,32 +989,13 @@ impl Db {
 
     pub fn products(&self) -> DbResult<Vec<Product>> {
         let c = self.c();
-        let mut st = c
-            .prepare(
-                "SELECT id, name, description, price, cost, archived, stock, location, shipping_id, print_pieces, min_stock, favorite, on_request
-                 FROM products ORDER BY archived, name COLLATE NOCASE",
-            )
-            .map_err(err)?;
-        let rows = st
-            .query_map([], |r| {
-                Ok(Product {
-                    id: r.get(0)?,
-                    name: r.get(1)?,
-                    description: r.get(2)?,
-                    price: r.get(3)?,
-                    cost: r.get(4)?,
-                    archived: r.get::<_, i64>(5)? != 0,
-                    stock: r.get(6)?,
-                    location: r.get(7)?,
-                    shipping_id: r.get(8)?,
-                    print_pieces: r.get(9)?,
-                    min_stock: r.get(10)?,
-                    favorite: r.get::<_, i64>(11)? != 0,
-                    on_request: r.get::<_, i64>(12)? != 0,
-                })
-            })
-            .map_err(err)?;
+        let mut st = c.prepare(&format!("SELECT {PRODUCT_COLS} FROM products ORDER BY archived, name COLLATE NOCASE")).map_err(err)?;
+        let rows = st.query_map([], row_product).map_err(err)?;
         rows.collect::<Result<_, _>>().map_err(err)
+    }
+
+    pub fn product(&self, id: i64) -> DbResult<Option<Product>> {
+        self.c().query_row(&format!("SELECT {PRODUCT_COLS} FROM products WHERE id = ?1"), params![id], row_product).optional().map_err(err)
     }
 
     fn check_product(p: &ProductInput) -> DbResult<()> {
@@ -1018,26 +1030,28 @@ impl Db {
     }
 
     pub fn create_product(&self, p: &ProductInput) -> DbResult<i64> {
-        Self::check_product(p)?;
-        let c = self.c();
-        c.execute(
-            "INSERT INTO products (name, description, price, cost, archived, location) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![p.name.trim(), p.description.trim(), round2(p.price), p.cost, p.archived as i64, p.location.as_deref().unwrap_or("").trim()],
-        )
-        .map_err(err)?;
-        let id = c.last_insert_rowid();
-        drop(c);
-        if let Some(n) = p.stock.filter(|n| *n > 0) {
-            self.set_product_stock(id, n, &crate::inventory::Move::new("korrektur"))?;
-        }
-        if let Some(sid) = p.shipping_id.filter(|s| *s > 0) {
-            self.set_product_shipping(id, Some(sid))?;
-        }
-        self.set_product_print(id, p)?;
-        if let Some(on) = p.on_request {
-            crate::shop_articles::save_choice(self, id, on, self.product_shipping(id))?;
-        }
-        Ok(id)
+        self.atomic(|| {
+            Self::check_product(p)?;
+            let c = self.c();
+            c.execute(
+                "INSERT INTO products (name, description, price, cost, archived, location) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![p.name.trim(), p.description.trim(), round2(p.price), p.cost, p.archived as i64, p.location.as_deref().unwrap_or("").trim()],
+            )
+            .map_err(err)?;
+            let id = c.last_insert_rowid();
+            drop(c);
+            if let Some(n) = p.stock.filter(|n| *n > 0) {
+                self.set_product_stock(id, n, &crate::inventory::Move::new("korrektur"))?;
+            }
+            if let Some(sid) = p.shipping_id.filter(|s| *s > 0) {
+                self.set_product_shipping(id, Some(sid))?;
+            }
+            self.set_product_print(id, p)?;
+            if let Some(on) = p.on_request {
+                crate::shop_articles::save_choice(self, id, on, self.product_shipping(id))?;
+            }
+            Ok(id)
+        })
     }
 
     /// Marks an article for the start page of the shop.
@@ -1050,72 +1064,74 @@ impl Db {
     }
 
     pub fn update_product(&self, id: i64, p: &ProductInput) -> DbResult<()> {
-        Self::check_product(p)?;
-        let n = self
-            .c()
-            .execute(
-                "UPDATE products SET name = ?1, description = ?2, price = ?3, cost = ?4, archived = ?5 WHERE id = ?6",
-                params![p.name.trim(), p.description.trim(), round2(p.price), p.cost, p.archived as i64, id],
-            )
-            .map_err(err)?;
-        if n == 0 {
-            return Err("Artikel nicht gefunden".into());
-        }
-        // with variants the stock is theirs
-        if let Some(stock) = p.stock.filter(|_| !self.has_variants(id)) {
-            self.set_product_stock(id, stock, &crate::inventory::Move::new("korrektur"))?;
-        }
-        if let Some(loc) = &p.location {
-            self.c().execute("UPDATE products SET location = ?2 WHERE id = ?1", params![id, loc.trim()]).map_err(err)?;
-        }
-        if let Some(sid) = p.shipping_id {
-            self.set_product_shipping(id, Some(sid).filter(|s| *s > 0))?;
-        }
-        self.set_product_print(id, p)?;
-        match p.on_request {
-            Some(on) => crate::shop_articles::save_choice(self, id, on, self.product_shipping(id)),
-            None => Ok(()),
-        }
+        self.atomic(|| {
+            Self::check_product(p)?;
+            let n = self
+                .c()
+                .execute(
+                    "UPDATE products SET name = ?1, description = ?2, price = ?3, cost = ?4, archived = ?5 WHERE id = ?6",
+                    params![p.name.trim(), p.description.trim(), round2(p.price), p.cost, p.archived as i64, id],
+                )
+                .map_err(err)?;
+            if n == 0 {
+                return Err("Artikel nicht gefunden".into());
+            }
+            // with variants the stock is theirs
+            if let Some(stock) = p.stock.filter(|_| !self.has_variants(id)) {
+                self.set_product_stock(id, stock, &crate::inventory::Move::new("korrektur"))?;
+            }
+            if let Some(loc) = &p.location {
+                self.c().execute("UPDATE products SET location = ?2 WHERE id = ?1", params![id, loc.trim()]).map_err(err)?;
+            }
+            if let Some(sid) = p.shipping_id {
+                self.set_product_shipping(id, Some(sid).filter(|s| *s > 0))?;
+            }
+            self.set_product_print(id, p)?;
+            match p.on_request {
+                Some(on) => crate::shop_articles::save_choice(self, id, on, self.product_shipping(id)),
+                None => Ok(()),
+            }
+        })
     }
 
     pub fn delete_product(&self, id: i64) -> DbResult<()> {
-        let c = self.c();
-        c.execute("DELETE FROM products WHERE id = ?1", params![id]).map_err(err)?;
-        c.execute("DELETE FROM product_models WHERE product_id = ?1", params![id]).map_err(err)?;
-        c.execute("DELETE FROM product_variants WHERE product_id = ?1", params![id]).map_err(err)?;
-        c.execute("DELETE FROM product_images WHERE product_id = ?1", params![id]).map_err(err)?;
-        // SQLite may give the id to the next article, which must not take over the history
-        c.execute("UPDATE stock_moves SET product_id = 0 WHERE product_id = ?1", params![id]).map_err(err)?;
-        drop(c);
-        self.forget_in_splits(id)
+        self.atomic(|| {
+            let c = self.c();
+            c.execute("DELETE FROM products WHERE id = ?1", params![id]).map_err(err)?;
+            c.execute("DELETE FROM product_models WHERE product_id = ?1", params![id]).map_err(err)?;
+            c.execute("DELETE FROM product_variants WHERE product_id = ?1", params![id]).map_err(err)?;
+            c.execute("DELETE FROM product_images WHERE product_id = ?1", params![id]).map_err(err)?;
+            // SQLite may give the id to the next article, which must not take over the history
+            c.execute("UPDATE stock_moves SET product_id = 0 WHERE product_id = ?1", params![id]).map_err(err)?;
+            drop(c);
+            self.forget_in_splits(id)
+        })
     }
 
     /// Add a catalog article (one of its variants, if it has some) to an order.
     pub fn add_product_item(&self, order_id: i64, product_id: i64, quantity: f64, variant_id: Option<i64>) -> DbResult<i64> {
-        let p = self
-            .products()?
-            .into_iter()
-            .find(|p| p.id == product_id)
-            .ok_or("Artikel nicht gefunden")?;
-        let variants = self.variants(product_id)?;
-        let variant = match variant_id {
-            Some(vid) => Some(variants.iter().find(|v| v.id == vid).ok_or("Variante nicht gefunden")?),
-            None if !variants.is_empty() => return Err("Wähle eine Variante des Artikels".into()),
-            None => None,
-        };
-        let mut description = p.name.clone();
-        if let Some(v) = variant {
-            description += &format!("\n{}", v.label(&self.variant_attrs(product_id)));
-        }
-        if !p.description.is_empty() {
-            description += &format!("\n{}", p.description);
-        }
-        let price = variant.map(|v| v.price_or(p.price)).unwrap_or(p.price);
-        let id = self.add_item(order_id, &ItemInput { job_id: None, description, quantity: Some(quantity), unit_price: price, cost: p.cost })?;
-        let stock = variant.map(|v| v.stock).unwrap_or(p.stock);
-        self.set_item_product(id, product_id, variant_id, (stock as f64) < quantity)?;
-        self.add_product_shipping(order_id, product_id)?;
-        Ok(id)
+        self.atomic(|| {
+            let p = self.product(product_id)?.ok_or("Artikel nicht gefunden")?;
+            let variants = self.variants(product_id)?;
+            let variant = match variant_id {
+                Some(vid) => Some(variants.iter().find(|v| v.id == vid).ok_or("Variante nicht gefunden")?),
+                None if !variants.is_empty() => return Err("Wähle eine Variante des Artikels".into()),
+                None => None,
+            };
+            let mut description = p.name.clone();
+            if let Some(v) = variant {
+                description += &format!("\n{}", v.label(&self.variant_attrs(product_id)));
+            }
+            if !p.description.is_empty() {
+                description += &format!("\n{}", p.description);
+            }
+            let price = variant.map(|v| v.price_or(p.price)).unwrap_or(p.price);
+            let id = self.add_item(order_id, &ItemInput { job_id: None, description, quantity: Some(quantity), unit_price: price, cost: p.cost })?;
+            let stock = variant.map(|v| v.stock).unwrap_or(p.stock);
+            self.set_item_product(id, product_id, variant_id, (stock as f64) < quantity)?;
+            self.add_product_shipping(order_id, product_id)?;
+            Ok(id)
+        })
     }
 
     /// Remembers which catalog article a position is and whether it has to be printed first.
@@ -1196,13 +1212,15 @@ impl Db {
     }
 
     pub fn delete_item(&self, id: i64) -> DbResult<()> {
-        let Ok((order_id, discount)) = self.item_order(id) else { return Ok(()) };
-        if discount {
-            // removing the discount position removes the code from the order
-            return self.apply_discount(order_id, "").map(|_| ());
-        }
-        self.c().execute("DELETE FROM order_items WHERE id = ?1", params![id]).map_err(err)?;
-        self.refresh_discount(order_id)
+        self.atomic(|| {
+            let Ok((order_id, discount)) = self.item_order(id) else { return Ok(()) };
+            if discount {
+                // removing the discount position removes the code from the order
+                return self.apply_discount(order_id, "").map(|_| ());
+            }
+            self.c().execute("DELETE FROM order_items WHERE id = ?1", params![id]).map_err(err)?;
+            self.refresh_discount(order_id)
+        })
     }
 
     // ---------- invoices ----------
@@ -1236,79 +1254,81 @@ impl Db {
     /// Write an invoice for an order: numbers it and freezes customer and positions. The order is
     /// over with it only if the goods are with the customer already.
     pub fn create_invoice(&self, order_id: i64, input: &InvoiceInput) -> DbResult<i64> {
-        let order = self.order(order_id)?.ok_or("Auftrag nicht gefunden")?;
-        if !input.payment.is_empty() && paid_by(&input.payment).is_empty() {
-            return Err("Unbekannte Zahlungsart".into());
-        }
-        if order.status == "storniert" {
-            return Err("Der Auftrag ist storniert".into());
-        }
-        if order.customer_name.trim().is_empty() {
-            return Err("Für die Rechnung fehlt der Kundenname".into());
-        }
-        let items = self.items(order_id)?;
-        if items.is_empty() {
-            return Err("Der Auftrag hat keine Positionen".into());
-        }
-        let company = self.company();
-        let date = match input.date.as_deref().filter(|d| !d.trim().is_empty()) {
-            Some(d) => parse_date(d)?,
-            None => today(),
-        };
-        let service = match input.service_date.as_deref().filter(|d| !d.trim().is_empty()) {
-            Some(d) => parse_date(d)?,
-            None => date,
-        };
-        let due = date + chrono::Duration::days(company.payment_days as i64);
-        let frozen: Vec<InvoiceItem> = items
-            .iter()
-            .map(|i| InvoiceItem {
-                description: i.description.clone(),
-                quantity: i.quantity,
-                unit_price: i.unit_price,
-                total: i.total(),
-            })
-            .collect();
-        let total = round2(frozen.iter().map(|i| i.total).sum());
+        self.atomic(|| {
+            let order = self.order(order_id)?.ok_or("Auftrag nicht gefunden")?;
+            if !input.payment.is_empty() && paid_by(&input.payment).is_empty() {
+                return Err("Unbekannte Zahlungsart".into());
+            }
+            if order.status == "storniert" {
+                return Err("Der Auftrag ist storniert".into());
+            }
+            if order.customer_name.trim().is_empty() {
+                return Err("Für die Rechnung fehlt der Kundenname".into());
+            }
+            let items = self.items(order_id)?;
+            if items.is_empty() {
+                return Err("Der Auftrag hat keine Positionen".into());
+            }
+            let company = self.company();
+            let date = match input.date.as_deref().filter(|d| !d.trim().is_empty()) {
+                Some(d) => parse_date(d)?,
+                None => today(),
+            };
+            let service = match input.service_date.as_deref().filter(|d| !d.trim().is_empty()) {
+                Some(d) => parse_date(d)?,
+                None => date,
+            };
+            let due = date + chrono::Duration::days(company.payment_days as i64);
+            let frozen: Vec<InvoiceItem> = items
+                .iter()
+                .map(|i| InvoiceItem {
+                    description: i.description.clone(),
+                    quantity: i.quantity,
+                    unit_price: i.unit_price,
+                    total: i.total(),
+                })
+                .collect();
+            let total = round2(frozen.iter().map(|i| i.total).sum());
 
-        let mut c = self.c();
-        let tx = c.transaction().map_err(err)?;
-        let existing: Vec<String> = {
-            let mut st = tx.prepare("SELECT number FROM invoices").map_err(err)?;
-            let rows = st.query_map([], |r| r.get(0)).map_err(err)?;
-            rows.collect::<Result<_, _>>().map_err(err)?
-        };
-        let number = new_invoice_number(&existing, &company.invoice_prefix, date)?;
-        tx.execute(
-            "INSERT INTO invoices (number, order_id, date, service_date, due_date, customer_name, customer_address,
-                 customer_email, items_json, total, note, created, payment)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-            params![
-                number,
-                order_id,
-                date.to_string(),
-                service.to_string(),
-                due.to_string(),
-                order.customer_name,
-                order.customer_address,
-                order.customer_email,
-                serde_json::to_string(&frozen).map_err(err)?,
-                total,
-                input.note,
-                crate::db::now(),
-                input.payment
-            ],
-        )
-        .map_err(err)?;
-        let id = tx.last_insert_rowid();
-        tx.execute(
-            "UPDATE orders SET status = CASE WHEN EXISTS (SELECT 1 FROM order_steps WHERE order_id = ?1 AND step = 'versand') THEN 'abgerechnet'
-                                             WHEN status IN ('anfrage', 'angebot') THEN 'offen' ELSE status END WHERE id = ?1",
-            params![order_id],
-        )
-        .map_err(err)?;
-        tx.commit().map_err(err)?;
-        Ok(id)
+            let mut c = self.c();
+            let tx = c.transaction().map_err(err)?;
+            let existing: Vec<String> = {
+                let mut st = tx.prepare("SELECT number FROM invoices").map_err(err)?;
+                let rows = st.query_map([], |r| r.get(0)).map_err(err)?;
+                rows.collect::<Result<_, _>>().map_err(err)?
+            };
+            let number = new_invoice_number(&existing, &company.invoice_prefix, date)?;
+            tx.execute(
+                "INSERT INTO invoices (number, order_id, date, service_date, due_date, customer_name, customer_address,
+                     customer_email, items_json, total, note, created, payment)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                params![
+                    number,
+                    order_id,
+                    date.to_string(),
+                    service.to_string(),
+                    due.to_string(),
+                    order.customer_name,
+                    order.customer_address,
+                    order.customer_email,
+                    serde_json::to_string(&frozen).map_err(err)?,
+                    total,
+                    input.note,
+                    crate::db::now(),
+                    input.payment
+                ],
+            )
+            .map_err(err)?;
+            let id = tx.last_insert_rowid();
+            tx.execute(
+                "UPDATE orders SET status = CASE WHEN EXISTS (SELECT 1 FROM order_steps WHERE order_id = ?1 AND step = 'versand') THEN 'abgerechnet'
+                                                 WHEN status IN ('anfrage', 'angebot') THEN 'offen' ELSE status END WHERE id = ?1",
+                params![order_id],
+            )
+            .map_err(err)?;
+            tx.commit().map_err(err)?;
+            Ok(id)
+        })
     }
 
     pub fn set_invoice_status(&self, id: i64, status: &str, paid_date: Option<&str>) -> DbResult<()> {

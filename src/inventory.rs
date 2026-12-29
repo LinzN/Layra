@@ -110,13 +110,15 @@ impl Db {
 
     /// Changes the stock by `delta` pieces (never below 0). Returns the new stock.
     pub fn adjust_product_stock(&self, id: i64, delta: i64, m: &Move) -> DbResult<i64> {
-        let now: i64 = self
-            .c()
-            .query_row("SELECT stock FROM products WHERE id = ?1", params![id], |r| r.get(0))
-            .optional()
-            .map_err(err)?
-            .ok_or("Artikel nicht gefunden")?;
-        self.set_product_stock(id, (now + delta).max(0), m)
+        self.atomic(|| {
+            let now: i64 = self
+                .c()
+                .query_row("SELECT stock FROM products WHERE id = ?1", params![id], |r| r.get(0))
+                .optional()
+                .map_err(err)?
+                .ok_or("Artikel nicht gefunden")?;
+            self.set_product_stock(id, (now + delta).max(0), m)
+        })
     }
 
     /// All finished pieces on stock: count, production cost and selling price (€).

@@ -166,8 +166,7 @@ fn ship_to(r: &Value) -> (String, String, String) {
 }
 
 fn shipped_status(db: &Db, order_id: i64) -> &'static str {
-    let invoiced = db.invoices().map(|l| l.iter().any(|i| i.order_id == Some(order_id) && i.status != "storniert")).unwrap_or(false);
-    if invoiced {
+    if db.order_invoice(order_id).ok().flatten().is_some() {
         "abgerechnet"
     } else {
         "fertig"
@@ -191,9 +190,13 @@ fn write_invoice(db: &Db, order_id: i64, receipt: &str, method: &str, date: Opti
     }
 }
 
-/// Takes one receipt from Etsy into Layra. Returns the Layra order id if something changed;
-/// `touched` gets the articles whose stock went down.
+/// Takes one receipt from Etsy into Layra, completely or not at all. Returns the Layra order id if
+/// something changed; `touched` gets the articles whose stock went down.
 pub fn import(db: &Db, r: &Value, touched: &mut Vec<i64>) -> DbResult<Option<i64>> {
+    db.atomic(|| take(db, r, touched))
+}
+
+fn take(db: &Db, r: &Value, touched: &mut Vec<i64>) -> DbResult<Option<i64>> {
     let Some(id) = id_of(r, "receipt_id") else { return Ok(None) };
     let paid = r.get("is_paid").and_then(Value::as_bool).unwrap_or(false);
     let shipped = r.get("is_shipped").and_then(Value::as_bool).unwrap_or(false);
@@ -204,7 +207,7 @@ pub fn import(db: &Db, r: &Value, touched: &mut Vec<i64>) -> DbResult<Option<i64
     let settings = db.etsy_settings();
     let mail_invoice = |inv: i64| {
         if settings.mail_invoice {
-            if let Err(e) = db.queue_invoice_mail(inv) {
+            if let Err(e) = db.atomic(|| db.queue_invoice_mail(inv)) {
                 tracing::warn!("Etsy: Rechnung {inv} nicht zum Versand vorgemerkt: {e}");
             }
         }
@@ -230,7 +233,7 @@ pub fn import(db: &Db, r: &Value, touched: &mut Vec<i64>) -> DbResult<Option<i64
             if cancelled && !old_cancel && ord.status != "abgerechnet" {
                 db.set_order_status(order_id, "storniert")?;
                 if let Some(inv) = invoice.and_then(|i| db.invoice(i).ok().flatten()).filter(|i| i.status != "storniert") {
-                    let _ = db.set_invoice_status(inv.id, "storniert", None);
+                    db.set_invoice_status(inv.id, "storniert", None)?;
                 }
             } else if shipped && !old_shipped && (ord.status == "offen" || ord.status == "in_arbeit") {
                 db.set_order_status(order_id, shipped_status(db, order_id))?;
@@ -256,15 +259,16 @@ pub fn import(db: &Db, r: &Value, touched: &mut Vec<i64>) -> DbResult<Option<i64
         note: format!("Etsy-Bestellung {id}"),
     };
     let oid = db.create_request(&input, "etsy", &id, s(r, "message_from_buyer"), "de")?;
-    let products = db.products()?;
     let mut pieces = 0;
+    // of the first article with one
+    let mut shipping_id = None;
     for t in &transactions {
         let qty = t.get("quantity").and_then(Value::as_i64).unwrap_or(1).max(1);
         pieces += qty;
         let sku = s(t, "sku");
         let parsed = crate::variants::parse_sku(sku);
         let pid = parsed.map(|x| x.0).or_else(|| db.product_by_etsy_listing(&id_of(t, "listing_id").unwrap_or_default()));
-        let product = pid.and_then(|pid| products.iter().find(|p| p.id == pid));
+        let product = pid.map(|pid| db.product(pid)).transpose()?.flatten();
         let variant = parsed.and_then(|x| x.1).and_then(|vid| db.variant(vid).ok().flatten()).filter(|v| Some(v.product_id) == pid);
         let variant_label = match &variant {
             Some(v) => Some(v.label(&db.variant_attrs(v.product_id))),
@@ -277,7 +281,7 @@ pub fn import(db: &Db, r: &Value, touched: &mut Vec<i64>) -> DbResult<Option<i64
                 (!vs.is_empty()).then(|| vs.join(", "))
             }
         };
-        let description = match product {
+        let description = match &product {
             Some(p) => [Some(p.name.clone()), variant_label, Some(p.description.trim().to_string()).filter(|d| !d.is_empty())]
                 .into_iter()
                 .flatten()
@@ -287,17 +291,18 @@ pub fn import(db: &Db, r: &Value, touched: &mut Vec<i64>) -> DbResult<Option<i64
         };
         db.add_item(
             oid,
-            &ItemInput { job_id: None, description, quantity: Some(qty as f64), unit_price: money(t, "price"), cost: product.map(|p| p.cost).unwrap_or(0.0) },
+            &ItemInput { job_id: None, description, quantity: Some(qty as f64), unit_price: money(t, "price"), cost: product.as_ref().map_or(0.0, |p| p.cost) },
         )?;
         // the pieces leave the stock (Etsy has already lowered its own quantity)
         if let Some(p) = product {
+            shipping_id = shipping_id.or(p.shipping_id);
             let note = format!("Etsy-Bestellung {id}");
             let m = crate::inventory::Move { reason: "etsy", note: &note, job_id: None, order_id: Some(oid), more_jobs: &[] };
-            let r = match &variant {
+            let r = db.atomic(|| match &variant {
                 Some(v) => db.adjust_variant_stock(v.id, -qty, &m),
                 None if db.has_variants(p.id) => Ok(0),
                 None => db.adjust_product_stock(p.id, -qty, &m),
-            };
+            });
             match r {
                 Ok(_) => touched.push(p.id),
                 Err(e) => tracing::warn!("Etsy: Bestand von {} nicht angepasst: {e}", p.name),
@@ -311,10 +316,7 @@ pub fn import(db: &Db, r: &Value, touched: &mut Vec<i64>) -> DbResult<Option<i64
     let shipping = money(r, "total_shipping_cost");
     if shipping > 0.0 {
         // named after the shipping method of the (first) article, with its postage as cost
-        let method = touched
-            .iter()
-            .find_map(|pid| products.iter().find(|p| p.id == *pid).and_then(|p| p.shipping_id))
-            .and_then(|sid| db.shipping_method(sid).ok().flatten());
+        let method = shipping_id.and_then(|sid| db.shipping_method(sid).ok().flatten());
         let (description, cost) = match &method {
             Some(m) => (m.item_text(), m.cost),
             None => ("Versand".to_string(), 0.0),
@@ -357,14 +359,22 @@ pub async fn sync(db: &Db) -> DbResult<usize> {
     let since: i64 = db.setting("etsy_orders_since").and_then(|x| x.parse().ok()).unwrap_or_else(|| (chrono::Utc::now() - chrono::Duration::days(30)).timestamp());
     let started = (chrono::Utc::now() - chrono::Duration::minutes(5)).timestamp();
     let mut changed = 0;
+    let mut failed = None;
     let mut touched = Vec::new();
     let mut offset = 0;
     loop {
         let v = api.get(&format!("{}/receipts?min_last_modified={since}&limit=100&offset={offset}&sort_on=updated&sort_order=asc", api.shop())).await?;
         let list = v.get("results").and_then(Value::as_array).cloned().unwrap_or_default();
         for r in &list {
-            if import(db, r, &mut touched)?.is_some() {
-                changed += 1;
+            match import(db, r, &mut touched) {
+                Ok(Some(_)) => changed += 1,
+                Ok(None) => {}
+                // asked for again the next time, the others do not wait for it
+                Err(e) => {
+                    let id = id_of(r, "receipt_id").unwrap_or_default();
+                    tracing::error!("Etsy: Bestellung {id} nicht übernommen: {e}");
+                    failed.get_or_insert_with(|| format!("Bestellung {id} nicht übernommen: {e}"));
+                }
             }
         }
         let count = v.get("count").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -373,7 +383,9 @@ pub async fn sync(db: &Db) -> DbResult<usize> {
             break;
         }
     }
-    db.set_setting("etsy_orders_since", &started.to_string())?;
+    if failed.is_none() {
+        db.set_setting("etsy_orders_since", &started.to_string())?;
+    }
     db.set_setting("etsy_orders_checked", &now())?;
     // the stock went down: eBay gets the new quantity (Etsy has it already)
     touched.sort_unstable();
@@ -387,7 +399,7 @@ pub async fn sync(db: &Db) -> DbResult<usize> {
             }
         }
     }
-    Ok(changed)
+    failed.map_or(Ok(changed), Err)
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -432,6 +444,7 @@ pub async fn run(db: std::sync::Arc<Db>) {
     tokio::time::sleep(Duration::from_secs(40)).await;
     loop {
         if db.etsy_settings().connected() {
+            let _busy = crate::tasks::busy().await;
             let mut error = None;
             match sync(&db).await {
                 Ok(n) if n > 0 => tracing::info!("Etsy: {n} Bestellung(en) übernommen"),
@@ -527,7 +540,7 @@ mod tests {
         // a variant, matched by its SKU
         let input = crate::variants::VariantsInput {
             attrs: "Farbe".into(),
-            variants: vec![crate::variants::VariantInput { values: vec!["Rot".into()], stock: 2, ..Default::default() }],
+            variants: vec![crate::variants::VariantInput { values: vec!["Rot".into()], stock: Some(2), ..Default::default() }],
         };
         let v = db.set_variants(pid, &input).unwrap().remove(0);
         let oid2 = import(&db, &receipt(3, &v.sku(), 1), &mut touched).unwrap().unwrap();

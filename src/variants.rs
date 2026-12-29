@@ -80,7 +80,8 @@ pub struct VariantInput {
     pub id: Option<i64>,
     pub values: Vec<String>,
     pub price: f64,
-    pub stock: i64,
+    /// `None` = leave it as it is (a new variant starts with 0).
+    pub stock: Option<i64>,
     pub image_id: Option<i64>,
 }
 
@@ -148,92 +149,96 @@ impl Db {
     /// Replaces the variants of an article with the given list: known ids are updated, new
     /// ones added, missing ones removed. Stock changes are logged as corrections.
     pub fn set_variants(&self, product_id: i64, input: &VariantsInput) -> DbResult<Vec<Variant>> {
-        let attrs = split_attrs(&input.attrs);
-        if !input.variants.is_empty() && attrs.is_empty() {
-            return Err("Gib an, worin sich die Varianten unterscheiden, z. B. Farbe".into());
-        }
-        if attrs.len() > MAX_ATTRS {
-            return Err(format!("Höchstens {MAX_ATTRS} Merkmale für Varianten"));
-        }
-        if input.variants.len() > MAX_VARIANTS {
-            return Err(format!("Höchstens {MAX_VARIANTS} Varianten pro Artikel"));
-        }
-        for (i, a) in attrs.iter().enumerate() {
-            if a.chars().count() > 40 || attrs[..i].iter().any(|b| b.eq_ignore_ascii_case(a)) {
-                return Err(format!("Merkmal „{a}“ ist doppelt oder zu lang"));
+        self.atomic(|| {
+            let attrs = split_attrs(&input.attrs);
+            if !input.variants.is_empty() && attrs.is_empty() {
+                return Err("Gib an, worin sich die Varianten unterscheiden, z. B. Farbe".into());
             }
-        }
-        let images: Vec<i64> = self.product_images(product_id)?.iter().map(|i| i.id).collect();
-        let old = self.variants(product_id)?;
-        let mut seen: Vec<Vec<String>> = Vec::new();
-        for v in &input.variants {
-            let vals: Vec<String> = v.values.iter().map(|x| x.trim().to_string()).collect();
-            if vals.len() != attrs.len() || vals.iter().any(|x| x.is_empty()) {
-                return Err(format!("Jede Variante braucht einen Wert für {}", attrs.join(" und ")));
+            if attrs.len() > MAX_ATTRS {
+                return Err(format!("Höchstens {MAX_ATTRS} Merkmale für Varianten"));
             }
-            if vals.iter().any(|x| x.chars().count() > 65) {
-                return Err("Ein Variantenwert darf höchstens 65 Zeichen haben".into());
+            if input.variants.len() > MAX_VARIANTS {
+                return Err(format!("Höchstens {MAX_VARIANTS} Varianten pro Artikel"));
             }
-            let key: Vec<String> = vals.iter().map(|x| x.to_lowercase()).collect();
-            if seen.contains(&key) {
-                return Err(format!("Die Variante {} gibt es zweimal", vals.join(" / ")));
+            for (i, a) in attrs.iter().enumerate() {
+                if a.chars().count() > 40 || attrs[..i].iter().any(|b| b.eq_ignore_ascii_case(a)) {
+                    return Err(format!("Merkmal „{a}“ ist doppelt oder zu lang"));
+                }
             }
-            seen.push(key);
-            if v.stock < 0 {
-                return Err("Der Bestand kann nicht negativ sein".into());
+            let images: Vec<i64> = self.product_images(product_id)?.iter().map(|i| i.id).collect();
+            let old = self.variants(product_id)?;
+            let mut seen: Vec<Vec<String>> = Vec::new();
+            for v in &input.variants {
+                let vals: Vec<String> = v.values.iter().map(|x| x.trim().to_string()).collect();
+                if vals.len() != attrs.len() || vals.iter().any(|x| x.is_empty()) {
+                    return Err(format!("Jede Variante braucht einen Wert für {}", attrs.join(" und ")));
+                }
+                if vals.iter().any(|x| x.chars().count() > 65) {
+                    return Err("Ein Variantenwert darf höchstens 65 Zeichen haben".into());
+                }
+                let key: Vec<String> = vals.iter().map(|x| x.to_lowercase()).collect();
+                if seen.contains(&key) {
+                    return Err(format!("Die Variante {} gibt es zweimal", vals.join(" / ")));
+                }
+                seen.push(key);
+                if v.stock.is_some_and(|n| n < 0) {
+                    return Err("Der Bestand kann nicht negativ sein".into());
+                }
+                if !v.price.is_finite() || v.price < 0.0 {
+                    return Err("Ungültiger Preis bei einer Variante".into());
+                }
+                if v.id.is_some_and(|id| !old.iter().any(|o| o.id == id)) {
+                    return Err("Unbekannte Variante".into());
+                }
+                if v.image_id.is_some_and(|i| !images.contains(&i)) {
+                    return Err("Das Bild einer Variante gehört nicht zum Artikel".into());
+                }
             }
-            if !v.price.is_finite() || v.price < 0.0 {
-                return Err("Ungültiger Preis bei einer Variante".into());
+            if self.c().query_row("SELECT COUNT(*) FROM products WHERE id = ?1", params![product_id], |r| r.get::<_, i64>(0)).map_err(err)? == 0 {
+                return Err("Artikel nicht gefunden".into());
             }
-            if v.id.is_some_and(|id| !old.iter().any(|o| o.id == id)) {
-                return Err("Unbekannte Variante".into());
+            // from now on the variants carry the stock (a removed variant takes its stock along)
+            self.c()
+                .execute("UPDATE products SET variant_attrs = ?2 WHERE id = ?1", params![product_id, attrs.join(", ")])
+                .map_err(err)?;
+            for o in old.iter().filter(|o| !input.variants.iter().any(|v| v.id == Some(o.id))) {
+                if o.stock > 0 {
+                    self.set_variant_stock(o.id, 0, &Move { note: "Variante entfernt", ..Move::new("korrektur") })?;
+                }
+                self.c().execute("DELETE FROM product_variants WHERE id = ?1", params![o.id]).map_err(err)?;
             }
-            if v.image_id.is_some_and(|i| !images.contains(&i)) {
-                return Err("Das Bild einer Variante gehört nicht zum Artikel".into());
-            }
-        }
-        if self.c().query_row("SELECT COUNT(*) FROM products WHERE id = ?1", params![product_id], |r| r.get::<_, i64>(0)).map_err(err)? == 0 {
-            return Err("Artikel nicht gefunden".into());
-        }
-        // from now on the variants carry the stock (a removed variant takes its stock along)
-        self.c()
-            .execute("UPDATE products SET variant_attrs = ?2 WHERE id = ?1", params![product_id, attrs.join(", ")])
-            .map_err(err)?;
-        for o in old.iter().filter(|o| !input.variants.iter().any(|v| v.id == Some(o.id))) {
-            if o.stock > 0 {
-                self.set_variant_stock(o.id, 0, &Move { note: "Variante entfernt", ..Move::new("korrektur") })?;
-            }
-            self.c().execute("DELETE FROM product_variants WHERE id = ?1", params![o.id]).map_err(err)?;
-        }
-        for (pos, v) in input.variants.iter().enumerate() {
-            let vals = serde_json::to_string(&v.values.iter().map(|x| x.trim()).collect::<Vec<_>>()).map_err(err)?;
-            let price = (v.price * 100.0).round() / 100.0;
-            let id = match v.id {
-                Some(id) => {
-                    self.c()
-                        .execute(
-                            "UPDATE product_variants SET vals = ?2, price = ?3, image_id = ?4, position = ?5 WHERE id = ?1",
-                            params![id, vals, price, v.image_id, pos as i64],
+            for (pos, v) in input.variants.iter().enumerate() {
+                let vals = serde_json::to_string(&v.values.iter().map(|x| x.trim()).collect::<Vec<_>>()).map_err(err)?;
+                let price = (v.price * 100.0).round() / 100.0;
+                let id = match v.id {
+                    Some(id) => {
+                        self.c()
+                            .execute(
+                                "UPDATE product_variants SET vals = ?2, price = ?3, image_id = ?4, position = ?5 WHERE id = ?1",
+                                params![id, vals, price, v.image_id, pos as i64],
+                            )
+                            .map_err(err)?;
+                        id
+                    }
+                    None => {
+                        let c = self.c();
+                        c.execute(
+                            "INSERT INTO product_variants (product_id, vals, price, stock, image_id, position) VALUES (?1, ?2, ?3, 0, ?4, ?5)",
+                            params![product_id, vals, price, v.image_id, pos as i64],
                         )
                         .map_err(err)?;
-                    id
+                        c.last_insert_rowid()
+                    }
+                };
+                if let Some(n) = v.stock {
+                    self.set_variant_stock(id, n, &Move::new("korrektur"))?;
                 }
-                None => {
-                    let c = self.c();
-                    c.execute(
-                        "INSERT INTO product_variants (product_id, vals, price, stock, image_id, position) VALUES (?1, ?2, ?3, 0, ?4, ?5)",
-                        params![product_id, vals, price, v.image_id, pos as i64],
-                    )
-                    .map_err(err)?;
-                    c.last_insert_rowid()
-                }
-            };
-            self.set_variant_stock(id, v.stock, &Move::new("korrektur"))?;
-        }
-        if !input.variants.is_empty() || !old.is_empty() {
-            self.sync_variant_total(product_id)?;
-        }
-        self.variants(product_id)
+            }
+            if !input.variants.is_empty() || !old.is_empty() {
+                self.sync_variant_total(product_id)?;
+            }
+            self.variants(product_id)
+        })
     }
 
     /// The stock of an article with variants is their sum (also the eBay quantity).
@@ -254,42 +259,46 @@ impl Db {
 
     /// Sets the stock of a variant, logs the change and updates the article's total.
     pub fn set_variant_stock(&self, id: i64, stock: i64, m: &Move) -> DbResult<i64> {
-        if stock < 0 {
-            return Err("Der Bestand kann nicht negativ sein".into());
-        }
-        let product_id = {
-            let mut c = self.c();
-            let tx = c.transaction().map_err(err)?;
-            let (product_id, before): (i64, i64) = tx
-                .query_row("SELECT product_id, stock FROM product_variants WHERE id = ?1", params![id], |r| Ok((r.get(0)?, r.get(1)?)))
-                .optional()
-                .map_err(err)?
-                .ok_or("Variante nicht gefunden")?;
-            tx.execute("UPDATE product_variants SET stock = ?2 WHERE id = ?1", params![id, stock]).map_err(err)?;
-            if stock != before {
-                tx.execute(
-                    "INSERT INTO stock_moves (product_id, ts, delta, stock_after, reason, note, job_id, order_id, variant_id)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                    params![product_id, crate::db::now(), stock - before, stock, m.reason, m.note.trim(), m.job_id, m.order_id, id],
-                )
-                .map_err(err)?;
-                let move_id = tx.last_insert_rowid();
-                for j in m.more_jobs.iter().filter(|j| Some(**j) != m.job_id) {
-                    tx.execute("INSERT OR IGNORE INTO stock_move_jobs (move_id, job_id) VALUES (?1, ?2)", params![move_id, j])
-                        .map_err(err)?;
-                }
+        self.atomic(|| {
+            if stock < 0 {
+                return Err("Der Bestand kann nicht negativ sein".into());
             }
-            tx.commit().map_err(err)?;
-            product_id
-        };
-        self.sync_variant_total(product_id)?;
-        Ok(stock)
+            let product_id = {
+                let mut c = self.c();
+                let tx = c.transaction().map_err(err)?;
+                let (product_id, before): (i64, i64) = tx
+                    .query_row("SELECT product_id, stock FROM product_variants WHERE id = ?1", params![id], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .optional()
+                    .map_err(err)?
+                    .ok_or("Variante nicht gefunden")?;
+                tx.execute("UPDATE product_variants SET stock = ?2 WHERE id = ?1", params![id, stock]).map_err(err)?;
+                if stock != before {
+                    tx.execute(
+                        "INSERT INTO stock_moves (product_id, ts, delta, stock_after, reason, note, job_id, order_id, variant_id)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                        params![product_id, crate::db::now(), stock - before, stock, m.reason, m.note.trim(), m.job_id, m.order_id, id],
+                    )
+                    .map_err(err)?;
+                    let move_id = tx.last_insert_rowid();
+                    for j in m.more_jobs.iter().filter(|j| Some(**j) != m.job_id) {
+                        tx.execute("INSERT OR IGNORE INTO stock_move_jobs (move_id, job_id) VALUES (?1, ?2)", params![move_id, j])
+                            .map_err(err)?;
+                    }
+                }
+                tx.commit().map_err(err)?;
+                product_id
+            };
+            self.sync_variant_total(product_id)?;
+            Ok(stock)
+        })
     }
 
     /// Changes the stock of a variant by `delta` (never below 0). Returns the new stock.
     pub fn adjust_variant_stock(&self, id: i64, delta: i64, m: &Move) -> DbResult<i64> {
-        let v = self.variant(id)?.ok_or("Variante nicht gefunden")?;
-        self.set_variant_stock(id, (v.stock + delta).max(0), m)
+        self.atomic(|| {
+            let v = self.variant(id)?.ok_or("Variante nicht gefunden")?;
+            self.set_variant_stock(id, (v.stock + delta).max(0), m)
+        })
     }
 
     /// eBay state of a variant (offer id, sold).
@@ -326,7 +335,7 @@ mod tests {
             attrs: attrs.into(),
             variants: v
                 .iter()
-                .map(|(id, vals, price, stock)| VariantInput { id: *id, values: vals.iter().map(|s| s.to_string()).collect(), price: *price, stock: *stock, image_id: None })
+                .map(|(id, vals, price, stock)| VariantInput { id: *id, values: vals.iter().map(|s| s.to_string()).collect(), price: *price, stock: Some(*stock), image_id: None })
                 .collect(),
         }
     }

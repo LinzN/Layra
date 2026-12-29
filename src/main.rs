@@ -60,6 +60,7 @@ mod slicer;
 mod spool_notice;
 mod sql;
 mod status;
+mod tasks;
 mod taxonomy;
 mod throughput;
 mod tracker;
@@ -183,21 +184,31 @@ async fn main() {
     }
 
     let meters_changed = Arc::new(tokio::sync::Notify::new());
-    tokio::spawn(ebay_orders::run(db.clone()));
-    tokio::spawn(etsy_orders::run(db.clone()));
-    tokio::spawn(invoice_mail::run(db.clone()));
-    tokio::spawn(customer_mails::run(db.clone()));
-    tokio::spawn(order_notice::run(db.clone()));
-    tokio::spawn(spool_notice::run(db.clone()));
-    tokio::spawn(inbox::run(db.clone()));
-    tokio::spawn(quotes::run(db.clone()));
-    tokio::spawn(reminder::run(db.clone()));
-    tokio::spawn(retention::run(db.clone()));
-    tokio::spawn(backup::scheduler(db.clone()));
-    tokio::spawn(library::redraw_previews(db.clone()));
-    tokio::spawn(parcel::run(db.clone()));
-    tokio::spawn(dryers::scheduler(db.clone()));
-    tokio::spawn(tracker::run(cfg.mqtt.clone(), cfg.eufymake.clone(), db.clone(), live.clone(), meters_changed.clone()));
+    macro_rules! keep {
+        ($name:literal, $run:path) => {
+            let db = db.clone();
+            tasks::keep($name, move || $run(db.clone()));
+        };
+    }
+    keep!("Abgleich mit eBay", ebay_orders::run);
+    keep!("Abgleich mit Etsy", etsy_orders::run);
+    keep!("Rechnungen per E-Mail", invoice_mail::run);
+    keep!("E-Mails an Kunden", customer_mails::run);
+    keep!("Hinweise auf neue Bestellungen", order_notice::run);
+    keep!("Hinweise auf leere Spulen", spool_notice::run);
+    keep!("Postfach", inbox::run);
+    keep!("Angebote nachfassen", quotes::run);
+    keep!("Erinnerungen", reminder::run);
+    keep!("Alte Daten löschen", retention::run);
+    keep!("Backup", backup::scheduler);
+    keep!("Vorschaubilder", library::redraw_previews);
+    keep!("Modelle vermessen", parcel::run);
+    keep!("Trockner", dryers::scheduler);
+    {
+        let (db, live, meters_changed) = (db.clone(), live.clone(), meters_changed.clone());
+        let (mqtt, eufy) = (cfg.mqtt.clone(), cfg.eufymake.clone());
+        tasks::keep("Drucker", move || tracker::run(mqtt.clone(), eufy.clone(), db.clone(), live.clone(), meters_changed.clone()));
+    }
 
     db.migrate_auth(&cfg.web.username, &cfg.web.password);
     if !db.has_users() {
@@ -214,6 +225,7 @@ async fn main() {
         }
     };
     tracing::info!("Layra {} listening on http://{addr}", env!("CARGO_PKG_VERSION"));
+    let (stop, stopping) = tokio::sync::oneshot::channel();
     let shutdown = async {
         #[cfg(unix)]
         {
@@ -227,9 +239,23 @@ async fn main() {
         #[cfg(not(unix))]
         let _ = tokio::signal::ctrl_c().await;
         tracing::info!("shutting down");
+        let _ = stop.send(());
+    };
+    // requests that go on for too long do not hold up the stop
+    let too_long = async {
+        if stopping.await.is_err() {
+            std::future::pending::<()>().await;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(20)).await;
     };
     let app = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
-    if let Err(e) = axum::serve(listener, app).with_graceful_shutdown(shutdown).await {
-        eprintln!("server error: {e}");
+    tokio::select! {
+        r = axum::serve(listener, app).with_graceful_shutdown(shutdown) => {
+            if let Err(e) = r {
+                eprintln!("server error: {e}");
+            }
+        }
+        _ = too_long => {}
     }
+    tasks::finish(std::time::Duration::from_secs(20)).await;
 }

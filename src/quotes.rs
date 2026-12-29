@@ -445,6 +445,7 @@ pub async fn run(db: Arc<Db>) {
     loop {
         let t = chrono::Local::now();
         if (9..19).contains(&t.hour()) {
+            let _busy = crate::tasks::busy().await;
             if let Err(e) = check(&db, t.date_naive()).await {
                 tracing::warn!("Angebote nachfassen: {e}");
             }

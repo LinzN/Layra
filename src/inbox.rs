@@ -557,6 +557,7 @@ pub async fn run(db: Arc<Db>) {
         if db.mail_settings().inbox().is_none() {
             continue;
         }
+        let _busy = crate::tasks::busy().await;
         let e = fetch(&db).await.err().unwrap_or_default();
         if !e.is_empty() && e != last {
             tracing::warn!("Postfach: {e}");

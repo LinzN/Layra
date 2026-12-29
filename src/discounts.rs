@@ -467,65 +467,69 @@ impl Db {
 
     /// Use a code in an order (empty = remove it) and write its position.
     pub fn apply_discount(&self, order_id: i64, code: &str) -> DbResult<Option<DiscountCode>> {
-        let order = self.order(order_id)?.ok_or("Auftrag nicht gefunden")?;
-        if code.trim().is_empty() {
-            self.c().execute("UPDATE orders SET discount_code = '' WHERE id = ?1", params![order_id]).map_err(err)?;
-            self.c().execute("DELETE FROM order_items WHERE order_id = ?1 AND discount = 1", params![order_id]).map_err(err)?;
-            return Ok(None);
-        }
-        if order.source == "ebay" {
-            return Err("Bei eBay-Bestellungen kommt der Rabatt von eBay".into());
-        }
-        let d = self.check_discount(code, Some(self.discountable_total(order_id)?), Some(order_id))?;
-        self.c().execute("UPDATE orders SET discount_code = ?1 WHERE id = ?2", params![d.code, order_id]).map_err(err)?;
-        self.refresh_discount(order_id)?;
-        Ok(Some(d))
+        self.atomic(|| {
+            let order = self.order(order_id)?.ok_or("Auftrag nicht gefunden")?;
+            if code.trim().is_empty() {
+                self.c().execute("UPDATE orders SET discount_code = '' WHERE id = ?1", params![order_id]).map_err(err)?;
+                self.c().execute("DELETE FROM order_items WHERE order_id = ?1 AND discount = 1", params![order_id]).map_err(err)?;
+                return Ok(None);
+            }
+            if order.source == "ebay" {
+                return Err("Bei eBay-Bestellungen kommt der Rabatt von eBay".into());
+            }
+            let d = self.check_discount(code, Some(self.discountable_total(order_id)?), Some(order_id))?;
+            self.c().execute("UPDATE orders SET discount_code = ?1 WHERE id = ?2", params![d.code, order_id]).map_err(err)?;
+            self.refresh_discount(order_id)?;
+            Ok(Some(d))
+        })
     }
 
     /// Rewrite the discount position after the positions changed. Codes Layra does not know
     /// (deleted, or eBay coupons) leave the order as it is.
     pub fn refresh_discount(&self, order_id: i64) -> DbResult<()> {
-        let Some(order) = self.order(order_id)? else { return Ok(()) };
-        if order.discount_code.is_empty() || order.source == "ebay" {
-            return Ok(());
-        }
-        let Some(d) = self.discount_code(&order.discount_code)? else { return Ok(()) };
-        let amount = d.amount(self.discountable_total(order_id)?);
-        let mut c = self.c();
-        let tx = c.transaction().map_err(err)?;
-        let existing: Option<(i64, f64, String)> = tx
-            .query_row("SELECT id, unit_price, description FROM order_items WHERE order_id = ?1 AND discount = 1", params![order_id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-            })
-            .optional()
-            .map_err(err)?;
-        match existing {
-            Some((id, price, desc)) if amount > 0.0 => {
-                if (price + amount).abs() > 0.004 || desc != d.label() {
+        self.atomic(|| {
+            let Some(order) = self.order(order_id)? else { return Ok(()) };
+            if order.discount_code.is_empty() || order.source == "ebay" {
+                return Ok(());
+            }
+            let Some(d) = self.discount_code(&order.discount_code)? else { return Ok(()) };
+            let amount = d.amount(self.discountable_total(order_id)?);
+            let mut c = self.c();
+            let tx = c.transaction().map_err(err)?;
+            let existing: Option<(i64, f64, String)> = tx
+                .query_row("SELECT id, unit_price, description FROM order_items WHERE order_id = ?1 AND discount = 1", params![order_id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })
+                .optional()
+                .map_err(err)?;
+            match existing {
+                Some((id, price, desc)) if amount > 0.0 => {
+                    if (price + amount).abs() > 0.004 || desc != d.label() {
+                        tx.execute(
+                            "UPDATE order_items SET unit_price = ?1, quantity = 1, description = ?2 WHERE id = ?3",
+                            params![-amount, d.label(), id],
+                        )
+                        .map_err(err)?;
+                    }
+                }
+                Some((id, ..)) => {
+                    tx.execute("DELETE FROM order_items WHERE id = ?1", params![id]).map_err(err)?;
+                }
+                None if amount > 0.0 => {
+                    let pos: i64 = tx
+                        .query_row("SELECT COALESCE(MAX(position), 0) + 1 FROM order_items WHERE order_id = ?1", params![order_id], |r| r.get(0))
+                        .map_err(err)?;
                     tx.execute(
-                        "UPDATE order_items SET unit_price = ?1, quantity = 1, description = ?2 WHERE id = ?3",
-                        params![-amount, d.label(), id],
+                        "INSERT INTO order_items (order_id, description, quantity, unit_price, cost, position, discount)
+                         VALUES (?1, ?2, 1, ?3, 0, ?4, 1)",
+                        params![order_id, d.label(), -amount, pos],
                     )
                     .map_err(err)?;
                 }
+                None => {}
             }
-            Some((id, ..)) => {
-                tx.execute("DELETE FROM order_items WHERE id = ?1", params![id]).map_err(err)?;
-            }
-            None if amount > 0.0 => {
-                let pos: i64 = tx
-                    .query_row("SELECT COALESCE(MAX(position), 0) + 1 FROM order_items WHERE order_id = ?1", params![order_id], |r| r.get(0))
-                    .map_err(err)?;
-                tx.execute(
-                    "INSERT INTO order_items (order_id, description, quantity, unit_price, cost, position, discount)
-                     VALUES (?1, ?2, 1, ?3, 0, ?4, 1)",
-                    params![order_id, d.label(), -amount, pos],
-                )
-                .map_err(err)?;
-            }
-            None => {}
-        }
-        tx.commit().map_err(err)
+            tx.commit().map_err(err)
+        })
     }
 
     /// Code and discount of an eBay order (coupon), shown like a Layra code.

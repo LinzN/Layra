@@ -84,6 +84,31 @@ fn mqtt() -> System {
     }
 }
 
+// ---------- background tasks ----------
+
+/// Tasks that crashed since Layra was started, with the time of the last crash.
+static CRASHED: Mutex<Vec<(&'static str, String)>> = Mutex::new(Vec::new());
+/// How long the header shows a crash.
+const CRASH_SHOWN: i64 = 24 * 3600;
+
+pub fn crashed(task: &'static str) {
+    if let Ok(mut l) = CRASHED.lock() {
+        l.retain(|(t, _)| *t != task);
+        l.push((task, crate::db::now()));
+    }
+}
+
+fn tasks() -> Option<System> {
+    let list = CRASHED.lock().ok()?;
+    let recent: Vec<String> =
+        list.iter().filter(|(_, at)| age_secs(at).is_some_and(|s| s < CRASH_SHOWN)).map(|(t, at)| format!("{t} ({})", local(at))).collect();
+    if recent.is_empty() {
+        return None;
+    }
+    let detail = format!("Abgestürzt und von Layra neu gestartet: {}. Einzelheiten stehen im Protokoll des Servers (journalctl -u layra).", recent.join(", "));
+    Some(sys("tasks", "Hintergrund", "warn", "abgestürzt, läuft wieder", detail))
+}
+
 // ---------- shop ----------
 
 static SHOP: Mutex<Option<(Instant, String, System)>> = Mutex::new(None);
@@ -340,7 +365,7 @@ pub async fn all(db: &Db, fresh: bool) -> Vec<System> {
         }
     }
     let (shop, ebay, etsy) = tokio::join!(shop(db), ebay(db), etsy(db));
-    vec![mqtt(), shop, ebay, etsy, crate::inbox::status(db), crate::backup::status(db)]
+    [mqtt(), shop, ebay, etsy, crate::inbox::status(db), crate::backup::status(db)].into_iter().chain(tasks()).collect()
 }
 
 #[cfg(test)]

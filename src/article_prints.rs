@@ -34,10 +34,6 @@ const LABOR_MINUTES: f64 = 10.0;
 const ASK_DAYS: i64 = 3;
 
 impl Db {
-    pub fn product(&self, id: i64) -> DbResult<Option<Product>> {
-        Ok(self.products()?.into_iter().find(|p| p.id == id))
-    }
-
     /// Calculation of one print of the article; its quantity is the pieces the print gives.
     pub fn product_calc(&self, id: i64) -> DbResult<Option<ItemCalc>> {
         let raw: Option<String> =
@@ -289,35 +285,36 @@ pub(crate) fn learn_part(db: &Db, product_id: i64, job: &Job, share: f64, pieces
 
 /// A print ended.
 pub fn ended(db: &Db, job_id: i64) {
-    if let Err(e) = book(db, job_id) {
+    if let Err(e) = db.atomic(|| book(db, job_id)) {
         tracing::warn!("Druck #{job_id} nicht eingelagert: {e}");
     }
 }
 
 /// Marks prints as private or takes the mark away. What Layra put on stock for them goes out again.
 pub fn set_private(db: &Db, ids: &[i64], private: bool) -> DbResult<()> {
-    // nothing changes if one of them can't be private
-    for id in ids {
-        let job = db.job(*id)?.ok_or("Druck nicht gefunden")?;
-        if !private {
-            continue;
+    db.atomic(|| {
+        for id in ids {
+            let job = db.job(*id)?.ok_or("Druck nicht gefunden")?;
+            if !private {
+                continue;
+            }
+            if let Some(o) = db.job_order(*id)? {
+                return Err(format!("„{}“ gehört zu Auftrag {}. Nimm den Druck dort erst heraus.", job.filename, crate::orders::order_number(o)));
+            }
+            let booked = db.stocked_jobs()?.iter().filter(|(j, _)| j == id).map(|(_, n)| n).sum::<i64>();
+            if booked > auto_booked(db, *id)?.unwrap_or(0) {
+                return Err(format!("„{}“ ist von Hand ins Inventar gebucht. Buch die Teile dort erst aus.", job.filename));
+            }
         }
-        if let Some(o) = db.job_order(*id)? {
-            return Err(format!("„{}“ gehört zu Auftrag {}. Nimm den Druck dort erst heraus.", job.filename, crate::orders::order_number(o)));
+        for id in ids {
+            db.c().execute("UPDATE jobs SET private = ?2 WHERE id = ?1", params![id, private as i64]).map_err(err)?;
+            // back on stock only if Layra had put it there before
+            if auto_booked(db, *id)?.is_some() {
+                rebook(db, *id)?;
+            }
         }
-        let booked = db.stocked_jobs()?.iter().filter(|(j, _)| j == id).map(|(_, n)| n).sum::<i64>();
-        if booked > auto_booked(db, *id)?.unwrap_or(0) {
-            return Err(format!("„{}“ ist von Hand ins Inventar gebucht. Buch die Teile dort erst aus.", job.filename));
-        }
-    }
-    for id in ids {
-        db.c().execute("UPDATE jobs SET private = ?2 WHERE id = ?1", params![id, private as i64]).map_err(err)?;
-        // back on stock only if Layra had put it there before
-        if auto_booked(db, *id)?.is_some() {
-            rebook(db, *id)?;
-        }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 /// Pieces on stock that Layra booked for a print itself, `None` if it never did.
@@ -330,6 +327,10 @@ fn auto_booked(db: &Db, job_id: i64) -> DbResult<Option<i64>> {
 /// The owner linked a print to an order or took the link away: takes back what Layra booked for
 /// it and books it anew. Returns the articles whose stock changed.
 pub fn rebook(db: &Db, job_id: i64) -> DbResult<Vec<i64>> {
+    db.atomic(|| rebook_now(db, job_id))
+}
+
+fn rebook_now(db: &Db, job_id: i64) -> DbResult<Vec<i64>> {
     let rows = db
         .c()
         .query_all(

@@ -455,7 +455,7 @@ impl Db {
 }
 
 fn product(db: &Db, id: i64) -> DbResult<Product> {
-    db.products()?.into_iter().find(|p| p.id == id).ok_or_else(|| "Artikel nicht gefunden".to_string())
+    db.product(id)?.ok_or_else(|| "Artikel nicht gefunden".to_string())
 }
 
 /// Title, HTML description and item specifics of an article.
@@ -1790,7 +1790,7 @@ mod tests {
         shop.lock().unwrap().published = false;
         let id = db.create_product(&ProductInput { name: "Dose".into(), price: 5.0, ..Default::default() }).unwrap();
         db.add_product_image(id, "a.jpg", "", b"GIF89a").unwrap();
-        let v = |c: &str| crate::variants::VariantInput { values: vec![c.into()], stock: 1, ..Default::default() };
+        let v = |c: &str| crate::variants::VariantInput { values: vec![c.into()], stock: Some(1), ..Default::default() };
         db.set_variants(id, &crate::variants::VariantsInput { attrs: "Farbe".into(), variants: vec![v("Rot"), v("Blau")] }).unwrap();
         set(id, Some(true), "29511").unwrap();
         let tried = calls("/publish");
@@ -1962,8 +1962,8 @@ mod tests {
         let input = crate::variants::VariantsInput {
             attrs: "Farbe".into(),
             variants: vec![
-                crate::variants::VariantInput { values: vec!["Rot".into()], stock: 3, image_id: Some(img_red), ..Default::default() },
-                crate::variants::VariantInput { values: vec!["Blau".into()], price: 11.5, stock: 1, image_id: Some(img_blue), ..Default::default() },
+                crate::variants::VariantInput { values: vec!["Rot".into()], stock: Some(3), image_id: Some(img_red), ..Default::default() },
+                crate::variants::VariantInput { values: vec!["Blau".into()], price: 11.5, stock: Some(1), image_id: Some(img_blue), ..Default::default() },
             ],
         };
         let vs = db.set_variants(id, &input).unwrap();
@@ -2004,7 +2004,7 @@ mod tests {
         let blue = vs[1].clone();
         let input = crate::variants::VariantsInput {
             attrs: "Farbe".into(),
-            variants: vec![crate::variants::VariantInput { id: Some(vs[0].id), values: vec!["Rot".into()], stock: 1, ..Default::default() }],
+            variants: vec![crate::variants::VariantInput { id: Some(vs[0].id), values: vec!["Rot".into()], stock: Some(1), ..Default::default() }],
         };
         db.set_variants(id, &input).unwrap();
         log.lock().unwrap().clear();

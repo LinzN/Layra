@@ -152,7 +152,7 @@ impl Db {
 }
 
 fn product(db: &Db, id: i64) -> DbResult<Product> {
-    db.products()?.into_iter().find(|p| p.id == id).ok_or_else(|| "Artikel nicht gefunden".to_string())
+    db.product(id)?.ok_or_else(|| "Artikel nicht gefunden".to_string())
 }
 
 /// Tags of the article plus the general ones: Etsy allows 13, each up to 20 characters of
@@ -624,8 +624,8 @@ mod tests {
         let input = crate::variants::VariantsInput {
             attrs: "Farbe, Größe".into(),
             variants: vec![
-                crate::variants::VariantInput { values: vec!["Rot".into(), "S".into()], stock: 2, ..Default::default() },
-                crate::variants::VariantInput { values: vec!["Blau".into(), "M".into()], stock: 1, price: 12.0, ..Default::default() },
+                crate::variants::VariantInput { values: vec!["Rot".into(), "S".into()], stock: Some(2), ..Default::default() },
+                crate::variants::VariantInput { values: vec!["Blau".into(), "M".into()], stock: Some(1), price: 12.0, ..Default::default() },
             ],
         };
         let vs = db.set_variants(pid, &input).unwrap();

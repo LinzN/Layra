@@ -1255,43 +1255,46 @@ pub fn tick(db: &Db, order_id: i64, step: &str, done: bool) -> DbResult<()> {
 }
 
 fn set_step(db: &Db, order_id: i64, step: &str, done: bool) -> DbResult<()> {
-    let o = db.order(order_id)?.ok_or("Auftrag nicht gefunden")?;
-    if !TICKS.contains(&step) {
-        return Err("Unbekannter Schritt".into());
-    }
-    if step == "nachdruck" && done {
-        return reprint(db, order_id, None).map(|_| ());
-    }
-    if step == "zahlung" {
-        let inv = db.order_invoice(order_id)?.ok_or("Der Auftrag hat noch keine Rechnung")?;
-        return db.set_invoice_status(inv.id, if done { "bezahlt" } else { "offen" }, None);
-    }
-    db.set_tick(order_id, step, done)?;
-    let status = o.status.as_str();
-    let next = match (step, done) {
-        // the listing went out with the request already
-        ("pruefen", true) if status == "anfrage" && db.ebay_listing(order_id).is_some_and(|l| l.status == "aktiv") => "angebot",
-        ("angebot" | "kauf", true) if matches!(status, "anfrage" | "angebot") => "offen",
-        ("holen" | "drucken", true) if status == "offen" => "in_arbeit",
-        ("packen", true) if matches!(status, "offen" | "in_arbeit") => "fertig",
-        ("packen", false) if status == "fertig" => "in_arbeit",
-        ("versand", true) if matches!(status, "offen" | "in_arbeit" | "fertig") => {
-            if db.order_invoice(order_id)?.is_some() {
-                "abgerechnet"
-            } else {
-                "fertig"
-            }
+    db.atomic(|| {
+        let o = db.order(order_id)?.ok_or("Auftrag nicht gefunden")?;
+        if !TICKS.contains(&step) {
+            return Err("Unbekannter Schritt".into());
         }
-        _ => status,
-    };
-    if next != status {
-        db.set_order_status(order_id, next)?;
-    }
-    if step == "holen" && !done {
-        put_back(db, order_id)
-    } else {
-        take_from_stock(db, order_id)
-    }
+        if step == "nachdruck" && done {
+            return reprint(db, order_id, None).map(|_| ());
+        }
+        if step == "zahlung" {
+            let inv = db.order_invoice(order_id)?.ok_or("Der Auftrag hat noch keine Rechnung")?;
+            return db.set_invoice_status(inv.id, if done { "bezahlt" } else { "offen" }, None);
+        }
+        db.set_tick(order_id, step, done)?;
+        let status = o.status.as_str();
+        let next = match (step, done) {
+            // the listing went out with the request already
+            ("pruefen", true) if status == "anfrage" && db.ebay_listing(order_id).is_some_and(|l| l.status == "aktiv") => "angebot",
+            ("angebot" | "kauf", true) if matches!(status, "anfrage" | "angebot") => "offen",
+            ("holen" | "drucken", true) if status == "offen" => "in_arbeit",
+            ("packen", true) if matches!(status, "offen" | "in_arbeit") => "fertig",
+            ("packen", false) if status == "fertig" => "in_arbeit",
+            ("versand", true) if matches!(status, "offen" | "in_arbeit" | "fertig") => {
+                if db.order_invoice(order_id)?.is_some() {
+                    "abgerechnet"
+                } else {
+                    "fertig"
+                }
+            }
+            ("versand", false) if status == "abgerechnet" => "fertig",
+            _ => status,
+        };
+        if next != status {
+            db.set_order_status(order_id, next)?;
+        }
+        if step == "holen" && !done {
+            put_back(db, order_id)
+        } else {
+            take_from_stock(db, order_id)
+        }
+    })
 }
 
 /// The articles of an order from the shelf, how many of each.
@@ -1371,59 +1374,64 @@ pub fn reprint(db: &Db, order_id: i64, item: Option<i64>) -> DbResult<i64> {
 
 /// Puts the articles of a cancelled or refunded order back on stock. Returns the articles.
 pub fn back_on_stock(db: &Db, order_id: i64) -> DbResult<Vec<i64>> {
-    let o = db.order(order_id)?.ok_or("Auftrag nicht gefunden")?;
-    let f = Facts::load(db, &o)?;
-    if f.back_to_stock()?.is_none_or(|s| s.state == State::Done) {
-        return Err("Die Ware ist schon zurückgebucht".into());
-    }
-    // first the tick, so a second click can't book it twice
-    db.set_tick(order_id, "bestand", true)?;
-    let mut articles = Vec::new();
-    for i in f.returnable()? {
-        let Some(p) = i.product_id else { continue };
-        db.book_pieces((p, i.variant_id), i.quantity as i64, &Move { order_id: Some(order_id), ..Move::new("retoure") })?;
-        if !articles.contains(&p) {
-            articles.push(p);
+    db.atomic(|| {
+        let o = db.order(order_id)?.ok_or("Auftrag nicht gefunden")?;
+        let f = Facts::load(db, &o)?;
+        if f.back_to_stock()?.is_none_or(|s| s.state == State::Done) {
+            return Err("Die Ware ist schon zurückgebucht".into());
         }
-    }
-    Ok(articles)
+        db.set_tick(order_id, "bestand", true)?;
+        let mut articles = Vec::new();
+        for i in f.returnable()? {
+            let Some(p) = i.product_id else { continue };
+            db.book_pieces((p, i.variant_id), i.quantity as i64, &Move { order_id: Some(order_id), ..Move::new("retoure") })?;
+            if !articles.contains(&p) {
+                articles.push(p);
+            }
+        }
+        Ok(articles)
+    })
 }
 
 /// Takes up a cancelled order again where it stood: the customer buys after all, or a purchase
 /// was cancelled so that it can be done again with another address.
 pub fn reopen(db: &Db, order_id: i64) -> DbResult<()> {
-    let o = db.order(order_id)?.ok_or("Auftrag nicht gefunden")?;
-    if o.status != "storniert" || Facts::load(db, &o)?.market() {
-        return Err("Wieder aufnehmen geht nur bei einem stornierten Auftrag, der nicht als Bestellung von eBay oder Etsy kam".into());
-    }
-    take_up(db, order_id)?;
-    db.set_order_status(order_id, "offen")
+    db.atomic(|| {
+        let o = db.order(order_id)?.ok_or("Auftrag nicht gefunden")?;
+        if o.status != "storniert" || Facts::load(db, &o)?.market() {
+            return Err("Wieder aufnehmen geht nur bei einem stornierten Auftrag, der nicht als Bestellung von eBay oder Etsy kam".into());
+        }
+        take_up(db, order_id)?;
+        db.set_order_status(order_id, "offen")
+    })
 }
 
 /// Opens the steps that have to be done again when a cancelled order goes on.
 pub fn take_up(db: &Db, order_id: i64) -> DbResult<()> {
-    let o = db.order(order_id)?.ok_or("Auftrag nicht gefunden")?;
-    let f = Facts::load(db, &o)?;
-    if f.market() {
-        return Ok(());
-    }
-    // articles that went back on stock have to be fetched again
-    for ((product, variant), n) in from_shelf(&f) {
-        if db.taken_for(order_id, product, variant)? < n {
-            db.set_tick(order_id, "holen", false)?;
-            db.set_tick(order_id, "packen", false)?;
+    db.atomic(|| {
+        let o = db.order(order_id)?.ok_or("Auftrag nicht gefunden")?;
+        let f = Facts::load(db, &o)?;
+        if f.market() {
+            return Ok(());
         }
-    }
-    db.set_tick(order_id, "bestand", false)?;
-    // the next purchase needs its own quote and label
-    if f.ebay.as_ref().is_some_and(|e| e.cancelled) {
-        for step in ["angebot", "kauf", "label", "versand"] {
-            db.set_tick(order_id, step, false)?;
+        // articles that went back on stock have to be fetched again
+        for ((product, variant), n) in from_shelf(&f) {
+            if db.taken_for(order_id, product, variant)? < n {
+                db.set_tick(order_id, "holen", false)?;
+                db.set_tick(order_id, "packen", false)?;
+            }
         }
-        db.drop_purchase(order_id)?;
-        db.forget_customer_mails(order_id)?;
-    }
-    Ok(())
+        db.set_tick(order_id, "bestand", false)?;
+        // the next purchase needs its own quote and label
+        if f.ebay.as_ref().is_some_and(|e| e.cancelled) {
+            for step in ["angebot", "kauf", "label", "versand"] {
+                db.set_tick(order_id, step, false)?;
+            }
+            db.drop_purchase(order_id)?;
+            db.forget_customer_mails(order_id)?;
+        }
+        Ok(())
+    })
 }
 
 /// The articles an order needs printed (with their number) and its finished prints.
@@ -1460,44 +1468,48 @@ pub(crate) fn serve_waiting(db: &Db, product_id: i64, variant_id: Option<i64>) -
         }
     }
     waiting.sort();
-    for (_, _, order, items) in waiting {
-        for (item, n) in items {
-            let stock = match variant_id {
-                Some(v) => db.variant(v)?.map_or(0, |v| v.stock),
-                None => db.product(product_id)?.map_or(0, |p| p.stock),
-            };
-            if stock < n {
-                continue;
+    db.atomic(|| {
+        for (_, _, order, items) in waiting {
+            for (item, n) in items {
+                let stock = match variant_id {
+                    Some(v) => db.variant(v)?.map_or(0, |v| v.stock),
+                    None => db.product(product_id)?.map_or(0, |p| p.stock),
+                };
+                if stock < n {
+                    continue;
+                }
+                db.set_to_print(item, false)?;
+                db.set_tick(order, "nachdruck", false)?;
+                db.book_pieces((product_id, variant_id), -n, &Move { order_id: Some(order), ..Move::new("auftrag") })?;
+                tracing::info!("Auftrag {}: {n} Stück von Artikel {product_id} aus dem Lager", crate::orders::order_number(order));
+                served.push(order);
             }
-            db.set_to_print(item, false)?;
-            db.set_tick(order, "nachdruck", false)?;
-            db.book_pieces((product_id, variant_id), -n, &Move { order_id: Some(order), ..Move::new("auftrag") })?;
-            tracing::info!("Auftrag {}: {n} Stück von Artikel {product_id} aus dem Lager", crate::orders::order_number(order));
-            served.push(order);
         }
-    }
-    Ok(served)
+        Ok(served)
+    })
 }
 
 /// Links several prints to one order at once, all or none. Everything that follows from it (stock,
 /// real cost, mails) happens after the last one, so it never sees only a part of them.
 pub fn link_prints(db: &Db, job_ids: &[i64], order_id: i64) -> DbResult<()> {
-    let o = db.order(order_id)?.ok_or("Auftrag nicht gefunden")?;
-    free_prints(db, job_ids)?;
-    for id in job_ids {
-        db.set_job_order(*id, Some(o.id))?;
-    }
-    for id in job_ids {
-        crate::article_prints::rebook(db, *id)?;
-    }
-    if o.status == "offen" {
-        db.set_order_status(o.id, "in_arbeit")?;
-    }
-    if let Some(last) = job_ids.last() {
-        print_ended(db, *last);
-    }
-    crate::customer_mails::update(db, o.id, When::Soon);
-    Ok(())
+    db.atomic(|| {
+        let o = db.order(order_id)?.ok_or("Auftrag nicht gefunden")?;
+        free_prints(db, job_ids)?;
+        for id in job_ids {
+            db.set_job_order(*id, Some(o.id))?;
+        }
+        for id in job_ids {
+            crate::article_prints::rebook(db, *id)?;
+        }
+        if o.status == "offen" {
+            db.set_order_status(o.id, "in_arbeit")?;
+        }
+        if let Some(last) = job_ids.last() {
+            print_ended(db, *last);
+        }
+        crate::customer_mails::update(db, o.id, When::Soon);
+        Ok(())
+    })
 }
 
 /// The prints, if all of them can still go into an order.
@@ -1845,7 +1857,7 @@ pub fn print_ended(db: &Db, job_id: i64) {
         let Some(order) = db.job_order(job_id)?.and_then(|o| db.order(o).ok().flatten()) else { return Ok(None) };
         let f = Facts::load(db, &order)?;
         let [item] = print_items(&f.items)[..] else { return Ok(None) };
-        if f.print()?.state != State::Done {
+        if f.print()?.state != State::Done || item.quantity <= 0.0 {
             return Ok(None);
         }
         let calc = db.item_calc(item.id)?;
@@ -1876,7 +1888,7 @@ pub fn print_ended(db: &Db, job_id: i64) {
         }
         Ok(Some((order.id, cost)))
     };
-    match take() {
+    match db.atomic(take) {
         Ok(Some((o, cost))) => tracing::info!("Auftrag {}: gedruckt für {cost:.2} €", crate::orders::order_number(o)),
         Ok(None) => {}
         Err(e) => tracing::warn!("Kosten von Druck #{job_id} nicht übernommen: {e}"),
@@ -1899,7 +1911,7 @@ pub fn print_started(db: &Db, job_id: i64, filename: &str) {
         }
         Ok(Some(order))
     };
-    match link() {
+    match db.atomic(link) {
         Ok(Some(o)) => {
             tracing::info!("Druck #{job_id} gehört zu Auftrag {}", crate::orders::order_number(o));
             crate::customer_mails::update(db, o, When::Daytime);

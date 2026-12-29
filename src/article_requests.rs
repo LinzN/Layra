@@ -597,7 +597,7 @@ mod tests {
     fn color_of_the_customers_own() {
         let db = Db::open_memory();
         let p = article(&db);
-        let row = |color: &str, size: &str| VariantInput { values: vec![color.into(), size.into()], stock: 1, ..Default::default() };
+        let row = |color: &str, size: &str| VariantInput { values: vec![color.into(), size.into()], stock: Some(1), ..Default::default() };
         db.set_variants(p, &VariantsInput { attrs: "Farbe, Größe".into(), variants: vec![row("Rot", "S"), row("Rot", "M")] }).unwrap();
         assert_eq!(catalog(&db).unwrap()["items"][0]["custom_color"], json!("Farbe"));
         let v = db.variants(p).unwrap().into_iter().find(|v| v.values[1] == "M").unwrap().id;

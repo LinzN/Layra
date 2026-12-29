@@ -132,10 +132,17 @@ pub fn handle_message_at(db: &Db, live: &Live, base: &str, topic: &str, payload:
     }
     let Some(rest) = topic.strip_prefix(base).and_then(|r| r.strip_prefix('/')) else { return };
     let Some((printer, kind)) = rest.split_once('/') else { return };
+    let text = String::from_utf8_lossy(payload);
     if printer == "bridge" {
+        // the broker reports it when the bridge died; its printers' own topics still say online
+        if kind == "status" && text.trim() == "offline" {
+            let mut l = live.write().unwrap_or_else(|p| p.into_inner());
+            for e in l.values_mut().filter(|e| e.state.get("klippyState").is_some()) {
+                e.online = false;
+            }
+        }
         return;
     }
-    let text = String::from_utf8_lossy(payload);
     match kind {
         "availability" => {
             let online = text.trim() == "online";
@@ -230,15 +237,15 @@ pub fn process_event(db: &Db, printer: &str, v: &Value) {
     }
 }
 
-fn spool_matches(db: &Db, spool_id: i64, ftype: &str, color: Option<&str>) -> bool {
-    let Ok(Some(s)) = db.spool(spool_id) else { return false };
+fn spool_matches(db: &Db, spool_id: i64, ftype: &str, color: Option<&str>) -> Result<bool, String> {
+    let Some(s) = db.spool(spool_id)? else { return Ok(false) };
     if s.archived || !s.material.eq_ignore_ascii_case(ftype.trim()) {
-        return false;
+        return Ok(false);
     }
-    match color.and_then(normalize_color) {
+    Ok(match color.and_then(normalize_color) {
         Some(c) => normalize_color(&s.color_hex).as_deref() == Some(c.as_str()),
         None => true,
-    }
+    })
 }
 
 /// Auto-assign spools from the filament the printer reports (RFID or touchscreen).
@@ -250,48 +257,58 @@ fn spool_matches(db: &Db, spool_id: i64, ftype: &str, color: Option<&str>) -> bo
 /// - manual assignments are kept until the filament is unloaded
 fn sync_assignments(db: &Db, printer: &str, v: &Value) {
     for t in 0..MAX_TOOLHEADS {
-        let key = |k: &str| format!("toolhead{t}{k}");
-        let Some(loaded) = v.get(key("FilamentLoaded")).and_then(Value::as_bool) else { continue };
-        let current = db.assignment(printer, t).ok().flatten();
-        if !loaded {
-            if current.is_some() {
-                tracing::info!("{printer} T{t}: filament unloaded, assignment removed");
-                log_err(db.assign(printer, t, None, false));
-            }
-            continue;
-        }
-        let ftype = v.get(key("FilamentType")).and_then(Value::as_str).unwrap_or("");
-        let subtype = v.get(key("FilamentSubType")).and_then(Value::as_str);
-        let color = v.get(key("FilamentColor")).and_then(Value::as_str);
-        let vendor = v.get(key("FilamentVendor")).and_then(Value::as_str);
-        let mut q = crate::db::SpoolQuery { ftype, subtype, color, vendor, last_spool: db.last_spool_on(printer, t), current: None };
-        if let Some(a) = &current {
-            if a.manual || ftype.is_empty() || spool_matches(db, a.spool_id, ftype, color) {
-                continue;
-            }
-            // a similar shade is still the same spool as long as no other one fits better
-            q.current = Some(a.spool_id);
-            if db.match_spool(&q) == Ok(q.current) {
-                continue;
-            }
-            q.current = None;
-            tracing::info!("{printer} T{t}: loaded filament changed, re-matching");
-            log_err(db.assign(printer, t, None, false));
-        }
-        if ftype.is_empty() {
-            // unknown spool (no RFID, "NONE"): the spool has to be chosen by hand
-            continue;
-        }
-        match db.match_spool(&q) {
-            Ok(Some(id)) => {
-                tracing::info!("{printer} T{t}: auto-assigned spool #{id} ({ftype} {})", color.unwrap_or("-"));
-                log_err(db.assign(printer, t, Some(id), false));
-                backfill(db, printer, t, id);
-            }
-            Ok(None) => {}
-            Err(e) => tracing::error!("matching spool: {e}"),
+        if let Err(e) = sync_assignment(db, printer, t, v) {
+            tracing::error!("{printer} T{t}: {e}");
         }
     }
+}
+
+fn sync_assignment(db: &Db, printer: &str, t: i64, v: &Value) -> Result<(), String> {
+    let key = |k: &str| format!("toolhead{t}{k}");
+    let Some(loaded) = v.get(key("FilamentLoaded")).and_then(Value::as_bool) else { return Ok(()) };
+    let current = db.assignment(printer, t)?;
+    if !loaded {
+        if current.is_some() {
+            tracing::info!("{printer} T{t}: filament unloaded, assignment removed");
+            db.assign(printer, t, None, false)?;
+        }
+        return Ok(());
+    }
+    let text = |k: &str| v.get(key(k)).and_then(Value::as_str);
+    let ftype = text("FilamentType").unwrap_or("");
+    let color = text("FilamentColor");
+    if let Some(a) = &current {
+        if a.manual || ftype.is_empty() || spool_matches(db, a.spool_id, ftype, color)? {
+            return Ok(());
+        }
+    }
+    let mut q = crate::db::SpoolQuery {
+        ftype,
+        subtype: text("FilamentSubType"),
+        color,
+        vendor: text("FilamentVendor"),
+        last_spool: db.last_spool_on(printer, t),
+        // a similar shade is still the same spool as long as no other one fits better
+        current: current.map(|a| a.spool_id),
+    };
+    if q.current.is_some() {
+        if db.match_spool(&q)? == q.current {
+            return Ok(());
+        }
+        q.current = None;
+        tracing::info!("{printer} T{t}: loaded filament changed, re-matching");
+        db.assign(printer, t, None, false)?;
+    }
+    if ftype.is_empty() {
+        // unknown spool (no RFID, "NONE"): the spool has to be chosen by hand
+        return Ok(());
+    }
+    if let Some(id) = db.match_spool(&q)? {
+        tracing::info!("{printer} T{t}: auto-assigned spool #{id} ({ftype} {})", color.unwrap_or("-"));
+        db.assign(printer, t, Some(id), false)?;
+        backfill(db, printer, t, id);
+    }
+    Ok(())
 }
 
 fn spool_for(db: &Db, printer: &str, toolhead: i64) -> Option<i64> {
@@ -377,66 +394,68 @@ fn heater_power(db: &Db, printer: &str, v: &Value) -> Option<f64> {
 }
 
 fn track(db: &Db, printer: &str, v: &Value, now: f64) -> Result<(), String> {
-    let Some(ps) = v.get("printState").and_then(Value::as_str) else { return Ok(()) };
+    match v.get("printState").and_then(Value::as_str) {
+        // booked filament and counter belong together, otherwise it is booked twice after a crash
+        Some("printing" | "paused") => db.atomic(|| track_running(db, printer, v, now)),
+        Some("complete") => finish(db, printer, v, "finished"),
+        Some("cancelled") => finish(db, printer, v, "cancelled"),
+        Some("error") => finish(db, printer, v, "failed"),
+        Some("standby") => finish(db, printer, v, "ended"),
+        _ => Ok(()),
+    }
+}
+
+fn track_running(db: &Db, printer: &str, v: &Value, now: f64) -> Result<(), String> {
     let used = v.get("filamentUsed").and_then(Value::as_f64);
     let duration_opt = v.get("printDuration").and_then(Value::as_f64);
     let duration = duration_opt.unwrap_or(0.0);
     let filename = v.get("filename").and_then(Value::as_str).unwrap_or("");
     let toolhead = v.get("activeToolhead").and_then(Value::as_i64);
 
-    match ps {
-        "printing" | "paused" => {
-            let job = match db.running_job(printer)? {
-                // a job started before its file name was known keeps going under that name
-                Some(j) if j.filename.is_empty() && !filename.is_empty() && !new_print_started(&j, used, duration_opt) => {
-                    db.set_job_filename(j.id, filename)?;
-                    crate::workflow::print_started(db, j.id, filename);
-                    j
-                }
-                Some(j) if j.filename == filename && !new_print_started(&j, used, duration_opt) => j,
-                Some(j) => {
-                    tracing::warn!("{printer}: job #{} ended unnoticed, closing it", j.id);
-                    db.finish_job(j.id, "interrupted")?;
-                    start_job(db, printer, filename, toolhead)?
-                }
-                None => start_job(db, printer, filename, toolhead)?,
-            };
-            let mut last = job.last_used_mm;
-            ensure_spool(db, printer, job.active_toolhead.or(toolhead).unwrap_or(0), v);
-            if let Some(u) = used {
-                let delta = u - job.last_used_mm;
-                if delta > 0.0 {
-                    let th = job.active_toolhead.or(toolhead).unwrap_or(0);
-                    db.add_usage(job.id, th, spool_for(db, printer, th), delta)?;
-                    last = u;
-                } else if delta < -COUNTER_RESET_MM {
-                    // the printer restarted its counter within the same print: continue from there
-                    tracing::info!("{printer}: filament counter of job #{} went back from {:.0} to {u:.0} mm", job.id, job.last_used_mm);
-                    last = u;
-                }
-                // small dips (retraction while sampling, pause/resume moves) are ignored:
-                // only what goes beyond the highest value so far is booked
-            }
-            db.update_job_progress(job.id, last, duration, toolhead)?;
-            // the material the printer reports (RFID / touchscreen), for the learned power of
-            // prints without an assigned spool
-            if let Some(m) = toolhead.or(job.active_toolhead).and_then(|t| v.get(format!("toolhead{t}FilamentType"))).and_then(Value::as_str) {
-                if !m.trim().is_empty() {
-                    db.set_job_material(job.id, &m.trim().to_uppercase())?;
-                }
-            }
-            // with an own meter of the heater, its energy is booked by process_meter_at
-            let heater_metered = db.printer(printer)?.is_some_and(|p| !p.heater_meter.topic.is_empty());
-            if let Some(w) = heater_power(db, printer, v).filter(|_| !heater_metered) {
-                let dt = job.last_sample.map_or(0.0, |t| (now - t).clamp(0.0, MAX_SAMPLE_GAP_S));
-                db.add_heater_energy(job.id, w * dt / 3600.0, now)?;
-            }
+    let job = match db.running_job(printer)? {
+        // a job started before its file name was known keeps going under that name
+        Some(j) if j.filename.is_empty() && !filename.is_empty() && !new_print_started(&j, used, duration_opt) => {
+            db.set_job_filename(j.id, filename)?;
+            crate::workflow::print_started(db, j.id, filename);
+            j
         }
-        "complete" => finish(db, printer, v, "finished")?,
-        "cancelled" => finish(db, printer, v, "cancelled")?,
-        "error" => finish(db, printer, v, "failed")?,
-        "standby" => finish(db, printer, v, "ended")?,
-        _ => {}
+        Some(j) if j.filename == filename && !new_print_started(&j, used, duration_opt) => j,
+        Some(j) => {
+            tracing::warn!("{printer}: job #{} ended unnoticed, closing it", j.id);
+            db.finish_job(j.id, "interrupted")?;
+            start_job(db, printer, filename, toolhead)?
+        }
+        None => start_job(db, printer, filename, toolhead)?,
+    };
+    let mut last = job.last_used_mm;
+    ensure_spool(db, printer, job.active_toolhead.or(toolhead).unwrap_or(0), v);
+    if let Some(u) = used {
+        let delta = u - job.last_used_mm;
+        if delta > 0.0 {
+            let th = job.active_toolhead.or(toolhead).unwrap_or(0);
+            db.add_usage(job.id, th, spool_for(db, printer, th), delta)?;
+            last = u;
+        } else if delta < -COUNTER_RESET_MM {
+            // the printer restarted its counter within the same print: continue from there
+            tracing::info!("{printer}: filament counter of job #{} went back from {:.0} to {u:.0} mm", job.id, job.last_used_mm);
+            last = u;
+        }
+        // small dips (retraction while sampling, pause/resume moves) are ignored:
+        // only what goes beyond the highest value so far is booked
+    }
+    db.update_job_progress(job.id, last, duration, toolhead)?;
+    // the material the printer reports (RFID / touchscreen), for the learned power of
+    // prints without an assigned spool
+    if let Some(m) = toolhead.or(job.active_toolhead).and_then(|t| v.get(format!("toolhead{t}FilamentType"))).and_then(Value::as_str) {
+        if !m.trim().is_empty() {
+            db.set_job_material(job.id, &m.trim().to_uppercase())?;
+        }
+    }
+    // with an own meter of the heater, its energy is booked by process_meter_at
+    let heater_metered = db.printer(printer)?.is_some_and(|p| !p.heater_meter.topic.is_empty());
+    if let Some(w) = heater_power(db, printer, v).filter(|_| !heater_metered) {
+        let dt = job.last_sample.map_or(0.0, |t| (now - t).clamp(0.0, MAX_SAMPLE_GAP_S));
+        db.add_heater_energy(job.id, w * dt / 3600.0, now)?;
     }
     Ok(())
 }
@@ -470,19 +489,21 @@ pub(crate) fn finish(db: &Db, printer: &str, v: &Value, status: &str) -> Result<
     let Some(job) = db.running_job(printer)? else { return Ok(()) };
     let filename = v.get("filename").and_then(Value::as_str);
     let same_job = filename.is_none_or(|f| f.is_empty() || f == job.filename || job.filename.is_empty());
-    let mut last = job.last_used_mm;
-    if same_job {
-        if let Some(u) = v.get("filamentUsed").and_then(Value::as_f64) {
-            if u > job.last_used_mm {
-                let th = job.active_toolhead.unwrap_or(0);
-                db.add_usage(job.id, th, spool_for(db, printer, th), u - job.last_used_mm)?;
-                last = u;
+    db.atomic(|| {
+        let mut last = job.last_used_mm;
+        if same_job {
+            if let Some(u) = v.get("filamentUsed").and_then(Value::as_f64) {
+                if u > job.last_used_mm {
+                    let th = job.active_toolhead.unwrap_or(0);
+                    db.add_usage(job.id, th, spool_for(db, printer, th), u - job.last_used_mm)?;
+                    last = u;
+                }
             }
+            let duration = v.get("printDuration").and_then(Value::as_f64).unwrap_or(0.0);
+            db.update_job_progress(job.id, last, duration, None)?;
         }
-        let duration = v.get("printDuration").and_then(Value::as_f64).unwrap_or(0.0);
-        db.update_job_progress(job.id, last, duration, None)?;
-    }
-    db.finish_job(job.id, status)?;
+        db.finish_job(job.id, status)
+    })?;
     tracing::info!("{printer}: job #{} {status}", job.id);
     crate::workflow::print_ended(db, job.id);
     crate::article_prints::ended(db, job.id);
@@ -622,39 +643,35 @@ async fn sync_meter_subscriptions(client: &AsyncClient, db: &Db, subscribed: &to
 pub async fn run(cfg: MqttConfig, eufy: EufyMakeConfig, db: Arc<Db>, live: Live, meters_changed: Arc<Notify>) {
     let mut opts = MqttOptions::new(cfg.client_id.clone(), cfg.host.clone(), cfg.port);
     opts.set_keep_alive(Duration::from_secs(30));
+    // by default a message over 10 KB ends the connection, again and again when it is retained
+    opts.set_max_packet_size(4 * 1024 * 1024, 64 * 1024);
     if !cfg.username.is_empty() {
         opts.set_credentials(cfg.username.clone(), cfg.password.clone());
     }
     let (client, mut eventloop) = AsyncClient::new(opts, 64);
     let base = cfg.base_topic.trim_end_matches('/').to_string();
     let mut topics: Vec<String> = ["state", "event", "availability"].iter().map(|k| format!("{base}/+/{k}")).collect();
+    topics.push(format!("{base}/bridge/status"));
     let anker: Option<String> = (eufy.enabled && !eufy.topic.trim().is_empty()).then(|| eufy.topic.trim().to_string());
     if let Some(t) = &anker {
         topics.push(crate::anker::topic_pattern(t));
     }
-    {
-        let (db, live) = (db.clone(), live.clone());
-        tokio::spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_secs(60));
-            loop {
-                tick.tick().await;
-                let (db, live) = (db.clone(), live.clone());
-                let _ = tokio::task::spawn_blocking(move || crate::anker::check_silent(&db, &live)).await;
-            }
-        });
-    }
-    let subscribed: Arc<tokio::sync::Mutex<BTreeSet<String>>> = Default::default();
-    {
-        let (client, db, subscribed) = (client.clone(), db.clone(), subscribed.clone());
-        tokio::spawn(async move {
-            loop {
-                meters_changed.notified().await;
-                sync_meter_subscriptions(&client, &db, &subscribed, false).await;
-            }
-        });
-    }
-
-    loop {
+    let silent = async {
+        let mut tick = tokio::time::interval(Duration::from_secs(60));
+        loop {
+            tick.tick().await;
+            let (db, live) = (db.clone(), live.clone());
+            let _ = tokio::task::spawn_blocking(move || crate::anker::check_silent(&db, &live)).await;
+        }
+    };
+    let subscribed: tokio::sync::Mutex<BTreeSet<String>> = Default::default();
+    let meters = async {
+        loop {
+            meters_changed.notified().await;
+            sync_meter_subscriptions(&client, &db, &subscribed, false).await;
+        }
+    };
+    let messages = async { loop {
         match eventloop.poll().await {
             Ok(Event::Incoming(Packet::ConnAck(_))) => {
                 tracing::info!("MQTT connected to {}:{}", cfg.host, cfg.port);
@@ -686,7 +703,8 @@ pub async fn run(cfg: MqttConfig, eufy: EufyMakeConfig, db: Arc<Db>, live: Live,
                 tokio::time::sleep(Duration::from_secs(5)).await;
             }
         }
-    }
+    } };
+    tokio::join!(silent, meters, messages);
 }
 
 #[cfg(test)]

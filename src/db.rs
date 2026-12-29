@@ -4,7 +4,8 @@
 use crate::calc::{mm_to_grams, Settings};
 use crate::sql::{params, Conn, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex, MutexGuard};
 
 pub type DbResult<T> = Result<T, String>;
 
@@ -415,6 +416,39 @@ pub struct Usage {
 
 pub struct Db {
     conn: Mutex<Conn>,
+    /// Thread that is inside [`Db::atomic`], 0 = none. Only changed while `conn` is locked.
+    owner: AtomicU64,
+    /// Wakes the threads that wait for the end of an [`Db::atomic`].
+    released: Condvar,
+}
+
+/// Number of the running thread, never 0.
+fn thread_no() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    thread_local!(static NO: u64 = NEXT.fetch_add(1, Ordering::Relaxed));
+    NO.with(|n| *n)
+}
+
+/// Ends an [`Db::atomic`], also when it returns early or panics.
+struct Atomic<'a> {
+    db: &'a Db,
+    /// Part of an outer one.
+    nested: bool,
+    saved: bool,
+}
+
+impl Drop for Atomic<'_> {
+    fn drop(&mut self) {
+        let c = self.db.c();
+        if !self.saved {
+            let _ = c.execute_batch(if self.nested { crate::sql::ROLLBACK_PART } else { "ROLLBACK" });
+        }
+        if !self.nested {
+            self.db.owner.store(0, Ordering::Relaxed);
+            drop(c);
+            self.db.released.notify_all();
+        }
+    }
 }
 
 fn row_spool(r: &crate::sql::Row) -> crate::sql::Result<Spool> {
@@ -572,8 +606,12 @@ impl Db {
     /// and the file is renamed to `….imported`.
     pub fn open_postgres(url: &str, import: Option<&str>) -> DbResult<Self> {
         let mut conn = Conn::open_postgres(url).map_err(|e| format!("PostgreSQL: {e}"))?;
-        let fresh = !conn.tables().map_err(err)?.iter().any(|t| t == "settings");
         Self::setup(&conn)?;
+        // nobody has used it yet: also after an import that failed half way
+        let mut fresh = true;
+        for t in ["users", "spools", "jobs", "orders", "products"] {
+            fresh &= conn.query_all(&format!("SELECT 1 FROM {t} LIMIT 1"), []).map_err(err)?.is_empty();
+        }
         if let Some(path) = import.filter(|p| fresh && std::path::Path::new(p).is_file()) {
             let src = Conn::open_sqlite(path).map_err(err)?;
             Self::prepare(&src)?;
@@ -586,7 +624,11 @@ impl Db {
             }
             tracing::warn!("SQLite-Datenbank {path} nach PostgreSQL übernommen ({rows} Zeilen), alte Datei heißt jetzt {done}");
         }
-        Ok(Self { conn: Mutex::new(conn) })
+        Ok(Self::with(conn))
+    }
+
+    fn with(conn: Conn) -> Self {
+        Self { conn: Mutex::new(conn), owner: AtomicU64::new(0), released: Condvar::new() }
     }
 
     /// In-memory SQLite, or a fresh schema in PostgreSQL when `LAYRA_TEST_PG` is set
@@ -600,7 +642,7 @@ impl Db {
                 let schema = format!("t{}_{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
                 conn.execute_batch(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema}; SET search_path TO {schema}")).unwrap();
                 Self::setup(&conn).unwrap();
-                Self { conn: Mutex::new(conn) }
+                Self::with(conn)
             }
             _ => Self::init(Conn::open_sqlite_memory().unwrap()).unwrap(),
         }
@@ -608,7 +650,7 @@ impl Db {
 
     fn init(conn: Conn) -> DbResult<Self> {
         Self::setup(&conn)?;
-        Ok(Self { conn: Mutex::new(conn) })
+        Ok(Self::with(conn))
     }
 
     pub fn is_postgres(&self) -> bool {
@@ -752,7 +794,33 @@ impl Db {
     }
 
     pub(crate) fn c(&self) -> MutexGuard<'_, Conn> {
-        self.conn.lock().unwrap_or_else(|p| p.into_inner())
+        let me = thread_no();
+        let mut c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        while ![0, me].contains(&self.owner.load(Ordering::Relaxed)) {
+            c = self.released.wait(c).unwrap_or_else(|p| p.into_inner());
+        }
+        c
+    }
+
+    /// Runs several calls as one: either everything is saved or nothing. All other threads wait until
+    /// `f` is done, so it must not wait for anything itself (network, other threads).
+    ///
+    /// Within another one it is a part that can fail alone. Whatever may fail without undoing the rest
+    /// needs that: PostgreSQL gives up the whole transaction after a failed statement.
+    pub fn atomic<T, E: From<String>>(&self, f: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+        let me = thread_no();
+        let nested = {
+            let c = self.c();
+            let nested = self.owner.load(Ordering::Relaxed) == me;
+            c.execute_batch(if nested { crate::sql::BEGIN_PART } else { "BEGIN" }).map_err(err)?;
+            self.owner.store(me, Ordering::Relaxed);
+            nested
+        };
+        let mut open = Atomic { db: self, nested, saved: false };
+        let v = f()?;
+        self.c().execute_batch(if nested { crate::sql::COMMIT_PART } else { "COMMIT" }).map_err(err)?;
+        open.saved = true;
+        Ok(v)
     }
 
     // ---------- settings ----------
@@ -902,7 +970,8 @@ impl Db {
     pub fn update_spool(&self, id: i64, input: &SpoolInput) -> DbResult<()> {
         input.validate()?;
         let color = normalize_color(&input.color_hex).unwrap_or_else(|| "#888888".into());
-        let c = self.c();
+        let mut c = self.c();
+        let c = c.transaction().map_err(err)?;
         if input.sealed == Some(true) && !input.archived {
             let loaded: i64 =
                 c.query_row("SELECT COUNT(*) FROM assignments WHERE spool_id = ?1", params![id], |r| r.get(0)).map_err(err)?;
@@ -947,7 +1016,7 @@ impl Db {
             params![input.material.trim(), DEFAULT_DENSITY],
         )
         .map_err(err)?;
-        Ok(())
+        c.commit().map_err(err)
     }
 
     /// Weight of the spool without filament.
@@ -993,11 +1062,12 @@ impl Db {
 
     /// Deletes a spool. Past usage stays in the print history (as "unknown spool").
     pub fn delete_spool(&self, id: i64) -> DbResult<()> {
-        let c = self.c();
-        c.execute("UPDATE job_usage SET spool_id = NULL WHERE spool_id = ?1", params![id]).map_err(err)?;
-        c.execute("DELETE FROM assignments WHERE spool_id = ?1", params![id]).map_err(err)?;
-        c.execute("DELETE FROM spools WHERE id = ?1", params![id]).map_err(err)?;
-        Ok(())
+        let mut c = self.c();
+        let tx = c.transaction().map_err(err)?;
+        tx.execute("UPDATE job_usage SET spool_id = NULL WHERE spool_id = ?1", params![id]).map_err(err)?;
+        tx.execute("DELETE FROM assignments WHERE spool_id = ?1", params![id]).map_err(err)?;
+        tx.execute("DELETE FROM spools WHERE id = ?1", params![id]).map_err(err)?;
+        tx.commit().map_err(err)
     }
 
     // ---------- printers ----------
@@ -1171,10 +1241,11 @@ impl Db {
     }
 
     pub fn delete_printer(&self, name: &str) -> DbResult<()> {
-        let c = self.c();
-        c.execute("DELETE FROM assignments WHERE printer = ?1", params![name]).map_err(err)?;
-        c.execute("DELETE FROM printers WHERE name = ?1", params![name]).map_err(err)?;
-        Ok(())
+        let mut c = self.c();
+        let tx = c.transaction().map_err(err)?;
+        tx.execute("DELETE FROM assignments WHERE printer = ?1", params![name]).map_err(err)?;
+        tx.execute("DELETE FROM printers WHERE name = ?1", params![name]).map_err(err)?;
+        tx.commit().map_err(err)
     }
 
     // ---------- assignments ----------
@@ -1218,31 +1289,33 @@ impl Db {
     /// Assign a spool to a toolhead. A spool can only sit in one toolhead at a time, and a
     /// sealed one is opened by it.
     pub fn assign(&self, printer: &str, toolhead: i64, spool_id: Option<i64>, manual: bool) -> DbResult<()> {
-        let c = self.c();
-        match spool_id {
-            None => {
-                c.execute(
-                    "DELETE FROM assignments WHERE printer = ?1 AND toolhead = ?2",
-                    params![printer, toolhead],
-                )
-                .map_err(err)?;
-            }
-            Some(id) => {
-                if Self::spool_c(&c, id)?.is_none() {
-                    return Err("Spule nicht gefunden".into());
+        self.atomic(|| {
+            let c = self.c();
+            match spool_id {
+                None => {
+                    c.execute(
+                        "DELETE FROM assignments WHERE printer = ?1 AND toolhead = ?2",
+                        params![printer, toolhead],
+                    )
+                    .map_err(err)?;
                 }
-                c.execute("DELETE FROM assignments WHERE spool_id = ?1", params![id]).map_err(err)?;
-                c.execute(
-                    "INSERT INTO assignments (printer, toolhead, spool_id, manual) VALUES (?1, ?2, ?3, ?4)
-                     ON CONFLICT(printer, toolhead) DO UPDATE SET spool_id = excluded.spool_id, manual = excluded.manual",
-                    params![printer, toolhead, id, manual as i64],
-                )
-                .map_err(err)?;
-                c.execute("UPDATE spools SET sealed = 0 WHERE id = ?1", params![id]).map_err(err)?;
+                Some(id) => {
+                    if Self::spool_c(&c, id)?.is_none() {
+                        return Err("Spule nicht gefunden".into());
+                    }
+                    c.execute("DELETE FROM assignments WHERE spool_id = ?1", params![id]).map_err(err)?;
+                    c.execute(
+                        "INSERT INTO assignments (printer, toolhead, spool_id, manual) VALUES (?1, ?2, ?3, ?4)
+                         ON CONFLICT(printer, toolhead) DO UPDATE SET spool_id = excluded.spool_id, manual = excluded.manual",
+                        params![printer, toolhead, id, manual as i64],
+                    )
+                    .map_err(err)?;
+                    c.execute("UPDATE spools SET sealed = 0 WHERE id = ?1", params![id]).map_err(err)?;
+                }
             }
-        }
-        drop(c);
-        self.dryer_toolhead_changed(printer, toolhead, spool_id)
+            drop(c);
+            self.dryer_toolhead_changed(printer, toolhead, spool_id)
+        })
     }
 
     /// Best spool in the inventory for the filament a printer reports.
@@ -1271,8 +1344,8 @@ impl Db {
         let mut st = c
             .prepare(&format!(
                 "SELECT {SPOOL_COLS} FROM spools
-                 WHERE archived = 0 AND used_g < initial_g AND material = ?1 COLLATE NOCASE
-                   AND (id = ?2 OR id NOT IN (SELECT spool_id FROM assignments))
+                 WHERE archived = 0 AND material = ?1 COLLATE NOCASE
+                   AND (id = ?2 OR used_g < initial_g AND id NOT IN (SELECT spool_id FROM assignments))
                  ORDER BY id"
             ))
             .map_err(err)?;
@@ -1331,7 +1404,6 @@ impl Db {
         Ok(None)
     }
 
-    /// Spool that was last used on this printer's toolhead (from the print history).
     /// Toolheads a printer has used so far (highest toolhead in its prints or assignments + 1).
     /// Fallback for printers seen before Layra stored the toolhead count.
     pub fn toolheads_used(&self, printer: &str) -> Option<i64> {
@@ -1347,6 +1419,7 @@ impl Db {
             .flatten()
     }
 
+    /// Spool that was last used on this printer's toolhead (from the print history).
     pub fn last_spool_on(&self, printer: &str, toolhead: i64) -> Option<i64> {
         self.c()
             .query_row(
@@ -1378,12 +1451,14 @@ impl Db {
             let rows = st.query_map(params![printer, toolhead, since], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
             rows.collect::<Result<_, _>>().map_err(err)?
         };
-        let mut grams = 0.0;
-        for (id, g) in ids {
-            self.reassign_usage(id, Some(spool_id))?;
-            grams += g;
-        }
-        Ok(grams)
+        self.atomic(|| {
+            let mut grams = 0.0;
+            for (id, g) in ids {
+                self.reassign_usage(id, Some(spool_id))?;
+                grams += g;
+            }
+            Ok(grams)
+        })
     }
 
     // ---------- jobs ----------
@@ -1410,7 +1485,7 @@ impl Db {
         let id = c.last_insert_rowid();
         drop(c);
         // a print of a file from the model library is linked to it
-        if let Err(e) = self.auto_link_job(id, filename) {
+        if let Err(e) = self.atomic(|| self.auto_link_job(id, filename)) {
             tracing::warn!("Modell für Druck {id} nicht zugeordnet: {e}");
         }
         Ok(id)
@@ -1789,6 +1864,125 @@ mod tests {
             price: 20.0,
             ..SpoolInput::default()
         }
+    }
+
+    #[test]
+    fn atomic_saves_all_or_nothing() {
+        let db = std::sync::Arc::new(Db::open_memory());
+        let rows = |db: &Db| db.materials().unwrap().iter().filter(|m| m.name.starts_with('X')).map(|m| m.name.clone()).collect::<Vec<_>>();
+        let add = |db: &Db, n: &str| db.upsert_material(n, 1.0, None);
+
+        db.atomic(|| {
+            add(&db, "X1")?;
+            add(&db, "X2")
+        })
+        .unwrap();
+        let r: Result<(), String> = db.atomic(|| {
+            add(&db, "X3")?;
+            Err("abgebrochen".into())
+        });
+        assert_eq!(r, Err("abgebrochen".into()));
+        assert_eq!(rows(&db), ["X1", "X2"]);
+
+        // a panic ends it as well
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _: Result<(), String> = db.atomic(|| {
+                add(&db, "X4")?;
+                panic!("kaputt")
+            });
+        }));
+        assert!(r.is_err());
+        assert_eq!(rows(&db), ["X1", "X2"]);
+
+        // a part with its own transaction can fail alone, the outer one decides about the rest
+        let input = |name: &str| SpoolInput { material: name.into(), initial_g: 1000.0, ..SpoolInput::default() };
+        db.atomic(|| {
+            add(&db, "X5")?;
+            {
+                let mut c = db.c();
+                let tx = c.transaction().map_err(err)?;
+                assert!(tx.execute("INSERT INTO materials (name) VALUES ('X6')", []).is_err(), "density is missing");
+            }
+            db.create_spools(&input("X7")).map(|_| ())?;
+            let part: Result<(), String> = db.atomic(|| {
+                add(&db, "X6")?;
+                db.c().execute("INSERT INTO materials (name) VALUES ('X6b')", []).map_err(err)?;
+                Ok(())
+            });
+            assert!(part.is_err());
+            db.atomic(|| add(&db, "X8"))
+        })
+        .unwrap();
+        assert_eq!(rows(&db), ["X1", "X2", "X5", "X7", "X8"]);
+        let r: Result<(), String> = db.atomic(|| {
+            db.create_spools(&input("X9")).map(|_| ())?;
+            Err("abgebrochen".into())
+        });
+        assert!(r.is_err());
+        assert_eq!(rows(&db).len(), 5);
+
+        // other threads wait and see all of it
+        let other = {
+            let db2 = db.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let r: Result<_, String> = db.atomic(|| {
+                add(&db, "XA")?;
+                let h = std::thread::spawn(move || {
+                    tx.send(()).unwrap();
+                    db2.materials().unwrap().iter().filter(|m| m.name.starts_with("XA")).count()
+                });
+                rx.recv().unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                add(&db, "XA2")?;
+                Ok(h)
+            });
+            r.unwrap().join().unwrap()
+        };
+        assert_eq!(other, 2);
+        assert!(!db.c().in_transaction());
+    }
+
+    #[test]
+    fn a_lost_connection_never_saves_half_a_transaction() {
+        let db = Db::open_memory();
+        let Ok(url) = std::env::var("LAYRA_TEST_PG") else { return };
+        let schema: String = db.c().query_row("SELECT current_schema()::text", [], |r| r.get(0)).unwrap();
+        let kill = || {
+            let pid: i64 = db.c().query_row("SELECT pg_backend_pid()", [], |r| r.get(0)).unwrap();
+            Conn::open_postgres(&url).unwrap().query_all("SELECT pg_terminate_backend(?1::int)", params![pid]).unwrap();
+        };
+        let count = || db.materials().unwrap().iter().filter(|m| m.name.starts_with('X')).count();
+        let r: Result<(), String> = db.atomic(|| {
+            db.upsert_material("X1", 1.0, None)?;
+            kill();
+            for n in ["X2", "X3"] {
+                assert!(db.upsert_material(n, 1.0, None).is_err(), "not on its own on a new connection");
+            }
+            Ok(())
+        });
+        assert!(r.is_err());
+        // outside of a transaction the statement goes to a new connection
+        db.c().execute_batch(&format!("SET search_path TO {schema}")).unwrap();
+        assert_eq!(count(), 0);
+        db.upsert_material("X4", 1.0, None).unwrap();
+        kill();
+        db.c().execute_batch(&format!("SET search_path TO {schema}")).unwrap();
+        assert_eq!(count(), 1);
+    }
+
+    #[test]
+    fn a_failed_statement_never_saves_half_a_transaction() {
+        let db = Db::open_memory();
+        let r: Result<(), String> = db.atomic(|| {
+            db.upsert_material("X1", 1.0, None)?;
+            assert!(db.c().execute("INSERT INTO materials (name, density) VALUES ('X2', ?1)", params![f64::NAN]).is_err());
+            let _ = db.c().execute("INSERT INTO materials (name) VALUES ('X3')", []);
+            Ok(())
+        });
+        // SQLite goes on after a failed statement, PostgreSQL gives up the whole transaction
+        assert_eq!(r.is_err(), db.is_postgres());
+        assert_eq!(db.materials().unwrap().iter().any(|m| m.name == "X1"), r.is_ok());
+        db.upsert_material("X4", 1.0, None).unwrap();
     }
 
     #[test]

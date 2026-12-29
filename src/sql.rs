@@ -276,7 +276,9 @@ pub enum Conn {
 
 impl Conn {
     pub fn open_sqlite(path: &str) -> Result<Self> {
-        Ok(Conn::Sqlite(rusqlite::Connection::open(path)?))
+        let c = rusqlite::Connection::open(path)?;
+        c.set_prepared_statement_cache_capacity(500);
+        Ok(Conn::Sqlite(c))
     }
 
     #[cfg(test)]
@@ -301,6 +303,10 @@ impl Conn {
     }
 
     fn run(&self, sql: &str, params: &[Value]) -> Result<(Vec<Row>, u64)> {
+        // NaN would be stored as NULL by SQLite and as NaN by PostgreSQL, and no page can show it
+        if params.iter().any(|v| matches!(v, Value::Real(f) if !f.is_finite())) {
+            return Err(Error::Sql("Ungültige Zahl, nichts gespeichert".into()));
+        }
         match self {
             Conn::Sqlite(c) => {
                 let mut st = c.prepare_cached(sql)?;
@@ -330,7 +336,7 @@ impl Conn {
                 }
                 Ok((out, 0))
             }
-            Conn::Pg(p) => p.call(Job::Run(translate(sql), params.to_vec())),
+            Conn::Pg(p) => p.call(Job::Run(sql.to_string(), params.to_vec())),
         }
     }
 
@@ -373,9 +379,18 @@ impl Conn {
         }
     }
 
+    /// Inside another transaction (see `Db::atomic`) a savepoint: rolled back alone, saved with the outer one.
     pub fn transaction(&mut self) -> Result<Transaction<'_>> {
-        self.execute_batch("BEGIN")?;
-        Ok(Transaction { conn: self, done: false })
+        let nested = self.in_transaction();
+        self.execute_batch(if nested { BEGIN_PART } else { "BEGIN" })?;
+        Ok(Transaction { conn: self, nested, done: false })
+    }
+
+    pub fn in_transaction(&self) -> bool {
+        match self {
+            Conn::Sqlite(c) => !c.is_autocommit(),
+            Conn::Pg(p) => p.in_tx.get(),
+        }
     }
 
     /// Does the table have this column?
@@ -441,16 +456,24 @@ impl Statement<'_> {
     }
 }
 
+// A part of a transaction that can be rolled back alone. Nested ones may share the name.
+pub(crate) const BEGIN_PART: &str = "SAVEPOINT part";
+pub(crate) const COMMIT_PART: &str = "RELEASE SAVEPOINT part";
+pub(crate) const ROLLBACK_PART: &str = "ROLLBACK TO SAVEPOINT part; RELEASE SAVEPOINT part";
+
 /// Rolled back when dropped without `commit`.
 pub struct Transaction<'a> {
     conn: &'a mut Conn,
+    nested: bool,
     done: bool,
 }
 
 impl Transaction<'_> {
     pub fn commit(mut self) -> Result<()> {
+        // when this fails, the rest is rolled back on drop: SQLite keeps the transaction open
+        self.conn.execute_batch(if self.nested { COMMIT_PART } else { "COMMIT" })?;
         self.done = true;
-        self.conn.execute_batch("COMMIT")
+        Ok(())
     }
 }
 
@@ -464,7 +487,7 @@ impl std::ops::Deref for Transaction<'_> {
 impl Drop for Transaction<'_> {
     fn drop(&mut self) {
         if !self.done {
-            let _ = self.conn.execute_batch("ROLLBACK");
+            let _ = self.conn.execute_batch(if self.nested { ROLLBACK_PART } else { "ROLLBACK" });
         }
     }
 }
@@ -647,6 +670,111 @@ type Reply = mpsc::Sender<Result<(Vec<Row>, u64)>>;
 
 pub struct PgConn {
     tx: mpsc::Sender<(Job, Reply)>,
+    /// A transaction is open.
+    in_tx: std::cell::Cell<bool>,
+}
+
+/// Command of a batch that begins or ends (a part of) a transaction.
+#[derive(Clone, Copy, PartialEq)]
+enum TxCmd {
+    Begin,
+    Commit,
+    Rollback,
+    /// Back to a savepoint: what failed since then no longer counts.
+    RollbackTo,
+}
+
+impl Job {
+    fn tx_cmd(&self) -> Option<TxCmd> {
+        let Job::Batch(sql) = self else { return None };
+        match sql.trim() {
+            "BEGIN" => Some(TxCmd::Begin),
+            "COMMIT" => Some(TxCmd::Commit),
+            "ROLLBACK" => Some(TxCmd::Rollback),
+            s if s.starts_with("ROLLBACK TO") => Some(TxCmd::RollbackTo),
+            _ => None,
+        }
+    }
+}
+
+/// State of the transaction on the connection thread.
+#[derive(Clone, Copy, PartialEq)]
+enum TxState {
+    None,
+    Open,
+    /// A statement failed. PostgreSQL answers COMMIT with a silent rollback then.
+    Failed,
+    /// The connection broke: nothing of the transaction is left, the rest must not run on its own.
+    Lost,
+}
+
+/// The connection of the "postgres" thread.
+struct PgWorker {
+    url: String,
+    client: Option<postgres::Client>,
+    cache: HashMap<String, postgres::Statement>,
+    state: TxState,
+}
+
+impl PgWorker {
+    fn connected(&self) -> bool {
+        self.client.as_ref().is_some_and(|c| !c.is_closed())
+    }
+
+    fn reconnect(&mut self) -> Result<()> {
+        self.cache.clear();
+        let c = postgres::Client::connect(&self.url, postgres::NoTls).map_err(|e| Error::Sql(format!("PostgreSQL nicht erreichbar: {e}")))?;
+        tracing::warn!("Verbindung zu PostgreSQL wiederhergestellt");
+        self.client = Some(c);
+        Ok(())
+    }
+
+    /// A panic in the client must not end the thread, all of Layra would be without a database.
+    fn job(&mut self, job: &Job) -> Result<(Vec<Row>, u64)> {
+        let Some(client) = self.client.as_mut() else { return Err(Error::Sql("PostgreSQL-Verbindung getrennt".into())) };
+        let cache = &mut self.cache;
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pg_job(client, cache, job))).unwrap_or_else(|_| {
+            self.client = None;
+            Err(Error::Sql("Interner Fehler in der Datenbankverbindung".into()))
+        })
+    }
+
+    fn handle(&mut self, job: &Job) -> Result<(Vec<Row>, u64)> {
+        let cmd = job.tx_cmd();
+        if self.state != TxState::None && !self.connected() {
+            self.state = TxState::Lost;
+        }
+        if self.state == TxState::Lost {
+            if matches!(cmd, Some(TxCmd::Commit | TxCmd::Rollback)) {
+                self.state = TxState::None;
+            }
+            return match cmd {
+                Some(TxCmd::Rollback) => Ok((Vec::new(), 0)),
+                _ => Err(Error::Sql("Verbindung zu PostgreSQL unterbrochen, nichts gespeichert".into())),
+            };
+        }
+        if self.state == TxState::Failed && cmd == Some(TxCmd::Commit) {
+            self.state = TxState::None;
+            self.job(&Job::Batch("ROLLBACK".into()))?;
+            return Err(Error::Sql("Ein Teil ist fehlgeschlagen, nichts gespeichert".into()));
+        }
+        if !self.connected() {
+            self.reconnect()?;
+        }
+        let mut r = self.job(job);
+        if r.is_err() && !self.connected() && self.state == TxState::None && self.reconnect().is_ok() {
+            // the connection broke (e.g. PostgreSQL restarted): once more on a new one
+            r = self.job(job);
+        }
+        self.state = match cmd {
+            Some(TxCmd::Begin) if r.is_ok() => TxState::Open,
+            Some(TxCmd::Begin | TxCmd::Commit | TxCmd::Rollback) => TxState::None,
+            Some(TxCmd::RollbackTo) if r.is_ok() => TxState::Open,
+            _ if r.is_err() && self.state == TxState::Open => TxState::Failed,
+            _ => self.state,
+        };
+        r
+    }
 }
 
 impl PgConn {
@@ -657,7 +785,7 @@ impl PgConn {
         std::thread::Builder::new()
             .name("postgres".into())
             .spawn(move || {
-                let mut client = match postgres::Client::connect(&url, postgres::NoTls) {
+                let client = match postgres::Client::connect(&url, postgres::NoTls) {
                     Ok(c) => {
                         let _ = ready_tx.send(Ok(()));
                         c
@@ -667,55 +795,27 @@ impl PgConn {
                         return;
                     }
                 };
-                let mut cache: HashMap<String, postgres::Statement> = HashMap::new();
-                let mut in_tx = false;
+                let mut w = PgWorker { url, client: Some(client), cache: HashMap::new(), state: TxState::None };
                 for (job, reply) in rx {
-                    if client.is_closed() {
-                        // PostgreSQL was restarted: connect again
-                        match postgres::Client::connect(&url, postgres::NoTls) {
-                            Ok(c) => {
-                                tracing::warn!("Verbindung zu PostgreSQL wiederhergestellt");
-                                client = c;
-                                cache.clear();
-                                in_tx = false;
-                            }
-                            Err(e) => {
-                                let _ = reply.send(Err(Error::Sql(format!("PostgreSQL nicht erreichbar: {e}"))));
-                                continue;
-                            }
-                        }
-                    }
-                    let tx_cmd = match &job {
-                        Job::Batch(sql) => Some(sql.trim().to_ascii_uppercase()),
-                        Job::Run(..) => None,
-                    };
-                    let mut r = pg_job(&mut client, &mut cache, &job);
-                    if r.is_err() && client.is_closed() && !in_tx {
-                        // the connection broke (e.g. PostgreSQL restarted): once more on a new one
-                        if let Ok(c) = postgres::Client::connect(&url, postgres::NoTls) {
-                            tracing::warn!("Verbindung zu PostgreSQL wiederhergestellt");
-                            client = c;
-                            cache.clear();
-                            r = pg_job(&mut client, &mut cache, &job);
-                        }
-                    }
-                    match tx_cmd.as_deref() {
-                        Some("BEGIN") => in_tx = r.is_ok(),
-                        Some("COMMIT") | Some("ROLLBACK") => in_tx = false,
-                        _ => {}
-                    }
-                    let _ = reply.send(r);
+                    let _ = reply.send(w.handle(&job));
                 }
             })
             .map_err(|e| Error::Sql(e.to_string()))?;
         ready_rx.recv().map_err(|_| Error::Sql("PostgreSQL-Verbindung abgebrochen".into()))??;
-        Ok(Self { tx })
+        Ok(Self { tx, in_tx: std::cell::Cell::new(false) })
     }
 
     fn call(&self, job: Job) -> Result<(Vec<Row>, u64)> {
+        let cmd = job.tx_cmd();
         let (rtx, rrx) = mpsc::channel();
         self.tx.send((job, rtx)).map_err(|_| Error::Sql("PostgreSQL-Verbindung getrennt".into()))?;
-        rrx.recv().map_err(|_| Error::Sql("PostgreSQL-Verbindung getrennt".into()))?
+        let r = rrx.recv().map_err(|_| Error::Sql("PostgreSQL-Verbindung getrennt".into()))?;
+        match cmd {
+            Some(TxCmd::Begin) => self.in_tx.set(r.is_ok()),
+            Some(TxCmd::Commit | TxCmd::Rollback) => self.in_tx.set(false),
+            _ => {}
+        }
+        r
     }
 }
 
@@ -732,8 +832,8 @@ fn pg_job(client: &mut postgres::Client, cache: &mut HashMap<String, postgres::S
             let st = match cache.get(sql) {
                 Some(st) => st.clone(),
                 None => {
-                    let st = client.prepare(sql)?;
-                    if cache.len() > 500 {
+                    let st = client.prepare(&translate(sql))?;
+                    if cache.len() > 2000 {
                         cache.clear();
                     }
                     cache.insert(sql.clone(), st.clone());
@@ -819,6 +919,9 @@ impl postgres::types::ToSql for PgVal {
 /// NUMERIC in binary format (only needed for values bound to NUMERIC expressions).
 fn numeric_to_sql(f: f64, out: &mut bytes::BytesMut) -> std::result::Result<postgres::types::IsNull, BoxErr> {
     use bytes::BufMut;
+    if !f.is_finite() {
+        return Err("keine gültige Zahl".into());
+    }
     let neg = f < 0.0;
     let s = format!("{:.6}", f.abs());
     let (int, frac) = s.split_once('.').unwrap_or((&s, ""));
