@@ -25,6 +25,7 @@ mod ebay_switch;
 mod etsy;
 mod etsy_orders;
 mod etsy_products;
+mod file_body;
 mod filament_types;
 mod finance;
 mod guard;

@@ -420,10 +420,10 @@ impl Db {
 
 // ---------- HTTP ----------
 
-/// Token of the seller: (connection it was made for, token, until).
 /// Before a second try.
 const PAUSE: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 1500 });
 
+/// Token of the seller: (connection it was made for, token, until).
 static TOKEN: Mutex<Option<(String, String, Instant)>> = Mutex::new(None);
 /// Token of the app itself, for what is the same for every seller: (server and app, token, until).
 static APP_TOKEN: Mutex<Option<(String, String, Instant)>> = Mutex::new(None);
@@ -1280,8 +1280,6 @@ mod tests {
         assert_eq!(regulatory(&db, &EbaySettings { manufacturer: false, ..s }), None);
     }
 
-    /// Sandbox helper against a mock eBay: falls back to the old scopes, opts in, keeps an
-    /// existing return policy, creates the others and tries the next shipping service on error.
     /// The seller's token is made anew for another connection and after eBay refused it. Fewer rights
     /// are only tried when the connection lacks some.
     #[tokio::test]
@@ -1353,6 +1351,8 @@ mod tests {
         std::env::remove_var("LAYRA_EBAY_API");
     }
 
+    /// Sandbox helper against a mock eBay: falls back to the old scopes, opts in, keeps an
+    /// existing return policy, creates the others and tries the next shipping service on error.
     #[tokio::test]
     async fn sandbox_policies_with_mock_ebay() {
         use axum::{extract::Path, routing::{get, post}, Router};

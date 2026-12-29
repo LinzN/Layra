@@ -23,6 +23,8 @@ const SETTINGS_KEY: &str = "backup";
 const STATE_KEY: &str = "backup_state";
 /// Copy of the database on its way into the ZIP file.
 const TMP_DB: &str = ".layra-backup.tmp.db";
+/// Database out of a backup that is being restored.
+const RESTORE_DB: &str = ".layra-restore.tmp.db";
 /// After a failed run, try again after this long (or the interval, if shorter).
 const RETRY_SECS: i64 = 3600;
 /// Path of the database file, set once at start-up.
@@ -113,7 +115,7 @@ impl Db {
     /// a `layra.db` that works with either database.
     fn snapshot(&self, to: &Path) -> DbResult<()> {
         let _ = std::fs::remove_file(to);
-        write_private(to, b"").map_err(|e| format!("{} lässt sich nicht anlegen: {e}", to.display()))?;
+        private_file(to).map_err(|e| format!("{} lässt sich nicht anlegen: {e}", to.display()))?;
         let failed = |e: crate::sql::Error| format!("Datenbank-Kopie fehlgeschlagen: {e}");
         let copy = |c: &crate::sql::Conn| {
             if !c.is_postgres() {
@@ -245,14 +247,10 @@ Das Backup enthält Kundendaten und Zugangsdaten (z. B. eBay, E-Mail). Bitte sic
 /// A new file that other users of the machine can't read: it has customer data and logins.
 fn private_file(path: &Path) -> std::io::Result<std::fs::File> {
     let mut o = std::fs::OpenOptions::new();
-    o.write(true).create(true).truncate(true);
+    o.read(true).write(true).create(true).truncate(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o640);
     o.open(path)
-}
-
-fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    std::io::Write::write_all(&mut private_file(path)?, data)
 }
 
 /// Files of a backup that never got finished, because Layra was stopped meanwhile.
@@ -322,26 +320,27 @@ fn webdav_file(s: &BackupSettings, name: &str) -> String {
     format!("{}/{name}", s.webdav_url.trim().trim_end_matches('/'))
 }
 
-fn client() -> reqwest::Client {
-    reqwest::Client::builder().timeout(Duration::from_secs(600)).connect_timeout(Duration::from_secs(10)).build().unwrap_or_default()
+/// Ten minutes, and more if there is so much to send that a slow line takes longer.
+fn client(size: u64) -> reqwest::Client {
+    let time = Duration::from_secs(600 + size / 200_000);
+    reqwest::Client::builder().timeout(time).connect_timeout(Duration::from_secs(10)).build().unwrap_or_default()
 }
 
 /// Copies a backup to the WebDAV folder and deletes the pruned ones there.
 async fn upload(s: &BackupSettings, file: &Path, name: &str, pruned: &[String]) -> Result<(), String> {
-    let file = file.to_path_buf();
-    let body = tokio::task::spawn_blocking(move || std::fs::read(file)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
-    let body = bytes::Bytes::from(body);
-    let c = client();
-    let put = |body: bytes::Bytes| {
-        c.put(webdav_file(s, name)).basic_auth(&s.webdav_user, Some(&s.webdav_password)).body(body).send()
+    let c = client(file.metadata().map_err(|e| e.to_string())?.len());
+    let put = || async {
+        let body = crate::file_body::FileBody::open(file).map_err(|e| e.to_string())?;
+        let r = c.put(webdav_file(s, name)).basic_auth(&s.webdav_user, Some(&s.webdav_password)).body(reqwest::Body::wrap(body)).send().await;
+        r.map_err(|e| format!("WebDAV nicht erreichbar: {e}"))
     };
-    let mut r = put(body.clone()).await.map_err(|e| format!("WebDAV nicht erreichbar: {e}"))?;
+    let mut r = put().await?;
     if matches!(r.status().as_u16(), 404 | 409) {
         // folder missing: create it once
         let dir = s.webdav_url.trim().trim_end_matches('/').to_string() + "/";
         let m = reqwest::Method::from_bytes(b"MKCOL").expect("method");
         let _ = c.request(m, dir).basic_auth(&s.webdav_user, Some(&s.webdav_password)).send().await;
-        r = put(body).await.map_err(|e| format!("WebDAV nicht erreichbar: {e}"))?;
+        r = put().await?;
     }
     match r.status().as_u16() {
         200..=299 => {}
@@ -361,6 +360,8 @@ pub async fn run(db: Arc<Db>, kind: &'static str) -> Result<BackupFile, String> 
     state.last_attempt = crate::db::now();
     let d2 = db.clone();
     let made = tokio::task::spawn_blocking(move || {
+        // left from a restore that was cut off
+        let _ = std::fs::remove_file(dir(&d2.backup_settings()).join(RESTORE_DB));
         let f = create(&d2, kind)?;
         let pruned = prune(&d2.backup_settings());
         Ok::<_, String>((f, pruned))
@@ -414,20 +415,56 @@ pub async fn test_webdav(s: &BackupSettings) -> Result<(), String> {
     r
 }
 
+/// Keeps an uploaded backup in the backup folder until it is restored. The file has no name, so it is
+/// gone with its last user, also if Layra is stopped meanwhile.
+pub async fn receive(db: &Db, mut body: axum::body::Body) -> Result<std::fs::File, String> {
+    use axum::body::HttpBody;
+    use std::io::Write;
+    let folder = dir(&db.backup_settings());
+    let (to, mut pieces) = tokio::sync::mpsc::channel::<bytes::Bytes>(4);
+    let file = tokio::task::spawn_blocking(move || {
+        std::fs::create_dir_all(&folder)?;
+        let path = folder.join(format!(".{PREFIX}{}.part", chrono::Utc::now().timestamp_micros()));
+        let mut file = private_file(&path)?;
+        let _ = std::fs::remove_file(&path);
+        while let Some(p) = pieces.blocking_recv() {
+            file.write_all(&p)?;
+        }
+        Ok::<_, std::io::Error>(file)
+    });
+    let mut broken = None;
+    while let Some(piece) = std::future::poll_fn(|cx| std::pin::Pin::new(&mut body).poll_frame(cx)).await {
+        let sent = match piece.map(|p| p.into_data()) {
+            Ok(Ok(p)) => to.send(p).await.is_ok(),
+            Ok(Err(_)) => true,
+            Err(e) => {
+                broken = Some(format!("Das Backup kam nicht ganz an: {e}"));
+                false
+            }
+        };
+        if !sent {
+            break; // else the file could not be written, and says why
+        }
+    }
+    drop(to);
+    let file = file.await.map_err(|e| e.to_string())?.map_err(|e| format!("Das Backup lässt sich nicht ablegen: {e}"))?;
+    broken.map_or(Ok(file), Err)
+}
+
 /// Restores a backup ZIP. Makes a backup of the current state first and returns its name.
 /// Backup settings and status of this server are kept.
-pub async fn restore(db: Arc<Db>, zip: Vec<u8>) -> Result<String, String> {
-    let data = crate::zip::read(&zip, "layra.db")?
-        .ok_or("In der ZIP-Datei fehlt layra.db. Ist das ein Layra-Backup?")?;
-    drop(zip);
+pub async fn restore(db: Arc<Db>, zip: impl std::io::Read + std::io::Seek + Send + 'static) -> Result<String, String> {
     let _guard = RUNNING.lock().await;
     tokio::task::spawn_blocking(move || {
         let s = db.backup_settings();
         let d = dir(&s);
         std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
-        let tmp = d.join(".layra-restore.tmp.db");
-        write_private(&tmp, &data).map_err(|e| e.to_string())?;
+        let tmp = d.join(RESTORE_DB);
         let r = (|| {
+            let to = private_file(&tmp).map_err(|e| e.to_string())?;
+            if !crate::zip::unpack(zip, "layra.db", to)? {
+                return Err("In der ZIP-Datei fehlt layra.db. Ist das ein Layra-Backup?".into());
+            }
             check(&tmp)?;
             let safety = create(&db, "vor-wiederherstellung")?;
             let state = db.backup_state();
@@ -653,7 +690,7 @@ mod tests {
         // left over from a crash
         let folder = dir.join("backups");
         std::fs::create_dir_all(&folder).unwrap();
-        for f in [".layra-backup-20261201-010000.zip.part", ".layra-backup.tmp.db-journal", ".anderes"] {
+        for f in [".layra-backup-20261201-010000.zip.part", ".layra-backup.tmp.db-journal", RESTORE_DB, ".anderes"] {
             std::fs::write(folder.join(f), b"x").unwrap();
         }
         let file = run(db.clone(), "manuell").await.unwrap();
@@ -684,7 +721,9 @@ mod tests {
         db.save_backup_settings(&s2).unwrap();
         // the buyer closes the eBay account after the backup
         db.add_deleted_ebay_orders(vec![("1-1".into(), crate::db::now())]).unwrap();
-        let safety = restore(db.clone(), zip).await.unwrap();
+        let upload = || axum::body::Body::new(crate::file_body::FileBody::open(&folder.join(&file.name)).unwrap());
+        let safety = restore(db.clone(), receive(&db, upload()).await.unwrap()).await.unwrap();
+        assert!(std::fs::read_dir(&folder).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with(".layra")));
         assert!(safety.contains("vor-wiederherstellung"));
         assert_eq!(db.setting("test").as_deref(), Some("vorher"));
         assert_eq!((db.order(sold).unwrap().unwrap().customer_name.as_str(), db.ebay_order_for(sold).unwrap().buyer.as_str()), ("", ""), "the buyer's data stay deleted");
@@ -702,10 +741,13 @@ mod tests {
         assert_eq!(list(&s).len(), 3);
 
         // garbage is refused, nothing changes
-        assert!(restore(db.clone(), b"kein zip".to_vec()).await.is_err());
-        let mut z = crate::zip::Writer::new(chrono::Local::now().naive_local());
-        z.add("layra.db", b"keine datenbank").unwrap();
-        assert!(restore(db.clone(), z.finish()).await.is_err());
+        assert!(restore(db.clone(), std::io::Cursor::new(b"kein zip")).await.is_err());
+        for (name, why) in [("layra.db", "keine gültige Datenbank"), ("anderes.db", "fehlt layra.db")] {
+            let mut z = crate::zip::Writer::new(chrono::Local::now().naive_local());
+            z.add(name, b"keine datenbank").unwrap();
+            let e = restore(db.clone(), std::io::Cursor::new(z.finish())).await.unwrap_err();
+            assert!(e.contains(why), "{e}");
+        }
         assert_eq!(db.invoices().unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }

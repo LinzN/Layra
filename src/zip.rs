@@ -216,31 +216,105 @@ fn central(zip: &[u8]) -> Result<Vec<Entry>, String> {
     }
     let lowest = zip.len().saturating_sub(22 + 65535);
     let end = (lowest..=zip.len() - 22).rev().find(|&i| u32_at(zip, i).ok() == Some(END)).ok_or_else(bad)?;
-    let n = u16_at(zip, end + 10)? as usize;
-    let mut p = u32_at(zip, end + 16)? as usize;
+    entries(zip, u32_at(zip, end + 16)? as usize, u16_at(zip, end + 10)? as usize)
+}
+
+/// The list of contents: `n` files, from byte `p` on.
+fn entries(list: &[u8], mut p: usize, n: usize) -> Result<Vec<Entry>, String> {
+    let bad = || "Keine gültige ZIP-Datei".to_string();
     let mut out = Vec::with_capacity(n);
     for _ in 0..n {
-        if u32_at(zip, p)? != CENTRAL {
+        if u32_at(list, p)? != CENTRAL {
             return Err(bad());
         }
-        let name_len = u16_at(zip, p + 28)? as usize;
-        let extra = u16_at(zip, p + 30)? as usize;
-        let comment = u16_at(zip, p + 32)? as usize;
-        let name = zip.get(p + 46..p + 46 + name_len).ok_or_else(bad)?;
+        let name_len = u16_at(list, p + 28)? as usize;
+        let extra = u16_at(list, p + 30)? as usize;
+        let comment = u16_at(list, p + 32)? as usize;
+        let name = list.get(p + 46..p + 46 + name_len).ok_or_else(bad)?;
         out.push(Entry {
             name: String::from_utf8_lossy(name).into_owned(),
-            method: u16_at(zip, p + 10)?,
-            crc: u32_at(zip, p + 16)?,
-            csize: u32_at(zip, p + 20)?,
-            size: u32_at(zip, p + 24)?,
-            offset: u32_at(zip, p + 42)?,
+            method: u16_at(list, p + 10)?,
+            crc: u32_at(list, p + 16)?,
+            csize: u32_at(list, p + 20)?,
+            size: u32_at(list, p + 24)?,
+            offset: u32_at(list, p + 42)?,
         });
         p += 46 + name_len + extra + comment;
     }
     Ok(out)
 }
 
+/// Unpacks one file of an archive without ever having all of it in memory. False if the archive has
+/// no such file.
+pub fn unpack(mut zip: impl Read + Seek, name: &str, mut to: impl Write) -> Result<bool, String> {
+    use miniz_oxide::inflate::stream::{inflate, InflateState};
+    use miniz_oxide::{DataFormat, MZFlush, MZStatus};
+    let not_one = |_| "Keine gültige ZIP-Datei".to_string();
+    let len = zip.seek(SeekFrom::End(0)).map_err(io)?;
+    let tail_at = len.saturating_sub(22 + 65535);
+    let mut tail = Vec::new();
+    zip.seek(SeekFrom::Start(tail_at)).map_err(io)?;
+    zip.read_to_end(&mut tail).map_err(io)?;
+    let end = (0..tail.len().saturating_sub(21)).rev().find(|&i| u32_at(&tail, i) == Ok(END)).ok_or(()).map_err(not_one)?;
+    let start = u32_at(&tail, end + 16)? as u64;
+    let mut list = vec![0; (tail_at + end as u64).checked_sub(start).ok_or(()).map_err(not_one)? as usize];
+    zip.seek(SeekFrom::Start(start)).map_err(io)?;
+    zip.read_exact(&mut list).map_err(io)?;
+    let Some(e) = entries(&list, 0, u16_at(&tail, end + 10)? as usize)?.into_iter().find(|e| e.name == name) else { return Ok(false) };
+
+    let bad = || format!("{name} im ZIP ist beschädigt");
+    let mut head = [0; 30];
+    zip.seek(SeekFrom::Start(e.offset.into())).map_err(io)?;
+    zip.read_exact(&mut head).map_err(|_| bad())?;
+    if u32_at(&head, 0)? != LOCAL {
+        return Err(bad());
+    }
+    zip.seek_relative(u16_at(&head, 26)? as i64 + u16_at(&head, 28)? as i64).map_err(io)?;
+    let mut packed = zip.take(e.csize.into());
+    let (mut crc, mut size) = (0, 0u64);
+    let mut keep = |data: &[u8]| {
+        crc = crc_on(crc, data);
+        size += data.len() as u64;
+        if size > e.size.into() { Err(bad()) } else { to.write_all(data).map_err(io) }
+    };
+    let (mut input, mut output) = (vec![0u8; 1 << 17], vec![0u8; 1 << 17]);
+    match e.method {
+        0 => loop {
+            let n = packed.read(&mut input).map_err(io)?;
+            if n == 0 {
+                break;
+            }
+            keep(&input[..n])?;
+        },
+        8 => {
+            let mut state = InflateState::new_boxed(DataFormat::Raw);
+            // what of the input is not unpacked yet
+            let mut rest = 0..0;
+            loop {
+                if rest.is_empty() {
+                    rest = 0..packed.read(&mut input).map_err(io)?;
+                }
+                let r = inflate(&mut state, &input[rest.clone()], &mut output, MZFlush::None);
+                rest.start += r.bytes_consumed;
+                keep(&output[..r.bytes_written])?;
+                match r.status {
+                    Ok(MZStatus::StreamEnd) => break,
+                    Ok(_) if r.bytes_consumed + r.bytes_written > 0 => {}
+                    _ => return Err(bad()),
+                }
+            }
+        }
+        m => return Err(format!("{name}: ZIP-Komprimierung {m} wird nicht unterstützt")),
+    }
+    if size != u64::from(e.size) || crc != e.crc {
+        return Err(bad());
+    }
+    to.flush().map_err(io)?;
+    Ok(true)
+}
+
 /// Content of one file, `None` if the archive has no such file.
+#[cfg(test)]
 pub fn read(zip: &[u8], name: &str) -> Result<Option<Vec<u8>>, String> {
     central(zip)?.into_iter().find(|e| e.name == name).map(|e| extract(zip, &e)).transpose()
 }
@@ -315,9 +389,19 @@ mod tests {
         assert_eq!(read(&z, "layra.db").unwrap().unwrap(), big.as_bytes());
         assert_eq!(read(&z, "rechnungen/2026/Rechnung-PL-2026-0001.pdf").unwrap().unwrap(), b"%PDF-1.4 x");
         assert_eq!(read(&z, "fehlt").unwrap(), None);
+        let piecewise = |z: &[u8], name: &str| {
+            let mut out = Vec::new();
+            unpack(Cursor::new(z), name, &mut out).map(|there| there.then_some(out))
+        };
+        assert_eq!(piecewise(&z, "layra.db").unwrap().unwrap(), big.as_bytes());
+        assert_eq!(piecewise(&z, "rechnungen/2026/Rechnung-PL-2026-0001.pdf").unwrap().unwrap(), b"%PDF-1.4 x", "not packed");
+        assert_eq!(piecewise(&z, "fehlt").unwrap(), None);
+        for no_zip in [&b""[..], b"kein zip", &[0; 40], &z[..z.len() - 1], &z[100..]] {
+            assert!(piecewise(no_zip, "layra.db").is_err());
+        }
         let mut broken = z.clone();
         broken[40] ^= 0xff;
-        assert!(read(&broken, "layra.db").is_err());
+        assert!(read(&broken, "layra.db").is_err() && piecewise(&broken, "layra.db").is_err());
         assert!(names(b"kein zip").is_err());
 
         // limited reader: one file, all files together, and a wrong size in the directory
@@ -348,6 +432,7 @@ mod tests {
         assert!(z.len() < 1_000_000, "{}", z.len());
         for (name, want) in [("vorher", &b"x"[..]), ("lang", &long), ("leer", b""), ("nachher", big.as_bytes())] {
             assert!(read(&z, name).unwrap().unwrap() == want, "{name}");
+            assert!(piecewise(&z, name).unwrap().unwrap() == want, "{name}");
         }
         // Python's / Info-ZIP's unzip can read it as well
         if let Ok(p) = std::env::var("LAYRA_SAMPLE_ZIP") {

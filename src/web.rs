@@ -2255,8 +2255,6 @@ async fn list_products(State(st): State<AppState>) -> ApiResult<Value> {
     Ok(Json(json!({ "products": products, "ebay_connected": s.connected(), "ebay_missing": s.missing(), "etsy_connected": es.connected(), "etsy_missing": es.missing() })))
 }
 
-/// Pushes an article to eBay if it is (or was) listed there. Returns the error, if any:
-/// saving the article itself has worked.
 /// `?later=true`: more changes of the same article follow. The last one brings eBay and Etsy up to
 /// date with all of them, and should it never come, the next look at eBay does.
 #[derive(Default, Deserialize)]
@@ -2274,6 +2272,8 @@ impl Push {
     }
 }
 
+/// Pushes an article to eBay if it is (or was) listed there. Returns the error, if any:
+/// saving the article itself has worked.
 async fn sync_if_listed(db: &Db, id: i64) -> Option<String> {
     if let Err(e) = db.ebay_waits(id) {
         return Some(e);
@@ -3283,14 +3283,13 @@ fn backup_path(db: &Db, name: &str) -> Result<std::path::PathBuf, ApiError> {
 }
 
 async fn download_backup(State(st): State<AppState>, _: Confirmed, Path(name): Path<String>) -> Result<Response, ApiError> {
-    let p = backup_path(&st.db, &name)?;
-    let data = tokio::task::spawn_blocking(move || std::fs::read(p)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+    let file = crate::file_body::FileBody::open(&backup_path(&st.db, &name)?).map_err(|e| e.to_string())?;
     Ok((
         [
             (header::CONTENT_TYPE, "application/zip".to_string()),
             (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\"")),
         ],
-        data,
+        axum::body::Body::new(file),
     )
         .into_response())
 }
@@ -3303,14 +3302,14 @@ async fn delete_backup(State(st): State<AppState>, _: Confirmed, Path(name): Pat
 
 /// Only for a `Person`: the backup brings its own users along.
 async fn restore_backup_file(State(st): State<AppState>, _: Person, _: Confirmed, Path(name): Path<String>) -> ApiResult<Value> {
-    let p = backup_path(&st.db, &name)?;
-    let data = tokio::task::spawn_blocking(move || std::fs::read(p)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
-    let safety = crate::backup::restore(st.db.clone(), data).await?;
+    let zip = std::fs::File::open(backup_path(&st.db, &name)?).map_err(|e| e.to_string())?;
+    let safety = crate::backup::restore(st.db.clone(), zip).await?;
     Ok(Json(json!({ "ok": true, "safety": safety })))
 }
 
-async fn restore_backup_upload(State(st): State<AppState>, _: Person, _: Confirmed, body: axum::body::Bytes) -> ApiResult<Value> {
-    let safety = crate::backup::restore(st.db.clone(), body.to_vec()).await?;
+async fn restore_backup_upload(State(st): State<AppState>, _: Person, _: Confirmed, req: Request) -> ApiResult<Value> {
+    let zip = crate::backup::receive(&st.db, axum::RequestExt::into_limited_body(req)).await?;
+    let safety = crate::backup::restore(st.db.clone(), zip).await?;
     Ok(Json(json!({ "ok": true, "safety": safety })))
 }
 

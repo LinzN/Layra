@@ -1302,7 +1302,7 @@ dependencies = [
 
 [[package]]
 name = "layra"
-version = "2.96.4"
+version = "2.96.5"
 dependencies = [
  "argon2",
  "axum",
@@ -1312,6 +1312,7 @@ dependencies = [
  "getrandom 0.3.4",
  "hayro",
  "hayro-write",
+ "http-body",
  "lettre",
  "mail-parser",
  "miniz_oxide 0.9.1",

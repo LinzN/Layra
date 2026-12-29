@@ -372,7 +372,7 @@ mod tests {
         assert_eq!(db.invoice(inv).unwrap().unwrap().number.len(), "RE-20261225-48213".len());
 
         // and the backup brings everything back
-        let zip = std::fs::read(dir.join(&r.backup)).unwrap();
+        let zip = std::fs::File::open(dir.join(&r.backup)).unwrap();
         crate::backup::restore(db.clone(), zip).await.unwrap();
         assert_eq!((count(&db, "jobs"), count(&db, "spools"), count(&db, "products")), (2, 1, 1));
         assert_eq!(db.orders().unwrap()[0].customer_name, "Erika Muster");
