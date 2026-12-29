@@ -7,8 +7,10 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::json;
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const PAUSE: Duration = if cfg!(test) { Duration::from_millis(10) } else { Duration::from_secs(10) };
@@ -55,6 +57,32 @@ pub async fn finish(at_most: Duration) {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+/// Does something after the answer to a request, like sending a mail.
+pub fn go(work: impl Future<Output = ()> + Send + 'static) {
+    let busy = Busy::new();
+    tokio::spawn(async move {
+        let _busy = busy;
+        work.await
+    });
+}
+
+static RUNNING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Holds a piece of work that must not run twice at the same time.
+pub struct Once(String);
+
+impl Drop for Once {
+    fn drop(&mut self) {
+        RUNNING.lock().unwrap_or_else(|p| p.into_inner()).remove(&self.0);
+    }
+}
+
+/// None if this is under way already, as after a second click on "Senden".
+pub fn once(what: String) -> Option<Once> {
+    let new = RUNNING.lock().unwrap_or_else(|p| p.into_inner()).insert(what.clone());
+    new.then(|| Once(what))
 }
 
 /// Starts a task that runs as long as Layra does. If it crashes, it is started again after a pause,
@@ -121,6 +149,14 @@ mod tests {
         });
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(runs.load(Ordering::SeqCst), 3, "and is done after the third run");
+    }
+
+    #[test]
+    fn a_second_click_does_nothing() {
+        let first = once("Angebot 7".into());
+        assert!(first.is_some() && once("Angebot 7".into()).is_none() && once("Angebot 8".into()).is_some());
+        drop(first);
+        assert!(once("Angebot 7".into()).is_some());
     }
 
     #[tokio::test]

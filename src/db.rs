@@ -1463,6 +1463,12 @@ impl Db {
 
     // ---------- jobs ----------
 
+    /// Printers with a print that is not over.
+    pub fn printing(&self) -> DbResult<Vec<String>> {
+        let rows = self.c().query_all("SELECT DISTINCT printer FROM jobs WHERE status = 'running'", []).map_err(err)?;
+        rows.iter().map(|r| r.get(0)).collect::<Result<_, _>>().map_err(err)
+    }
+
     pub fn running_job(&self, printer: &str) -> DbResult<Option<Job>> {
         self.c()
             .query_row(

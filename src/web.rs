@@ -3503,6 +3503,8 @@ struct ShopRequest {
     message: String,
     item: ShopItem,
     discount_code: String,
+    /// Handed over later, as Layra was not reachable: the shop has written to the customer already.
+    confirmed: bool,
 }
 
 fn bad(msg: impl Into<String>) -> ApiError {
@@ -3628,80 +3630,93 @@ async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResul
         status: None,
         note,
     };
-    let id = st.db.create_request(&order, "shop", &r.reference, &r.message, &r.language)?;
-    let [x, y, z] = r.item.estimate.size_mm;
-    let item_id = st.db.add_item(
-        id,
-        &ItemInput {
-            job_id: None,
-            description: format!(
-                "3D-Druck: {}\n{}, {}, Qualität {}\nca. {} × {} × {} mm",
-                print_name(&file_name),
-                material,
-                color,
-                quality,
-                x.round(),
-                y.round(),
-                z.round()
-            ),
-            quantity: Some(qty as f64),
-            unit_price: estimate.price_per_piece,
-            cost: estimate.cost_per_piece,
-        },
-    )?;
-    // how the price came about, for the owner only
-    if let Some(c) = estimate.calc.clone() {
-        let _ = st.db.save_item_calc(item_id, c);
-    }
-    // the quote needs the shipping, the owner can choose another method
-    if let Some(m) = st.db.method_for(&request_load(&r.item.estimate, &estimate)) {
-        st.db.set_order_shipping_item(id, m.id)?;
-    }
-    if let Some((name, ct, bytes)) = &file {
-        st.db.add_file(id, name, ct, bytes)?;
-    }
-    if let Some((name, bytes)) = &recolored {
-        st.db.add_file(id, name, "model/3mf", bytes)?;
-    }
-    // discount code: a code that does not fit (any more) does not stop the request
-    let mut discount: Option<crate::discounts::DiscountCode> = None;
-    let mut discount_error: Option<Value> = None;
-    if !r.discount_code.trim().is_empty() {
-        let code = crate::discounts::normalize(&r.discount_code);
-        match st.db.check_discount(&code, Some(st.db.discountable_total(id)?), Some(id)) {
-            Ok(_) => discount = st.db.apply_discount(id, &code).ok().flatten(),
-            Err(rej) => {
-                let o = st.db.order(id)?.ok_or_else(|| "Auftrag nicht gefunden".to_string())?;
-                let note = format!("{}\nRabattcode {code} nicht angewendet: {}", o.note, rej.message);
-                st.db.update_order(
-                    id,
-                    &OrderInput {
-                        title: o.title.clone(),
-                        customer_name: o.customer_name.clone(),
-                        customer_address: o.customer_address.clone(),
-                        customer_email: o.customer_email.clone(),
-                        status: Some(o.status.clone()),
-                        note,
-                    },
-                )?;
-                discount_error = Some(json!({ "code": code, "reason": rej.reason, "message": rej.message }));
+    // the whole order or nothing, and not twice if the shop did not get the answer the first time
+    let made = st.db.atomic(|| -> Result<_, ApiError> {
+        if let Some(o) = st.db.shop_order(&r.reference)?.filter(|o| o.customer_email.eq_ignore_ascii_case(&r.customer.email)) {
+            return Ok(Err(o));
+        }
+        let id = st.db.create_request(&order, "shop", &r.reference, &r.message, &r.language)?;
+        let [x, y, z] = r.item.estimate.size_mm;
+        let item_id = st.db.add_item(
+            id,
+            &ItemInput {
+                job_id: None,
+                description: format!(
+                    "3D-Druck: {}\n{}, {}, Qualität {}\nca. {} × {} × {} mm",
+                    print_name(&file_name),
+                    material,
+                    color,
+                    quality,
+                    x.round(),
+                    y.round(),
+                    z.round()
+                ),
+                quantity: Some(qty as f64),
+                unit_price: estimate.price_per_piece,
+                cost: estimate.cost_per_piece,
+            },
+        )?;
+        // how the price came about, for the owner only
+        if let Some(c) = estimate.calc.clone() {
+            st.db.save_item_calc(item_id, c)?;
+        }
+        // the quote needs the shipping, the owner can choose another method
+        if let Some(m) = st.db.method_for(&request_load(&r.item.estimate, &estimate)) {
+            st.db.set_order_shipping_item(id, m.id)?;
+        }
+        if let Some((name, ct, bytes)) = &file {
+            st.db.add_file(id, name, ct, bytes)?;
+        }
+        if let Some((name, bytes)) = &recolored {
+            st.db.add_file(id, name, "model/3mf", bytes)?;
+        }
+        // discount code: a code that does not fit (any more) does not stop the request
+        let mut discount: Option<crate::discounts::DiscountCode> = None;
+        let mut discount_error: Option<Value> = None;
+        if !r.discount_code.trim().is_empty() {
+            let code = crate::discounts::normalize(&r.discount_code);
+            match st.db.check_discount(&code, Some(st.db.discountable_total(id)?), Some(id)) {
+                Ok(_) => discount = st.db.apply_discount(id, &code).ok().flatten(),
+                Err(rej) => {
+                    let o = st.db.order(id)?.ok_or_else(|| "Auftrag nicht gefunden".to_string())?;
+                    let note = format!("{}\nRabattcode {code} nicht angewendet: {}", o.note, rej.message);
+                    st.db.update_order(id, &OrderInput { status: Some(o.status), note, ..order.clone() })?;
+                    discount_error = Some(json!({ "code": code, "reason": rej.reason, "message": rej.message }));
+                }
             }
         }
-    }
+        Ok(Ok((id, discount, discount_error)))
+    })?;
+    let (id, discount, discount_error) = match made {
+        Ok(new) => new,
+        Err(o) => {
+            return Ok(Json(json!({
+                "order_id": o.id,
+                "number": crate::orders::order_number(o.id),
+                "status": o.status,
+                "estimate": estimate,
+                "mail": { "customer": true, "owner": true },
+                "discount": null,
+                "discount_error": null,
+                "known": true,
+            })))
+        }
+    };
 
     // mails in the background, the shop does not wait for the SMTP server
     let mail = st.db.mail_settings();
-    let send_customer = mail.configured() && mail.confirm_requests;
-    let send_owner = mail.configured() && mail.notify_owner;
     let ebay = st.db.ebay_settings();
     let auto_ebay = ebay.auto == crate::ebay::AUTO_REQUEST && ebay.ready() && estimate.fits;
+    // the shop has confirmed a late one itself, but does not know the link to eBay
+    let send_customer = mail.configured() && mail.confirm_requests && (!r.confirmed || auto_ebay);
+    let send_owner = mail.configured() && mail.notify_owner;
     if send_customer || send_owner || auto_ebay {
         let db = st.db.clone();
         let est = estimate.clone();
         let disc = discount.clone();
         let (material, quality, file_name) = (material.clone(), quality.clone(), file_name.clone());
         let stl = file.clone();
-        tokio::spawn(async move {
+        crate::tasks::go(async move {
             let Ok(Some(o)) = db.order(id) else { return };
             let company = db.company();
             let info = crate::mail::RequestInfo {
@@ -3767,7 +3782,7 @@ async fn shop_article_request(State(st): State<AppState>, Json(r): Json<crate::a
     if new {
         // in the background, the shop does not wait for the mail server
         let db = st.db.clone();
-        tokio::spawn(async move { crate::article_requests::notify(&db, &r, send_customer, send_owner).await });
+        crate::tasks::go(async move { crate::article_requests::notify(&db, &r, send_customer, send_owner).await });
     }
     Ok(Json(json!({ "ok": true, "mail": { "customer": send_customer, "owner": send_owner } })))
 }
@@ -3808,8 +3823,13 @@ const STATUS_TEXT: &[(&str, &str, &str)] = &[
 
 async fn shop_request_status(State(st): State<AppState>, Path(number): Path<String>, Query(q): Query<StatusQuery>) -> ApiResult<Value> {
     let not_found = || ApiError(StatusCode::NOT_FOUND, "Anfrage nicht gefunden".into());
-    let id: i64 = crate::orders::parse_order_number(&number).ok_or_else(not_found)?;
-    let o = st.db.order(id)?.ok_or_else(not_found)?;
+    // the customer of a late request has only got the number of the shop
+    let o = match crate::orders::parse_order_number(&number) {
+        Some(id) => st.db.order(id)?,
+        None => st.db.shop_order(&number)?,
+    };
+    let o = o.ok_or_else(not_found)?;
+    let id = o.id;
     if q.email.trim().is_empty() || !o.customer_email.trim().eq_ignore_ascii_case(q.email.trim()) {
         return Err(not_found());
     }
@@ -4449,6 +4469,57 @@ mod prints_tests {
         put(&db, three, &[f, g], PrintsAs::Link).unwrap();
         let i = &db.items(three).unwrap()[0];
         assert!(i.unit_price == 30.0 && (i.cost - cost(f) - cost(g)).abs() < 0.01, "{i:?}");
+    }
+}
+
+#[cfg(test)]
+mod http_tests {
+    use super::*;
+
+    /// All of Layra behind a real address.
+    async fn serve(db: &Arc<Db>) -> String {
+        let st = AppState { db: db.clone(), live: Default::default(), meters_changed: Default::default(), proxies: Default::default() };
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, router(st).into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap() });
+        url
+    }
+
+    #[tokio::test]
+    async fn a_shop_request_becomes_one_order() {
+        let db = Arc::new(Db::open_memory());
+        let url = serve(&db).await;
+        let (_, token) = db.create_api_token("Shop", "shop").unwrap();
+        let http = reqwest::Client::new();
+        let send = |reference: &str, code: &str| {
+            let data = json!({
+                "reference": reference, "language": "de", "customer": { "name": "Max Muster", "email": "max@example.org" }, "discount_code": code, "confirmed": true,
+                "item": { "file_name": "halter.stl", "material": "PLA", "color": "Rot", "quality": "standard", "quantity": 2, "volume_mm3": 20000.0, "area_mm2": 9000.0, "size_mm": [40, 30, 20] },
+            });
+            let form = reqwest::multipart::Form::new().text("data", data.to_string()).part("stl", reqwest::multipart::Part::bytes(b"solid x".to_vec()).file_name("halter.stl"));
+            let r = http.post(format!("{url}/api/shop/requests")).bearer_auth(&token).multipart(form).send();
+            async move { r.await.unwrap().json::<Value>().await.unwrap() }
+        };
+        let first = send("PL-20261229-ABCDE", "WEG").await;
+        assert_eq!(first["discount_error"]["code"], "WEG", "{first}");
+        let again = send("PL-20261229-ABCDE", "WEG").await;
+        assert_eq!((&again["order_id"], &again["known"]), (&first["order_id"], &json!(true)), "the answer to the first one was lost");
+        let id = first["order_id"].as_i64().unwrap();
+        let o = db.order(id).unwrap().unwrap();
+        assert!(o.note.contains("Rabattcode WEG nicht angewendet"), "{}", o.note);
+        assert_eq!((db.orders().unwrap().len(), db.files(id).unwrap().len(), db.items(id).unwrap()[0].quantity), (1, 1, 2.0));
+        assert_ne!(send("PL-20261229-FGHIJ", "").await["order_id"], first["order_id"]);
+
+        // the customer of a late request only knows the number of the shop
+        let status = |number: &str, email: &str| {
+            let r = http.get(format!("{url}/api/shop/requests/{number}?email={email}")).bearer_auth(&token).send();
+            async move { let r = r.await.unwrap(); (r.status().as_u16(), r.json::<Value>().await.unwrap()) }
+        };
+        let (code, v) = status("PL-20261229-ABCDE", "max@example.org").await;
+        assert_eq!((code, &v["number"]), (200, &first["number"]));
+        assert_eq!(status("PL-20261229-ABCDE", "other@example.org").await.0, 404);
+        assert_eq!(status("PL-20261229-XXXXX", "max@example.org").await.0, 404);
+        assert_eq!(http.get(format!("{url}/api/orders")).bearer_auth(&token).send().await.unwrap().status(), 403, "the shop sees no orders");
     }
 }
 

@@ -390,6 +390,8 @@ pub struct InvoiceInput {
     pub paid: bool,
     /// Send it to the customer by mail.
     pub mail: bool,
+    /// The order has an invoice, this one comes on top.
+    pub again: bool,
 }
 
 /// A catalog article (shop product or service) with a fixed price.
@@ -658,6 +660,26 @@ impl Db {
             .map_err(err)?;
         let rows = st.query_map([], row_order).map_err(err)?;
         rows.collect::<Result<_, _>>().map_err(err)
+    }
+
+    /// Orders there is still something to do for.
+    pub fn open_orders(&self) -> DbResult<Vec<Order>> {
+        let rows = self
+            .c()
+            .query_all(&format!("SELECT {ORDER_COLS} FROM orders WHERE status NOT IN ('abgerechnet', 'storniert') ORDER BY CASE status WHEN 'anfrage' THEN 0 ELSE 1 END, created DESC, id DESC"), [])
+            .map_err(err)?;
+        rows.iter().map(row_order).collect::<Result<_, _>>().map_err(err)
+    }
+
+    /// The order made from the request the shop sent under this number.
+    pub fn shop_order(&self, reference: &str) -> DbResult<Option<Order>> {
+        if reference.trim().is_empty() {
+            return Ok(None);
+        }
+        self.c()
+            .query_row(&format!("SELECT {ORDER_COLS} FROM orders WHERE source = 'shop' AND reference = ?1 ORDER BY created DESC LIMIT 1"), params![reference.trim()], row_order)
+            .optional()
+            .map_err(err)
     }
 
     pub fn order(&self, id: i64) -> DbResult<Option<Order>> {

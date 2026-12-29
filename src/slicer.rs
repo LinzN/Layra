@@ -82,15 +82,20 @@ fn duration(text: &str) -> Option<f64> {
             's' => 1.0,
             _ => break,
         };
-        total += num.parse::<f64>().ok()? * unit;
+        total += number(&num)? * unit;
         num.clear();
         any = true;
     }
     any.then_some(total)
 }
 
+/// A length, weight or time. "NaN" and "inf" are numbers for Rust, but not here.
+fn number(text: &str) -> Option<f64> {
+    text.trim().parse().ok().filter(|n: &f64| n.is_finite() && *n >= 0.0)
+}
+
 fn numbers(text: &str) -> Vec<f64> {
-    text.split([',', ';']).filter_map(|v| v.trim().trim_end_matches(['g', 'm']).trim().parse().ok()).collect()
+    text.split([',', ';']).filter_map(|v| number(v.trim().trim_end_matches(['g', 'm']))).collect()
 }
 
 fn list(text: &str) -> Vec<String> {
@@ -160,12 +165,12 @@ fn gcode(data: &[u8]) -> Sliced {
                 "filament used" if value.contains('m') => mm = numbers(value).iter().map(|m| m * 1000.0).collect(),
                 "estimated printing time (normal mode)" | "total estimated time" => out.seconds = duration(value).unwrap_or(out.seconds),
                 "model printing time" if out.seconds == 0.0 => out.seconds = duration(value).unwrap_or(0.0),
-                "time" if out.seconds == 0.0 => out.seconds = value.parse().unwrap_or(0.0),
+                "time" if out.seconds == 0.0 => out.seconds = number(value).unwrap_or(0.0),
                 "filament_type" => types = list(value),
                 "filament_colour" | "filament_color" => colors = list(value),
                 "extruder_colour" if colors.is_empty() => colors = list(value),
                 "printer_model" => out.printer = value.chars().take(80).collect(),
-                "layer_height" | "layer height" => out.layer_height = value.parse().unwrap_or(out.layer_height),
+                "layer_height" | "layer height" => out.layer_height = number(value).unwrap_or(out.layer_height),
                 _ => {}
             }
         }
@@ -203,7 +208,7 @@ fn project(data: &[u8]) -> Option<Sliced> {
             "metadata" => {
                 let value = attr(&a, "value").unwrap_or("");
                 match attr(&a, "key").unwrap_or("") {
-                    "prediction" => out.seconds += value.parse::<f64>().unwrap_or(0.0),
+                    "prediction" => out.seconds += number(value).unwrap_or(0.0),
                     "printer_model_id" if out.printer.is_empty() => out.printer = value.chars().take(80).collect(),
                     _ => {}
                 }
@@ -216,7 +221,7 @@ fn project(data: &[u8]) -> Option<Sliced> {
                     color: color(attr(&a, "color").unwrap_or("")),
                     grams: 0.0,
                 });
-                f.grams += attr(&a, "used_g").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+                f.grams += attr(&a, "used_g").and_then(number).unwrap_or(0.0);
             }
             "object" => names.push(format!("{}_id_{}", attr(&a, "name").unwrap_or(""), names.len())),
             _ => {}

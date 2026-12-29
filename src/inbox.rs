@@ -60,6 +60,9 @@ const FILES_MAX: usize = 30;
 const INLINE_MIN: usize = 20 * 1024;
 /// An older mail is no news for the owner (first look, or Layra was off for long).
 const NEWS_HOURS: i64 = 48;
+/// A mail that cannot be fetched or kept is left out after this many tries, else all the later ones
+/// would wait for it.
+const TRIES: u32 = 3;
 /// Kind of the owner's answers in the mail log.
 pub const ANSWER: &str = "antwort";
 
@@ -112,6 +115,9 @@ struct Progress {
     last: u32,
     checked: String,
     error: String,
+    /// The mail after `last` could not be fetched, and how often that was tried.
+    stuck: u32,
+    tries: u32,
 }
 
 /// A mail as it came in.
@@ -306,9 +312,14 @@ impl Db {
     fn inbox_where(&self, rest: &str, p: impl crate::sql::Params) -> DbResult<Vec<InboxMail>> {
         let rows = self.c().query_all(&format!("SELECT {COLS} FROM inbox {rest}"), p).map_err(err)?;
         let mut list: Vec<InboxMail> = rows.iter().map(row).collect::<Result<_, _>>().map_err(err)?;
-        for m in &mut list {
-            let files = self.c().query_all("SELECT id, name, size FROM inbox_files WHERE mail_id = ?1 ORDER BY id", params![m.id]).map_err(err)?;
-            m.files = files.iter().map(|r| Ok(InboxFile { id: r.get(0)?, name: r.get(1)?, size: r.get(2)? })).collect::<crate::sql::Result<_>>().map_err(err)?;
+        let ids = || list.iter().map(|m| m.id);
+        let (Some(from), Some(to)) = (ids().min(), ids().max()) else { return Ok(list) };
+        let files = self.c().query_all("SELECT mail_id, id, name, size FROM inbox_files WHERE mail_id BETWEEN ?1 AND ?2 ORDER BY id", params![from, to]).map_err(err)?;
+        for r in &files {
+            let mail: i64 = r.get(0).map_err(err)?;
+            if let Some(m) = list.iter_mut().find(|m| m.id == mail) {
+                m.files.push(InboxFile { id: r.get(1).map_err(err)?, name: r.get(2).map_err(err)?, size: r.get(3).map_err(err)? });
+            }
         }
         Ok(list)
     }
@@ -508,11 +519,26 @@ async fn look(db: &Db, s: &MailSettings, a: &Account) -> DbResult<usize> {
     }
     let mut found = 0;
     for uid in list {
-        if let Some((raw, whole)) = c.fetch(uid).await? {
-            let m = tokio::task::spawn_blocking(move || read(&raw, whole)).await.unwrap_or_else(|_| read(b"", true));
-            if let Some(id) = db.take_mail(&m, s.from_email.trim())? {
-                found += 1;
-                tell_owner(db, s, id, &m).await;
+        match take_one(db, s, &mut c, uid).await {
+            Ok(new) => found += new as usize,
+            Err(e) => {
+                p.tries = if p.stuck == uid { p.tries + 1 } else { 1 };
+                p.stuck = uid;
+                if p.tries >= TRIES {
+                    tracing::warn!("Postfach: E-Mail {uid} ausgelassen: {e}");
+                    let m = Incoming {
+                        kind: "mail",
+                        from_name: "Postfach".into(),
+                        subject: "Eine E-Mail fehlt hier".into(),
+                        body: format!("Layra konnte eine E-Mail nicht aus dem Postfach holen: {}. Schau dort nach, ob eine Antwort eines Kunden dabei ist.", e.trim_end_matches('.')),
+                        ..Default::default()
+                    };
+                    db.take_mail(&m, s.from_email.trim())?;
+                    p.last = uid;
+                }
+                db.save_inbox_progress(&p)?;
+                // nobody knows what the server is up to now, the next look starts afresh
+                return Err(e);
             }
         }
         p.last = uid;
@@ -520,6 +546,15 @@ async fn look(db: &Db, s: &MailSettings, a: &Account) -> DbResult<usize> {
     }
     c.close().await;
     Ok(found)
+}
+
+/// Fetches and keeps one mail. False if there was nothing new in it.
+async fn take_one(db: &Db, s: &MailSettings, c: &mut Imap, uid: u32) -> DbResult<bool> {
+    let Some((raw, whole)) = c.fetch(uid).await? else { return Ok(false) };
+    let m = tokio::task::spawn_blocking(move || read(&raw, whole)).await.unwrap_or_else(|_| read(b"", true));
+    let Some(id) = db.take_mail(&m, s.from_email.trim())? else { return Ok(false) };
+    tell_owner(db, s, id, &m).await;
+    Ok(true)
 }
 
 /// Tells the owner that a customer wrote, if they get their notices somewhere else than in the
@@ -673,7 +708,9 @@ mod tests {
                     } else if let Some(q) = cmd.strip_prefix("UID FETCH ") {
                         let (uid, what) = q.split_once(' ').unwrap();
                         let m = &all.iter().find(|m| m.0.to_string() == uid).unwrap().1;
-                        if what.contains("BODY") {
+                        if m == b"broken" {
+                            end = "NO this mail cannot be read";
+                        } else if what.contains("BODY") {
                             assert!(what.contains("PEEK"), "the mail stays unread");
                             out = format!("* 1 FETCH (UID {uid} BODY[] {{{}}}\r\n", m.len()).into_bytes();
                             out.extend(m);
@@ -747,6 +784,29 @@ mod tests {
         assert!(rx.try_recv().is_err(), "no notice about the newsletter");
         db.delete_order(id).unwrap();
         assert_eq!(db.inbox().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_broken_mail_does_not_hold_up_the_others() {
+        let db = Db::open_memory();
+        let mails: Box_ = Default::default();
+        set_up(&db, 1, imap(mails.clone()).await);
+        assert_eq!(fetch(&db).await.unwrap(), 0);
+        for (uid, raw) in [(3, mail("Message-ID: <3@x.de>\r\nFrom: a@x.de\r\nSubject: Eins", "1")), (4, b"broken".to_vec()), (5, mail("Message-ID: <5@x.de>\r\nFrom: a@x.de\r\nSubject: Zwei", "2"))] {
+            mails.lock().unwrap().push((uid, raw));
+        }
+        let subjects = |db: &Db| {
+            let mut l: Vec<String> = db.inbox().unwrap().into_iter().map(|m| m.subject).collect();
+            l.sort();
+            l
+        };
+        for _ in 0..TRIES {
+            assert!(fetch(&db).await.unwrap_err().contains("cannot be read"));
+        }
+        assert_eq!(subjects(&db), ["Eine E-Mail fehlt hier", "Eins"], "the owner knows that one is missing");
+        assert_eq!(fetch(&db).await.unwrap(), 1);
+        assert_eq!((subjects(&db).len(), status(&db).level), (3, "ok"));
+        assert_eq!(fetch(&db).await.unwrap(), 0);
     }
 
     #[tokio::test]

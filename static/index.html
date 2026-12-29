@@ -3146,7 +3146,7 @@ async function invoiceDialog(o, flush) {
       ${mails ? `<label class="wide small"><input type="checkbox" name="mail" checked> Gleich per E-Mail an ${esc(email)} schicken</label>` : ""}
     </div><p class="small muted" id="invnote" aria-live="polite"></p>`, [{ label: "Abbrechen" }, { label: "Rechnung schreiben", cls: "primary", submit: true, action: async () => {
       const f = $("#dlgForm").elements, mail = !!(f.mail && f.mail.checked);
-      const r = await api(`/orders/${o.order.id}/invoice`, { method: "POST", body: { date: f.date.value, service_date: f.service_date.value, note: f.note.value, payment: f.payment ? f.payment.value : "", paid: !!(f.paid && f.paid.checked), mail } });
+      const r = await api(`/orders/${o.order.id}/invoice`, { method: "POST", body: { date: f.date.value, service_date: f.service_date.value, note: f.note.value, payment: f.payment ? f.payment.value : "", paid: !!(f.paid && f.paid.checked), mail, again: !!old } });
       flowSel.order = 0;
       if (mail) toast(`Rechnung geschrieben, sie geht gleich an ${email}`);
       else { openFile(`/api/invoices/${r.id}/pdf`); toast("Rechnung geschrieben"); }

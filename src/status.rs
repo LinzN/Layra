@@ -75,6 +75,12 @@ pub fn mqtt_down(broker: &str, error: &str) {
     }
 }
 
+/// Seconds since the broker is connected.
+pub fn mqtt_connected() -> Option<i64> {
+    let m = MQTT.lock().ok()?;
+    m.as_ref().filter(|m| m.connected).and_then(|m| age_secs(&m.since))
+}
+
 fn mqtt() -> System {
     let m = MQTT.lock().ok();
     match m.as_ref().and_then(|m| m.as_ref()) {

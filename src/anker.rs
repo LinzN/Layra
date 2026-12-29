@@ -58,11 +58,12 @@ pub fn serial_from_topic<'a>(template: &str, topic: &'a str) -> Option<&'a str> 
 }
 
 fn num(v: &Value, key: &str) -> Option<f64> {
-    match v.get(key)? {
+    let n: Option<f64> = match v.get(key)? {
         Value::Number(n) => n.as_f64(),
         Value::String(s) => s.trim().parse().ok(),
         _ => None,
-    }
+    };
+    n.filter(|n| n.is_finite())
 }
 
 fn is_active(state: &Map<String, Value>) -> bool {
@@ -260,6 +261,28 @@ pub fn handle(db: &Db, live: &Live, serial: &str, payload: &[u8], now: f64) {
 /// Mark silent printers offline and close prints of printers that were switched off.
 pub fn check_silent(db: &Db, live: &Live) {
     check_silent_after(db, live, OFFLINE_AFTER, ABANDON_AFTER);
+    if crate::status::mqtt_connected().is_some_and(|s| s >= ABANDON_AFTER.as_secs() as i64) {
+        close_unknown(db, live);
+    }
+}
+
+/// Layra was started again during a print, and the printer has been silent ever since: switched
+/// off in the meantime.
+fn close_unknown(db: &Db, live: &Live) {
+    let running = match db.printing() {
+        Ok(p) => p,
+        Err(e) => return tracing::error!("database: {e}"),
+    };
+    let silent: Vec<String> = {
+        let l = live.read().unwrap_or_else(|p| p.into_inner());
+        running.into_iter().filter(|p| !l.contains_key(p)).collect()
+    };
+    for name in silent {
+        tracing::info!("{name}: no messages since the start of Layra, closing the print as interrupted");
+        if let Err(e) = tracker::finish(db, &name, &json!({}), "interrupted") {
+            tracing::error!("closing job on {name}: {e}");
+        }
+    }
 }
 
 pub fn check_silent_after(db: &Db, live: &Live, offline_after: Duration, abandon_after: Duration) {
@@ -378,5 +401,16 @@ mod tests {
         assert!(db.running_job("AK7").unwrap().is_none());
         assert_eq!(db.jobs(1).unwrap()[0].status, "interrupted");
         assert!(!live.read().unwrap()["AK7"].online);
+    }
+
+    #[test]
+    fn print_of_a_printer_that_was_switched_off_while_layra_was_not_running() {
+        let (db, live) = (Db::open_memory(), Live::default());
+        let gone = db.create_job("ak7", "vase.gcode", None).unwrap();
+        let on = db.create_job("u1", "box.gcode", None).unwrap();
+        live.write().unwrap().insert("u1".into(), tracker::LivePrinter::new(true));
+        close_unknown(&db, &live);
+        assert_eq!((db.job(gone).unwrap().unwrap().status.as_str(), db.job(on).unwrap().unwrap().status.as_str()), ("interrupted", "running"));
+        assert!(num(&json!({ "a": "NaN" }), "a").is_none() && num(&json!({ "a": "inf" }), "a").is_none());
     }
 }

@@ -318,6 +318,23 @@ pub struct Listing {
     pub created: String,
 }
 
+const LISTING_COLS: &str = "order_id, sku, offer_id, listing_id, url, price, status, error, checked, created";
+
+fn row_listing(r: &crate::sql::Row) -> crate::sql::Result<Listing> {
+    Ok(Listing {
+        order_id: r.get(0)?,
+        sku: r.get(1)?,
+        offer_id: r.get(2)?,
+        listing_id: r.get(3)?,
+        url: r.get(4)?,
+        price: r.get(5)?,
+        status: r.get(6)?,
+        error: r.get(7)?,
+        checked: r.get(8)?,
+        created: r.get(9)?,
+    })
+}
+
 impl Db {
     pub fn ebay_settings(&self) -> EbaySettings {
         self.setting_json("ebay").unwrap_or_default()
@@ -371,28 +388,13 @@ impl Db {
     }
 
     pub fn ebay_listing(&self, order_id: i64) -> Option<Listing> {
-        self.c()
-            .query_row(
-                "SELECT order_id, sku, offer_id, listing_id, url, price, status, error, checked, created FROM ebay_listings WHERE order_id = ?1",
-                params![order_id],
-                |r| {
-                    Ok(Listing {
-                        order_id: r.get(0)?,
-                        sku: r.get(1)?,
-                        offer_id: r.get(2)?,
-                        listing_id: r.get(3)?,
-                        url: r.get(4)?,
-                        price: r.get(5)?,
-                        status: r.get(6)?,
-                        error: r.get(7)?,
-                        checked: r.get(8)?,
-                        created: r.get(9)?,
-                    })
-                },
-            )
-            .optional()
-            .ok()
-            .flatten()
+        self.c().query_row(&format!("SELECT {LISTING_COLS} FROM ebay_listings WHERE order_id = ?1"), params![order_id], row_listing).optional().ok().flatten()
+    }
+
+    /// Listings of orders that run on eBay.
+    pub fn active_listings(&self) -> DbResult<Vec<Listing>> {
+        let rows = self.c().query_all(&format!("SELECT {LISTING_COLS} FROM ebay_listings WHERE status = 'aktiv'"), []).map_err(err)?;
+        rows.iter().map(row_listing).collect::<Result<_, _>>().map_err(err)
     }
 
     pub fn save_listing(&self, l: &Listing) -> DbResult<()> {
@@ -901,8 +903,12 @@ pub(crate) fn aspects_from(text: &str) -> Value {
     Value::Object(m)
 }
 
+/// Listings of orders are changed one after the other, else a second click makes a second listing.
+static LISTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Lists the order on eBay (or returns the active listing).
 pub async fn create_listing(db: &Db, order_id: i64) -> DbResult<Listing> {
+    let _one = LISTING.lock().await;
     let o = db.order(order_id)?.ok_or("Auftrag nicht gefunden")?;
     if o.status == "storniert" {
         return Err("Der Auftrag ist storniert".into());
@@ -915,7 +921,7 @@ pub async fn create_listing(db: &Db, order_id: i64) -> DbResult<Listing> {
         }
         if l.status == "aktiv" {
             // the price changed since, or its month is nearly over: end the old listing and list again
-            end_listing(db, order_id).await?;
+            end(db, order_id).await?;
         }
     }
     let has_method = db.order_shipping(order_id).and_then(|id| db.shipping_method(id).ok().flatten()).is_some();
@@ -1026,6 +1032,8 @@ async fn publish(db: &Db, s: &EbaySettings, o: &Order, l: &mut Listing, title: &
     }
     let v = api.send(reqwest::Method::POST, "/sell/inventory/v1/offer", &offer).await?;
     l.offer_id = v.get("offerId").and_then(Value::as_str).ok_or("eBay hat keine Angebots-ID geliefert")?.to_string();
+    // should Layra stop right now, the next try removes this offer
+    db.save_listing(&Listing { error: "Layra wurde dabei unterbrochen, schick es noch einmal".into(), ..l.clone() })?;
     let v = api
         .send(reqwest::Method::POST, &format!("/sell/inventory/v1/offer/{}/publish", l.offer_id), &json!({}))
         .await
@@ -1049,6 +1057,20 @@ async fn offer_answer(r: Result<reqwest::Response, reqwest::Error>) -> DbResult<
 
 /// Ends the listing on eBay (the offer is withdrawn).
 pub async fn end_listing(db: &Db, order_id: i64) -> DbResult<Listing> {
+    let _one = LISTING.lock().await;
+    end(db, order_id).await
+}
+
+/// Ends this listing, unless the order has got a new one in the meantime.
+pub async fn end_old(db: &Db, old: &Listing) -> DbResult<()> {
+    let _one = LISTING.lock().await;
+    if db.ebay_listing(old.order_id).is_some_and(|l| l.status == "aktiv" && l.offer_id == old.offer_id) {
+        end(db, old.order_id).await?;
+    }
+    Ok(())
+}
+
+async fn end(db: &Db, order_id: i64) -> DbResult<Listing> {
     let mut l = db.ebay_listing(order_id).ok_or("Der Auftrag hat kein eBay-Angebot")?;
     if l.status == "aktiv" && !l.offer_id.is_empty() {
         let api = Api::new(db).await?;
@@ -1065,6 +1087,7 @@ pub async fn end_listing(db: &Db, order_id: i64) -> DbResult<Listing> {
 
 /// Asks eBay whether the listing was bought. A bought listing moves a request or quote to "offen".
 pub async fn refresh(db: &Db, order_id: i64) -> DbResult<Option<Listing>> {
+    let _one = LISTING.lock().await;
     let Some(mut l) = db.ebay_listing(order_id) else { return Ok(None) };
     if l.status != "aktiv" || l.offer_id.is_empty() {
         return Ok(Some(l));

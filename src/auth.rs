@@ -270,7 +270,7 @@ impl Db {
             return Ok(None);
         }
         c.execute("INSERT INTO users (username, password, created) VALUES (?1, ?2, ?3)", params![username, hash, now()])
-            .map_err(|e| if e.to_string().contains("UNIQUE") { format!("{username} gibt es schon") } else { err(e) })?;
+            .map_err(|e| if e.to_string().to_lowercase().contains("unique") { format!("{username} gibt es schon") } else { err(e) })?;
         Ok(Some(c.last_insert_rowid()))
     }
 
@@ -494,13 +494,17 @@ impl Db {
     /// The valid token with this value: (id, scope).
     pub fn check_api_token(&self, token: &str) -> Option<(i64, String)> {
         let c = self.c();
-        let (id, scope): (i64, String) = c
-            .query_row("SELECT id, scope FROM api_tokens WHERE token_hash = ?1 AND revoked IS NULL", params![sha(token.trim())], |r| {
-                Ok((r.get(0)?, r.get(1)?))
+        let (id, scope, used): (i64, String, Option<String>) = c
+            .query_row("SELECT id, scope, last_used FROM api_tokens WHERE token_hash = ?1 AND revoked IS NULL", params![sha(token.trim())], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })
             .optional()
             .ok()??;
-        let _ = c.execute("UPDATE api_tokens SET last_used = ?2 WHERE id = ?1", params![id, now()]);
+        // to the minute is enough, the shop asks often
+        let now = now();
+        if used.as_deref().and_then(|t| t.get(..16)) != now.get(..16) {
+            let _ = c.execute("UPDATE api_tokens SET last_used = ?2 WHERE id = ?1", params![id, now]);
+        }
         Some((id, scope))
     }
 

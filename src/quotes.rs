@@ -50,7 +50,12 @@ fn sold(db: &Db, order_id: i64) -> bool {
 fn moves_status(db: &Db, o: &Order) -> bool {
     matches!(o.status.as_str(), "anfrage" | "offen")
         && !sold(db, o.id)
-        && !db.invoices().unwrap_or_default().iter().any(|i| i.order_id == Some(o.id) && i.status != "storniert")
+        && db.order_invoice(o.id).ok().flatten().is_none()
+}
+
+/// One mail or sale of an order at a time: a second click must not send it twice.
+fn one(order_id: i64) -> DbResult<crate::tasks::Once> {
+    crate::tasks::once(format!("Auftrag {order_id}")).ok_or_else(|| "Layra ist noch dabei. Warte einen Moment und lade die Seite neu.".to_string())
 }
 
 /// The mail Layra suggests: "angebot", "rueckfrage" or "absage". With `method` the quote is
@@ -84,6 +89,11 @@ fn recipient(o: &Order, to: &str) -> DbResult<String> {
 
 /// Sends the quote as a mail with the PDF, on request with a link to a new eBay listing.
 pub async fn send(db: &Db, order_id: i64, t: MailText) -> DbResult<Sent> {
+    let _one = one(order_id)?;
+    send_quote(db, order_id, t).await
+}
+
+async fn send_quote(db: &Db, order_id: i64, t: MailText) -> DbResult<Sent> {
     let o = db.order(order_id)?.ok_or("Auftrag nicht gefunden")?;
     if let Some(m) = t.shipping_id {
         change_shipping(db, order_id, m, t.ebay).await?;
@@ -148,6 +158,7 @@ async fn change_shipping(db: &Db, order_id: i64, method: i64, ebay: bool) -> DbR
 /// The quote with one click: chooses the shipping, lists the order on eBay and mails Layra's
 /// own text. Without a mail address (or account) there is only the listing.
 pub async fn send_now(db: &Db, order_id: i64, ebay: bool, shipping: Option<i64>) -> DbResult<Sent> {
+    let _one = one(order_id)?;
     let o = db.order(order_id)?.ok_or("Auftrag nicht gefunden")?;
     if o.status == "storniert" {
         return Err("Der Auftrag ist storniert".into());
@@ -163,7 +174,7 @@ pub async fn send_now(db: &Db, order_id: i64, ebay: bool, shipping: Option<i64>)
     }
     if db.mail_settings().configured() && !o.customer_email.trim().is_empty() {
         let d = draft(db, &o, "angebot", ebay, None)?;
-        return send(db, order_id, MailText { subject: d.subject, body: d.body, ebay, ..Default::default() }).await;
+        return send_quote(db, order_id, MailText { subject: d.subject, body: d.body, ebay, ..Default::default() }).await;
     }
     if !ebay {
         return Err("Für ein Angebot per E-Mail fehlt die Adresse des Kunden oder dein E-Mail-Konto (Einstellungen → E-Mail)".into());
@@ -178,6 +189,7 @@ pub async fn send_now(db: &Db, order_id: i64, ebay: bool, shipping: Option<i64>)
 /// A question to the customer ("rueckfrage") or a refusal ("absage"). A refusal ends the eBay
 /// listing first, so nobody can buy it any more, and cancels the order. `mail` false: no mail.
 pub async fn message(db: &Db, order_id: i64, kind: &str, t: MailText, mail: bool) -> DbResult<()> {
+    let _one = one(order_id)?;
     let o = db.order(order_id)?.ok_or("Auftrag nicht gefunden")?;
     let decline = kind == "absage";
     if !decline && kind != "rueckfrage" {
@@ -230,6 +242,7 @@ pub struct DirectSale {
 /// Ends the listing on eBay, so that nobody can buy it any more, and writes the invoice. Returns
 /// the invoice.
 pub async fn sell_direct(db: &Db, order_id: i64, s: &DirectSale) -> DbResult<Option<i64>> {
+    let _one = one(order_id)?;
     let o = db.order(order_id)?.ok_or("Auftrag nicht gefunden")?;
     if o.status == "storniert" {
         return Err("Der Auftrag ist storniert".into());
@@ -264,28 +277,35 @@ pub async fn sell_direct(db: &Db, order_id: i64, s: &DirectSale) -> DbResult<Opt
         status: Some(db.order(order_id)?.map_or(o.status, |o| o.status)),
         note: o.note.clone(),
     };
-    db.update_order(order_id, &filled)?;
-    crate::workflow::tick(db, order_id, "kauf", true)?;
-    if !invoice {
-        return Ok(None);
-    }
-    write_invoice(db, order_id, &InvoiceInput { payment: s.payment.clone(), paid: s.paid, mail: s.mail, ..Default::default() }).map(Some)
+    db.atomic(|| {
+        db.update_order(order_id, &filled)?;
+        crate::workflow::tick(db, order_id, "kauf", true)?;
+        if !invoice {
+            return Ok(None);
+        }
+        write_invoice(db, order_id, &InvoiceInput { payment: s.payment.clone(), paid: s.paid, mail: s.mail, ..Default::default() }).map(Some)
+    })
 }
 
 /// Writes the invoice of an order for the owner, on request with its mail to the customer.
 pub fn write_invoice(db: &Db, order_id: i64, input: &InvoiceInput) -> DbResult<i64> {
-    let o = db.order(order_id)?.ok_or("Auftrag nicht gefunden")?;
-    let paid = input.paid || crate::workflow::news(db, &o)?.paid;
-    let id = db.create_invoice(order_id, input)?;
-    if paid {
-        db.set_invoice_status(id, "bezahlt", None)?;
-    }
-    if input.mail && !o.customer_email.trim().is_empty() {
-        db.queue_invoice_mail(id)?;
-    }
-    crate::workflow::take_from_stock(db, order_id)?;
-    crate::customer_mails::update(db, order_id, When::Soon);
-    Ok(id)
+    db.atomic(|| {
+        let o = db.order(order_id)?.ok_or("Auftrag nicht gefunden")?;
+        if let Some(old) = db.order_invoice(order_id)?.filter(|_| !input.again) {
+            return Err(format!("Zu diesem Auftrag gibt es schon die Rechnung {}", old.number));
+        }
+        let paid = input.paid || crate::workflow::news(db, &o)?.paid;
+        let id = db.create_invoice(order_id, input)?;
+        if paid {
+            db.set_invoice_status(id, "bezahlt", None)?;
+        }
+        if input.mail && !o.customer_email.trim().is_empty() {
+            db.queue_invoice_mail(id)?;
+        }
+        crate::workflow::take_from_stock(db, order_id)?;
+        crate::customer_mails::update(db, order_id, When::Soon);
+        Ok(id)
+    })
 }
 
 // ---------- reminder and end ----------
@@ -371,8 +391,8 @@ async fn follow_up(db: &Db, o: &Order, sent: &str, today: chrono::NaiveDate) -> 
     }
     let active = listing.filter(|l| l.status == "aktiv");
     if over {
-        if active.is_some() {
-            crate::ebay::end_listing(db, o.id).await?;
+        if let Some(l) = &active {
+            crate::ebay::end_old(db, l).await?;
         }
         add_note(db, o, "storniert", &format!("Das Angebot ist am {} abgelaufen.", until.format("%d.%m.%Y")))?;
         tracing::info!("Angebot zu {} ist abgelaufen", order_number(o.id));
@@ -395,7 +415,7 @@ pub fn ends_by_itself(db: &Db, sent: &str) -> bool {
 pub async fn check(db: &Db, today: chrono::NaiveDate) -> DbResult<usize> {
     let since = crate::workflow::since(db)?;
     let mut done = 0;
-    for o in db.orders()?.into_iter().filter(|o| o.status == "angebot") {
+    for o in db.open_orders()?.into_iter().filter(|o| o.status == "angebot") {
         let (mails, listing) = (db.mail_log(o.id)?, db.ebay_listing(o.id));
         let Some(sent) = sent_at(&mails, listing.as_ref()).filter(|t| *t >= since.as_str()) else { continue };
         match follow_up(db, &o, sent, today).await {
@@ -411,8 +431,8 @@ pub async fn check(db: &Db, today: chrono::NaiveDate) -> DbResult<usize> {
 /// quotes do not end by themselves. Tried again until eBay has done it.
 pub async fn end_due(db: &Db, now: chrono::DateTime<chrono::Utc>) -> DbResult<usize> {
     let mut ended = 0;
-    for o in db.orders()? {
-        let Some(l) = db.ebay_listing(o.id).filter(|l| l.status == "aktiv" && listing_end(l).is_some_and(|end| end <= now)) else { continue };
+    for l in db.active_listings()?.into_iter().filter(|l| listing_end(l).is_some_and(|end| end <= now)) {
+        let Some(o) = db.order(l.order_id)? else { continue };
         match end_one(db, &o, &l, now).await {
             Ok(()) => ended += 1,
             Err(e) => tracing::warn!("eBay: Angebot zu {} ließ sich nicht beenden: {e}", order_number(o.id)),
@@ -429,9 +449,8 @@ async fn end_one(db: &Db, o: &Order, l: &Listing, now: chrono::DateTime<chrono::
     if let Some(t) = sent.filter(|t| over(t)) {
         return follow_up(db, o, t, today).await.map(|_| ());
     }
-    crate::ebay::refresh(db, o.id).await?;
-    if db.ebay_listing(o.id).is_some_and(|l| l.status == "aktiv") {
-        crate::ebay::end_listing(db, o.id).await?;
+    if crate::ebay::refresh(db, o.id).await?.is_some_and(|now| now.status == "aktiv" && now.offer_id == l.offer_id) {
+        crate::ebay::end_old(db, l).await?;
         if o.status == "angebot" {
             add_note(db, o, &o.status, &format!("Das eBay-Angebot ist seit dem {} beendet, bevor eBay es kostenpflichtig verlängert.", today.format("%d.%m.%Y")))?;
         }
@@ -710,5 +729,27 @@ pub(crate) mod tests {
         let s = flow(id).steps.into_iter().find(|s| s.key == "rechnung").unwrap();
         assert_eq!((s.title, s.state), ("Rechnung schreiben", crate::workflow::State::Open));
         assert_eq!(seen(id), ["quote done direct", "purchase done direct", "print current", "shipping open pickup"]);
+    }
+
+    #[tokio::test]
+    async fn a_second_click_sends_nothing_twice() {
+        let (_guard, ebay) = ebay().await;
+        let db = connected();
+        let (port, mut rx) = smtp().await;
+        use_port(&db, port);
+        let id = request(&db);
+        let (a, b) = tokio::join!(send_now(&db, id, true, None), send_now(&db, id, true, None));
+        assert!(a.is_ok() && b.unwrap_err().contains("noch dabei"));
+        rx.recv().await.unwrap();
+        assert!(rx.try_recv().is_err(), "one mail");
+        assert_eq!(ebay.lock().unwrap().0.iter().filter(|r| r.ends_with("/publish")).count(), 1);
+        // two orders at once do not wait for each other, and one listing is made after the other
+        let (l1, l2) = tokio::join!(crate::ebay::create_listing(&db, id), crate::ebay::create_listing(&db, id));
+        assert_eq!((l1.unwrap().created, ebay.lock().unwrap().0.iter().filter(|r| r.ends_with("/publish")).count()), (l2.unwrap().created, 1));
+
+        // the invoice only once, unless the owner wants another one
+        let inv = write_invoice(&db, id, &InvoiceInput::default()).unwrap();
+        assert!(write_invoice(&db, id, &InvoiceInput::default()).unwrap_err().contains(&db.invoice(inv).unwrap().unwrap().number));
+        assert!(write_invoice(&db, id, &InvoiceInput { again: true, ..Default::default() }).is_ok());
     }
 }
