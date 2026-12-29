@@ -5538,6 +5538,8 @@ function showCodes(codes) {
     { label: "Ich habe sie gesichert", cls: "primary" },
   ]);
 }
+const states = [["", "ganz Deutschland"], ["BW", "Baden-Württemberg"], ["BY", "Bayern"], ["BE", "Berlin"], ["BB", "Brandenburg"], ["HB", "Bremen"], ["HH", "Hamburg"], ["HE", "Hessen"], ["MV", "Mecklenburg-Vorpommern"],
+  ["NI", "Niedersachsen"], ["NW", "Nordrhein-Westfalen"], ["RP", "Rheinland-Pfalz"], ["SL", "Saarland"], ["SN", "Sachsen"], ["ST", "Sachsen-Anhalt"], ["SH", "Schleswig-Holstein"], ["TH", "Thüringen"]];
 views.settings = async () => {
   loadStatus();
   const view = $("#view");
@@ -5641,7 +5643,7 @@ views.settings = async () => {
         <div class="row" style="margin-top:12px"><span class="small muted">Backup von woanders, z. B. nach einem Serverumzug:</span><span class="spacer"></span><label class="btn" style="cursor:pointer">Backup-Datei einspielen…<input type="file" id="bkfile" accept=".zip,application/zip" style="display:none"></label></div>
       </form>
       <form class="card" id="autof"><h3>Automatik</h3>
-        <div class="small muted" style="margin-bottom:12px">Was Layra bei Aufträgen von selbst macht und ab wann etwas unter „Zu tun“ dringend wird. Werktage sind Montag bis Samstag, Feiertage kennt Layra nicht.</div>
+        <div class="small muted" style="margin-bottom:12px">Was Layra bei Aufträgen von selbst macht und ab wann etwas unter „Zu tun“ dringend wird. Werktage sind Montag bis Samstag ohne Feiertage.</div>
         <div style="display:grid;gap:8px;margin-bottom:14px">
           <label class="small"><input type="checkbox" name="link_prints" ${au.link_prints ? "checked" : ""}> Drucke am Dateinamen erkennen, dem Auftrag zuordnen und ihn auf „in Arbeit“ setzen</label>
           <label class="small"><input type="checkbox" name="stock_prints" ${au.stock_prints ? "checked" : ""}> Fertige Drucke von Artikeln einlagern, eBay bekommt den neuen Bestand (Stück je Druck stellst du beim Artikel ein)</label>
@@ -5651,6 +5653,7 @@ views.settings = async () => {
           <label class="f">Kunden an offenes Angebot erinnern nach (Tage)<input type="number" min="0" max="60" step="1" name="remind_after" value="${au.remind_after}" title="Eine E-Mail je Angebot, 0 = nie"></label>
           <label class="f">Anfrage beantworten innerhalb von (Werktage)<input type="number" min="1" max="30" step="1" name="quote_within" value="${au.quote_within}"></label>
           <label class="f">Versand nach dem Kauf innerhalb von (Werktage)<input type="number" min="1" max="30" step="1" name="ship_within" value="${au.ship_within}" title="Nur wenn eBay kein Datum nennt"></label>
+          <label class="f">Feiertage in<select name="holidays">${states.map(([k, t]) => `<option value="${k}" ${k === au.holidays ? "selected" : ""}>${t}</option>`).join("")}</select></label>
           <label class="f">Shop-Anfragen ohne Kauf löschen nach (Tage)<input type="number" min="0" max="3650" step="1" name="delete_requests_after" value="${au.delete_requests_after}" title="Mit Dateien, Mails und Adresse. Die Datenschutzerklärung im Shop verspricht spätestens 180 Tage. 0 = nie"></label>
         </div>
         <div class="row" style="margin-top:14px"><span class="small muted">0 schaltet das Erinnern oder das Löschen aus. Deine eigene Erinnerung stellst du unter E-Mail ein.</span><span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
@@ -5911,7 +5914,7 @@ views.settings = async () => {
   });
   onSave($("#autof"), async () => {
     const o = { ...au };
-    for (const el of $("#autof").elements) { if (el.name) o[el.name] = el.type === "checkbox" ? el.checked : Math.max(0, Math.round(+el.value || 0)); }
+    for (const el of $("#autof").elements) { if (el.name) o[el.name] = el.type === "checkbox" ? el.checked : el.type === "number" ? Math.max(0, Math.round(+el.value || 0)) : el.value; }
     await api("/automation", { method: "PUT", body: o }); toast("Automatik gespeichert");
   });
   const bkBody = () => {

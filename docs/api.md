@@ -24,7 +24,7 @@ A token has one of two scopes:
 | `GET/POST /api/users`, `PUT /api/users/{id}/password`, `DELETE /api/users/{id}` | user accounts |
 | `GET/POST /api/tokens`, `DELETE /api/tokens/{id}` | API tokens (`{"name","scope":"shop"\|"admin"}`, the token is returned once) |
 | `GET /api/todo` | what waits for the owner, most urgent first: `{todo:[{order_id, number, name, customer, source, key, title, hint, warn, state, due, days, tick, product_id, job_id}]}`; entries of articles, packaging material (`packaging_id`) and settings (`material`) have `order_id` 0, `tick` is the label of the button for steps that only need a tick; `version` is the running one |
-| `GET/PUT /api/automation` | `{link_prints, stock_prints, quote_within, ship_within, remind_after, end_quotes, delete_requests_after}` |
+| `GET/PUT /api/automation` | `{link_prints, stock_prints, quote_within, ship_within, holidays, remind_after, end_quotes, delete_requests_after}`, `holidays` = state whose public holidays are no working days (`"SL"`, `""` = only the nationwide ones) |
 | `GET /api/handbook` | user manual (Markdown) |
 | `GET/PUT /api/mail-settings`, `POST /api/mail-test` | SMTP and IMAP account, mails to customers, notices and reminder of the owner |
 | `GET /api/inbox`, `POST /api/inbox/fetch` | mails that came in `{on, unread, status, keep_days, mails:[{id, order_id, order_number, kind: "mail"\|"auto"\|"fehler", from_name, from_email, reply_to, subject, text, full, sent, seen, answered, files}]}` / look for new ones now → `{found}` |

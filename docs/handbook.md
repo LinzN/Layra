@@ -1222,9 +1222,10 @@ Was Layra bei Aufträgen von selbst macht:
 | Kunden an offenes Angebot erinnern nach (Tage) | eine einzige E-Mail je Angebot (Standard: 7, mit 0 schreibt Layra nicht) |
 | Anfrage beantworten innerhalb von (Werktage) | Frist für neue Anfragen unter „Zu tun“ (Standard: 2) |
 | Versand nach dem Kauf innerhalb von (Werktage) | Frist für den Versand, wenn eBay keine nennt (Standard: 3) |
+| Feiertage in | Bundesland, dessen Feiertage bei diesen Fristen nicht als Werktag zählen (Standard: Saarland) |
 | Shop-Anfragen ohne Kauf löschen nach (Tage) | löscht sie mit Dateien, Mails und Adresse (Standard: 180, frühestens nach 30, mit 0 nie) |
 
-Die Erinnerung an das Angebot verschickt Layra nur zwischen 9 und 19 Uhr. Als Werktage zählen Montag bis Samstag, Feiertage kennt Layra nicht. Angebote gehen nie von selbst raus, außer du hast unter Einstellungen → eBay das automatische Einstellen gewählt.
+Die Erinnerung an das Angebot verschickt Layra nur zwischen 9 und 19 Uhr. Als Werktage zählen Montag bis Samstag ohne Feiertage. Angebote gehen nie von selbst raus, außer du hast unter Einstellungen → eBay das automatische Einstellen gewählt.
 
 ### Shop-Anbindung
 

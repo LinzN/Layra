@@ -1562,6 +1562,9 @@ async fn put_automation(State(st): State<AppState>, Json(a): Json<crate::workflo
     if (1..min).contains(&a.delete_requests_after) {
         return Err(bad(format!("Anfragen lassen sich frühestens nach {min} Tagen löschen")));
     }
+    if !crate::holidays::known(&a.holidays) {
+        return Err(bad("Dieses Bundesland gibt es nicht"));
+    }
     st.db.save_automation(&a)?;
     Ok(Json(json!({ "ok": true })))
 }

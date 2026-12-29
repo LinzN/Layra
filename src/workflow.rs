@@ -8,13 +8,14 @@ use crate::db::{now, Db, DbResult};
 use crate::ebay::Listing;
 use crate::ebay_orders::EbayOrder;
 use crate::etsy_orders::EtsyOrder;
+use crate::holidays::add_workdays;
 use crate::inventory::Move;
 use crate::item_calc::ItemCalc;
 use crate::mail::MailLog;
 use crate::many::{Of, IN_LIST};
 use crate::orders::{Invoice, Item, Order, Product};
 use crate::sql::{params, OptionalExtension};
-use chrono::{Datelike, Duration, NaiveDate};
+use chrono::{Duration, NaiveDate};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -48,6 +49,8 @@ pub struct Automation {
     pub quote_within: u32,
     /// Working days from the purchase to the parcel, if eBay gives no date.
     pub ship_within: u32,
+    /// State whose public holidays are no working days, see `holidays`.
+    pub holidays: String,
     /// Days after a quote until the customer is reminded once by mail (0 = never).
     pub remind_after: u32,
     /// End a quote that ran out: eBay listing and order.
@@ -60,7 +63,7 @@ pub struct Automation {
 
 impl Default for Automation {
     fn default() -> Self {
-        Self { link_prints: true, quote_within: 2, ship_within: 3, remind_after: 7, end_quotes: true, stock_prints: true, delete_requests_after: 180 }
+        Self { link_prints: true, quote_within: 2, ship_within: 3, holidays: "SL".into(), remind_after: 7, end_quotes: true, stock_prints: true, delete_requests_after: 180 }
     }
 }
 
@@ -171,19 +174,6 @@ fn today() -> NaiveDate {
 /// "25.12.", empty for an unknown time.
 fn short(ts: &str) -> String {
     day(ts).map(|d| d.format("%d.%m.").to_string()).unwrap_or_default()
-}
-
-/// The day `n` working days (Monday to Saturday) later. Public holidays are not known.
-fn add_workdays(from: NaiveDate, n: u32) -> NaiveDate {
-    let mut d = from;
-    let mut left = n.min(60);
-    while left > 0 {
-        d += Duration::days(1);
-        if d.weekday() != chrono::Weekday::Sun {
-            left -= 1;
-        }
-    }
-    d
 }
 
 fn days_since(ts: &str) -> i64 {
@@ -936,12 +926,12 @@ impl<'a> Facts<'a> {
     fn due(&self, current: &str) -> Option<NaiveDate> {
         let auto = self.db.automation();
         if matches!(current, "pruefen" | "slicen" | "angebot") && self.o.source == "shop" && self.quoted().is_none() {
-            return day(&self.o.created).map(|d| add_workdays(d, auto.quote_within));
+            return day(&self.o.created).map(|d| add_workdays(d, auto.quote_within, &auto.holidays));
         }
         if self.paid() && self.shipped().is_none() && self.o.status != "storniert" {
             let ship_by = self.ebay.as_ref().and_then(|e| day(&e.ship_by));
             let bought = self.ebay.as_ref().map(|e| e.created.as_str()).or(self.etsy.as_ref().map(|e| e.created.as_str()));
-            return ship_by.or_else(|| bought.and_then(day).map(|d| add_workdays(d, auto.ship_within)));
+            return ship_by.or_else(|| bought.and_then(day).map(|d| add_workdays(d, auto.ship_within, &auto.holidays)));
         }
         None
     }
@@ -1971,7 +1961,7 @@ mod tests {
         assert_eq!(step(&db, id, "rechnung").state, State::Waiting, "Layra writes it with the purchase");
         let f = state(&db, id);
         assert_eq!(f.current, "pruefen");
-        assert_eq!(f.due, Some(add_workdays(today(), 2).to_string()));
+        assert_eq!(f.due, Some(add_workdays(today(), 2, "SL").to_string()));
         assert!(step(&db, id, "angebot").hint.starts_with("15,00 €, noch ohne Versand"));
 
         // a question: now the customer has to answer
@@ -2522,9 +2512,6 @@ mod tests {
         assert_eq!(tagged_name(12, "Halter.3mf"), "A12_Halter.3mf");
         assert_eq!(tagged_name(12, "A12_Halter.gcode"), "A12_Halter.gcode");
         assert_eq!(tagged_name(12, "Foto.jpg"), "Foto.jpg");
-        let sat = NaiveDate::from_ymd_opt(2026, 12, 26).unwrap();
-        assert_eq!(add_workdays(sat, 1).to_string(), "2026-12-28");
-        assert_eq!(add_workdays(sat, 7).to_string(), "2027-01-04");
     }
 
     #[test]

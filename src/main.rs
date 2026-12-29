@@ -29,6 +29,7 @@ mod filament_types;
 mod finance;
 mod guard;
 mod gzip;
+mod holidays;
 mod imap;
 mod inbox;
 mod inventory;
