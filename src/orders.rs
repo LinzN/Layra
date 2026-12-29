@@ -238,7 +238,7 @@ impl Default for Company {
             greeting: "Vielen Dank für deine Bestellung!".into(),
             intro: "Für deinen Einkauf bei {name} stellen wir dir folgende Leistungen in Rechnung:".into(),
             closing_text: String::new(),
-            quote_days: 30,
+            quote_days: crate::shop_articles::DAYS as u32,
             quote_greeting: "Vielen Dank für deine Anfrage!".into(),
             quote_intro: "Gerne biete ich dir folgende Leistungen an:".into(),
         }
@@ -568,7 +568,10 @@ impl Db {
     // ---------- company & logo ----------
 
     pub fn company(&self) -> Company {
-        self.setting_json("company").unwrap_or_default()
+        let mut c: Company = self.setting_json("company").unwrap_or_default();
+        // a quote is bought on eBay, and there it ends after 28 days
+        c.quote_days = c.quote_days.min(crate::shop_articles::DAYS as u32);
+        c
     }
 
     pub fn save_company(&self, c: &Company) -> DbResult<()> {
@@ -1140,7 +1143,7 @@ impl Db {
             return Err("Der Auftrag hat keine Positionen".into());
         }
         let date = today();
-        let valid = date + chrono::Duration::days(self.company().quote_days as i64);
+        let valid = crate::quotes::valid_until(self, chrono::Utc::now(), self.ebay_listing(order_id).as_ref());
         let frozen: Vec<InvoiceItem> = items
             .iter()
             .map(|i| InvoiceItem { description: i.description.clone(), quantity: i.quantity, unit_price: i.unit_price, total: i.total() })

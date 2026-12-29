@@ -839,7 +839,7 @@ Einen stornierten Auftrag setzt **Wieder aufnehmen** im Ablauf zurück auf **off
 
 ### Angebot
 
-**Angebot (PDF)** erzeugt ein Angebot im gleichen Layout wie die Rechnung, mit Angebotsdatum und „Gültig bis“ (Standard 30 Tage, einstellbar unter Firma & Rechnung). Das Angebot wird nicht gespeichert und bekommt keine eigene Nummer, es trägt die Auftragsnummer. Ändern sich die Positionen, erzeugst du es einfach neu.
+**Angebot (PDF)** erzeugt ein Angebot im gleichen Layout wie die Rechnung, mit Angebotsdatum und „Gültig bis“ (Standard und Höchstwert 28 Tage, einstellbar unter Firma & Rechnung). Mit eBay liegt der letzte Tag ein bis zwei Tage früher, denn Layra beendet das eBay-Angebot, bevor eBay es verlängert und noch einmal berechnet. Das Angebot wird nicht gespeichert und bekommt keine eigene Nummer, es trägt die Auftragsnummer. Ändern sich die Positionen, erzeugst du es einfach neu.
 
 Verschickt wird es im Ablauf im Schritt **Angebot senden**. Dort stehen Preis, Versandart und Gesamtbetrag. **Angebot senden** stellt den Auftrag bei eBay ein und schickt dem Kunden eine E-Mail mit dem Angebot als PDF und dem Link zum Kaufen. Layra schickt nie ein Angebot, ohne dass du geklickt hast. Mit **Text ansehen** liest und änderst du die E-Mail vorher (bei englischsprachigen Shop-Kunden ist sie auf Englisch). Ist eBay nicht verbunden, geht nur die E-Mail raus. Fehlt die E-Mail-Adresse, wird nur bei eBay eingestellt, und den Link gibst du selbst weiter.
 
@@ -1216,7 +1216,7 @@ Was Layra bei Aufträgen von selbst macht:
 | --- | --- |
 | Drucke am Dateinamen erkennen | ordnet startende Drucke dem Auftrag zu und setzt ihn auf „in Arbeit“ (Standard: an) |
 | Fertige Drucke von Artikeln einlagern | bucht nach einem gelungenen Druck die **Stück je Druck** des Artikels ein, eBay bekommt den neuen Bestand (Standard: an) |
-| Angebote beenden, wenn sie abgelaufen sind | beendet das eBay-Angebot und storniert den Auftrag, sobald die Gültigkeit aus Firma & Rechnung vorbei ist (Standard: an). Ausgeschaltet steht ein abgelaufenes Angebot unter „Zu tun“, ebenso eines, das vor Version 2.55 verschickt wurde |
+| Angebote beenden, wenn sie abgelaufen sind | beendet das eBay-Angebot und storniert den Auftrag, sobald die Gültigkeit aus Firma & Rechnung vorbei ist (Standard: an). Das eBay-Angebot beendet Layra nach spätestens 28 Tagen in jedem Fall, damit eBay keine zweite Gebühr berechnet. Ausgeschaltet bleibt nur der Auftrag offen und steht unter „Zu tun“, ebenso eines, das vor Version 2.55 verschickt wurde |
 | Kunden an offenes Angebot erinnern nach (Tage) | eine einzige E-Mail je Angebot (Standard: 7, mit 0 schreibt Layra nicht) |
 | Anfrage beantworten innerhalb von (Werktage) | Frist für neue Anfragen unter „Zu tun“ (Standard: 2) |
 | Versand nach dem Kauf innerhalb von (Werktage) | Frist für den Versand, wenn eBay keine nennt (Standard: 3) |

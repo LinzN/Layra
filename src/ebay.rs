@@ -910,11 +910,11 @@ pub async fn create_listing(db: &Db, order_id: i64) -> DbResult<Listing> {
     let s = db.ebay_settings();
     let (title, description, price) = texts(&s, db, &o)?;
     if let Some(l) = db.ebay_listing(order_id) {
-        if l.status == "verkauft" || (l.status == "aktiv" && (l.price - price).abs() < 0.005) {
+        if l.status == "verkauft" || ((l.price - price).abs() < 0.005 && crate::quotes::lasts(&l, chrono::Utc::now())) {
             return Ok(l);
         }
         if l.status == "aktiv" {
-            // the price changed since: end the old listing and list again
+            // the price changed since, or its month is nearly over: end the old listing and list again
             end_listing(db, order_id).await?;
         }
     }

@@ -6,6 +6,7 @@ use crate::ebay::Listing;
 use crate::mail::{Attachment, Draft, Mail, MailLog, EBAY_PLACEHOLDER};
 use crate::customer_mails::When;
 use crate::orders::{order_number, InvoiceInput, Order, OrderInput};
+use crate::shop_articles::{end_of, parse, MIN_DAYS_LEFT};
 use chrono::Timelike;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -289,10 +290,33 @@ pub fn write_invoice(db: &Db, order_id: i64, input: &InvoiceInput) -> DbResult<i
 
 // ---------- reminder and end ----------
 
+/// When the listing of an order leaves eBay: before eBay renews it and charges for it again.
+fn listing_end(l: &Listing) -> Option<chrono::DateTime<chrono::Utc>> {
+    parse(&l.created).map(end_of)
+}
+
+/// A listing that still runs long enough for a quote sent at this time. Else the quote gets a
+/// new listing.
+pub fn lasts(l: &Listing, sent: chrono::DateTime<chrono::Utc>) -> bool {
+    l.status == "aktiv" && listing_end(l).is_some_and(|end| end - sent >= chrono::Duration::days(MIN_DAYS_LEFT))
+}
+
+/// Last day of a quote sent at this time: not longer than it can be bought on eBay.
+pub fn valid_until(db: &Db, sent: chrono::DateTime<chrono::Utc>, listing: Option<&Listing>) -> chrono::NaiveDate {
+    let local = |t: chrono::DateTime<chrono::Utc>| t.with_timezone(&chrono::Local).date_naive();
+    let latest = local(sent) + chrono::Duration::days(db.company().quote_days as i64);
+    let end = match listing.filter(|l| lasts(l, sent)).and_then(listing_end) {
+        Some(end) => end,
+        None if db.ebay_settings().connected() => end_of(sent),
+        None => return latest,
+    };
+    latest.min(local(end) - chrono::Duration::days(1))
+}
+
 /// When the quote went out and until when it is valid.
-pub fn period(db: &Db, sent: &str) -> Option<(chrono::NaiveDate, chrono::NaiveDate)> {
-    let day = chrono::DateTime::parse_from_rfc3339(sent).ok()?.with_timezone(&chrono::Local).date_naive();
-    Some((day, day + chrono::Duration::days(db.company().quote_days as i64)))
+pub fn period(db: &Db, sent: &str, listing: Option<&Listing>) -> Option<(chrono::NaiveDate, chrono::NaiveDate)> {
+    let sent = parse(sent)?;
+    Some((sent.with_timezone(&chrono::Local).date_naive(), valid_until(db, sent, listing)))
 }
 
 /// When the latest quote went out: the mail (`mails` newest first), or the eBay listing without
@@ -326,7 +350,7 @@ fn add_note(db: &Db, o: &Order, status: &str, line: &str) -> DbResult<()> {
 /// something happened.
 async fn follow_up(db: &Db, o: &Order, sent: &str, today: chrono::NaiveDate) -> DbResult<bool> {
     let auto = db.automation();
-    let Some((day, until)) = period(db, sent) else { return Ok(false) };
+    let Some((day, until)) = period(db, sent, db.ebay_listing(o.id).as_ref()) else { return Ok(false) };
     let over = auto.end_quotes && today > until;
     let mails = db.mail_log(o.id)?;
     // one reminder per quote, none while a question is open or after the customer wrote back
@@ -381,6 +405,38 @@ pub async fn check(db: &Db, today: chrono::NaiveDate) -> DbResult<usize> {
         }
     }
     Ok(done)
+}
+
+/// Takes the listings of orders off eBay whose month is nearly over, day and night, also when
+/// quotes do not end by themselves. Tried again until eBay has done it.
+pub async fn end_due(db: &Db, now: chrono::DateTime<chrono::Utc>) -> DbResult<usize> {
+    let mut ended = 0;
+    for o in db.orders()? {
+        let Some(l) = db.ebay_listing(o.id).filter(|l| l.status == "aktiv" && listing_end(l).is_some_and(|end| end <= now)) else { continue };
+        match end_one(db, &o, &l, now).await {
+            Ok(()) => ended += 1,
+            Err(e) => tracing::warn!("eBay: Angebot zu {} ließ sich nicht beenden: {e}", order_number(o.id)),
+        }
+    }
+    Ok(ended)
+}
+
+async fn end_one(db: &Db, o: &Order, l: &Listing, now: chrono::DateTime<chrono::Utc>) -> DbResult<()> {
+    let today = now.with_timezone(&chrono::Local).date_naive();
+    let mails = db.mail_log(o.id)?;
+    let sent = sent_at(&mails, Some(l)).filter(|_| o.status == "angebot");
+    let over = |t: &str| ends_by_itself(db, t) && period(db, t, Some(l)).is_some_and(|(_, until)| until < today);
+    if let Some(t) = sent.filter(|t| over(t)) {
+        return follow_up(db, o, t, today).await.map(|_| ());
+    }
+    crate::ebay::refresh(db, o.id).await?;
+    if db.ebay_listing(o.id).is_some_and(|l| l.status == "aktiv") {
+        crate::ebay::end_listing(db, o.id).await?;
+        if o.status == "angebot" {
+            add_note(db, o, &o.status, &format!("Das eBay-Angebot ist seit dem {} beendet, bevor eBay es kostenpflichtig verlängert.", today.format("%d.%m.%Y")))?;
+        }
+    }
+    Ok(())
 }
 
 /// Every hour, but only during the day: nobody wants a mail at night.
@@ -501,13 +557,17 @@ pub(crate) mod tests {
         assert!(mail.contains("ist noch offen") && mail.contains("https://www.ebay.de/itm/777"), "{mail}");
         db.c().execute("UPDATE mail_log SET created = '2999-01-01T00:00:00Z' WHERE kind = 'erinnerung'", []).unwrap();
         assert_eq!(check(&db, day(8)).await.unwrap(), 0);
-        // valid for 30 days, then the listing ends and the order is closed
-        assert_eq!(check(&db, day(30)).await.unwrap(), 0);
+        // never longer than it is on eBay, then the listing ends and the order is closed
+        let l = db.ebay_listing(id).unwrap();
+        let until = valid_until(&db, chrono::Utc::now(), Some(&l));
+        assert!(until < end_of(chrono::Utc::now()).with_timezone(&chrono::Local).date_naive() && until >= day(26));
+        assert_eq!(db.quote(id).unwrap().due_date, until.to_string());
+        assert_eq!(check(&db, until).await.unwrap(), 0);
         db.save_automation(&crate::workflow::Automation { end_quotes: false, ..Default::default() }).unwrap();
-        assert_eq!(check(&db, day(31)).await.unwrap(), 0, "switched off");
+        assert_eq!(check(&db, day(28)).await.unwrap(), 0, "switched off");
         db.save_automation(&Default::default()).unwrap();
         ebay.lock().unwrap().0.clear();
-        assert_eq!(check(&db, day(31)).await.unwrap(), 1);
+        assert_eq!(check(&db, day(28)).await.unwrap(), 1);
         assert!(ebay.lock().unwrap().0.contains(&"POST /sell/inventory/v1/offer/O1/withdraw".to_string()));
         let o = db.order(id).unwrap().unwrap();
         assert_eq!((o.status.as_str(), db.ebay_listing(id).unwrap().status.as_str()), ("storniert", "beendet"));
@@ -517,10 +577,42 @@ pub(crate) mod tests {
         let id = request(&db);
         send_now(&db, id, true, None).await.unwrap();
         ebay.lock().unwrap().1 = 1;
-        assert_eq!(check(&db, day(31)).await.unwrap(), 1);
+        assert_eq!(check(&db, day(28)).await.unwrap(), 1);
         assert_eq!((db.order(id).unwrap().unwrap().status.as_str(), db.ebay_listing(id).unwrap().status.as_str()), ("offen", "verkauft"));
         assert!(send_now(&db, id, true, None).await.unwrap_err().contains("schon gekauft"));
         assert!(message(&db, id, "absage", MailText::default(), false).await.unwrap_err().contains("Brich den Kauf bei eBay ab"));
+        std::env::remove_var("LAYRA_EBAY_API");
+    }
+
+    #[tokio::test]
+    async fn listing_ends_before_ebay_charges_again() {
+        let (_guard, ebay) = ebay().await;
+        let db = connected();
+        db.set_setting("quotes_since", "2019-01-01T00:00:00Z").unwrap();
+        let end = || chrono::Utc::now() + chrono::Duration::days(28) - chrono::Duration::hours(5);
+        let (a, b) = (request(&db), request(&db));
+        for id in [a, b] {
+            send_now(&db, id, true, None).await.unwrap();
+        }
+        assert_eq!(end_due(&db, end() - chrono::Duration::hours(3)).await.unwrap(), 0);
+        db.c().execute("UPDATE ebay_listings SET created = '2020-01-01T08:00:00Z' WHERE order_id = ?1", crate::sql::params![a]).unwrap();
+        assert_eq!(end_due(&db, chrono::Utc::now()).await.unwrap(), 1);
+        assert_eq!((db.ebay_listing(a).unwrap().status.as_str(), db.order(a).unwrap().unwrap().status.as_str()), ("beendet", "storniert"));
+        // the owner ends quotes himself: the order stays, but it must not cost another fee
+        db.save_automation(&crate::workflow::Automation { end_quotes: false, ..Default::default() }).unwrap();
+        ebay.lock().unwrap().0.clear();
+        assert_eq!(end_due(&db, end()).await.unwrap(), 1);
+        assert!(ebay.lock().unwrap().0.iter().any(|c| c.ends_with("/withdraw")));
+        let o = db.order(b).unwrap().unwrap();
+        assert_eq!((db.ebay_listing(b).unwrap().status.as_str(), o.status.as_str()), ("beendet", "angebot"));
+        assert!(o.note.contains("kostenpflichtig"));
+        // sent again shortly before the end: a new listing
+        send_now(&db, b, true, None).await.unwrap();
+        db.c().execute("UPDATE ebay_listings SET created = ?2 WHERE order_id = ?1", crate::sql::params![b, crate::shop_articles::stamp(chrono::Utc::now() - chrono::Duration::days(26))]).unwrap();
+        ebay.lock().unwrap().0.clear();
+        send_now(&db, b, true, None).await.unwrap();
+        let calls = ebay.lock().unwrap().0.clone();
+        assert!(calls.iter().any(|c| c.ends_with("/withdraw")) && calls.iter().any(|c| c.ends_with("/publish")));
         std::env::remove_var("LAYRA_EBAY_API");
     }
 

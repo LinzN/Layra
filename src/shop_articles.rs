@@ -20,13 +20,13 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("ebay_products", "ends", "TEXT NOT NULL DEFAULT ''"),
 ];
 
-/// Longest time an article stays on eBay after a request.
+/// Longest time an article stays on eBay after a request, and the listing of an order.
 pub const DAYS: i64 = 28;
 /// eBay renews a listing after a month and charges for it again. A February has 28 days, so
 /// Layra ends the listing some hours before.
 const MARGIN_HOURS: i64 = 6;
 /// With less time left the article is listed anew, else the customer could hardly buy it.
-const MIN_DAYS_LEFT: i64 = 3;
+pub const MIN_DAYS_LEFT: i64 = 3;
 /// Most pieces in one request.
 pub const MAX_QUANTITY: i64 = 50;
 

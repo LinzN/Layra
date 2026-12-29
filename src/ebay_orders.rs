@@ -869,6 +869,9 @@ pub async fn run(db: std::sync::Arc<Db>) {
                     error = Some(format!("Bestellungen: {e}"));
                 }
             }
+            if let Err(e) = crate::quotes::end_due(&db, chrono::Utc::now()).await {
+                tracing::warn!("eBay-Angebote beenden: {e}");
+            }
             // coupons: start, pause when used up, extend
             if let Ok(n) = crate::ebay_coupons::sync_all(&db).await {
                 if n > 0 {

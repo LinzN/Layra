@@ -666,7 +666,7 @@ impl<'a> Facts<'a> {
     /// "Angebot vom 25.12., gültig bis 24.01. Layra erinnert am 01.01." A quote that ran out and
     /// is not ended by Layra is up to the owner.
     fn waiting_for_purchase(&self, sent: &str) -> (State, String) {
-        let Some((from, until)) = crate::quotes::period(self.db, sent) else { return (State::Waiting, String::new()) };
+        let Some((from, until)) = crate::quotes::period(self.db, sent, self.listing.as_ref()) else { return (State::Waiting, String::new()) };
         let auto = self.db.automation();
         let show = |d: NaiveDate| d.format("%d.%m.").to_string();
         if until < today() && !crate::quotes::ends_by_itself(self.db, sent) {
@@ -1113,7 +1113,7 @@ pub struct CustomerView {
 pub fn customer_view(db: &Db, o: &Order) -> DbResult<CustomerView> {
     let f = Facts::load(db, o)?;
     let date = |ts: &str| day(ts).map(|d| d.to_string()).unwrap_or_default();
-    let until = |sent: &str| crate::quotes::period(db, sent).map(|(_, until)| until);
+    let until = |sent: &str| crate::quotes::period(db, sent, f.listing.as_ref()).map(|(_, until)| until);
     if o.status == "storniert" {
         let over = f.mail("angebot").and_then(|m| until(&m.created)).is_some_and(|d| d < today());
         let closed = match f.mail("absage") {
@@ -2084,7 +2084,7 @@ mod tests {
         .unwrap();
         db.log_mail(Some(id), "angebot", "max@example.org", "Angebot", None);
         db.set_order_status(id, "angebot").unwrap();
-        let until = (super::today() + Duration::days(db.company().quote_days as i64)).to_string();
+        let until = crate::quotes::valid_until(&db, chrono::Utc::now(), db.ebay_listing(id).as_ref()).to_string();
         assert_eq!(show(&view()), "request- quote- purchase* print shipping");
         assert_eq!(view().quote, Some(OpenQuote { total: 20.49, shipping: 5.49, valid_until: until }));
 

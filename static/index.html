@@ -5503,7 +5503,7 @@ views.settings = async () => {
           <label class="f" style="grid-column:1/-1">Schlusstext<textarea name="closing_text" rows="2">${esc(c.closing_text ?? "")}</textarea></label>
           ${cf("quote_greeting", "Angebot: Überschrift", "", true)}
           ${cf("quote_intro", "Angebot: Einleitung", "", true)}
-          <label class="f">Angebot gültig (Tage)<input type="number" min="1" step="1" name="quote_days" value="${c.quote_days}"></label>
+          <label class="f">Angebot gültig (Tage)<input type="number" min="1" max="28" step="1" title="Höchstens 28, weil eBay danach verlängert und noch einmal berechnet" name="quote_days" value="${c.quote_days}"></label>
         </div>
         <div class="row" style="margin-top:14px"><label class="small"><input type="checkbox" name="small_business" ${c.small_business ? "checked" : ""}> Kleinunternehmer gem. § 19 UStG (keine Umsatzsteuer)</label><span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
         <div class="small muted" style="margin-top:6px">Präfix: <code>{YYYY}</code>, <code>{MM}</code> und <code>{DD}</code> werden zum Rechnungsdatum, dahinter kommt eine zufällige, einmalige Nummer, z. B. <code>RE-{YYYY}{MM}{DD}-</code> → RE-20261225-48213.</div>
@@ -5539,7 +5539,7 @@ views.settings = async () => {
         <div style="display:grid;gap:8px;margin-bottom:14px">
           <label class="small"><input type="checkbox" name="link_prints" ${au.link_prints ? "checked" : ""}> Drucke am Dateinamen erkennen, dem Auftrag zuordnen und ihn auf „in Arbeit“ setzen</label>
           <label class="small"><input type="checkbox" name="stock_prints" ${au.stock_prints ? "checked" : ""}> Fertige Drucke von Artikeln einlagern, eBay bekommt den neuen Bestand (Stück je Druck stellst du beim Artikel ein)</label>
-          <label class="small"><input type="checkbox" name="end_quotes" ${au.end_quotes ? "checked" : ""}> Angebote beenden, wenn sie abgelaufen sind (eBay-Angebot und Auftrag, gültig ${c.quote_days} Tage)</label>
+          <label class="small"><input type="checkbox" name="end_quotes" ${au.end_quotes ? "checked" : ""}> Angebote beenden, wenn sie abgelaufen sind (eBay-Angebot und Auftrag, gültig höchstens ${c.quote_days} Tage)</label>
         </div>
         <div class="form">
           <label class="f">Kunden an offenes Angebot erinnern nach (Tage)<input type="number" min="0" max="60" step="1" name="remind_after" value="${au.remind_after}" title="Eine E-Mail je Angebot, 0 = nie"></label>
