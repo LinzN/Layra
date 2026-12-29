@@ -261,6 +261,18 @@ Filamenttypen sind Vorlagen für Sorten, die du immer wieder kaufst, zum Beispie
 - Ändert sich der Preis, passt du ihn beim Typ an. Bestehende Spulen behalten ihren Kaufpreis.
 - Löschst du einen Typ, bleiben seine Spulen im Lager.
 
+### Farben im Shop
+
+Unter **Lager → Farben im Shop** legst du fest, welche Farben Kunden je Filamentart wählen können, wenn sie im Shop ein eigenes Modell drucken lassen.
+
+- **+ Farbe**: Filamentart (z. B. PLA oder PETG) und Farbe aus der Liste wählen oder einen eigenen Namen eintippen.
+- **Aus dem Lager übernehmen**: zeigt die Farben deiner Spulen und Filamenttypen, die noch fehlen. Du hakst an, was in den Shop soll.
+- Sobald eine Farbe eingetragen ist, zeigt der Shop nur noch diese Liste. Filamentarten ohne Farbe fehlen dann in der Auswahl, und „Andere Farbe“ gibt es nicht mehr. Ist die Liste leer, zeigt der Shop wie bisher alles, was im Lager ist.
+- Eine Farbe darf auch eingetragen sein, wenn du sie gerade nicht hast. Der Shop schreibt dann dazu, dass sie erst nachbestellt wird und der Druck länger dauern kann. Im Auftrag steht in der internen Notiz, was fehlt.
+- **Auf Lager** heißt: Mindestens eine Spule hat noch genug Rest (Einstellungen → Shop-Anbindung → **Farbe auf Lager ab**). Spulen zählen dazu, wenn Material und Farbname gleich sind oder der Farbton fast derselbe ist.
+
+Der Shop übernimmt Änderungen nach spätestens 10 Minuten. Die Farben deiner fertigen Artikel ändern sich dadurch nicht.
+
 ### Restmenge und Nachwiegen
 
 Das Lager ist aufgeteilt in **Angebrochen** und **Geschlossen**, jeweils mit Anzahl, Gewicht und Wert. Archivierte Spulen stehen darunter, wenn du sie einblendest.
@@ -1001,8 +1013,8 @@ Oben rechts wählst du ein Jahr. Die Kacheln zeigen dann offene, überfällige u
 
 Kunden können im Shop unter „Eigenes Modell drucken“ eine 3D-Datei hochladen (STL, 3MF, OBJ oder AMF; STEP und andere CAD-Formate nimmt der Shop nicht an). Layra übernimmt dabei:
 
-1. **Auswahl**: Der Shop zeigt nur Materialien und Farben, die im Lager sind (mindestens eine Spule mit genug Rest, einstellbar), und die Qualitäten aus Layra.
-   Ist eine 3MF-Datei mehrfarbig, erkennt der Shop das und der Kunde wählt für jede Farbe der Datei eine Farbe aus dem Lager, insgesamt höchstens 4 verschiedene (so viele Druckköpfe hat der Snapmaker U1). Im Auftrag und in den Mails steht dann z. B. „Weiß (1), Schwarz (2)“; die Zahl ist die Filamentnummer in der Originaldatei.
+1. **Auswahl**: Der Shop zeigt die Materialien und Farben, die du unter **Lager → Farben im Shop** festgelegt hast, und die Qualitäten aus Layra. Bei Farben, die nicht auf Lager sind, steht ein Hinweis, dass der Druck länger dauern kann. Hast du nichts festgelegt, zeigt er alles, was im Lager ist.
+   Ist eine 3MF-Datei mehrfarbig, erkennt der Shop das und der Kunde wählt für jede Farbe der Datei eine dieser Farben, insgesamt höchstens 4 verschiedene (so viele Druckköpfe hat der Snapmaker U1). Im Auftrag und in den Mails steht dann z. B. „Weiß (1), Schwarz (2)“; die Zahl ist die Filamentnummer in der Originaldatei.
    Bei Projekten aus Bambu Studio und Orca Slicer legt Layra neben dem Original eine zweite Datei mit der Endung **_Farben.3mf** an. Darin liegen die Teile schon auf Filament 1 bis 4, gleiche Farben auf demselben Filament. Welche Farbe auf welches Filament gehört, steht in der internen Notiz des Auftrags. Bei bemalten Flächen, Filamentwechseln ab einer Höhe und Dateien aus PrusaSlicer gibt es nur das Original, der Grund steht dann ebenfalls in der Notiz.
 2. **Unverbindlicher Preis**: Aus Volumen, Oberfläche und Größe des Modells schätzt Layra Gewicht und Druckzeit und rechnet mit deinem Kalkulator (Spulenpreis, Strom, Verschleiß, Fehldruckquote, Arbeitszeit, Marge) einen Richtpreis. Der Kunde sieht eine Preisspanne (z. B. 7,50 – 10,50 €) und den Hinweis, dass sie unverbindlich ist. Passt das Modell nicht in den Bauraum, sagt der Shop das gleich. Bei mehreren Farben zählt der durchschnittliche Preis der gewählten Spulen; für Abfall und Zeit beim Farbwechsel kommt je weitere Farbe ein kleiner Aufschlag dazu.
 3. **Rabattcode**: Der Kunde kann einen Rabattcode eingeben (siehe Aufträge → Rabattcodes). Der Shop prüft ihn bei Layra und zeigt den Preis mit Rabatt.
@@ -1152,6 +1164,7 @@ Hast du Layra mit erfundenen Aufträgen und Artikeln ausprobiert, räumst du sie
 - Modell-Bibliothek
 - Rabattcodes
 - Filamenttypen (nicht vorausgewählt, weil es Vorlagen sind)
+- Farben im Shop (nicht vorausgewählt)
 
 **Das bleibt immer:** alle Einstellungen, Firmendaten und Logo, Benutzer, API-Tokens, Drucker, Trockner, Strommessgeräte, Materialien, Versandarten und die Verbindungen zu Shop, eBay, Etsy und E-Mail. Auch ein gerade laufender Druck und eine laufende Trocknung bleiben.
 
@@ -1216,7 +1229,7 @@ Die Erinnerung an das Angebot verschickt Layra nur zwischen 9 und 19 Uhr. Als We
 - **Shop-Adresse für Layra**: Darüber prüft Layra für den **Systemstatus** oben rechts, ob der Shop erreichbar ist (Abfrage von `/health.php`). Laufen Shop und Layra auf demselben Server, darf das eine interne Adresse sein, z. B. `http://192.168.1.20:8080`. Leer lassen geht auch, dann zeigt Layra nur, wann der Shop sich zuletzt gemeldet hat.
 - **Öffentliche Shop-Adresse für Kunden**: z. B. `https://www.example.de`. Sie steht als Link zur Statusseite in den E-Mails an den Kunden und muss mit `https://` anfangen. Ist die Adresse für Layra schon öffentlich, kannst du das Feld leer lassen. Fehlt beides, geht die Mail ohne diesen Link raus.
 - **Zugang**: Der Shop meldet sich mit einem **API-Token** mit Berechtigung **Shop** an (siehe API-Tokens). Ein früher hier erzeugter Token wurde beim Update als „Shop (bisheriger Token)“ übernommen und gilt weiter.
-- **Farbe anbieten ab (g Rest)**: Eine Farbe erscheint im Shop nur, wenn eine Spule mindestens so viel Rest hat.
+- **Farbe auf Lager ab (g Rest)**: So viel Rest muss mindestens eine Spule haben, damit eine Farbe im Shop als auf Lager gilt. Welche Farben der Shop anbietet, legst du unter **Lager → Farben im Shop** fest.
 - **Arbeitszeit je Anfrage**: Zeit für Prüfen, Slicen und Verpacken, wird mit dem Stundensatz berechnet.
 - **Aufschlag je weitere Farbe**: kommt bei mehrfarbigen Anfragen einmal pro Anfrage und zusätzlicher Farbe auf den Richtpreis (Standard 0,50 €, 0 = kein Aufschlag).
 - **Mindestpreis** und **Preisspanne ±**: Der Kunde sieht den Richtpreis als Spanne, nie unter dem Mindestpreis.

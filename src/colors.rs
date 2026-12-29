@@ -361,7 +361,7 @@ const BAMBU: &[Line] = &[
 ];
 
 /// Shade of a common color name in German or English.
-fn shade_of(name: &str) -> Option<&'static str> {
+pub fn shade_of(name: &str) -> Option<&'static str> {
     let name = name.trim().to_lowercase();
     let name = ALIASES.iter().find(|(a, _)| *a == name).map_or(name, |(_, n)| n.to_lowercase());
     COMMON.iter().find(|(n, _)| n.to_lowercase() == name).map(|(_, h)| *h)

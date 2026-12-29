@@ -663,6 +663,7 @@ impl Db {
         conn.execute_batch(crate::workflow::SCHEMA).map_err(err)?;
         conn.execute_batch(crate::finance::SCHEMA).map_err(err)?;
         conn.execute_batch(crate::packaging::SCHEMA).map_err(err)?;
+        conn.execute_batch(crate::shop_colors::SCHEMA).map_err(err)?;
         // Migrations for databases created by older versions.
         for (table, column, def) in [
             ("printers", "heater_w", "REAL"),
@@ -820,6 +821,9 @@ impl Db {
     }
 
     pub fn delete_material(&self, name: &str) -> DbResult<()> {
+        if self.shop_colors()?.iter().any(|c| c.material.eq_ignore_ascii_case(name)) {
+            return Err(format!("{name} hat noch Farben für den Shop. Lösch sie zuerst unter Lager → Farben im Shop"));
+        }
         self.c().execute("DELETE FROM materials WHERE name = ?1", params![name]).map_err(err)?;
         Ok(())
     }

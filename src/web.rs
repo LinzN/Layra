@@ -1,6 +1,7 @@
 //! HTTP server: JSON API under `/api` and the embedded single-page web UI.
 
 use crate::filament_types::{FilamentType, FilamentTypeInput};
+use crate::shop_colors::ShopColorInput;
 use crate::calc::{self, CalcRequest, Settings};
 use crate::customer_mails::When;
 use crate::db::{Assignment, Db, Job, ManualJob, Material, MeterConfig, Spool, SpoolInput};
@@ -96,6 +97,8 @@ pub fn router(state: AppState) -> Router {
         .route("/assign", post(assign))
         .route("/filament-types", get(list_filament_types).post(create_filament_type))
         .route("/filament-types/{id}", put(update_filament_type).delete(delete_filament_type))
+        .route("/shop-colors", get(list_shop_colors).post(create_shop_color))
+        .route("/shop-colors/{id}", put(update_shop_color).delete(delete_shop_color))
         .route("/packaging", get(list_packaging).post(create_packaging))
         .route("/packaging/{id}", put(update_packaging).delete(delete_packaging))
         .route("/packaging/{id}/restock", post(restock_packaging))
@@ -2626,6 +2629,24 @@ async fn delete_filament_type(State(st): State<AppState>, Path(id): Path<i64>) -
     Ok(Json(json!({ "ok": true })))
 }
 
+async fn list_shop_colors(State(st): State<AppState>) -> ApiResult<Value> {
+    Ok(Json(json!({ "colors": st.db.shop_color_stock()?, "suggestions": st.db.shop_color_suggestions()? })))
+}
+
+async fn create_shop_color(State(st): State<AppState>, Json(c): Json<ShopColorInput>) -> ApiResult<Value> {
+    Ok(Json(json!({ "id": st.db.create_shop_color(&c)? })))
+}
+
+async fn update_shop_color(State(st): State<AppState>, Path(id): Path<i64>, Json(c): Json<ShopColorInput>) -> ApiResult<Value> {
+    st.db.update_shop_color(id, &c)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn delete_shop_color(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
+    st.db.delete_shop_color(id)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
 async fn list_dryers(State(st): State<AppState>) -> ApiResult<Value> {
     Ok(Json(json!({
         "dryers": st.db.dryers()?,
@@ -3359,7 +3380,8 @@ async fn ship_label_pdf(State(st): State<AppState>, Path(id): Path<i64>, Query(q
 
 async fn shop_options(State(st): State<AppState>) -> ApiResult<Value> {
     let shop = st.db.shop_settings();
-    let materials = crate::shop::options(&st.db.spools(false)?, &st.db.materials()?, &shop);
+    let colors = st.db.shop_colors()?;
+    let materials = crate::shop::options(&st.db.shop_spools()?, &st.db.materials()?, &shop, &colors);
     let qualities: Vec<Value> = shop
         .qualities
         .iter()
@@ -3367,6 +3389,8 @@ async fn shop_options(State(st): State<AppState>) -> ApiResult<Value> {
         .collect();
     Ok(Json(json!({
         "materials": materials,
+        // only these colors, no request for another one
+        "fixed_colors": !colors.is_empty(),
         "qualities": qualities,
         "max_size_mm": shop.max_size_mm,
         "min_price": shop.min_price,
@@ -3386,7 +3410,7 @@ fn run_estimate(db: &Db, r: &crate::shop::EstimateRequest) -> Result<crate::shop
     // print time with the throughput learned from finished prints, where the quality follows it
     let shop = db.shop_settings();
     let shop = crate::throughput::apply(&shop, &crate::throughput::learned(db, &shop));
-    let (spools, materials, settings) = (db.spools(false)?, db.materials()?, db.settings());
+    let (spools, materials, settings) = (db.shop_spools()?, db.materials()?, db.settings());
     let estimate = |fees| crate::shop::estimate(r, &spools, &materials, &shop, &settings, &learned, fees);
     // every request is sold on eBay (Niklas, 2026-12-25), which takes its fees from the shipping,
     // too: the cheapest method for this size and weight
@@ -3484,13 +3508,21 @@ fn bad(msg: impl Into<String>) -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, msg.into())
 }
 
+/// Chosen colors of the list for the shop that have to be bought first.
+fn missing_colors(db: &Db, r: &crate::shop::EstimateRequest) -> Result<Vec<String>, String> {
+    let chosen = |c: &str| std::iter::once(&r.color).filter(|_| r.colors.is_empty()).chain(&r.colors).any(|x| x.trim().eq_ignore_ascii_case(c));
+    let stock = db.shop_color_stock()?;
+    Ok(stock.into_iter().filter(|c| !c.in_stock && c.color.material.eq_ignore_ascii_case(r.material.trim()) && chosen(&c.color.name)).map(|c| c.color.name).collect())
+}
+
 /// Copy of the customer's file with the chosen filaments, one at a time (the file is unpacked in memory).
 async fn recolor_file(db: &Db, data: Vec<u8>, slots: &[usize], r: &crate::shop::EstimateRequest) -> Result<crate::recolor::Recolored, String> {
     static ONE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
-    let spools = db.spools(false)?;
+    let (spools, listed) = (db.shop_spools()?, db.shop_colors()?);
     let hex = |color: &str| {
-        let s = spools.iter().find(|s| s.material.eq_ignore_ascii_case(r.material.trim()) && s.color_name.trim().eq_ignore_ascii_case(color))?;
-        let h = s.color_hex.trim();
+        let wanted = |material: &str, name: &str| material.eq_ignore_ascii_case(r.material.trim()) && name.trim().eq_ignore_ascii_case(color);
+        let of_spool = spools.iter().find(|s| wanted(&s.material, &s.color_name)).map(|s| s.color_hex.trim());
+        let h = of_spool.or_else(|| listed.iter().find(|c| wanted(&c.material, &c.name)).map(|c| c.hex.as_str()))?;
         (h.len() == 7 && h.starts_with('#') && h[1..].bytes().all(|b| b.is_ascii_hexdigit())).then(|| h.to_uppercase())
     };
     if slots.contains(&0) {
@@ -3566,6 +3598,10 @@ async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResul
     let mut note = format!("Shop-Anfrage {}", r.reference.trim());
     if !r.customer.phone.trim().is_empty() {
         note += &format!("\nTelefon: {}", r.customer.phone.trim());
+    }
+    let missing = missing_colors(&st.db, &r.item.estimate)?;
+    if !missing.is_empty() {
+        note += &format!("\nNicht genug auf Lager: {material} {}.", missing.join(", "));
     }
     let slots = std::mem::take(&mut r.item.color_slots);
     let mut recolored = None;

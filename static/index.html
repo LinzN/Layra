@@ -699,7 +699,7 @@ async function route() {
     setTimeout(() => toast(msg === "ok" ? "Mit Etsy verbunden" : "Etsy: " + msg, msg !== "ok"), 400);
   }
   const m = v.match(/^order-(\d+)$/);
-  document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.v === (m || v === "discounts" ? "orders" : v === "shipping" || v === "labels" ? "products" : v === "dryers" || v === "packaging" ? "stock" : v)));
+  document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.v === (m || v === "discounts" ? "orders" : v === "shipping" || v === "labels" ? "products" : v === "dryers" || v === "packaging" || v === "shopcolors" ? "stock" : v)));
   const cur = document.querySelector("#nav a.active");
   $("#menucur").textContent = cur ? cur.firstChild.textContent.trim() : "Menü";
   setMenu(false);
@@ -1163,6 +1163,7 @@ views.stock = async () => {
         <input id="q" placeholder="Suchen …" value="${esc(stockFilter)}" style="width:200px">
         <label class="row small muted"><input type="checkbox" id="arch" ${showArchived ? "checked" : ""}> Archivierte</label>
         <button id="types" class="${showTypes ? "active" : ""}">Filamenttypen (${types.length})</button>
+        <button id="shopcolors" title="Welche Farben Kunden im Shop für eigene Modelle wählen können">Farben im Shop</button>
         <button id="packaging" title="Kartons, Polster und Klebeband">Verpackung</button>
         <button id="dryers" title="Filamenttrockner und Trocknungen">Trockner</button>
         <button class="primary" id="add">+ Spule einpflegen</button>
@@ -1186,6 +1187,7 @@ views.stock = async () => {
   $("#types").onclick = () => { showTypes = !showTypes; views.stock(); };
   $("#dryers").onclick = () => (location.hash = "#dryers");
   $("#packaging").onclick = () => (location.hash = "#packaging");
+  $("#shopcolors").onclick = () => (location.hash = "#shopcolors");
   if ($("#addType")) $("#addType").onclick = () => typeDialog(null);
   view.querySelectorAll("[data-tedit]").forEach((b) => (b.onclick = () => typeDialog(types.find((t) => t.id === +b.dataset.tedit))));
   view.querySelectorAll("[data-tspool]").forEach((b) => (b.onclick = () => spoolDialog(null, types.find((t) => t.id === +b.dataset.tspool), types)));
@@ -1277,7 +1279,7 @@ function bindColor(f, groups) {
     if (e.key === "Tab") box.hidden = true;
     if (e.key !== "Enter" && e.key !== "Escape") return;
     e.preventDefault(); e.stopPropagation();
-    const first = e.key === "Enter" && name.value.trim() && list.querySelector("button");
+    const hits = [...list.querySelectorAll("button")], first = e.key === "Enter" && name.value.trim() && (hits.find((b) => low(b.dataset.name) === low(name.value)) || hits[0]);
     if (first) pick(first.dataset.name, first.dataset.hex); else box.hidden = true;
   };
   hex.oninput = paint;
@@ -1434,6 +1436,64 @@ function weighDialog(sp) {
     if (!rest && !empty) { toast("Bitte auch das Gewicht der Leerrolle eintragen", true); return false; }
     await api(`/spools/${sp.id}/remaining`, { method: "POST", body: { ...(rest ? { remaining_g: +rest } : { gross_g: +gross }), empty_spool_g: empty } });
     toast("Restgewicht aktualisiert"); route();
+  }}]);
+}
+
+// ---------- colors for the shop ----------
+views.shopcolors = async () => {
+  const view = $("#view"), { colors, suggestions } = await api("/shop-colors");
+  const groups = [...new Set(colors.map((c) => c.material))].map((m) => [m, colors.filter((c) => c.material === m)]);
+  view.innerHTML = `
+    <div class="head"><div class="row"><a href="#stock" class="small" style="text-decoration:none">← Lager</a><h2 style="margin-left:8px">Farben im Shop</h2></div>
+      <div class="row">${suggestions.length ? `<button id="scadd">Aus dem Lager übernehmen</button>` : ""}<button class="primary" id="scnew">+ Farbe</button></div></div>
+    <p class="small muted" style="margin:0 0 14px">${colors.length ? "Kunden können für eigene Modelle im Shop genau diese Farben wählen. Ist eine nicht auf Lager, steht dort, dass der Druck länger dauern kann. Änderungen sind nach spätestens 10 Minuten im Shop."
+      : "Leg hier fest, welche Farben Kunden im Shop für eigene Modelle wählen können."}</p>
+    ${groups.length ? groups.map(([m, list]) => `<div class="head" style="margin:18px 0 8px"><h3 style="margin:0">${esc(m)} (${list.length})</h3></div>
+      <div class="card tablewrap"><table><thead><tr><th></th><th>Farbe</th><th>Im Lager</th><th></th></tr></thead>
+      <tbody>${list.map((c) => `<tr><td style="width:44px"><span class="sw" style="background:${esc(c.hex)}"></span></td><td><strong>${esc(c.name)}</strong></td>
+        <td>${c.in_stock ? `<span class="badge b-ok">auf Lager</span>` : `<span class="badge b-warn">${c.available_g > 0 ? "fast leer" : "nicht auf Lager"}</span>`}${c.spools ? ` <span class="small muted">${grams(c.available_g)} auf ${c.spools === 1 ? "1 Spule" : `${c.spools} Spulen`}</span>` : ""}</td>
+        <td class="num"><div class="acts"><button class="ghost" data-scedit="${c.id}">Bearbeiten</button></div></td></tr>`).join("")}</tbody></table></div>`).join("")
+      : `<div class="card empty">Noch keine Farben festgelegt. Solange zeigt der Shop alles, was im Lager ist, und Kunden können auch eine andere Farbe anfragen.</div>`}`;
+  $("#scnew").onclick = () => shopColorDialog();
+  if ($("#scadd")) $("#scadd").onclick = () => shopColorsFromStock(suggestions);
+  view.querySelectorAll("[data-scedit]").forEach((b) => (b.onclick = () => shopColorDialog(colors.find((c) => c.id === +b.dataset.scedit))));
+};
+
+async function shopColorDialog(c) {
+  const [mats, groups] = await Promise.all([api("/materials"), api("/filament-colors")]);
+  const v = c || { material: shopColorDialog.last || "PLA", name: "", hex: "" };
+  const body = `<div class="form">
+    <label class="f">Filamentart *<select name="material">${mats.map((m) => `<option ${m.name === v.material ? "selected" : ""}>${esc(m.name)}</option>`).join("")}</select></label>
+    ${colorField({ color_name: v.name, color_hex: v.hex }, "aus der Liste wählen")}
+    <input type="hidden" name="vendor"><input type="hidden" name="subtype">
+    <div class="wide small muted">Der Name steht so im Shop. Spulen im Lager zählen dazu, wenn Material und Farbname gleich sind oder der Farbton fast derselbe ist.</div></div>`;
+  const buttons = [{ label: "Abbrechen" }];
+  if (c) buttons.unshift({ label: "Löschen", cls: "danger", action: async () => {
+    if (!(await confirmDlg("Farbe löschen?", `${esc(c.material)} ${esc(c.name)} steht dann nicht mehr im Shop zur Auswahl. Die Spulen im Lager bleiben.`))) return false;
+    await api(`/shop-colors/${c.id}`, { method: "DELETE" }); toast("Farbe gelöscht"); route();
+  }});
+  buttons.push({ label: "Speichern", cls: "primary", submit: true, action: async () => {
+    const f = $("#dlgForm").elements;
+    await api("/shop-colors" + (c ? `/${c.id}` : ""), { method: c ? "PUT" : "POST", body: { material: f.material.value, name: f.color_name.value, hex: f.color_hex.value } });
+    shopColorDialog.last = f.material.value;
+    toast("Farbe gespeichert"); route();
+  }});
+  const p = dialog(c ? `${c.material} ${c.name}` : "Neue Farbe im Shop", body, buttons);
+  const f = $("#dlgForm");
+  f.elements.color_name.required = true;
+  bindColor(f, groups);
+  return p;
+}
+
+function shopColorsFromStock(list) {
+  const body = `<p class="muted">Diese Farben kennt Layra aus deinem Lager und deinen Filamenttypen. Was soll im Shop zur Auswahl stehen?</p>
+    ${list.map((s, i) => `<label class="row" style="padding:5px 0"><input type="checkbox" name="sc" value="${i}" ${s.in_stock ? "checked" : ""}><span class="sw" style="background:${esc(s.hex)}"></span>
+      <span>${esc(s.material)} <strong>${esc(s.name)}</strong>${s.in_stock ? "" : ` <span class="small muted">nicht auf Lager</span>`}</span></label>`).join("")}`;
+  return dialog("Farben übernehmen", body, [{ label: "Abbrechen" }, { label: "Übernehmen", cls: "primary", submit: true, action: async () => {
+    const chosen = [...document.querySelectorAll("#dlgForm [name=sc]:checked")].map((c) => list[+c.value]);
+    for (const { material, name, hex } of chosen) await api("/shop-colors", { method: "POST", body: { material, name, hex } });
+    if (chosen.length) toast(chosen.length === 1 ? "Farbe übernommen" : `${chosen.length} Farben übernommen`);
+    route();
   }}]);
 }
 
@@ -5537,11 +5597,11 @@ views.settings = async () => {
       </form>
       <form class="card" id="shopf"><h3>Shop-Anbindung</h3>
         <div class="small muted" style="margin-bottom:10px">Der Shop holt hier Materialien, Farben und den unverbindlichen Richtpreis für eigene 3D-Dateien und legt Anfragen als Auftrag an. Er meldet sich mit einem API-Token an (in der config.php des Shops eintragen).</div>
-        <div class="small muted" style="margin-bottom:12px">Den Zugang für den Shop legst du unten unter <strong>API-Tokens</strong> an (Berechtigung „Shop“).</div>
+        <div class="small muted" style="margin-bottom:12px">Den Zugang für den Shop legst du unten unter <strong>API-Tokens</strong> an (Berechtigung „Shop“). Welche Farben Kunden wählen können, legst du unter <a href="#shopcolors">Lager → Farben im Shop</a> fest.</div>
         <div class="form">
           <label class="f wide">Shop-Adresse für Layra (Statusanzeige, darf intern sein)<input name="url" value="${esc(shop.url || "")}" placeholder="z. B. http://192.168.1.20:8080" title="Layra fragt dort /health.php ab, um zu prüfen, ob der Shop erreichbar ist"></label>
           <label class="f wide">Öffentliche Shop-Adresse für Kunden (Link in den Mails)<input name="public_url" value="${esc(shop.public_url || "")}" placeholder="z. B. https://www.example.de" title="Steht als Link zur Statusseite in der Eingangsbestätigung an den Kunden. Leer lassen geht, wenn die Adresse darüber schon mit https:// öffentlich erreichbar ist"></label>
-          <label class="f">Farbe anbieten ab (g Rest)<input type="number" name="min_stock_g" min="0" step="10" value="${shop.min_stock_g}"></label>
+          <label class="f" title="Mit weniger Rest auf jeder Spule gilt eine Farbe im Shop als nicht auf Lager">Farbe auf Lager ab (g Rest)<input type="number" name="min_stock_g" min="0" step="10" value="${shop.min_stock_g}"></label>
           <label class="f">Arbeitszeit je Anfrage (min)<input type="number" name="labor_minutes" min="0" step="1" value="${shop.labor_minutes}"></label>
           <label class="f">Mindestpreis (€)<input type="number" name="min_price" min="0" step="0.5" value="${shop.min_price}"></label>
           <label class="f">Aufschlag je weitere Farbe (€)<input type="number" name="color_fee" min="0" step="0.1" value="${shop.color_fee}"></label>

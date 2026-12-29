@@ -99,6 +99,14 @@ pub const AREAS: &[Area] = &[
         main: "filament_types",
         tables: &["filament_types"],
     },
+    Area {
+        key: "shop_colors",
+        label: "Farben im Shop",
+        hint: "welche Farben Kunden je Material wählen können",
+        on: false,
+        main: "shop_colors",
+        tables: &["shop_colors"],
+    },
 ];
 
 /// Tables that a reset never empties. A new table belongs here or into [`AREAS`] (a test checks it).

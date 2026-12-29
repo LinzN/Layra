@@ -55,6 +55,7 @@ mod ship_labels;
 mod shipping;
 mod shop;
 mod shop_articles;
+mod shop_colors;
 mod slicer;
 mod spool_notice;
 mod sql;

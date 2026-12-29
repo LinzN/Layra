@@ -4,6 +4,7 @@
 use crate::calc::{self, CalcFilament, CalcRequest};
 use crate::db::{Db, Material, Spool};
 use crate::orders::round2;
+use crate::shop_colors::ShopColor;
 use serde::{Deserialize, Serialize};
 
 /// A print quality offered in the shop.
@@ -49,7 +50,8 @@ pub struct ShopSettings {
     pub url: String,
     /// Address the customers open (https), for the link in their mails; empty = `url`.
     pub public_url: String,
-    /// Colors are offered only with a spool that has at least this much left.
+    /// A color is in stock with a spool that has at least this much left. Without a list of
+    /// colors only those are offered.
     pub min_stock_g: f64,
     /// Work per request (preparing, slicing, packing) in minutes.
     pub labor_minutes: f64,
@@ -133,6 +135,8 @@ pub struct ColorOption {
     pub name: String,
     pub hex: String,
     pub available_g: f64,
+    /// False: has to be bought first, the print can take longer.
+    pub in_stock: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -142,9 +146,23 @@ pub struct MaterialOption {
     pub colors: Vec<ColorOption>,
 }
 
-/// Materials and colors that are in stock (at least `min_stock_g` on one spool).
-pub fn options(spools: &[Spool], materials: &[Material], s: &ShopSettings) -> Vec<MaterialOption> {
+/// Materials and colors for the shop: the `list` of the owner, or without one everything that is
+/// in stock (at least `min_stock_g` on one spool).
+pub fn options(spools: &[Spool], materials: &[Material], s: &ShopSettings, list: &[ShopColor]) -> Vec<MaterialOption> {
     let mut out: Vec<MaterialOption> = Vec::new();
+    for c in crate::shop_colors::stock(list, spools, s) {
+        let Some(m) = materials.iter().find(|m| m.name.eq_ignore_ascii_case(&c.color.material)) else { continue };
+        let color = ColorOption { name: c.color.name, hex: c.color.hex, available_g: c.available_g, in_stock: c.in_stock };
+        match out.iter_mut().find(|o| o.name == m.name) {
+            Some(o) => o.colors.push(color),
+            None => out.push(MaterialOption { name: m.name.clone(), density: m.density, colors: vec![color] }),
+        }
+    }
+    if !list.is_empty() {
+        // the form preselects the first one
+        out.iter_mut().for_each(|m| m.colors.sort_by_key(|c| !c.in_stock));
+        return out;
+    }
     for sp in spools.iter().filter(|sp| !sp.archived && sp.remaining_g() >= s.min_stock_g) {
         let density = materials
             .iter()
@@ -161,7 +179,7 @@ pub fn options(spools: &[Spool], materials: &[Material], s: &ShopSettings) -> Ve
         let colors = &mut out[idx].colors;
         match colors.iter_mut().find(|c| c.name.eq_ignore_ascii_case(&color)) {
             Some(c) => c.available_g += sp.remaining_g(),
-            None => colors.push(ColorOption { name: color, hex: sp.color_hex.clone(), available_g: sp.remaining_g() }),
+            None => colors.push(ColorOption { name: color, hex: sp.color_hex.clone(), available_g: sp.remaining_g(), in_stock: true }),
         }
     }
     for m in &mut out {
@@ -417,7 +435,7 @@ mod tests {
         let spools = db.spools(false).unwrap();
         let mats = db.materials().unwrap();
         let shop = ShopSettings::default();
-        let opts = options(&spools, &mats, &shop);
+        let opts = options(&spools, &mats, &shop, &[]);
         assert_eq!(opts.len(), 1, "PETG has only 50 g left");
         assert_eq!(opts[0].name, "PLA");
         assert_eq!(opts[0].colors[0].name, "Rot");
