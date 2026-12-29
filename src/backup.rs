@@ -513,6 +513,9 @@ pub async fn scheduler(db: Arc<Db>) {
     }
 }
 
+/// Without a copy on the other server for this long something is wrong there.
+const COPY_DAYS: i64 = 2;
+
 /// Header status line.
 pub fn status(db: &Db) -> crate::status::System {
     use crate::status::{ago, sys};
@@ -534,7 +537,13 @@ pub fn status(db: &Db) -> crate::status::System {
             detail.push_str(" Kopie auf WebDAV ok.");
         } else {
             detail.push_str(&format!(" Kopie auf WebDAV fehlgeschlagen: {}", st.remote_error));
-            return sys("backup", "Backup", "warn", "nur lokal", detail);
+            // once is a hiccup, after days the reminder tells it too
+            let days = age_secs(&st.remote_ok).map(|a| a / 86400);
+            if days.is_some_and(|d| d < COPY_DAYS) {
+                return sys("backup", "Backup", "warn", "nur lokal", detail);
+            }
+            detail.push_str(&days.map_or(" Bisher hat noch keine geklappt.".to_string(), |d| format!(" Die letzte ist {d} Tage alt.")));
+            return sys("backup", "Backup", "bad", "nur lokal", detail);
         }
     }
     let late = age > s.interval_hours.clamp(1, 168) as i64 * 3600 * 2 + 3600;
@@ -606,6 +615,21 @@ mod tests {
         st.last_attempt = (chrono::Utc::now() - chrono::Duration::minutes(61)).to_rfc3339();
         assert!(due(&s, &st));
         assert!(!due(&BackupSettings { enabled: false, ..s }, &BackupState::default()));
+    }
+
+    #[test]
+    fn a_copy_that_fails_for_days() {
+        let db = Db::open_memory();
+        db.save_backup_settings(&BackupSettings { webdav_url: "https://example.org/dav".into(), ..Default::default() }).unwrap();
+        let ago = |h: i64| (chrono::Utc::now() - chrono::Duration::hours(h)).to_rfc3339();
+        let level = |remote_ok: String, error: &str| {
+            db.save_backup_state(&BackupState { last_ok: ago(1), last_attempt: ago(1), remote_ok, remote_error: error.into(), ..Default::default() });
+            status(&db).level
+        };
+        assert_eq!(level(ago(1), ""), "ok");
+        assert_eq!(level(ago(25), "HTTP 500"), "warn");
+        assert_eq!(level(ago(49), "HTTP 500"), "bad", "the reminder tells it");
+        assert_eq!(level(String::new(), "HTTP 500"), "bad", "it never worked");
     }
 
     #[tokio::test]
