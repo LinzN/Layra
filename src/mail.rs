@@ -296,7 +296,12 @@ pub(crate) fn signature(c: &Company) -> String {
 }
 
 pub fn number(v: f64, digits: usize) -> String {
-    format!("{v:.digits$}").replace('.', ",")
+    let s = format!("{v:.digits$}").replace('.', ",");
+    // what is left of rounding is no "-0,0"
+    match s.strip_prefix('-') {
+        Some(n) if n.bytes().all(|b| matches!(b, b'0' | b',')) => n.to_string(),
+        _ => s,
+    }
 }
 
 /// What the customer asked for, for the mails.
@@ -836,6 +841,13 @@ mod name_tests {
 #[cfg(test)]
 mod message_tests {
     use super::*;
+
+    #[test]
+    fn numbers_without_minus_zero() {
+        let none: Vec<f64> = Vec::new();
+        assert_eq!([number(none.iter().sum(), 2), number(-0.004, 2), number(-0.4, 0)], ["0,00", "0,00", "0"]);
+        assert_eq!([number(-0.006, 2), number(-10.0, 0), number(12.34, 1)], ["-0,01", "-10", "12,3"]);
+    }
 
     #[test]
     fn message_is_quoted_without_links() {

@@ -473,13 +473,16 @@ for (const d of document.querySelectorAll("dialog")) {
   d.addEventListener("close", () => { if (!d.open) parked.append(d); });
 }
 const openDialog = (d) => { if (!d.isConnected) document.body.append(d); d.showModal(); };
-const nf = (d) => new Intl.NumberFormat("de-DE", { minimumFractionDigits: d, maximumFractionDigits: d });
+const nfs = {};
+const nf = (d, min = d) => (nfs[`${min}/${d}`] ??= new Intl.NumberFormat("de-DE", { minimumFractionDigits: min, maximumFractionDigits: d }));
+// what is left of rounding is no "-0,00"
+const fmt = (v, d, min) => nf(d, min).format(v || 0).replace(/^-(?=[0,.]*$)/, "");
 // Order number as customers see it, same as orders::order_number: 2026122548213 is "A-20261225-48213"
 const onr = (id) => (id >= 1e5 ? `A-${Math.floor(id / 1e5)}-${String(id % 1e5).padStart(5, "0")}` : id >= 1e4 ? `${id}` : `A-${id}`);
-const eur = (v) => nf(2).format(v || 0) + " €";
-const grams = (v) => (Math.abs(v) >= 1000 ? nf(2).format(v / 1000) + " kg" : nf(0).format(v || 0) + " g");
-const num = (v, d = 1) => nf(d).format(v || 0);
-const numMax = (v, d = 1) => (v || 0).toLocaleString("de-DE", { maximumFractionDigits: d });
+const eur = (v) => fmt(v, 2) + " €";
+const grams = (v) => (Math.abs(v) >= 1000 ? fmt(v / 1000, 2) + " kg" : fmt(v, 0) + " g");
+const num = (v, d = 1) => fmt(v, d);
+const numMax = (v, d = 1) => fmt(v, d, 0);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const dur = (sec) => { sec = Math.max(0, Math.round(sec || 0)); const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60); return h ? `${h} h ${m} min` : `${m} min`; };
 const dt = (iso) => iso ? new Date(iso).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", year: "2-digit", hour: "2-digit", minute: "2-digit" }) : "–";

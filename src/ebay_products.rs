@@ -705,7 +705,7 @@ async fn sync_inner(db: &Db, product_id: i64, e: &mut EbayProduct) -> DbResult<(
     let mut images = Vec::new();
     // eBay deletes pictures after a while that no listing uses: then they are sent again
     let (image_ends, model_ends) = db.picture_ends(product_id)?;
-    let online = Some(db.pushed(product_id)).filter(|_| e.status == "aktiv").unwrap_or_default();
+    let online = if e.status == "aktiv" { db.pushed(product_id) } else { Default::default() };
     let there = |url: &str, until: &str| {
         let used = online.get("images").and_then(Value::as_array).is_some_and(|a| a.iter().any(|x| x == url));
         used || crate::ebay::picture_there(url, until)
