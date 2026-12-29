@@ -21,6 +21,7 @@ mod ebay_coupons;
 mod ebay_deletion;
 mod ebay_orders;
 mod ebay_products;
+mod ebay_switch;
 mod etsy;
 mod etsy_orders;
 mod etsy_products;

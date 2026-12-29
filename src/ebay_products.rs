@@ -10,6 +10,7 @@ use crate::orders::Product;
 use crate::sql::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -57,7 +58,13 @@ CREATE TABLE IF NOT EXISTS product_models (
 
 /// Columns added later (table, column, definition).
 pub const MIGRATIONS: &[(&str, &str, &str)] =
-    &[("ebay_products", "on_demand", "INTEGER NOT NULL DEFAULT 0"), ("ebay_products", "draft", "INTEGER NOT NULL DEFAULT 0")];
+    &[
+        ("ebay_products", "on_demand", "INTEGER NOT NULL DEFAULT 0"),
+        ("ebay_products", "draft", "INTEGER NOT NULL DEFAULT 0"),
+        // until when eBay keeps the picture if no listing uses it
+        ("product_images", "eps_until", "TEXT NOT NULL DEFAULT ''"),
+        ("product_models", "eps_until", "TEXT NOT NULL DEFAULT ''"),
+    ];
 
 /// Most pieces that can be offered without stock.
 const MAX_ON_DEMAND: i64 = 50;
@@ -67,7 +74,7 @@ pub static STOCK_CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new()
 
 /// One update at a time: two at once (double click, save + stock change) would both create an
 /// offer, and the slower one would overwrite the state the other stored.
-static UPDATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static UPDATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// What the user sets for an article on eBay.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -122,6 +129,14 @@ pub struct EbayProduct {
 }
 
 impl EbayProduct {
+    /// eBay has no offer of it (any more).
+    fn offer_gone(&mut self) {
+        self.offer_id.clear();
+        self.listing_id.clear();
+        self.url.clear();
+        self.status.clear();
+    }
+
     /// Pieces eBay offers of an article or variant with this stock.
     fn offered(&self, stock: i64) -> i64 {
         stock.max(self.on_demand)
@@ -310,9 +325,18 @@ impl Db {
             .map_err(err)
     }
 
-    pub(crate) fn set_model_url(&self, product_id: i64, url: &str) -> DbResult<()> {
-        self.c().execute("UPDATE product_models SET eps_url = ?2 WHERE product_id = ?1", params![product_id, url]).map_err(err)?;
+    pub(crate) fn set_model_url(&self, product_id: i64, url: &str, until: &str) -> DbResult<()> {
+        self.c().execute("UPDATE product_models SET eps_url = ?2, eps_until = ?3 WHERE product_id = ?1", params![product_id, url, until]).map_err(err)?;
         Ok(())
+    }
+
+    /// Until when eBay keeps the uploaded pictures of an article: by picture, and of its 3D model.
+    fn picture_ends(&self, product_id: i64) -> DbResult<(HashMap<i64, String>, String)> {
+        let c = self.c();
+        let rows = c.query_all("SELECT id, eps_until FROM product_images WHERE product_id = ?1", params![product_id]).map_err(err)?;
+        let images = rows.iter().map(|r| Ok((r.get(0usize)?, r.get(1usize)?))).collect::<crate::sql::Result<_>>().map_err(err)?;
+        let model = c.query_row("SELECT eps_until FROM product_models WHERE product_id = ?1", params![product_id], |r| r.get(0)).optional().map_err(err)?;
+        Ok((images, model.unwrap_or_default()))
     }
 
     /// Whether the preview is also a picture next to the article's own photos.
@@ -374,8 +398,8 @@ impl Db {
             .map_err(err)
     }
 
-    fn set_image_url(&self, id: i64, url: &str) -> DbResult<()> {
-        self.c().execute("UPDATE product_images SET eps_url = ?2 WHERE id = ?1", params![id, url]).map_err(err)?;
+    fn set_image_url(&self, id: i64, url: &str, until: &str) -> DbResult<()> {
+        self.c().execute("UPDATE product_images SET eps_url = ?2, eps_until = ?3 WHERE id = ?1", params![id, url, until]).map_err(err)?;
         Ok(())
     }
 
@@ -674,16 +698,23 @@ async fn sync_inner(db: &Db, product_id: i64, e: &mut EbayProduct) -> DbResult<(
     }
 
     let mut images = Vec::new();
+    // eBay deletes pictures after a while that no listing uses: then they are sent again
+    let (image_ends, model_ends) = db.picture_ends(product_id)?;
+    let online = Some(db.pushed(product_id)).filter(|_| e.status == "aktiv").unwrap_or_default();
+    let there = |url: &str, until: &str| {
+        let used = online.get("images").and_then(Value::as_array).is_some_and(|a| a.iter().any(|x| x == url));
+        used || crate::ebay::picture_there(url, until)
+    };
     // picture id → eBay URL (for the pictures of the variants)
-    let mut image_urls = std::collections::HashMap::new();
+    let mut image_urls = HashMap::new();
     for img in db.product_images(product_id)? {
         if let Some((img, data, url)) = db.product_image(img.id)? {
-            let url = if url.is_empty() {
-                let u = api.upload_image(&img.name, &img.content_type, data).await?;
-                db.set_image_url(img.id, &u)?;
-                u
-            } else {
+            let url = if there(&url, image_ends.get(&img.id).map_or("", String::as_str)) {
                 url
+            } else {
+                let u = api.upload(&img.name, &img.content_type, data).await?;
+                db.set_image_url(img.id, &u.url, &u.until)?;
+                u.url
             };
             image_urls.insert(img.id, url.clone());
             images.push(url);
@@ -692,12 +723,12 @@ async fn sync_inner(db: &Db, product_id: i64, e: &mut EbayProduct) -> DbResult<(
     // no pictures of its own (or chosen to go next to them): the preview of its 3D model, else the logo
     if images.is_empty() || db.product_model(product_id)?.is_some_and(|m| m.with_photos) {
         if let Some((png, url)) = db.product_model_preview(product_id)? {
-            let url = if url.is_empty() {
-                let u = api.upload_image("vorschau.png", "image/png", png).await?;
-                db.set_model_url(product_id, &u)?;
-                u
-            } else {
+            let url = if there(&url, &model_ends) {
                 url
+            } else {
+                let u = api.upload("vorschau.png", "image/png", png).await?;
+                db.set_model_url(product_id, &u.url, &u.until)?;
+                u.url
             };
             images.push(url);
         }
@@ -754,7 +785,14 @@ async fn sync_inner(db: &Db, product_id: i64, e: &mut EbayProduct) -> DbResult<(
     if e.draft {
         trim_draft(&mut offer);
     }
-    if e.offer_id.is_empty() {
+    let offer_path = |id: &str| format!("/sell/inventory/v1/offer/{id}");
+    // a published offer is updated live on eBay
+    let mut sent = !e.offer_id.is_empty() && api.change(reqwest::Method::PUT, &offer_path(&e.offer_id), &offer).await?.is_some();
+    if !sent && !e.offer_id.is_empty() {
+        tracing::warn!("eBay: Angebot {} von Artikel {} gibt es dort nicht mehr, es wird neu angelegt", e.offer_id, p.name);
+        e.offer_gone();
+    }
+    if !sent {
         // eBay allows one offer per SKU and marketplace: take over one that is already there
         // (lost after an error, or left from an earlier attempt) instead of failing with 25002
         if let Ok(v) = api.get(&format!("/sell/inventory/v1/offer?sku={}&marketplace_id={}", e.sku, s.marketplace)).await {
@@ -774,12 +812,13 @@ async fn sync_inner(db: &Db, product_id: i64, e: &mut EbayProduct) -> DbResult<(
             }
         }
     }
-    if e.offer_id.is_empty() {
+    if !sent && !e.offer_id.is_empty() {
+        api.send(reqwest::Method::PUT, &offer_path(&e.offer_id), &offer).await?;
+        sent = true;
+    }
+    if !sent {
         let v = api.send(reqwest::Method::POST, "/sell/inventory/v1/offer", &offer).await?;
         e.offer_id = v.get("offerId").and_then(Value::as_str).ok_or("eBay hat keine Angebots-ID geliefert")?.to_string();
-    } else {
-        // a published offer is updated live on eBay
-        api.send(reqwest::Method::PUT, &format!("/sell/inventory/v1/offer/{}", e.offer_id), &offer).await?;
     }
     if e.status != "aktiv" && !e.draft {
         let publish = format!("/sell/inventory/v1/offer/{}/publish", e.offer_id);
@@ -843,15 +882,19 @@ fn existing_offer(v: &Value, marketplace: &str) -> Option<FoundOffer> {
 
 /// Ends the listing of an article on eBay (single offer or listing with variants).
 async fn end_listing(api: &Api, e: &EbayProduct) -> DbResult<()> {
+    // what eBay does not know any more is over, too
     if !e.group_key.is_empty() {
-        api.send(
-            reqwest::Method::POST,
-            "/sell/inventory/v1/offer/withdraw_by_inventory_item_group",
-            &json!({ "inventoryItemGroupKey": e.group_key, "marketplaceId": api.s.marketplace }),
-        )
-        .await?;
+        let group = json!({ "inventoryItemGroupKey": e.group_key, "marketplaceId": api.s.marketplace });
+        api.change(reqwest::Method::POST, "/sell/inventory/v1/offer/withdraw_by_inventory_item_group", &group).await?;
     } else if !e.offer_id.is_empty() {
-        api.send(reqwest::Method::POST, &format!("/sell/inventory/v1/offer/{}/withdraw", e.offer_id), &json!({})).await?;
+        let path = format!("/sell/inventory/v1/offer/{}", e.offer_id);
+        if let Err(m) = api.change(reqwest::Method::POST, &format!("{path}/withdraw"), &json!({})).await {
+            // ended there already, by hand or because it is sold out
+            let online = api.get(&path).await.map_or(true, |o| o["status"] == "PUBLISHED" && o.pointer("/listing/listingStatus").is_none_or(|s| s != "ENDED"));
+            if online {
+                return Err(m);
+            }
+        }
     }
     Ok(())
 }
@@ -915,7 +958,7 @@ struct Listing {
     aspects: Value,
     ean: Option<Value>,
     images: Vec<String>,
-    image_urls: std::collections::HashMap<i64, String>,
+    image_urls: HashMap<i64, String>,
     fulfillment: String,
     category: String,
     regulatory: Option<Value>,
@@ -999,20 +1042,23 @@ async fn sync_group(db: &Db, api: &Api, p: &Product, e: &mut EbayProduct, varian
         if e.draft {
             trim_draft(&mut offer);
         }
+        let offer_path = |id: &str| format!("/sell/inventory/v1/offer/{id}");
         let mut offer_id = v.offer_id.clone();
-        if offer_id.is_empty() {
+        if offer_id.is_empty() || api.change(reqwest::Method::PUT, &offer_path(&offer_id), &offer).await?.is_none() {
+            // none yet, or gone on eBay
+            offer_id.clear();
             if let Ok(found) = api.get(&format!("/sell/inventory/v1/offer?sku={sku}&marketplace_id={}", s.marketplace)).await {
                 if let Some(f) = existing_offer(&found, &s.marketplace) {
                     offer_id = f.offer_id;
                 }
             }
-        }
-        if offer_id.is_empty() {
-            let r = api.send(reqwest::Method::POST, "/sell/inventory/v1/offer", &offer).await?;
-            offer_id = r.get("offerId").and_then(Value::as_str).ok_or("eBay hat keine Angebots-ID geliefert")?.to_string();
-            new_offer = true;
-        } else {
-            api.send(reqwest::Method::PUT, &format!("/sell/inventory/v1/offer/{offer_id}"), &offer).await?;
+            if offer_id.is_empty() {
+                let r = api.send(reqwest::Method::POST, "/sell/inventory/v1/offer", &offer).await?;
+                offer_id = r.get("offerId").and_then(Value::as_str).ok_or("eBay hat keine Angebots-ID geliefert")?.to_string();
+                new_offer = true;
+            } else {
+                api.send(reqwest::Method::PUT, &offer_path(&offer_id), &offer).await?;
+            }
         }
         db.save_variant_ebay(v.id, &offer_id, v.sold)?;
         pushed_variants.insert(sku.clone(), json!({ "offer": offer_id, "price": price, "quantity": quantity }));
@@ -1125,12 +1171,17 @@ async fn pull_group(db: &Db, api: &Api, e: &mut EbayProduct) -> DbResult<Pulled>
     let mut ended = false;
     let mut left = 0;
     let before = (pushed.clone(), e.sold, e.status.clone());
-    for v in db.variants(e.product_id)?.into_iter().filter(|v| !v.offer_id.is_empty()) {
-        let o = api.get(&format!("/sell/inventory/v1/offer/{}", v.offer_id)).await?;
+    let offers: Vec<_> = db.variants(e.product_id)?.into_iter().filter(|v| !v.offer_id.is_empty()).collect();
+    let mut gone = Vec::new();
+    for v in &offers {
+        let Some(o) = api.find(&format!("/sell/inventory/v1/offer/{}", v.offer_id)).await? else {
+            gone.push(v);
+            continue;
+        };
         let sold = o.pointer("/listing/soldQuantity").and_then(Value::as_i64).unwrap_or(v.sold);
         if let Some(a) = o.get("availableQuantity").and_then(Value::as_i64).map(|a| a.max(0)) {
             left += a;
-            let key = sent_key(Some(&v));
+            let key = sent_key(Some(v));
             let stock = db.variant(v.id)?.map_or(0, |v| v.stock);
             match compare(e, stock, a, pushed.pointer(&key).and_then(Value::as_i64)) {
                 Quantity::Same => {}
@@ -1163,6 +1214,14 @@ async fn pull_group(db: &Db, api: &Api, e: &mut EbayProduct) -> DbResult<Pulled>
             }
         }
     }
+    for v in &gone {
+        db.save_variant_ebay(v.id, "", v.sold)?;
+    }
+    if !gone.is_empty() && gone.len() == offers.len() {
+        return listing_gone(db, e);
+    }
+    // eBay gets the ones that are missing again
+    r.push |= !gone.is_empty();
     // title and text live in the group
     if !pushed.is_null() {
         let g = api.get(&format!("/sell/inventory/v1/inventory_item_group/{}", e.group_key)).await?;
@@ -1195,6 +1254,16 @@ async fn pull_group(db: &Db, api: &Api, e: &mut EbayProduct) -> DbResult<Pulled>
     listing_state(e, &mut r, offered, left, ended);
     pulled(db, e, &pushed, before)?;
     Ok(r)
+}
+
+/// eBay does not know the offer any more: the article is not online.
+fn listing_gone(db: &Db, e: &mut EbayProduct) -> DbResult<Pulled> {
+    tracing::warn!("eBay: das Angebot von Artikel {} gibt es dort nicht mehr", e.product_id);
+    e.offer_gone();
+    e.status = "beendet".into();
+    e.synced = now();
+    db.save_ebay_state(e)?;
+    Ok(Pulled { changed: true, push: false })
 }
 
 /// Stores what was read back, if it is something new.
@@ -1296,7 +1365,15 @@ async fn find_published(db: &Db, api: &Api, e: &mut EbayProduct) -> DbResult<boo
     if offer_id.is_empty() {
         return Ok(false);
     }
-    let v = api.get(&format!("/sell/inventory/v1/offer/{offer_id}")).await?;
+    let Some(v) = api.find(&format!("/sell/inventory/v1/offer/{offer_id}")).await? else {
+        // deleted there: it is uploaded again
+        for v in db.variants(e.product_id)? {
+            db.save_variant_ebay(v.id, "", v.sold)?;
+        }
+        e.offer_gone();
+        db.save_ebay_state(e)?;
+        return Ok(false);
+    };
     let Some(listing) = v.pointer("/listing/listingId").and_then(Value::as_str).filter(|_| v["status"] == "PUBLISHED") else {
         return Ok(false);
     };
@@ -1313,7 +1390,9 @@ async fn find_published(db: &Db, api: &Api, e: &mut EbayProduct) -> DbResult<boo
 
 /// Reads one listing back from eBay.
 async fn pull_changes(db: &Db, api: &Api, e: &mut EbayProduct) -> DbResult<Pulled> {
-    let v = api.get(&format!("/sell/inventory/v1/offer/{}", e.offer_id)).await?;
+    let Some(v) = api.find(&format!("/sell/inventory/v1/offer/{}", e.offer_id)).await? else {
+        return listing_gone(db, e);
+    };
     let mut pushed = db.pushed(e.product_id);
     let mut r = Pulled::default();
     let before = (pushed.clone(), e.sold, e.status.clone());
@@ -1482,7 +1561,7 @@ mod tests {
         let id = db.create_product(&ProductInput { name: "Vase".into(), price: 9.0, ..Default::default() }).unwrap();
         assert!(db.set_product_model(id + 1, "x.stl", "model/stl", b"solid", b"png").is_err(), "unknown article");
         db.set_product_model(id, "vase.stl", "model/stl", b"solid a", b"png1").unwrap();
-        db.set_model_url(id, "https://i.ebayimg.com/1").unwrap();
+        db.set_model_url(id, "https://i.ebayimg.com/1", "").unwrap();
         assert_eq!(db.product_model_preview(id).unwrap(), Some((b"png1".to_vec(), "https://i.ebayimg.com/1".into())));
         // a new model replaces the old one and needs a new upload to eBay
         db.set_product_model(id, "vase.3mf", "model/3mf", b"PK", b"png2").unwrap();
@@ -1696,6 +1775,157 @@ mod tests {
         look().await;
         assert_eq!((status().as_str(), shop.lock().unwrap().published), ("beendet", 2));
         std::env::remove_var("LAYRA_EBAY_API");
+    }
+
+    /// Offers that are gone on eBay are noticed and made again, and pictures that eBay has deleted in
+    /// the meantime are sent again. A short failure of eBay does not matter.
+    #[tokio::test]
+    async fn lost_offers_and_old_pictures() {
+        use axum::http::{Method, StatusCode, Uri};
+        use std::collections::BTreeMap;
+        use std::sync::{Arc, Mutex};
+        #[derive(Default)]
+        struct Shop {
+            /// Offer → online.
+            offers: BTreeMap<String, bool>,
+            made: usize,
+            uploads: usize,
+            published: usize,
+            /// Until when uploaded pictures are kept.
+            until: String,
+            stumble: usize,
+        }
+        let shop: Arc<Mutex<Shop>> = Arc::default();
+        let on_ebay = shop.clone();
+        let app = axum::Router::new().fallback(move |m: Method, u: Uri, _: String| {
+            let mut s = on_ebay.lock().unwrap();
+            let path = u.path().to_string();
+            let offer = path.strip_prefix("/sell/inventory/v1/offer/").map(|p| p.split('/').next().unwrap_or_default().to_string()).filter(|p| p.starts_with('O'));
+            let mut status = StatusCode::OK;
+            let v = match path.as_str() {
+                _ if s.stumble > 0 && m == Method::PUT => {
+                    s.stumble -= 1;
+                    status = StatusCode::SERVICE_UNAVAILABLE;
+                    json!({})
+                }
+                p if p.ends_with("/token") => json!({ "access_token": "tok", "expires_in": 7200 }),
+                p if p.ends_with("create_image_from_file") => {
+                    s.uploads += 1;
+                    json!({ "imageUrl": format!("https://i.ebayimg.com/{}", s.uploads), "expirationDate": s.until })
+                }
+                "/sell/inventory/v1/offer" if m == Method::POST => {
+                    s.made += 1;
+                    let id = format!("O{}", s.made);
+                    s.offers.insert(id.clone(), false);
+                    json!({ "offerId": id })
+                }
+                _ if offer.as_ref().is_some_and(|o| !s.offers.contains_key(o)) => {
+                    status = StatusCode::NOT_FOUND;
+                    json!({ "errors": [{ "errorId": 25713, "message": "This Offer is not available" }] })
+                }
+                p if p.contains("/publish") => {
+                    s.published += 1;
+                    match &offer {
+                        Some(o) => _ = s.offers.insert(o.clone(), true),
+                        None => s.offers.values_mut().for_each(|on| *on = true),
+                    }
+                    json!({ "listingId": format!("11{}", s.published) })
+                }
+                p if p.contains("/withdraw") => {
+                    s.offers.values_mut().for_each(|on| *on = false);
+                    json!({})
+                }
+                _ if offer.is_some() && m == Method::GET => {
+                    let on = s.offers[offer.as_ref().unwrap()];
+                    json!({ "status": if on { "PUBLISHED" } else { "UNPUBLISHED" }, "listing": { "listingStatus": if on { "ACTIVE" } else { "ENDED" } } })
+                }
+                _ => json!({}),
+            };
+            async move { (status, axum::Json(v)) }
+        });
+        let _guard = crate::ebay::TEST_LOCK.lock().await;
+        let lis = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        std::env::set_var("LAYRA_EBAY_API", format!("http://{}", lis.local_addr().unwrap()));
+        tokio::spawn(async move { axum::serve(lis, app).await.unwrap() });
+        crate::ebay::clear_token_for_tests();
+        let db = Db::open_memory();
+        db.write_ebay(&crate::ebay::EbaySettings {
+            client_id: "app".into(), client_secret: "sec".into(), ru_name: "ru".into(), refresh_token: "rt".into(),
+            category_id: "29511".into(), payment_policy: "P".into(), return_policy: "R".into(), fulfillment_policy: "F".into(),
+            postal_code: "10115".into(), country: "DE".into(), marketplace: "EBAY_DE".into(), ..Default::default()
+        })
+        .unwrap();
+        let day = |n: i64| crate::shop_articles::stamp(chrono::Utc::now() + chrono::Duration::days(n));
+        let count = || { let s = shop.lock().unwrap(); (s.made, s.published, s.uploads) };
+        let state = |id| { let e = db.ebay_product(id).unwrap().unwrap(); (e.status, e.offer_id, e.listing_id) };
+        let set = |id, enabled| db.set_ebay_product(id, &EbayProductInput { enabled, quantity: Some(2), ..Default::default() }).unwrap();
+        let is = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
+
+        let id = db.create_product(&ProductInput { name: "Vase".into(), price: 9.0, ..Default::default() }).unwrap();
+        db.add_product_image(id, "a.jpg", "", b"GIF89a").unwrap();
+        shop.lock().unwrap().until = day(30);
+        shop.lock().unwrap().stumble = 1;
+        set(id, true);
+        sync(&db, id).await.unwrap();
+        assert_eq!((state(id), count()), (is("aktiv", "O1", "111"), (1, 1, 1)));
+
+        // ended and offered again a little later: the picture is still there
+        set(id, false);
+        sync(&db, id).await.unwrap();
+        assert_eq!(state(id).0, "beendet");
+        set(id, true);
+        sync(&db, id).await.unwrap();
+        assert_eq!((state(id), count()), (is("aktiv", "O1", "112"), (1, 2, 1)));
+
+        // months later it is not. While it is online it stays, whatever the date says
+        db.c().execute("UPDATE product_images SET eps_until = ?1", params![day(-60)]).unwrap();
+        sync(&db, id).await.unwrap();
+        assert_eq!(count(), (1, 2, 1));
+        set(id, false);
+        sync(&db, id).await.unwrap();
+        set(id, true);
+        sync(&db, id).await.unwrap();
+        assert_eq!((state(id), count()), (is("aktiv", "O1", "113"), (1, 3, 2)));
+
+        // the offer is gone on eBay: it is not online any more, and comes back only after a click
+        shop.lock().unwrap().offers.clear();
+        refresh_all(&db).await.unwrap();
+        refresh_all(&db).await.unwrap();
+        assert_eq!((state(id), count().1), (is("beendet", "", ""), 3));
+        sync(&db, id).await.unwrap();
+        assert_eq!(state(id), is("aktiv", "O2", "114"));
+        // saved before Layra noticed it
+        shop.lock().unwrap().offers.clear();
+        sync(&db, id).await.unwrap();
+        assert_eq!(state(id), is("aktiv", "O3", "115"));
+        // ending what is gone is no error
+        shop.lock().unwrap().offers.clear();
+        set(id, false);
+        assert_eq!(sync(&db, id).await.unwrap().status, "beendet");
+
+        // with variants: one offer lost, then all
+        let id = db.create_product(&ProductInput { name: "Dose".into(), price: 5.0, ..Default::default() }).unwrap();
+        db.add_product_image(id, "a.jpg", "", b"GIF89a").unwrap();
+        let v = |name: &str| crate::variants::VariantInput { values: vec![name.into()], stock: Some(1), ..Default::default() };
+        db.set_variants(id, &crate::variants::VariantsInput { attrs: "Farbe".into(), variants: vec![v("Rot"), v("Blau")] }).unwrap();
+        set_enabled(&db, id);
+        sync(&db, id).await.unwrap();
+        let offers = || db.variants(id).unwrap().into_iter().map(|v| v.offer_id).collect::<Vec<_>>();
+        assert_eq!((offers(), state(id).0.as_str()), (vec!["O4".into(), "O5".into()], "aktiv"));
+        shop.lock().unwrap().offers.remove("O5");
+        refresh_all(&db).await.unwrap();
+        assert_eq!((offers(), state(id).0.as_str()), (vec!["O4".into(), "O6".into()], "aktiv"));
+        shop.lock().unwrap().offers.clear();
+        let published = count().1;
+        refresh_all(&db).await.unwrap();
+        assert_eq!((offers(), state(id).0.as_str(), count().1), (vec![String::new(), String::new()], "beendet", published));
+        sync(&db, id).await.unwrap();
+        assert_eq!((offers(), state(id).0.as_str()), (vec!["O7".into(), "O8".into()], "aktiv"));
+        std::env::remove_var("LAYRA_EBAY_API");
+    }
+
+    fn set_enabled(db: &Db, id: i64) {
+        db.set_ebay_product(id, &EbayProductInput { enabled: true, ..Default::default() }).unwrap();
     }
 
     /// A draft goes to eBay without being published, may be incomplete, and is published,

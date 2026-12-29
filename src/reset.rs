@@ -234,7 +234,9 @@ impl Db {
         if !c.is_postgres() {
             let _ = c.execute_batch("VACUUM"); // give the space of files and pictures back
         }
-        Ok(())
+        drop(c);
+        let emptied: Vec<&str> = areas.iter().flat_map(|a| a.tables).copied().collect();
+        crate::ebay_switch::forget(self, &emptied)
     }
 
     fn set_offer_enabled(&self, o: &Offer, on: bool) -> DbResult<()> {

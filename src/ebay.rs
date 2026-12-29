@@ -347,14 +347,13 @@ impl Db {
         if s.client_secret.trim().is_empty() {
             s.client_secret = old.client_secret.clone();
         }
-        let same_keys = s.client_id.trim() == old.client_id.trim() && s.client_secret == old.client_secret && s.sandbox == old.sandbox;
+        let same_keys = s.client_id.trim() == old.client_id.trim() && s.client_secret == old.client_secret;
         if same_keys {
             s.refresh_token = old.refresh_token.clone();
             s.refresh_expires = old.refresh_expires.clone();
         } else {
             s.refresh_token.clear();
             s.refresh_expires.clear();
-            clear_token();
         }
         if ![AUTO_OFF, AUTO_MAIL, AUTO_REQUEST].contains(&s.auto.as_str()) {
             s.auto = AUTO_MAIL.into();
@@ -372,7 +371,14 @@ impl Db {
         }
         s.fee_percent = s.fee_percent.min(100.0);
         s.fee_vat = s.fee_vat.min(100.0);
-        self.write_ebay(&s)
+        if s.sandbox == old.sandbox {
+            return self.write_ebay(&s);
+        }
+        self.atomic(|| {
+            crate::ebay_switch::switch(self, &old, &mut s)?;
+            self.write_ebay(&s)?;
+            self.track_ebay_listings()
+        })
     }
 
     pub(crate) fn write_ebay(&self, s: &EbaySettings) -> DbResult<()> {
@@ -413,7 +419,11 @@ impl Db {
 
 // ---------- HTTP ----------
 
-static TOKEN: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+/// Token of the seller: (connection it was made for, token, until).
+/// Before a second try.
+const PAUSE: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 1500 });
+
+static TOKEN: Mutex<Option<(String, String, Instant)>> = Mutex::new(None);
 /// Token of the app itself, for what is the same for every seller: (server and app, token, until).
 static APP_TOKEN: Mutex<Option<(String, String, Instant)>> = Mutex::new(None);
 
@@ -440,8 +450,22 @@ fn clear_token() {
     }
 }
 
+/// The connection a token is good for. A new sign-in or a switch between sandbox and live needs a new one.
+fn connection(s: &EbaySettings) -> String {
+    format!("{}|{}|{}", s.api(), s.client_id.trim(), s.refresh_token)
+}
+
+fn keep_token(s: &EbaySettings, answer: &Value) -> Option<String> {
+    let token = answer.get("access_token")?.as_str()?.to_string();
+    let secs = answer.get("expires_in").and_then(Value::as_u64).unwrap_or(7200);
+    if let Ok(mut t) = TOKEN.lock() {
+        *t = Some((connection(s), token.clone(), Instant::now() + Duration::from_secs(secs.saturating_sub(120))));
+    }
+    Some(token)
+}
+
 fn client() -> reqwest::Client {
-    reqwest::Client::builder().timeout(Duration::from_secs(60)).build().unwrap_or_default()
+    reqwest::Client::builder().timeout(Duration::from_secs(60)).connect_timeout(Duration::from_secs(10)).build().unwrap_or_default()
 }
 
 fn basic(s: &EbaySettings) -> String {
@@ -476,9 +500,21 @@ pub(crate) async fn read(r: Result<reqwest::Response, reqwest::Error>) -> DbResu
     let status = r.status();
     let body = r.text().await.map_err(err)?;
     if !status.is_success() {
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            // withdrawn before its time: the next request gets a new one
+            clear_token();
+        }
         return Err(ebay_error(status, &body));
     }
     Ok((status, serde_json::from_str(&body).unwrap_or(Value::Null)))
+}
+
+/// eBay's answer about something of the account, None if there is no such thing (any more).
+async fn known(r: Result<reqwest::Response, reqwest::Error>) -> DbResult<Option<Value>> {
+    if r.as_ref().is_ok_and(|r| r.status() == reqwest::StatusCode::NOT_FOUND) {
+        return Ok(None);
+    }
+    Ok(Some(read(r).await?.1))
 }
 
 /// Exchanges the authorization code and stores the refresh token.
@@ -502,11 +538,7 @@ pub async fn connect(db: &Db, code: &str) -> DbResult<()> {
     let secs = v.get("refresh_token_expires_in").and_then(Value::as_i64).unwrap_or(47_304_000);
     s.refresh_token = refresh.to_string();
     s.refresh_expires = (chrono::Utc::now() + chrono::Duration::seconds(secs)).format("%Y-%m-%dT%H:%M:%SZ").to_string();
-    if let (Some(t), Some(exp)) = (v.get("access_token").and_then(Value::as_str), v.get("expires_in").and_then(Value::as_u64)) {
-        if let Ok(mut c) = TOKEN.lock() {
-            *c = Some((t.to_string(), Instant::now() + Duration::from_secs(exp.saturating_sub(120))));
-        }
-    }
+    keep_token(&s, &v);
     db.write_ebay(&s)
 }
 
@@ -514,7 +546,6 @@ pub fn disconnect(db: &Db) -> DbResult<()> {
     let mut s = db.ebay_settings();
     s.refresh_token.clear();
     s.refresh_expires.clear();
-    clear_token();
     db.write_ebay(&s)
 }
 
@@ -523,41 +554,38 @@ pub(crate) async fn access_token(s: &EbaySettings) -> DbResult<String> {
         return Err("Layra ist nicht mit eBay verbunden (Einstellungen → eBay)".into());
     }
     if let Ok(t) = TOKEN.lock() {
-        if let Some((tok, until)) = t.as_ref() {
-            if *until > Instant::now() {
+        if let Some((for_this, tok, until)) = t.as_ref() {
+            if *for_this == connection(s) && *until > Instant::now() {
                 return Ok(tok.clone());
             }
         }
     }
-    let refresh = |scopes: &'static str| {
-        let form = format!("grant_type=refresh_token&refresh_token={}&scope={}", enc(&s.refresh_token), enc(scopes));
-        async move {
-            read(
-                client()
-                    .post(format!("{}/identity/v1/oauth2/token", s.api()))
-                    .header("Authorization", basic(s))
-                    .header("Content-Type", "application/x-www-form-urlencoded")
-                    .body(form)
-                    .send()
-                    .await,
-            )
+    let http = client();
+    let mut refused = String::new();
+    for scopes in [SCOPES, SCOPES_2_16, OLD_SCOPES] {
+        let r = http
+            .post(format!("{}/identity/v1/oauth2/token", s.api()))
+            .header("Authorization", basic(s))
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body(format!("grant_type=refresh_token&refresh_token={}&scope={}", enc(&s.refresh_token), enc(scopes)))
+            .send()
             .await
+            .map_err(|e| format!("eBay nicht erreichbar: {e}"))?;
+        let status = r.status();
+        let body = r.text().await.map_err(err)?;
+        if status.is_success() {
+            let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+            return keep_token(s, &v).ok_or_else(|| "eBay hat kein Access-Token geliefert".into());
         }
-    };
-    let (_, v) = match refresh(SCOPES).await {
-        Ok(r) => Ok(r),
-        Err(_) => match refresh(SCOPES_2_16).await {
-            Ok(r) => Ok(r),
-            Err(_) => refresh(OLD_SCOPES).await,
-        },
+        refused = ebay_error(status, &body);
+        if status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            return Err(refused);
+        }
+        if body.contains("invalid_grant") || body.contains("invalid_client") {
+            break; // fewer rights would not help
+        }
     }
-    .map_err(|e| format!("{e} – verbinde Layra unter Einstellungen → eBay neu"))?;
-    let tok = v.get("access_token").and_then(Value::as_str).ok_or("eBay hat kein Access-Token geliefert")?.to_string();
-    let exp = v.get("expires_in").and_then(Value::as_u64).unwrap_or(7200);
-    if let Ok(mut c) = TOKEN.lock() {
-        *c = Some((tok.clone(), Instant::now() + Duration::from_secs(exp.saturating_sub(120))));
-    }
-    Ok(tok)
+    Err(format!("{refused} – verbinde Layra unter Einstellungen → eBay neu"))
 }
 
 /// Token for eBay's public data (categories). It needs only the keys of the app.
@@ -622,16 +650,59 @@ impl Api {
             .header("X-EBAY-C-MARKETPLACE-ID", self.s.marketplace.as_str())
     }
     pub(crate) async fn get(&self, path: &str) -> DbResult<Value> {
-        Ok(read(self.req(reqwest::Method::GET, path).send().await).await?.1)
+        Ok(read(self.answer(reqwest::Method::GET, path, None).await).await?.1)
+    }
+    /// As [`Api::get`], None if eBay does not know it (any more).
+    pub(crate) async fn find(&self, path: &str) -> DbResult<Option<Value>> {
+        known(self.answer(reqwest::Method::GET, path, None).await).await
     }
     pub(crate) async fn send(&self, m: reqwest::Method, path: &str, body: &Value) -> DbResult<Value> {
-        Ok(read(self.req(m, path).json(body).send().await).await?.1)
+        Ok(read(self.answer(m, path, Some(body)).await).await?.1)
+    }
+    /// As [`Api::send`], None if eBay does not know what should be changed (any more).
+    pub(crate) async fn change(&self, m: reqwest::Method, path: &str, body: &Value) -> DbResult<Option<Value>> {
+        known(self.answer(m, path, Some(body)).await).await
+    }
+
+    /// Sends a request. If eBay stumbles, it gets another chance as long as doing it twice does no harm.
+    async fn answer(&self, m: reqwest::Method, path: &str, body: Option<&Value>) -> Result<reqwest::Response, reqwest::Error> {
+        let request = || {
+            let r = self.req(m.clone(), path);
+            match body {
+                Some(b) => r.json(b),
+                None => r,
+            }
+            .send()
+        };
+        let first = request().await;
+        let stumbled = match &first {
+            Ok(r) => m != reqwest::Method::POST && (r.status().is_server_error() || r.status() == reqwest::StatusCode::TOO_MANY_REQUESTS),
+            Err(e) => e.is_connect(),
+        };
+        if !stumbled {
+            return first;
+        }
+        tokio::time::sleep(PAUSE).await;
+        request().await
     }
 
     pub(crate) async fn ensure_location(&self) -> DbResult<()> {
+        // it stays where it is
+        static THERE: Mutex<String> = Mutex::new(String::new());
+        let account = connection(&self.s);
+        if THERE.lock().is_ok_and(|t| *t == account) && !cfg!(test) {
+            return Ok(());
+        }
+        self.make_location().await?;
+        if let Ok(mut t) = THERE.lock() {
+            *t = account;
+        }
+        Ok(())
+    }
+
+    async fn make_location(&self) -> DbResult<()> {
         let path = format!("/sell/inventory/v1/location/{LOCATION_KEY}");
-        let r = self.req(reqwest::Method::GET, &path).send().await.map_err(|e| format!("eBay nicht erreichbar: {e}"))?;
-        if r.status().is_success() {
+        if self.find(&path).await?.is_some() {
             return Ok(());
         }
         let mut address = json!({ "postalCode": self.s.postal_code.trim(), "country": self.s.country.trim().to_uppercase() });
@@ -661,7 +732,8 @@ impl Api {
         Ok((if ct.starts_with("image/") { ct } else { "image/jpeg".into() }, data))
     }
 
-    pub(crate) async fn upload_image(&self, name: &str, content_type: &str, data: Vec<u8>) -> DbResult<String> {
+    /// Uploads a picture. eBay deletes it at `until` unless a listing uses it.
+    pub(crate) async fn upload(&self, name: &str, content_type: &str, data: Vec<u8>) -> DbResult<Uploaded> {
         let part = reqwest::multipart::Part::bytes(data).file_name(name.to_string()).mime_str(content_type).map_err(err)?;
         let form = reqwest::multipart::Form::new().part("image", part);
         let r = self
@@ -672,8 +744,33 @@ impl Api {
             .send()
             .await;
         let (_, v) = read(r).await?;
-        v.get("imageUrl").and_then(Value::as_str).map(str::to_string).ok_or_else(|| "eBay hat keine Bild-URL geliefert".into())
+        let url = v.get("imageUrl").and_then(Value::as_str).ok_or("eBay hat keine Bild-URL geliefert")?.to_string();
+        let until = v
+            .get("expirationDate")
+            .and_then(Value::as_str)
+            .and_then(crate::shop_articles::parse)
+            .unwrap_or_else(|| chrono::Utc::now() + chrono::Duration::days(PICTURE_DAYS));
+        Ok(Uploaded { url, until: crate::shop_articles::stamp(until) })
     }
+
+    /// The address of a picture for a listing that is made right now.
+    pub(crate) async fn upload_image(&self, name: &str, content_type: &str, data: Vec<u8>) -> DbResult<String> {
+        Ok(self.upload(name, content_type, data).await?.url)
+    }
+}
+
+/// How long eBay keeps a picture that is in no listing, if it does not say.
+const PICTURE_DAYS: i64 = 5;
+
+pub(crate) struct Uploaded {
+    pub url: String,
+    /// UTC, as [`crate::shop_articles::stamp`] writes it.
+    pub until: String,
+}
+
+/// Whether eBay still has a picture that is in no listing, with some time to spare.
+pub(crate) fn picture_there(url: &str, until: &str) -> bool {
+    !url.is_empty() && crate::shop_articles::parse(until).is_some_and(|t| t > chrono::Utc::now() + chrono::Duration::days(1))
 }
 
 /// Business policies of the seller, for the settings page.
@@ -903,7 +1000,7 @@ pub(crate) fn aspects_from(text: &str) -> Value {
 }
 
 /// Listings of orders are changed one after the other, else a second click makes a second listing.
-static LISTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static LISTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Lists the order on eBay (or returns the active listing).
 pub async fn create_listing(db: &Db, order_id: i64) -> DbResult<Listing> {
@@ -1045,15 +1142,6 @@ async fn publish(db: &Db, s: &EbaySettings, o: &Order, l: &mut Listing, title: &
     Ok(())
 }
 
-/// What eBay says about an offer, None if the account has no such offer, e.g. after the change
-/// from the sandbox to the real eBay.
-async fn offer_answer(r: Result<reqwest::Response, reqwest::Error>) -> DbResult<Option<Value>> {
-    if r.as_ref().is_ok_and(|r| r.status() == reqwest::StatusCode::NOT_FOUND) {
-        return Ok(None);
-    }
-    Ok(Some(read(r).await?.1))
-}
-
 /// Ends the listing on eBay (the offer is withdrawn).
 pub async fn end_listing(db: &Db, order_id: i64) -> DbResult<Listing> {
     let _one = LISTING.lock().await;
@@ -1073,8 +1161,7 @@ async fn end(db: &Db, order_id: i64) -> DbResult<Listing> {
     let mut l = db.ebay_listing(order_id).ok_or("Der Auftrag hat kein eBay-Angebot")?;
     if l.status == "aktiv" && !l.offer_id.is_empty() {
         let api = Api::new(db).await?;
-        let path = format!("/sell/inventory/v1/offer/{}/withdraw", l.offer_id);
-        offer_answer(api.req(reqwest::Method::POST, &path).json(&json!({})).send().await).await?;
+        api.change(reqwest::Method::POST, &format!("/sell/inventory/v1/offer/{}/withdraw", l.offer_id), &json!({})).await?;
     }
     if l.status != "verkauft" {
         l.status = "beendet".into();
@@ -1091,8 +1178,8 @@ pub async fn refresh(db: &Db, order_id: i64) -> DbResult<Option<Listing>> {
     if l.status != "aktiv" || l.offer_id.is_empty() {
         return Ok(Some(l));
     }
-    let r = Api::new(db).await?.req(reqwest::Method::GET, &format!("/sell/inventory/v1/offer/{}", l.offer_id)).send().await;
-    let v = offer_answer(r).await?.unwrap_or_else(|| json!({ "status": "UNPUBLISHED" }));
+    let offer = Api::new(db).await?.find(&format!("/sell/inventory/v1/offer/{}", l.offer_id)).await?;
+    let v = offer.unwrap_or_else(|| json!({ "status": "UNPUBLISHED" }));
     let sold = v.pointer("/listing/soldQuantity").and_then(Value::as_i64).unwrap_or(0);
     let status = v.pointer("/listing/listingStatus").and_then(Value::as_str).unwrap_or("");
     if sold > 0 {
@@ -1194,6 +1281,77 @@ mod tests {
 
     /// Sandbox helper against a mock eBay: falls back to the old scopes, opts in, keeps an
     /// existing return policy, creates the others and tries the next shipping service on error.
+    /// The seller's token is made anew for another connection and after eBay refused it. Fewer rights
+    /// are only tried when the connection lacks some.
+    #[tokio::test]
+    async fn tokens_belong_to_their_connection() {
+        use axum::http::{HeaderMap, StatusCode, Uri};
+        use std::sync::{Arc, Mutex};
+        #[derive(Default)]
+        struct State {
+            asked: Vec<String>,
+            answer: Option<(u16, &'static str)>,
+            refuse: String,
+        }
+        let state: Arc<Mutex<State>> = Arc::default();
+        let on_ebay = state.clone();
+        let app = axum::Router::new().fallback(move |u: Uri, h: HeaderMap, body: String| {
+            let mut s = on_ebay.lock().unwrap();
+            let bearer = h.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or_default().replace("Bearer ", "");
+            let (status, v) = if u.path().ends_with("/token") {
+                let refresh = body.split("refresh_token=").last().unwrap_or_default().split('&').next().unwrap_or_default().to_string();
+                s.asked.push(refresh.clone());
+                let old = !body.contains("sell.marketing") && !body.contains("sell.account%20");
+                match s.answer {
+                    Some((code, text)) if !(text.contains("invalid_scope") && old) => (code, text.to_string()),
+                    _ => (200, json!({ "access_token": format!("{refresh}-{}", s.asked.len()), "expires_in": 7200 }).to_string()),
+                }
+            } else if bearer == s.refuse {
+                (401, json!({ "errors": [{ "errorId": 1001, "message": "Invalid access token" }] }).to_string())
+            } else {
+                (200, json!({ "token": bearer }).to_string())
+            };
+            async move { (StatusCode::from_u16(status).unwrap(), v) }
+        });
+        let _guard = TEST_LOCK.lock().await;
+        let lis = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        std::env::set_var("LAYRA_EBAY_API", format!("http://{}", lis.local_addr().unwrap()));
+        tokio::spawn(async move { axum::serve(lis, app).await.unwrap() });
+        clear_token_for_tests();
+        let a = EbaySettings { client_id: "app".into(), client_secret: "sec".into(), ru_name: "ru".into(), refresh_token: "A".into(), ..Default::default() };
+        let b = EbaySettings { refresh_token: "B".into(), ..a.clone() };
+        let asked = || std::mem::take(&mut state.lock().unwrap().asked);
+        assert_eq!((access_token(&a).await.unwrap(), access_token(&a).await.unwrap(), asked().len()), ("A-1".into(), "A-1".into(), 1));
+        assert_eq!((access_token(&b).await.unwrap(), asked()), ("B-1".into(), vec!["B".to_string()]));
+
+        // refused: the next request asks for a new one
+        let db = Db::open_memory();
+        db.write_ebay(&b).unwrap();
+        state.lock().unwrap().refuse = "B-1".into();
+        assert!(Api::new(&db).await.unwrap().get("/x").await.unwrap_err().contains("Invalid access token"));
+        state.lock().unwrap().refuse.clear();
+        assert_eq!(Api::new(&db).await.unwrap().get("/x").await.unwrap()["token"], "B-1");
+        assert_eq!(asked().len(), 1);
+
+        let refused = |code, text| {
+            clear_token_for_tests();
+            state.lock().unwrap().answer = Some((code, text));
+        };
+        refused(503, "");
+        let e = access_token(&a).await.unwrap_err();
+        assert!(!e.contains("neu"), "nothing the owner could do: {e}");
+        assert_eq!(asked().len(), 1);
+        refused(400, r#"{"error":"invalid_grant","error_description":"the provided authorization refresh token is invalid"}"#);
+        let e = access_token(&a).await.unwrap_err();
+        assert!(e.contains("verbinde Layra"), "{e}");
+        assert_eq!(asked().len(), 1);
+        refused(400, r#"{"error":"invalid_scope","error_description":"The requested scope is invalid"}"#);
+        assert!(access_token(&a).await.is_ok());
+        assert_eq!(asked().len(), 3, "a connection from before 2.16.2");
+        state.lock().unwrap().answer = None;
+        std::env::remove_var("LAYRA_EBAY_API");
+    }
+
     #[tokio::test]
     async fn sandbox_policies_with_mock_ebay() {
         use axum::{extract::Path, routing::{get, post}, Router};

@@ -6029,10 +6029,25 @@ views.settings = async () => {
     ai[name] = field.value = saved[name];
     toast("Standard-Prompt gespeichert");
   }));
-  $("#ebayf").onsubmit = async (e) => { e.preventDefault(); await api("/ebay-settings", { method: "PUT", body: ebayBody() }); toast("eBay-Einstellungen gespeichert"); loadStatus(true); views.settings(); };
+  // sandbox and live have nothing in common: Layra starts clean on the other one. False = not saved
+  const saveEbay = async () => {
+    const o = ebayBody();
+    if (o.sandbox !== eb.sandbox && eb.client_id) {
+      const ok = o.sandbox
+        ? await confirmDlg("Auf die Sandbox umstellen?", "Was auf dem echten eBay läuft, bleibt dort online und kann gekauft werden. Bestellungen von dort holt Layra aber erst wieder, wenn du zurückstellst. Dann sind auch Verbindung, Richtlinien und Angebote wieder da.", "Umstellen")
+        : await confirmDlg("Auf das echte eBay umstellen?", `Angebote, Richtlinien und Gutscheine aus der Sandbox gibt es dort nicht, Layra legt sie beiseite. Danach fehlen noch drei Schritte:</p>
+          <ol style="padding-left:20px;margin:0"><li><strong>Mit eBay verbinden</strong></li><li><strong>Richtlinien laden</strong>, auswählen und speichern</li><li>Bei jedem Artikel, den du verkaufen willst, <strong>Bei eBay anbieten</strong> einschalten. Vorher stellt Layra nichts ein.</li></ol>
+          <p class="small muted">Stellst du wieder auf die Sandbox um, ist dort alles wie vorher.`, "Umstellen");
+      if (!ok) return false;
+    }
+    await api("/ebay-settings", { method: "PUT", body: o });
+    eb.sandbox = o.sandbox;
+    return true;
+  };
+  $("#ebayf").onsubmit = async (e) => { e.preventDefault(); if (!(await saveEbay())) return; toast("eBay-Einstellungen gespeichert"); loadStatus(true); views.settings(); };
   view.querySelectorAll("#ebayf [data-copy]").forEach((el) => el.onclick = async () => { el.select(); try { await navigator.clipboard.writeText(el.value); toast("Kopiert"); } catch { toast("Markiert, jetzt mit Strg+C kopieren"); } });
   if ($("#ebconn")) $("#ebconn").onclick = async () => {
-    await api("/ebay-settings", { method: "PUT", body: ebayBody() });
+    if (!(await saveEbay())) return;
     const { url } = await api("/ebay/consent");
     window.open(url, "_blank");
     dialog("Mit eBay verbinden", `<p>Im neuen Tab meldest du dich bei eBay an und bestätigst den Zugriff. Danach landest du auf der Seite, die bei deinem RuName hinterlegt ist.</p>

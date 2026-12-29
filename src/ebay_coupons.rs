@@ -127,21 +127,20 @@ pub fn coupon_png(logo: Option<&[u8]>) -> DbResult<Vec<u8>> {
     Ok(out)
 }
 
-/// Upload the coupon picture once (again when the logo changes).
+/// Upload the coupon picture once (again when the logo changes or eBay has deleted it).
 async fn image_url(db: &Db, api: &Api) -> DbResult<String> {
     use sha2::Digest;
     let logo = db.logo();
     let hash = format!("{:x}", sha2::Sha256::digest(logo.as_deref().unwrap_or_default()));
     if let Some(v) = db.setting_json::<Value>("ebay_coupon_image") {
-        if v["hash"] == json!(hash) && v["sandbox"] == json!(api.s.sandbox) {
-            if let Some(u) = v["url"].as_str() {
-                return Ok(u.to_string());
-            }
+        let text = |k: &str| v[k].as_str().unwrap_or_default().to_string();
+        if v["hash"] == json!(hash) && v["sandbox"] == json!(api.s.sandbox) && crate::ebay::picture_there(&text("url"), &text("until")) {
+            return Ok(text("url"));
         }
     }
-    let url = api.upload_image("gutschein.png", "image/png", coupon_png(logo.as_deref())?).await?;
-    db.set_setting("ebay_coupon_image", &json!({ "hash": hash, "sandbox": api.s.sandbox, "url": url }).to_string())?;
-    Ok(url)
+    let u = api.upload("gutschein.png", "image/png", coupon_png(logo.as_deref())?).await?;
+    db.set_setting("ebay_coupon_image", &json!({ "hash": hash, "sandbox": api.s.sandbox, "url": u.url, "until": u.until }).to_string())?;
+    Ok(u.url)
 }
 
 async fn status(api: &Api, id: &str) -> DbResult<Option<Value>> {

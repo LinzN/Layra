@@ -4,6 +4,7 @@
 use crate::calc::{mm_to_grams, Settings};
 use crate::sql::{params, Conn, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
 
@@ -420,6 +421,8 @@ pub struct Db {
     owner: AtomicU64,
     /// Wakes the threads that wait for the end of an [`Db::atomic`].
     released: Condvar,
+    /// The settings as they were read last, see [`Db::setting`].
+    known: Mutex<HashMap<String, Option<String>>>,
 }
 
 /// Number of the running thread, never 0.
@@ -628,7 +631,7 @@ impl Db {
     }
 
     fn with(conn: Conn) -> Self {
-        Self { conn: Mutex::new(conn), owner: AtomicU64::new(0), released: Condvar::new() }
+        Self { conn: Mutex::new(conn), owner: AtomicU64::new(0), released: Condvar::new(), known: Mutex::default() }
     }
 
     /// In-memory SQLite, or a fresh schema in PostgreSQL when `LAYRA_TEST_PG` is set
@@ -826,25 +829,27 @@ impl Db {
     // ---------- settings ----------
 
     pub fn settings(&self) -> Settings {
-        let c = self.c();
-        c.query_row("SELECT value FROM settings WHERE key = 'settings'", [], |r| r.get::<_, String>(0))
-            .optional()
-            .ok()
-            .flatten()
-            .and_then(|v| serde_json::from_str(&v).ok())
-            .unwrap_or_default()
+        self.setting_json("settings").unwrap_or_default()
     }
 
     pub fn save_settings(&self, s: &Settings) -> DbResult<()> {
-        let v = serde_json::to_string(s).map_err(err)?;
-        self.c()
-            .execute(
-                "INSERT INTO settings (key, value) VALUES ('settings', ?1)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                params![v],
-            )
-            .map_err(err)?;
-        Ok(())
+        self.set_setting("settings", &serde_json::to_string(s).map_err(err)?)
+    }
+
+    pub(crate) fn last_setting(&self, key: &str, read: DbResult<Option<String>>) -> Option<String> {
+        let mut known = self.known.lock().unwrap_or_else(|p| p.into_inner());
+        match read {
+            Ok(v) => {
+                if known.get(key) != Some(&v) {
+                    known.insert(key.into(), v.clone());
+                }
+                v
+            }
+            Err(e) => {
+                tracing::warn!("Einstellung {key} nicht lesbar: {e}");
+                known.get(key).cloned().flatten()
+            }
+        }
     }
 
     // ---------- materials ----------

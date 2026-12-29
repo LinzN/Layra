@@ -620,19 +620,20 @@ impl Db {
                 crate::pdf::Image::from_png(b)?;
                 self.set_setting("logo", &base64::engine::general_purpose::STANDARD.encode(b))
             }
-            None => {
-                self.c().execute("DELETE FROM settings WHERE key = 'logo'", []).map_err(err)?;
-                Ok(())
-            }
+            None => self.drop_setting("logo"),
         }
     }
 
+    /// A setting, None if there is none yet. Should the database not answer, it is the value read
+    /// last: many settings are read, changed and written back, and that must not empty them.
     pub(crate) fn setting(&self, key: &str) -> Option<String> {
-        self.c()
-            .query_row("SELECT value FROM settings WHERE key = ?1", params![key], |r| r.get(0))
-            .optional()
-            .ok()
-            .flatten()
+        let read = self.c().query_row("SELECT value FROM settings WHERE key = ?1", params![key], |r| r.get::<_, String>(0)).optional();
+        self.last_setting(key, read.map_err(err))
+    }
+
+    pub(crate) fn drop_setting(&self, key: &str) -> DbResult<()> {
+        self.c().execute("DELETE FROM settings WHERE key = ?1", params![key]).map_err(err)?;
+        Ok(())
     }
 
     pub(crate) fn setting_json<T: serde::de::DeserializeOwned>(&self, key: &str) -> Option<T> {

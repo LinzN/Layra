@@ -415,7 +415,7 @@ mod tests {
         let id = db.add_model(&ModelInput::default(), "Teil.stl", "model/stl", stl, b"OLD").unwrap();
         let pid = db.create_product(&crate::orders::ProductInput { name: "Teil".into(), ..Default::default() }).unwrap();
         db.set_product_model(pid, "teil.stl", "model/stl", stl, b"OLD").unwrap();
-        db.set_model_url(pid, "https://i.ebayimg.com/alt").unwrap();
+        db.set_model_url(pid, "https://i.ebayimg.com/alt", "").unwrap();
         redraw_previews(db.clone()).await;
         let png = db.model_preview(id).unwrap().unwrap();
         assert!(png.starts_with(b"\x89PNG"));

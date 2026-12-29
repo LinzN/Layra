@@ -4069,7 +4069,7 @@ async fn get_ebay_settings(State(st): State<AppState>) -> ApiResult<Value> {
 }
 
 async fn put_ebay_settings(State(st): State<AppState>, Json(s): Json<crate::ebay::EbaySettings>) -> ApiResult<Value> {
-    st.db.save_ebay_settings(s)?;
+    crate::ebay_switch::save(&st.db, s).await?;
     Ok(Json(st.db.ebay_settings().public()))
 }
 
