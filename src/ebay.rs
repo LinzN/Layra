@@ -775,8 +775,7 @@ pub(crate) fn html(s: &str) -> String {
 }
 
 fn is_shipping(desc: &str) -> bool {
-    let first = desc.lines().next().unwrap_or("").trim().to_lowercase();
-    first.starts_with("versand") || first.starts_with("shipping")
+    crate::discounts::is_shipping(desc) || desc.trim_start().to_lowercase().starts_with("shipping")
 }
 
 /// Preview picture of an order file that is a 3D model (rendered off the async threads).

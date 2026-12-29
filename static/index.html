@@ -2990,7 +2990,8 @@ async function itemCalcDialog(itemId) {
 // ---------- the way of an order ----------
 // Layra knows most steps itself; the chosen one opens with everything it takes.
 const flowSel = { order: 0, step: "" };
-const isShipping = (it) => !it.discount && /^versand/i.test(it.description.trim());
+// the same words as in discounts.rs
+const isShipping = (it) => !it.discount && /^versand(kosten(anteil|pauschale)?|pauschale|anteil|gebühr(en)?|art)?(?!\p{L})/iu.test(it.description.trim());
 const firstLine = (t) => t.split("\n")[0];
 const okColor = (c) => (/^#[0-9a-f]{6}$/i.test(c || "") ? c : "");
 const shortDay = (iso) => new Date(iso).toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" });
@@ -3518,7 +3519,7 @@ views.order = async (id) => {
               <button class="ghost icon" data-up="${p.item.id}" title="nach oben" ${i ? "" : "disabled"}>↑</button><button class="ghost icon" data-down="${p.item.id}" title="nach unten" ${i < o.positions.length - 1 ? "" : "disabled"}>↓</button></td><td><div>${esc(p.item.description.split("\n")[0])}</div>${p.item.description.includes("\n") ? `<div class="small muted" style="white-space:pre-line">${esc(p.item.description.split("\n").slice(1).join("\n"))}</div>` : ""}${p.item.job_id ? `<div class="small muted">Druck #${p.item.job_id}</div>` : ""}</td>
             <td class="num">${num(p.item.quantity, p.item.quantity % 1 ? 2 : 0)}</td><td class="num">${eur(p.item.unit_price)}</td><td class="num"><strong>${eur(p.total)}</strong></td>
             <td class="num muted">${p.item.cost ? eur(p.item.cost * p.item.quantity) : "–"}</td>
-            <td class="num">${p.item.discount ? "" : `${/^versand/i.test(p.item.description) ? "" : `<button class="ghost" data-calc="${p.item.id}" title="Wie der Preis berechnet wurde, nur für dich">Kalkulation</button>`}<button class="ghost" data-edit="${p.item.id}">Bearbeiten</button>`}<button class="ghost danger" data-rm="${p.item.id}">Entfernen</button></td></tr>`).join("")}
+            <td class="num">${p.item.discount ? "" : `${isShipping(p.item) ? "" : `<button class="ghost" data-calc="${p.item.id}" title="Wie der Preis berechnet wurde, nur für dich">Kalkulation</button>`}<button class="ghost" data-edit="${p.item.id}">Bearbeiten</button>`}<button class="ghost danger" data-rm="${p.item.id}">Entfernen</button></td></tr>`).join("")}
           </tbody></table>
           <div class="row" style="justify-content:flex-end;gap:24px;margin-top:12px;font-variant-numeric:tabular-nums">
             <span class="muted">Kosten ${eur(o.cost)}</span>${o.packaging ? `<span class="muted" title="Womit du das Paket verpackt hast">Verpackung ${eur(o.packaging)}</span>` : ""}${o.fees ? `<span class="muted" title="${o.fees.estimated ? (o.fees.platform === "etsy" ? "Geschätzt mit den Gebühren aus Einstellungen → Etsy (Transaktion, Zahlungsabwicklung, Einstellgebühr, USt auf Etsy-Gebühren)" : `Geschätzt mit den Gebühren aus Einstellungen → eBay${o.fees.source === "angebot" ? " auf den Angebotspreis, falls der Kunde bei eBay kauft" : o.fees.source === "auftrag" ? " auf die Summe des Auftrags (ohne Versandposition zzgl. der günstigsten Versandart), weil alles über eBay verkauft wird" : ""}. Sobald eBay die echten Gebühren meldet, nimmt Layra diese`) : "Wie von eBay berechnet"}. Nur intern, steht nicht auf der Rechnung.">${feeName(o.fees)}-Gebühren ${o.fees.estimated ? "~" : ""}${eur(o.fees.amount)}</span>` : ""}<span class="muted">Gewinn <strong style="color:${o.profit < 0 ? "var(--bad)" : "var(--ok)"}">${eur(o.profit)}</strong></span>

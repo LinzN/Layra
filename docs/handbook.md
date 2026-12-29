@@ -800,7 +800,7 @@ Die Liste zeigt für jeden Code, wie oft er **eingelöst** wurde (Aufträge mit 
 
 **Code einlösen**: Kunden geben den Code im Shop bei „Eigenes Modell drucken“ ein und sehen den Preis gleich mit Rabatt. Im Auftrag trägst du ihn unter den Knöpfen der Positionen ein (**Code anwenden**). Layra fügt dann die Position „Rabattcode DENNIS10 (10 %)“ mit negativem Betrag ein. Sie steht so auf Angebot und Rechnung.
 
-- Ein Prozent-Rabatt rechnet sich neu, wenn du Positionen änderst, hinzufügst oder entfernst. Versandpositionen (Beschreibung beginnt mit „Versand“) werden nicht rabattiert.
+- Ein Prozent-Rabatt rechnet sich neu, wenn du Positionen änderst, hinzufügst oder entfernst. Versandpositionen (das erste Wort ist „Versand“, „Versandkosten“ oder „Versandpauschale“) werden nicht rabattiert.
 - Die Rabattposition lässt sich nicht bearbeiten. **Code entfernen** oder **Entfernen** an der Position nimmt den Code aus dem Auftrag.
 - Den Code siehst du in der Auftragsliste neben dem Titel und in der Karte der Shop-Anfrage.
 - Änderst du einen Code (z. B. den Prozentsatz), passen sich offene Aufträge an. Geschriebene Rechnungen bleiben, wie sie sind.
@@ -905,7 +905,7 @@ Unter **Von Layra verschickt** im Auftrag siehst du jede Mail, die Layra dazu ve
 
 Ist eBay eingerichtet (Einstellungen → eBay), hat jeder Auftrag eine Karte **eBay**. **Bei eBay einstellen** legt ein Sofort-Kaufen-Angebot mit Menge 1 an, Titel zum Beispiel „Reserviert für Erika M.: Kamera Halter v2“. Weil das Angebot öffentlich ist, steht dort nur der Vorname und der erste Buchstabe des Nachnamens.
 
-- **Preis**: Summe der Positionen. Versand-Positionen (Beschreibung beginnt mit „Versand“) bleiben draußen, den Versand berechnet eBay über die Versandrichtlinie. Hast du den Versand mit **+ Versand …** als Versandart eingetragen, nimmt das Angebot deren Richtlinie, sonst die Standard-Versandrichtlinie.
+- **Preis**: Summe der Positionen. Versand-Positionen (das erste Wort ist „Versand“, „Versandkosten“ oder „Versandpauschale“) bleiben draußen, den Versand berechnet eBay über die Versandrichtlinie. Hast du den Versand mit **+ Versand …** als Versandart eingetragen, nimmt das Angebot deren Richtlinie, sonst die Standard-Versandrichtlinie.
 - **Bilder**: zuerst die Fotos (JPG, PNG, WebP) aus den **Dateien** des Auftrags, danach eine Vorschau jeder 3D-Datei (STL, 3MF, OBJ, AMF), zusammen höchstens 12. So hat auch eine Custom-Bestellung aus dem Druckservice ein Bild vom bestellten Teil, ohne dass du ein Foto machst. Ohne Foto und 3D-Datei nimmt Layra dein Logo.
 - **Beschreibung**: die Positionen, der Hinweis, dass das Angebot für diesen Kunden reserviert ist, und bei Kleinunternehmern der Satz zu § 19 UStG.
 - **Link kopieren** und **Beenden**. Ändert sich der Preis im Auftrag, erscheint **Neu einstellen**: Das alte Angebot wird beendet, ein neues eingestellt.

@@ -1815,7 +1815,7 @@ fn order_for_print(db: &Db, job_id: i64, filename: &str) -> DbResult<Option<i64>
     if print.is_empty() {
         return Ok(None);
     }
-    let model = db.job_models()?.get(&job_id).copied();
+    let model = db.job_model(job_id)?;
     let articles = crate::article_prints::articles_of(db, model, filename, false)?;
     struct Hit {
         order: i64,
@@ -1827,7 +1827,7 @@ fn order_for_print(db: &Db, job_id: i64, filename: &str) -> DbResult<Option<i64>
         due: (String, String),
     }
     let mut hits: Vec<Hit> = Vec::new();
-    for o in db.orders()?.into_iter().filter(|o| matches!(o.status.as_str(), "anfrage" | "angebot" | "offen" | "in_arbeit")) {
+    for o in db.open_orders()?.into_iter().filter(|o| o.status != "fertig") {
         let tagged = has_tag(&print, o.id);
         let file = || -> DbResult<bool> { Ok(db.files(o.id)?.iter().any(|f| same_file(&print, &f.name))) };
         let article = db.items(o.id)?.iter().filter(|i| i.to_print).filter_map(|i| i.product_id).any(|p| articles.contains(&p));
@@ -1838,7 +1838,8 @@ fn order_for_print(db: &Db, job_id: i64, filename: &str) -> DbResult<Option<i64>
         let open = f.steps.iter().any(|s| s.key == "drucken" && !matches!(s.state, State::Done | State::Running));
         hits.push(Hit { order: o.id, tagged, rank: (open, matches!(o.status.as_str(), "offen" | "in_arbeit")), article: article && !tagged, due: (f.due.unwrap_or("9".into()), o.created) });
     }
-    if let Some(h) = hits.iter().find(|h| h.tagged) {
+    // two orders may have the same mark: the one that still needs a print, then the newer one
+    if let Some(h) = hits.iter().rev().filter(|h| h.tagged).max_by_key(|h| h.rank) {
         return Ok(Some(h.order));
     }
     let Some(best) = hits.iter().map(|h| h.rank).max() else { return Ok(None) };

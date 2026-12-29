@@ -192,9 +192,14 @@ fn today() -> String {
     chrono::Local::now().date_naive().format("%Y-%m-%d").to_string()
 }
 
+/// How a position for the shipping begins (the same list is in the web page). "Versandkarton" is
+/// an article.
+const SHIPPING: &[&str] = &["versand", "versandkosten", "versandkostenanteil", "versandkostenpauschale", "versandpauschale", "versandanteil", "versandgebühr", "versandgebühren", "versandart"];
+
 /// Shipping positions are not discounted.
 pub fn is_shipping(description: &str) -> bool {
-    description.trim_start().to_lowercase().starts_with("versand")
+    let word: String = description.trim_start().chars().take_while(|c| c.is_alphabetic()).flat_map(char::to_lowercase).collect();
+    SHIPPING.contains(&word.as_str())
 }
 
 impl Db {
@@ -550,6 +555,16 @@ mod tests {
 
     fn code(db: &Db, c: &str, kind: &str, value: f64) -> i64 {
         db.create_discount_code(&DiscountInput { code: c.into(), kind: kind.into(), value, ..DiscountInput::default() }).unwrap()
+    }
+
+    #[test]
+    fn shipping_is_told_by_the_first_word() {
+        for t in ["Versand", "Versand\nDHL Paket", " versand: DHL", "Versandkosten", "VERSANDKOSTENPAUSCHALE (DE)", "Versand (versichert)", "Versandgebühr"] {
+            assert!(is_shipping(t), "{t}");
+        }
+        for t in ["Versandkarton-Halter", "Versandetiketten-Spender\nPLA", "Halter für Versand", "", "3D-Druck: Versand"] {
+            assert!(!is_shipping(t), "{t}");
+        }
     }
 
     #[test]

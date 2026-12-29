@@ -1850,7 +1850,15 @@ impl Db {
         )
         .map_err(err)?;
         tx.execute("DELETE FROM job_usage WHERE job_id = ?1", params![id]).map_err(err)?;
-        tx.execute("DELETE FROM order_jobs WHERE job_id = ?1", params![id]).map_err(err)?;
+        // SQLite may give the id to the next print, which must not take over what this one was for
+        for sql in [
+            "DELETE FROM order_jobs WHERE job_id = ?1",
+            "UPDATE order_items SET job_id = NULL WHERE job_id = ?1",
+            "UPDATE stock_moves SET job_id = NULL WHERE job_id = ?1",
+            "DELETE FROM stock_move_jobs WHERE job_id = ?1",
+        ] {
+            tx.execute(sql, params![id]).map_err(err)?;
+        }
         tx.execute("DELETE FROM jobs WHERE id = ?1", params![id]).map_err(err)?;
         tx.commit().map_err(err)
     }

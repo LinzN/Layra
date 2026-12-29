@@ -193,18 +193,8 @@ impl Db {
 
     pub fn create_filament_type(&self, t: &FilamentTypeInput) -> DbResult<i64> {
         let hex = check(t)?;
+        self.no_second_type(0, t, &hex)?;
         let c = self.c();
-        let dup: i64 = c
-            .query_row(
-                "SELECT COUNT(*) FROM filament_types WHERE material = ?1 COLLATE NOCASE AND subtype = ?2 COLLATE NOCASE
-                 AND vendor = ?3 COLLATE NOCASE AND color_name = ?4 COLLATE NOCASE AND (color_name = '' OR color_hex = ?5)",
-                params![t.material.trim(), t.subtype.trim(), t.vendor.trim(), t.color_name.trim(), hex],
-                |r| r.get(0),
-            )
-            .map_err(err)?;
-        if dup > 0 {
-            return Err(format!("{} gibt es schon", label(&t.vendor, &t.material, &t.subtype, &t.color_name)));
-        }
         c.execute(
             "INSERT INTO filament_types (material, subtype, vendor, color_name, color_hex, diameter, initial_g, price, empty_spool_g, note, created)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
@@ -214,8 +204,22 @@ impl Db {
         Ok(c.last_insert_rowid())
     }
 
+    /// `id`: the type that is changed. Two that were the same before may stay it.
+    fn no_second_type(&self, id: i64, t: &FilamentTypeInput, hex: &str) -> DbResult<()> {
+        let same = self
+            .c()
+            .query_all(
+                "SELECT id FROM filament_types WHERE material = ?1 COLLATE NOCASE AND subtype = ?2 COLLATE NOCASE
+                 AND vendor = ?3 COLLATE NOCASE AND color_name = ?4 COLLATE NOCASE AND (color_name = '' OR color_hex = ?5)",
+                params![t.material.trim(), t.subtype.trim(), t.vendor.trim(), t.color_name.trim(), hex],
+            )
+            .map_err(err)?;
+        if !same.is_empty() && !same.iter().any(|r| r.get::<_, i64>(0) == Ok(id)) { Err(format!("{} gibt es schon", label(&t.vendor, &t.material, &t.subtype, &t.color_name))) } else { Ok(()) }
+    }
+
     pub fn update_filament_type(&self, id: i64, t: &FilamentTypeInput) -> DbResult<()> {
         let hex = check(t)?;
+        self.no_second_type(id, t, &hex)?;
         let n = self
             .c()
             .execute(
@@ -272,6 +276,9 @@ mod tests {
         assert_eq!(list[0].label, "Elegoo PLA+ Schwarz");
         assert_eq!((list[0].spools, list[0].sealed), (3, 3), "a white one as well, there is no other type");
         assert!((list[0].remaining_g - 3000.0).abs() < 1e-6);
+        let other = db.create_filament_type(&FilamentTypeInput { vendor: "Andere".into(), ..t.clone() }).unwrap();
+        assert!(db.update_filament_type(other, &t).unwrap_err().contains("gibt es schon"), "no second one by renaming");
+        db.delete_filament_type(other).unwrap();
         db.update_filament_type(id, &FilamentTypeInput { price: 21.0, ..t }).unwrap();
         assert_eq!(db.filament_types().unwrap()[0].price, 21.0);
         db.delete_filament_type(id).unwrap();
