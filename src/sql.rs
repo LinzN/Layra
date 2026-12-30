@@ -735,10 +735,21 @@ impl PgWorker {
     fn job(&mut self, job: &Job) -> Result<(Vec<Row>, u64)> {
         let Some(client) = self.client.as_mut() else { return Err(Error::Sql("PostgreSQL-Verbindung getrennt".into())) };
         let cache = &mut self.cache;
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pg_job(client, cache, job))).unwrap_or_else(|_| {
-            self.client = None;
-            Err(Error::Sql("Interner Fehler in der Datenbankverbindung".into()))
-        })
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pg_job(client, cache, job))) {
+            Ok(Ok(r)) => Ok(r),
+            Ok(Err(e)) => {
+                // PostgreSQL says that it ends the connection a moment before `is_closed` knows it
+                use postgres::error::Severity;
+                if matches!(e.as_db_error().and_then(|d| d.parsed_severity()), Some(Severity::Fatal | Severity::Panic)) {
+                    self.client = None;
+                }
+                Err(e.into())
+            }
+            Err(_) => {
+                self.client = None;
+                Err(Error::Sql("Interner Fehler in der Datenbankverbindung".into()))
+            }
+        }
     }
 
     fn handle(&mut self, job: &Job) -> Result<(Vec<Row>, u64)> {
@@ -821,7 +832,7 @@ impl PgConn {
     }
 }
 
-fn pg_job(client: &mut postgres::Client, cache: &mut HashMap<String, postgres::Statement>, job: &Job) -> Result<(Vec<Row>, u64)> {
+fn pg_job(client: &mut postgres::Client, cache: &mut HashMap<String, postgres::Statement>, job: &Job) -> std::result::Result<(Vec<Row>, u64), postgres::Error> {
     match job {
         Job::Batch(sql) => {
             if sql.to_ascii_uppercase().contains("ALTER TABLE") || sql.to_ascii_uppercase().contains("CREATE TABLE") {
@@ -855,7 +866,7 @@ fn pg_job(client: &mut postgres::Client, cache: &mut HashMap<String, postgres::S
                     let values = (0..r.len()).map(|i| r.try_get::<_, PgOut>(i).map(|v| v.0)).collect::<std::result::Result<Vec<_>, _>>()?;
                     Ok(Row { values })
                 })
-                .collect::<Result<Vec<_>>>()?;
+                .collect::<std::result::Result<Vec<_>, postgres::Error>>()?;
             Ok((out, 0))
         }
     }
@@ -1111,6 +1122,20 @@ fn order_for_fk(tables: Vec<String>, fks: &[(String, String)]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only with `LAYRA_TEST_PG`.
+    #[test]
+    fn a_connection_ended_by_postgres_is_not_used_again() {
+        let Ok(url) = std::env::var("LAYRA_TEST_PG") else { return };
+        let client = postgres::Client::connect(&url, postgres::NoTls).unwrap();
+        let mut w = PgWorker { url, client: Some(client), cache: HashMap::new(), state: TxState::None };
+        for _ in 0..10 {
+            // the message about the end arrives a moment before the end itself
+            assert!(w.handle(&Job::Run("SELECT pg_terminate_backend(pg_backend_pid())".into(), Vec::new())).is_err());
+            assert!(!w.connected());
+            assert!(w.handle(&Job::Run("SELECT 1".into(), Vec::new())).is_ok());
+        }
+    }
 
     #[test]
     fn translation() {
