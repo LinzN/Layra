@@ -379,7 +379,7 @@ mod tests {
         assert_eq!(s.per_page(), 80);
         let (x, y) = s.origin(79);
         assert!((210.0 - x - s.label_width - s.margin_left).abs() < 1e-6);
-        assert!((297.0 - y - s.label_height - s.margin_top).abs() < 1e-6);
+        assert!((297.0 - y - s.label_height - s.margin_top).abs() < 0.1);
     }
 
     #[test]

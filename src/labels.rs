@@ -84,7 +84,7 @@ impl Sheet {
         }
     }
 
-    /// Small labels for products: Avery Zweckform L7872, 80 on A4.
+    /// Small labels for products: Avery Zweckform L7872, 80 on A4, places as in Avery's Word template.
     fn small(id: u32) -> Self {
         Self {
             id,
@@ -94,9 +94,9 @@ impl Sheet {
             columns: 5,
             rows: 16,
             margin_left: 11.0,
-            margin_top: 13.3,
+            margin_top: 13.1,
             gap_x: 2.5,
-            gap_y: 0.0,
+            gap_y: 0.03,
             ..Self::default()
         }
     }
