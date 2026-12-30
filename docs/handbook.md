@@ -555,7 +555,7 @@ Unter **Artikel → Etiketten** druckst du Etiketten mit deinem Logo, zum Beispi
 
 ### Produktetiketten
 
-Produktetiketten sind klein und kommen auf jedes gedruckte Teil. Darauf stehen der Name, eine Modellnummer, dein Logo, deine Firma mit Anschrift und deine E-Mail. Der Bogen Avery Zweckform L7872 (35,6 × 16,9 mm, 80 Stück) ist schon angelegt.
+Produktetiketten sind klein und kommen auf jedes gedruckte Teil. Darauf stehen der Name, Farbe und Material, eine Nummer, dein Logo, deine Firma mit Anschrift und deine E-Mail. Der Bogen Avery Zweckform L7872 (35,6 × 16,9 mm, 80 Stück) ist schon angelegt.
 
 Du öffnest sie an vier Stellen:
 
@@ -564,7 +564,9 @@ Du öffnest sie an vier Stellen:
 - **Auftrag**: **Produktetiketten** im Schritt **Kontrollieren und verpacken**, für jedes bestellte Stück eins. Die Nummern sind dieselben wie auf dem Lieferschein.
 - **Artikel → Etiketten → Produktetiketten**: leer, zum Selbstschreiben.
 
-Name, Nummer und Anzahl kannst du vor dem Drucken ändern. **Stelle auf dem Bogen** zeigt, wo gedruckt wird: Klick auf das Etikett, bei dem es losgehen soll. Nach **PDF zum Drucken** merkt sich Layra die bedruckten Stellen und lässt sie beim nächsten Mal aus. Hat der Druck nicht geklappt, gibt ein Klick auf die Stelle sie wieder frei. **Neuer Bogen** gibt alle frei. Der **Testdruck** auf normales Papier verbraucht keine Stelle.
+**Farbe und Material** nimmt Layra von der Spule, mit der gedruckt wurde. Ist keine zugeordnet, zählt, was der Drucker meldet oder im Dateinamen steht. Beim Artikel gilt der letzte Druck, der ins Inventar ging, sonst die Kalkulation.
+
+Alles kannst du vor dem Drucken ändern. **Stelle auf dem Bogen** zeigt, wo gedruckt wird: Klick auf das Etikett, bei dem es losgehen soll. Nach **PDF zum Drucken** merkt sich Layra die bedruckten Stellen und lässt sie beim nächsten Mal aus. Hat der Druck nicht geklappt, gibt ein Klick auf die Stelle sie wieder frei. **Neuer Bogen** gibt alle frei. Der **Testdruck** auf normales Papier verbraucht keine Stelle.
 
 Die Anschrift und eine Nummer auf dem Produkt verlangt die EU-Verordnung zur Produktsicherheit, darum sind beide eingeschaltet. Ein QR-Code allein reicht dafür nicht.
 

@@ -373,7 +373,7 @@ dialog .df { padding: 14px 22px; border-top: 1px solid var(--line); background: 
 @media (max-width: 600px) { .splitrow { grid-template-columns: 1fr 1fr auto; } .splitrow > .art { grid-column: 1 / -1; } }
 .packing { display: grid; gap: 8px; margin: 4px 0 12px; max-width: 640px; } .packing p { margin: 4px 0 0; }
 .packrow { display: grid; grid-template-columns: minmax(0, 1fr) 84px 44px 32px; gap: 8px; align-items: center; } .packrow select, .packrow input { width: 100%; min-width: 0; }
-.plrow { display: grid; grid-template-columns: minmax(0, 1fr) 72px 32px; gap: 4px 8px; margin-bottom: 12px; } .plrow input { width: 100%; min-width: 0; } .plrow input.small { grid-column: 1; }
+.plrow { display: grid; grid-template-columns: minmax(0, 1fr) 72px 32px; gap: 4px 8px; margin-bottom: 12px; } .plrow input { width: 100%; min-width: 0; } .plmore { grid-column: 1 / 3; display: grid; grid-template-columns: 3fr 2fr; gap: 8px; }
 @media (max-width: 600px) { .packrow { grid-template-columns: 84px minmax(0, 1fr) 32px; } .packrow > select { grid-column: 1 / -1; } }
 .fine { display: grid; grid-template-columns: 84px minmax(0, 1fr) auto; gap: 12px; padding: 5px 0; font-size: 13.5px; overflow-wrap: anywhere; } .fin .fine { padding-left: 24px; } .fin .fine:last-child { padding-bottom: 12px; }
 a.fin { color: inherit; text-decoration: none; } a.fin::before { display: none; } a.fin:hover strong { text-decoration: underline; }
@@ -2895,7 +2895,7 @@ async function productLabelDialog(from) {
     start = firstFree(1);
   };
   takeSheet(pl.used);
-  if (!rows.length) rows.push({ name: "", number: "", count: 1 });
+  if (!rows.length) rows.push({ name: "", filament: "", number: "", count: 1 });
   const active = () => rows.filter((r) => r.name.trim() && r.count > 0);
   // the places to print, counted on over the sheets from 1
   const places = () => {
@@ -2911,7 +2911,7 @@ async function productLabelDialog(from) {
         <button type="button" class="ghost" id="pladd" style="margin-top:8px">+ Weiteres Etikett</button>
         <h3 style="margin-top:18px">Vorschau</h3>
         <div id="plone"></div>
-        <div class="row" style="gap:8px 16px;margin-top:12px">${check("logo", "Logo")}${check("number", "Nummer")}${check("address", "Anschrift")}${check("email", "E-Mail")}${check("website", "Webseite")}${check("qr", "QR-Code")}</div>
+        <div class="row" style="gap:8px 16px;margin-top:12px">${check("logo", "Logo")}${check("filament", "Farbe und Material")}${check("number", "Nummer")}${check("address", "Anschrift")}${check("email", "E-Mail")}${check("website", "Webseite")}${check("qr", "QR-Code")}</div>
         <label class="f" id="pllinkbox" style="margin-top:10px">Link im QR-Code<input name="link" maxlength="300" value="${esc(d.link)}" placeholder="leer = deine Webseite"></label></div>
       <div><h3 style="margin-top:0">Stelle auf dem Bogen</h3>
         <div id="plsheet"></div>
@@ -2969,15 +2969,16 @@ async function productLabelDialog(from) {
   };
   const later = () => { draw(); clearTimeout(timer); timer = setTimeout(refresh, 250); };
   const drawRows = () => {
-    $("#plrows").innerHTML = rows.map((r, i) => `<div class="plrow"><input data-pln="${i}" maxlength="120" value="${esc(r.name)}" placeholder="Name" aria-label="Name"><input type="number" data-plc="${i}" min="0" max="1000" step="1" value="${r.count}" aria-label="Anzahl" title="Anzahl"><button type="button" class="ghost icon" data-pld="${i}" title="Entfernen" aria-label="Entfernen">×</button><input data-plk="${i}" class="small" maxlength="60" value="${esc(r.number)}" placeholder="Nummer, z. B. Modellnummer LAYRA-P12" aria-label="Nummer"></div>`).join("");
+    $("#plrows").innerHTML = rows.map((r, i) => `<div class="plrow"><input data-pln="${i}" maxlength="120" value="${esc(r.name)}" placeholder="Name" aria-label="Name"><input type="number" data-plc="${i}" min="0" max="1000" step="1" value="${r.count}" aria-label="Anzahl" title="Anzahl"><button type="button" class="ghost icon" data-pld="${i}" title="Entfernen" aria-label="Entfernen">×</button><div class="plmore"><input data-plm="${i}" class="small" maxlength="80" value="${esc(r.filament)}" placeholder="Farbe · Material" title="Farbe und Material" aria-label="Farbe und Material"><input data-plk="${i}" class="small" maxlength="60" value="${esc(r.number)}" placeholder="Nummer" title="Nummer, an der man das Teil erkennt" aria-label="Nummer"></div></div>`).join("");
     const each = (key, fn) => $("#plrows").querySelectorAll(`[data-${key}]`).forEach((el) => fn(el, rows[+Object.values(el.dataset)[0]]));
     each("pln", (el, r) => (el.oninput = () => { r.name = el.value; later(); }));
+    each("plm", (el, r) => (el.oninput = () => { r.filament = el.value; later(); }));
     each("plk", (el, r) => (el.oninput = () => { r.number = el.value; later(); }));
     each("plc", (el, r) => (el.oninput = () => { r.count = Math.min(1000, Math.max(0, Math.round(+el.value) || 0)); later(); }));
-    each("pld", (el, r) => (el.onclick = () => { rows.splice(rows.indexOf(r), 1); if (!rows.length) rows.push({ name: "", number: "", count: 1 }); drawRows(); later(); }));
+    each("pld", (el, r) => (el.onclick = () => { rows.splice(rows.indexOf(r), 1); if (!rows.length) rows.push({ name: "", filament: "", number: "", count: 1 }); drawRows(); later(); }));
   };
-  $("#pladd").onclick = () => { rows.push({ name: "", number: "", count: 1 }); drawRows(); $("#plrows").lastElementChild.querySelector("input").focus(); };
-  for (const k of ["logo", "number", "address", "email", "website", "qr"]) f[k].onchange = () => { d[k] = f[k].checked; save(); refresh(); };
+  $("#pladd").onclick = () => { rows.push({ name: "", filament: "", number: "", count: 1 }); drawRows(); $("#plrows").lastElementChild.querySelector("input").focus(); };
+  for (const k of ["logo", "filament", "number", "address", "email", "website", "qr"]) f[k].onchange = () => { d[k] = f[k].checked; save(); refresh(); };
   f.link.oninput = () => { d.link = f.link.value.trim(); later(); };
   f.link.onchange = () => save();
   $("#plsel").onchange = (e) => { pl.sheet = +e.target.value; takeSheet([]); save(); refresh(); };
@@ -3499,7 +3500,7 @@ function flowPanel(c, s) {
       main = (done || !o.same_parcel.length ? "" : `<p class="warn">Vom selben Käufer ist noch offen: ${o.same_parcel.map((x) => `<a href="#order-${x.id}">${esc(x.number)} ${esc(x.title)}</a>`).join(", ")}. Beides passt vielleicht in ein Paket.</p>`) + goodsLines(o, "Nochmal drucken")
         + (o.packing.materials.length || o.packing.used.length ? (done || isParcel(o) || o.packing.used.length ? `<div id="fpack" class="packing"${done ? " data-done" : ""}></div>` : "")
           : done || !isParcel(o) ? "" : `<p class="small muted">Nimmst du deine Kartons unter <a href="#packaging">Lager → Verpackung</a> auf, wählst du hier den passenden, und Layra rechnet ihn mit.</p>`);
-      b = (done ? (main.includes('id="fpack"') ? act("packsave", "Material speichern") : "") : act("ok", o.flow.steps.some((x) => x.key === "label") ? "Verpackt" : "Liegt bereit", "primary")) + act("slip", lastInvoice(o) ? "Lieferschein, Rechnung und Infobrief drucken" : "Lieferschein und Infobrief drucken", "", "Ein PDF für das Paket. Der Lieferschein ist ohne Preise, mit Hersteller und Modellnummer.") + act("plabels", "Produktetiketten", "", "Kleine Etiketten für die Teile, mit Name, Modellnummer und Hersteller") + act("letter", "Infobrief ansehen", "ghost", "Dank, Material, Pflege, Bitte um eine Bewertung und Kontakt") + (main.includes("data-freprint") ? "" : act("reprint", "Nicht in Ordnung, nochmal drucken", "ghost"));
+      b = (done ? (main.includes('id="fpack"') ? act("packsave", "Material speichern") : "") : act("ok", o.flow.steps.some((x) => x.key === "label") ? "Verpackt" : "Liegt bereit", "primary")) + act("slip", lastInvoice(o) ? "Lieferschein, Rechnung und Infobrief drucken" : "Lieferschein und Infobrief drucken", "", "Ein PDF für das Paket. Der Lieferschein ist ohne Preise, mit Hersteller und Modellnummer.") + act("plabels", "Produktetiketten", "", "Kleine Etiketten für die Teile, mit Name, Farbe, Material, Nummer und Hersteller") + act("letter", "Infobrief ansehen", "ghost", "Dank, Material, Pflege, Bitte um eine Bewertung und Kontakt") + (main.includes("data-freprint") ? "" : act("reprint", "Nicht in Ordnung, nochmal drucken", "ghost"));
       break;
     case "label": {
       const labels = o.ship_labels.filter((l) => !l.old);
@@ -4993,7 +4994,7 @@ views.labels = async () => {
   const check = (n, label, title = "") => `<label class="small" title="${title}"><input type="checkbox" name="${n}" ${d[n] ? "checked" : ""}> ${label}</label>`;
   view.innerHTML = `
     <div class="head"><div class="row"><a href="#products" class="small" style="text-decoration:none">← Artikel</a><h2 style="margin-left:8px">Etiketten</h2></div>
-      <div class="row"><button type="button" id="labprod" title="Kleine Etiketten für die Teile selbst, mit Name, Nummer und Hersteller">Produktetiketten</button><a class="btn" id="labtest" target="_blank" title="Mit den Umrissen der Etiketten auf normales Papier drucken und gegen den Bogen halten">Testdruck</a><a class="btn primary" id="labpdf" target="_blank">PDF zum Drucken</a></div></div>
+      <div class="row"><button type="button" id="labprod" title="Kleine Etiketten für die Teile selbst, mit Name, Farbe, Material, Nummer und Hersteller">Produktetiketten</button><a class="btn" id="labtest" target="_blank" title="Mit den Umrissen der Etiketten auf normales Papier drucken und gegen den Bogen halten">Testdruck</a><a class="btn primary" id="labpdf" target="_blank">PDF zum Drucken</a></div></div>
     <div class="calc halves">
       <form class="card" id="labf">
         <h3>Etikett</h3>

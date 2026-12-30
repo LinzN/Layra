@@ -367,6 +367,20 @@ pub fn shade_of(name: &str) -> Option<&'static str> {
     COMMON.iter().find(|(n, _)| n.to_lowercase() == name).map(|(_, h)| *h)
 }
 
+/// The common color a text names ("Cover black version" → "Schwarz"), if it is exactly one.
+pub fn named_in(text: &str) -> Option<&'static str> {
+    let mut found = None;
+    for word in text.split(|c: char| !c.is_alphanumeric()).map(str::to_lowercase) {
+        let common = COMMON.iter().map(|c| c.0).find(|n| n.to_lowercase() == word);
+        let Some(name) = common.or_else(|| ALIASES.iter().find(|a| a.0.to_lowercase() == word).map(|a| a.1)) else { continue };
+        if found.is_some_and(|f| f != name) {
+            return None;
+        }
+        found = Some(name);
+    }
+    found
+}
+
 /// Basic color of a shade.
 pub fn family(hex: &str) -> &'static str {
     let v = u32::from_str_radix(hex.trim_start_matches('#'), 16).unwrap_or(0);

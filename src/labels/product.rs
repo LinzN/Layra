@@ -3,6 +3,7 @@
 //! different products, and places of a started sheet are left out.
 
 use super::*;
+use crate::sql::OptionalExtension;
 
 /// Largest and smallest scale of the text.
 const SCALES: std::ops::RangeInclusive<usize> = 10..=44;
@@ -12,6 +13,8 @@ const SCALES: std::ops::RangeInclusive<usize> = 10..=44;
 #[serde(default)]
 pub struct ProductDesign {
     pub logo: bool,
+    /// Color and material.
+    pub filament: bool,
     pub number: bool,
     pub address: bool,
     pub email: bool,
@@ -25,7 +28,7 @@ pub struct ProductDesign {
 
 impl Default for ProductDesign {
     fn default() -> Self {
-        Self { logo: true, number: true, address: true, email: true, website: false, qr: false, link: String::new(), padding: 1.5 }
+        Self { logo: true, filament: true, number: true, address: true, email: true, website: false, qr: false, link: String::new(), padding: 1.5 }
     }
 }
 
@@ -51,6 +54,8 @@ impl ProductDesign {
 #[serde(default)]
 pub struct Row {
     pub name: String,
+    /// "Schwarz · PLA"
+    pub filament: String,
     pub number: String,
     pub count: usize,
 }
@@ -81,8 +86,9 @@ fn para(s: &str, font: Font, size: f64, above: f64) -> Option<Para> {
 
 /// Name and number, and the manufacturer.
 fn texts(d: &ProductDesign, c: &Company, row: &Row) -> (Vec<Para>, Vec<Para>) {
-    let number = if d.number { row.number.as_str() } else { "" };
-    let head = [para(&row.name, Font::Bold, 7.0, 0.0), para(number, Font::Regular, 5.0, 0.3)];
+    let wanted = [(d.filament, &row.filament), (d.number, &row.number)];
+    let second = wanted.iter().filter(|(on, t)| *on && !t.trim().is_empty()).map(|(_, t)| t.trim()).collect::<Vec<_>>().join(" · ");
+    let head = [para(&row.name, Font::Bold, 7.0, 0.0), para(&second, Font::Regular, 6.4, 0.3)];
     let mut maker = vec![para(&c.name, Font::Bold, 5.5, 0.0)];
     if d.address {
         maker.extend([&c.owner, &c.street, &c.zip_city].map(|l| para(l, Font::Regular, 5.0, 0.15)));
@@ -110,7 +116,7 @@ fn product_layout(sheet: &Sheet, d: &ProductDesign, c: &Company, row: &Row, logo
     }
     let (head, maker) = texts(d, c, row);
     let gap = a.h * 0.05;
-    let head = small_fit(&head, a.w, a.h * 0.42);
+    let head = small_fit(&head, a.w, a.h * 0.45);
     let top = if head.is_empty() { 0.0 } else { height(&head) + gap };
     let mut b = Area { y: a.y + top, h: a.h - top, ..a };
     let mut picture = None;
@@ -140,8 +146,8 @@ fn check(sheet: &Sheet, d: &ProductDesign, rows: &[Row]) -> DbResult<()> {
         if r.name.trim().is_empty() {
             return Err("Auf jedes Produktetikett gehört ein Name".into());
         }
-        if r.name.chars().count() > 120 || r.number.chars().count() > 60 {
-            return Err("Der Name darf höchstens 120 Zeichen haben, die Nummer 60".into());
+        if r.name.chars().count() > 120 || r.number.chars().count() > 60 || r.filament.chars().count() > 80 {
+            return Err("Der Name darf höchstens 120 Zeichen haben, Farbe und Material 80, die Nummer 60".into());
         }
     }
     Ok(())
@@ -243,6 +249,42 @@ fn first_line(s: &str) -> String {
     s.trim().lines().next().unwrap_or("").trim().trim_start_matches("3D-Druck:").trim().chars().take(120).collect()
 }
 
+/// "Schwarz, Rot · PLA": colors and materials, each once.
+fn filament_text(parts: &[(String, String)]) -> String {
+    let once = |get: fn(&(String, String)) -> &String| {
+        let mut out: Vec<&str> = Vec::new();
+        for t in parts.iter().map(|p| get(p).trim()).filter(|t| !t.is_empty()) {
+            if !out.contains(&t) {
+                out.push(t);
+            }
+        }
+        out
+    };
+    let (materials, colors) = (once(|p| &p.0), once(|p| &p.1));
+    let colors = if colors.len() > 3 { "mehrfarbig".to_string() } else { colors.join(", ") };
+    [colors, materials.join(", ")].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ")
+}
+
+/// Name of a print from its file: without the print time and the material a slicer puts behind it.
+fn print_name(filename: &str) -> String {
+    let file = filename.rsplit(['/', '\\']).next().unwrap_or("");
+    // the stem is lower case, the name keeps its letters
+    let name: String = file.chars().take(crate::library::stem(file).chars().count()).collect();
+    let name = name.replace('_', " ");
+    let mut words: Vec<&str> = name.split_whitespace().collect();
+    let is_time = |w: &str| w.starts_with(|c: char| c.is_ascii_digit()) && w.ends_with(['s', 'm', 'h']) && w.chars().all(|c| c.is_ascii_digit() || "dhms".contains(c));
+    if words.len() > 1 && is_time(words[words.len() - 1]) {
+        words.pop();
+        while words.len() > 1 && (is_time(words[words.len() - 1]) || crate::power_stats::material_from_name(words[words.len() - 1], &KNOWN.map(String::from)).is_some()) {
+            words.pop();
+        }
+    }
+    first_line(&words.join(" "))
+}
+
+/// Materials a slicer writes into file names.
+const KNOWN: [&str; 8] = ["PLA", "PLA+", "PETG", "ABS", "ASA", "TPU", "PA", "PC"];
+
 impl Db {
     /// Suggests a label for each piece. The numbers are those of the delivery note.
     pub fn product_label_rows(&self, w: &Wanted) -> DbResult<Vec<Row>> {
@@ -251,10 +293,10 @@ impl Db {
             let Some(p) = self.product(*id)? else { continue };
             let variants = self.variants(*id)?;
             if variants.is_empty() {
-                rows.push(Row { name: first_line(&p.name), number: format!("Modellnummer LAYRA-P{id}"), count: 1 });
+                rows.push(self.product_row(&p, None, 1)?);
             }
-            for v in variants {
-                rows.push(Row { name: first_line(&format!("{} {}", p.name, v.name())), number: format!("Modellnummer {}", v.sku()), count: 1 });
+            for v in &variants {
+                rows.push(self.product_row(&p, Some(v), 1)?);
             }
         }
         if let Some(id) = w.order {
@@ -275,10 +317,7 @@ impl Db {
                 continue;
             }
             let Some(order) = self.job_order(*id)? else {
-                let file = job.filename.rsplit(['/', '\\']).next().unwrap_or("");
-                // the stem is lower case, the name keeps its letters
-                let name: String = file.chars().take(crate::library::stem(file).chars().count()).collect();
-                rows.push(Row { name: first_line(&name.replace('_', " ")), number: format!("Druck {id}"), count: 1 });
+                rows.push(Row { name: print_name(&job.filename), filament: self.jobs_filament(&[*id])?, number: format!("Druck {id}"), count: 1 });
                 continue;
             };
             if !orders.contains(&order) {
@@ -289,42 +328,129 @@ impl Db {
         Ok(rows)
     }
 
-    fn order_label_rows(&self, id: i64) -> DbResult<Vec<Row>> {
-        // the number is the last line of each position there
-        let goods = self.delivery_note(id)?.items;
-        Ok(goods
+    fn product_row(&self, p: &crate::orders::Product, v: Option<&crate::variants::Variant>, count: usize) -> DbResult<Row> {
+        let (name, sku) = match v {
+            Some(v) => (format!("{} {}", p.name, v.name()), v.sku()),
+            None => (p.name.clone(), format!("LAYRA-P{}", p.id)),
+        };
+        Ok(Row { name: first_line(&name), filament: self.product_filament(p.id, v)?, number: format!("Nr. {sku}"), count })
+    }
+
+    /// Color and material of prints: from the spools, else what the printer or the file name says.
+    fn jobs_filament(&self, ids: &[i64]) -> DbResult<String> {
+        let known: Vec<String> = self.materials()?.into_iter().map(|m| m.name.to_uppercase()).collect();
+        let mut parts: Vec<(f64, (String, String))> = Vec::new();
+        for id in ids {
+            let mut found = false;
+            for u in self.usages(*id)?.iter().filter(|u| u.grams > 0.0) {
+                let Some(s) = u.spool_id.map(|s| self.spool(s)).transpose()?.flatten() else { continue };
+                found = true;
+                parts.push((u.grams, (format!("{} {}", s.material, s.subtype), s.color_name)));
+            }
+            let Some(job) = self.job(*id)?.filter(|_| !found) else { continue };
+            let material = Some(self.job_material(*id)?).filter(|m| !m.is_empty()).or_else(|| crate::power_stats::material_from_name(&job.filename, &known));
+            let color = crate::colors::named_in(&job.filename).unwrap_or("");
+            parts.push((0.0, (material.unwrap_or_default(), color.into())));
+        }
+        parts.sort_by(|a, b| b.0.total_cmp(&a.0));
+        Ok(filament_text(&parts.into_iter().map(|p| p.1).collect::<Vec<_>>()))
+    }
+
+    /// Color and material of an article: of its newest print on stock, else of its calculation.
+    fn product_filament(&self, id: i64, v: Option<&crate::variants::Variant>) -> DbResult<String> {
+        let sql = "SELECT id FROM stock_moves WHERE reason = 'druck' AND delta > 0 AND product_id = ?1 AND COALESCE(variant_id, 0) = ?2 ORDER BY id DESC LIMIT 1";
+        let newest: Option<i64> = self
+            .c()
+            .query_row(sql, crate::sql::params![id, v.map_or(0, |v| v.id)], |r| r.get(0))
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if let Some(m) = newest {
+            let text = self.jobs_filament(&self.move_jobs(m)?)?;
+            if !text.is_empty() {
+                return Ok(text);
+            }
+        }
+        let text = self.product_calc(id)?.map_or(String::new(), |c| self.calc_filament(&c).unwrap_or_default());
+        let Some(color) = v.and_then(|v| crate::colors::named_in(&v.name())) else { return Ok(text) };
+        // the calculation may be for another color
+        let material = text.rsplit(" · ").next().unwrap_or("").to_string();
+        Ok(filament_text(&[(material, color.into())]))
+    }
+
+    fn calc_filament(&self, c: &crate::item_calc::ItemCalc) -> DbResult<String> {
+        let known: Vec<String> = self.materials()?.into_iter().map(|m| m.name.to_uppercase()).collect();
+        let parts: Vec<(String, String)> = c
+            .filaments
             .iter()
-            .map(|i| Row {
-                name: first_line(&i.description),
-                number: i.description.lines().last().unwrap_or("").to_string(),
-                count: i.quantity.ceil().clamp(1.0, 1000.0) as usize,
+            .map(|f| {
+                let label = format!("{}.", f.label);
+                let material = [&f.material, &c.material].into_iter().find(|m| !m.is_empty()).cloned();
+                let material = material.or_else(|| crate::power_stats::material_from_name(&label, &known)).unwrap_or_default();
+                (material, crate::colors::named_in(&f.label).unwrap_or("").to_string())
             })
-            .collect())
+            .collect();
+        Ok(filament_text(&parts))
+    }
+
+    /// The prints of a booking.
+    fn move_jobs(&self, id: i64) -> DbResult<Vec<i64>> {
+        self.label_ids("SELECT job_id FROM stock_moves WHERE id = ?1 AND job_id IS NOT NULL UNION SELECT job_id FROM stock_move_jobs WHERE move_id = ?1", id)
+    }
+
+    fn label_ids(&self, sql: &str, id: i64) -> DbResult<Vec<i64>> {
+        let rows = self.c().query_all(sql, crate::sql::params![id]).map_err(|e| e.to_string())?;
+        rows.iter().map(|r| r.get(0)).collect::<crate::sql::Result<_>>().map_err(|e| e.to_string())
+    }
+
+    fn order_label_rows(&self, id: i64) -> DbResult<Vec<Row>> {
+        let items = self.items(id)?;
+        let goods: Vec<_> = items.iter().filter(|i| !i.discount && i.unit_price >= 0.0 && !crate::discounts::is_shipping(&i.description)).collect();
+        let printed = self.label_ids("SELECT job_id FROM order_jobs WHERE order_id = ?1", id)?;
+        let mut rows = Vec::new();
+        for i in &goods {
+            let count = i.quantity.ceil().clamp(1.0, 1000.0) as usize;
+            let variant = i.variant_id.map(|v| self.variant(v)).transpose()?.flatten();
+            let product = i.product_id.map(|p| self.product(p)).transpose()?.flatten();
+            let mut row = match &product {
+                Some(p) => self.product_row(p, variant.as_ref(), count)?,
+                None => Row { number: format!("Nr. {}", crate::orders::order_number(id)), count, ..Default::default() },
+            };
+            row.name = first_line(&i.description);
+            // its own print says it best, prints of the order only if there is nothing else in it
+            let own = match i.job_id {
+                Some(j) => self.jobs_filament(&[j])?,
+                None if goods.len() == 1 && !printed.is_empty() => self.jobs_filament(&printed)?,
+                None => String::new(),
+            };
+            if !own.is_empty() {
+                row.filament = own;
+            } else if row.filament.is_empty() {
+                row.filament = self.item_calc(i.id)?.map(|c| self.calc_filament(&c)).transpose()?.unwrap_or_default();
+            }
+            rows.push(row);
+        }
+        Ok(rows)
     }
 
     /// What came on stock from a print, with the id of the booking.
     fn job_label_moves(&self, job: i64) -> DbResult<Vec<(i64, Row)>> {
+        let sql = "SELECT id, product_id, variant_id, delta FROM stock_moves
+                   WHERE reason = 'druck' AND delta > 0
+                     AND (job_id = ?1 OR id IN (SELECT move_id FROM stock_move_jobs WHERE job_id = ?1)) ORDER BY id";
         let found: Vec<(i64, i64, Option<i64>, i64)> = {
-            let c = self.c();
-            let mut st = c
-                .prepare(
-                    "SELECT id, product_id, variant_id, delta FROM stock_moves
-                     WHERE reason = 'druck' AND delta > 0
-                       AND (job_id = ?1 OR id IN (SELECT move_id FROM stock_move_jobs WHERE job_id = ?1)) ORDER BY id",
-                )
-                .map_err(|e| e.to_string())?;
-            let rows = st.query_map(crate::sql::params![job], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).map_err(|e| e.to_string())?;
-            rows.collect::<Result<_, _>>().map_err(|e| e.to_string())?
+            let rows = self.c().query_all(sql, crate::sql::params![job]).map_err(|e| e.to_string())?;
+            rows.iter().map(|r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).collect::<crate::sql::Result<_>>().map_err(|e| e.to_string())?
         };
         let mut out = Vec::new();
         for (id, product, variant, delta) in found {
             let Some(p) = self.product(product)? else { continue };
             let variant = variant.map(|v| self.variant(v)).transpose()?.flatten();
-            let (name, number) = match variant {
-                Some(v) => (format!("{} {}", p.name, v.name()), v.sku()),
-                None => (p.name, format!("LAYRA-P{product}")),
-            };
-            out.push((id, Row { name: first_line(&name), number: format!("Modellnummer {number}"), count: delta as usize }));
+            let mut row = self.product_row(&p, variant.as_ref(), delta as usize)?;
+            let printed = self.jobs_filament(&self.move_jobs(id)?)?;
+            if !printed.is_empty() {
+                row.filament = printed;
+            }
+            out.push((id, row));
         }
         Ok(out)
     }
@@ -369,7 +495,7 @@ mod tests {
     }
 
     fn row(name: &str, count: usize) -> Row {
-        Row { name: name.into(), number: "Modellnummer LAYRA-P12-V3".into(), count }
+        Row { name: name.into(), filament: "Schwarz · PLA".into(), number: "Nr. LAYRA-P12-V3".into(), count }
     }
 
     #[test]
@@ -430,15 +556,26 @@ mod tests {
         let db = Db::open_memory();
         let p = db.create_product(&ProductInput { name: "Vase".into(), price: 9.0, ..Default::default() }).unwrap();
         let rows = db.product_label_rows(&Wanted { products: vec![p], ..Default::default() }).unwrap();
-        assert_eq!(rows, [Row { name: "Vase".into(), number: format!("Modellnummer LAYRA-P{p}"), count: 1 }]);
-        let job = db.create_job("u1", "Wand_Halter.gcode.3mf", None).unwrap();
+        assert_eq!(rows, [Row { name: "Vase".into(), number: format!("Nr. LAYRA-P{p}"), count: 1, ..Default::default() }]);
+        let job = db.create_job("u1", "Wand_Halter_black_ASA_24m19s.gcode.3mf", None).unwrap();
         let rows = db.product_label_rows(&Wanted { jobs: vec![job], ..Default::default() }).unwrap();
-        assert_eq!(rows, [Row { name: "Wand Halter".into(), number: format!("Druck {job}"), count: 1 }]);
+        assert_eq!(rows, [Row { name: "Wand Halter black".into(), filament: "Schwarz · ASA".into(), number: format!("Druck {job}"), count: 1 }]);
         let second = db.create_job("u1", "Fuss.gcode", None).unwrap();
         db.adjust_product_stock(p, 3, &Move { job_id: Some(job), more_jobs: &[second], ..Move::new("druck") }).unwrap();
-        // two prints, one booking
+        // two prints, one booking, and the spool knows it best
+        let spool = db.create_spools(&crate::db::SpoolInput { material: "PLA".into(), subtype: "Matt".into(), color_name: "Rot".into(), initial_g: 1000.0, ..Default::default() }).unwrap()[0];
+        for j in [job, second] {
+            db.add_usage(j, 0, Some(spool), 900.0).unwrap();
+        }
         let rows = db.product_label_rows(&Wanted { jobs: vec![job, second], ..Default::default() }).unwrap();
-        assert_eq!(rows, [Row { name: "Vase".into(), number: format!("Modellnummer LAYRA-P{p}"), count: 3 }]);
+        assert_eq!(rows, [Row { name: "Vase".into(), filament: "Rot · PLA Matt".into(), number: format!("Nr. LAYRA-P{p}"), count: 3 }]);
+        // the article and an order with it know it from there
+        let rows = db.product_label_rows(&Wanted { products: vec![p], ..Default::default() }).unwrap();
+        assert_eq!(rows[0].filament, "Rot · PLA Matt");
+        let o = db.create_order(&crate::orders::OrderInput { customer_name: "A".into(), ..Default::default() }).unwrap();
+        db.add_product_item(o, p, 2.0, None).unwrap();
+        let rows = db.product_label_rows(&Wanted { order: Some(o), ..Default::default() }).unwrap();
+        assert_eq!((rows.len(), rows[0].filament.as_str(), rows[0].count), (1, "Rot · PLA Matt", 2));
     }
 
     #[test]
