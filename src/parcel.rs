@@ -343,6 +343,11 @@ impl Db {
         let p = Packer::new(load);
         p.cheapest(&methods).or_else(|| methods.iter().max_by(|a, b| room(a).total_cmp(&room(b)))).cloned()
     }
+
+    /// What the buyer pays for shipping, None if the load fits no method.
+    pub fn shipping_price(&self, load: &Load) -> Option<f64> {
+        Packer::new(load).cheapest(&self.open_methods().ok()?).map(|m| m.price)
+    }
 }
 
 // ---------- advice ----------
@@ -486,6 +491,7 @@ mod tests {
         assert_eq!(of(&Load::of(950.0, [150.0, 100.0, 80.0], 1)), paket, "too heavy with its box");
         let huge = Load::of(400.0, [500.0, 300.0, 200.0], 1);
         assert_eq!(of(&huge), paket, "nothing fits: the biggest there is");
+        assert_eq!((db.shipping_price(&huge), db.shipping_price(&Load::of(950.0, [150.0, 100.0, 80.0], 1))), (None, Some(6.19)));
         let a = advise(&db, &huge, None).unwrap();
         assert_eq!((a.suggested, a.unfit.len(), a.postage.map(|p| p.name)), (None, 2, Some("DHL Paket 5 kg")));
         assert_eq!(a.unfit[&m], "Zu groß für DHL Päckchen M: Das Paket braucht etwa 53 × 33 × 22 cm, erlaubt sind 60 × 30 × 15 cm.");

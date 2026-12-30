@@ -275,6 +275,8 @@ pub struct Estimate {
     /// Range shown to the customer (total).
     pub low: f64,
     pub high: f64,
+    /// What the buyer pays for shipping on top (total), None if no shipping method takes the parcel.
+    pub shipping: Option<f64>,
     /// Production cost per piece (for the order position).
     pub cost_per_piece: f64,
     /// The part fits the build volume.
@@ -433,6 +435,7 @@ pub fn estimate(
         price: round2(price),
         low,
         high,
+        shipping: None,
         cost_per_piece: round2(calc.cost_per_piece),
         fits,
         available: every_color && in_stock > 0.0 && in_stock >= grams * qty as f64,

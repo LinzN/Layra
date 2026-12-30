@@ -3528,8 +3528,10 @@ fn run_estimate(db: &Db, r: &crate::shop::EstimateRequest) -> Result<crate::shop
     let estimate = |fees| crate::shop::estimate(r, &spools, &materials, &shop, &settings, &learned, fees);
     // every request is sold on eBay (Niklas, 2026-12-25), which takes its fees from the shipping,
     // too: the cheapest method for this size and weight
-    let shipping = db.method_for(&request_load(r, &estimate(None)?)).map_or(0.0, |m| m.price);
-    estimate(Some(crate::shop::SaleFees { fees: db.ebay_settings().channel_fees(), shipping }))
+    let load = request_load(r, &estimate(None)?);
+    let shipping = db.method_for(&load).map_or(0.0, |m| m.price);
+    let e = estimate(Some(crate::shop::SaleFees { fees: db.ebay_settings().channel_fees(), shipping }))?;
+    Ok(crate::shop::Estimate { shipping: db.shipping_price(&load), ..e })
 }
 
 async fn shop_estimate(State(st): State<AppState>, Json(r): Json<crate::shop::EstimateRequest>) -> ApiResult<Value> {
@@ -4735,6 +4737,9 @@ mod slice_tests {
         };
         let printer = |heater_w| db.update_printer("u1", "U1", None, heater_w, &MeterConfig::default(), &MeterConfig::default()).unwrap();
         printer(None);
+        assert_eq!(price("PLA").shipping, None, "no shipping method yet");
+        db.create_shipping_method(&crate::shipping::ShippingInput { name: "DHL Päckchen M".into(), price: 5.19, ..Default::default() }).unwrap();
+        assert_eq!(price("PLA").shipping, Some(5.19));
         let (abs, pla) = (price("ABS"), price("PLA"));
         assert!(crate::workflow::todo(&db).unwrap().is_empty(), "no ABS on the shelf");
         db.create_spools(&SpoolInput { material: "ABS".into(), initial_g: 1000.0, price: 20.0, ..SpoolInput::default() }).unwrap();

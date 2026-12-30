@@ -399,8 +399,8 @@ pub fn request_confirmation(c: &Company, o: &Order, r: &RequestInfo) -> (String,
         let color = r.color.replace(crate::shop::COLOR_OPEN, "to be agreed");
         let subject = format!("Your request {} at {}", crate::orders::order_number(o.id), if c.name.is_empty() { "our shop" } else { &c.name });
         let mut body = format!(
-            "Hello{},\n\nthank you for your request! We received it as number {}.\n\nFile: {}\nMaterial: {}, colour: {}, quality: {}, quantity: {}\nEstimate: about {:.0} g and {} printing time per piece\n\nEstimated price: {} (non-binding, total, plus shipping)\n",
-            greeting, crate::orders::order_number(o.id), file, r.material, color, r.quality, r.quantity, e.grams, time_text(e.hours), range
+            "Hello{},\n\nthank you for your request! We received it as number {}.\n\nFile: {}\nMaterial: {}, colour: {}, quality: {}, quantity: {}\nEstimate: about {:.0} g and {} printing time per piece\n\nEstimated price: {} (non-binding, total, plus {}shipping)\n",
+            greeting, crate::orders::order_number(o.id), file, r.material, color, r.quality, r.quantity, e.grams, time_text(e.hours), range, e.shipping.map(|v| en_money(v) + " ").unwrap_or_default()
         );
         if let Some(d) = r.discount {
             body += &format!("Discount code {} ({}) is already deducted.\n", d.code, d.short().replace(',', "."));
@@ -423,8 +423,8 @@ pub fn request_confirmation(c: &Company, o: &Order, r: &RequestInfo) -> (String,
     }
     let subject = format!("Deine Anfrage {} bei {}", crate::orders::order_number(o.id), name);
     let mut body = format!(
-        "Hallo{},\n\nvielen Dank für deine Anfrage! Wir haben sie unter der Nummer {} erhalten.\n\nDatei: {}\nMaterial: {}, Farbe: {}, Qualität: {}, Stückzahl: {}\nGeschätzt: ca. {} g und {} Druckzeit pro Stück\n\nVoraussichtlicher Preis: {} (unverbindlich, gesamt, zzgl. Versand)\n",
-        greeting, crate::orders::order_number(o.id), file, r.material, r.color, r.quality, r.quantity, number(e.grams, 0), time_text(e.hours), range
+        "Hallo{},\n\nvielen Dank für deine Anfrage! Wir haben sie unter der Nummer {} erhalten.\n\nDatei: {}\nMaterial: {}, Farbe: {}, Qualität: {}, Stückzahl: {}\nGeschätzt: ca. {} g und {} Druckzeit pro Stück\n\nVoraussichtlicher Preis: {} (unverbindlich, gesamt, zzgl. {}Versand)\n",
+        greeting, crate::orders::order_number(o.id), file, r.material, r.color, r.quality, r.quantity, number(e.grams, 0), time_text(e.hours), range, e.shipping.map(|v| money(v) + " ").unwrap_or_default()
     );
     if let Some(d) = r.discount {
         body += &format!("Rabattcode {} ({}) ist bereits abgezogen.\n", d.code, d.short());
@@ -876,7 +876,7 @@ mod message_tests {
             status: None,
             note: String::new(),
         };
-        let estimate = Estimate { hours: 0.07, low: 11.0, high: 16.0, fits: true, ..Default::default() };
+        let estimate = Estimate { hours: 0.07, low: 11.0, high: 16.0, shipping: Some(5.19), fits: true, ..Default::default() };
         let info = RequestInfo {
             file_name: "a.3mf",
             material: "PLA",
@@ -896,6 +896,7 @@ mod message_tests {
         assert!(de.contains("Farbe: nach Absprache") && de.contains("Voraussichtlicher Preis: 11,00") && de.contains("und 4 min Druckzeit"), "{de}");
         assert_eq!((time_text(0.0), time_text(0.999), time_text(2.75)), ("1 min".into(), "1 h 0 min".into(), "2 h 45 min".into()));
         let en = mail("Gold letters", "en");
+        assert!(de.contains(&format!("zzgl. {} Versand)", money(5.19))) && en.contains("plus €5.19 shipping)"), "{de} {en}");
         assert!(en.contains("\nYour message to us:\n> Gold letters\n\nThe price is") && en.contains("colour: to be agreed"), "{en}");
         assert!(!mail("", "de").contains("Deine Nachricht"));
         assert!(de.contains("bei eBay.\n\nWie weit deine Anfrage ist, siehst du jederzeit hier: https://www.shop.example/status.php?nr=A-7\n\nViele Grüße"), "{de}");
