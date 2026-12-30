@@ -3463,6 +3463,7 @@ async fn shop_options(State(st): State<AppState>) -> ApiResult<Value> {
         "qualities": qualities,
         "max_size_mm": shop.max_size_mm,
         "min_price": shop.min_price,
+        "max_quantity": shop.max_quantity,
         "currency": "EUR",
         "small_business": st.db.company().small_business,
     })))

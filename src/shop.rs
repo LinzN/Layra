@@ -53,8 +53,15 @@ pub struct ShopSettings {
     /// A color is in stock with a spool that has at least this much left. Without a list of
     /// colors only those are offered.
     pub min_stock_g: f64,
-    /// Work per request (preparing, slicing, packing) in minutes.
+    /// Work per request (preparing, slicing, packing) in minutes, the first piece and plate included.
     pub labor_minutes: f64,
+    /// Work for the second piece (taking it off, cleaning, checking) in minutes; every further one
+    /// goes faster, see `piece_work`.
+    pub piece_minutes: f64,
+    /// Work for every further print plate (clearing the bed, starting the next print) in minutes.
+    pub plate_minutes: f64,
+    /// Most pieces a customer can ask for in one request.
+    pub max_quantity: u32,
     /// Lowest price of a request.
     pub min_price: f64,
     /// Surcharge per request for every color after the first (purge waste and time of the color changes).
@@ -92,6 +99,9 @@ impl Default for ShopSettings {
             public_url: String::new(),
             min_stock_g: 100.0,
             labor_minutes: 15.0,
+            piece_minutes: 15.0,
+            plate_minutes: 5.0,
+            max_quantity: 1000,
             min_price: 5.0,
             color_fee: 0.5,
             spread_pct: 15.0,
@@ -119,6 +129,9 @@ impl Db {
         }
         if s.max_size_mm.iter().any(|v| !v.is_finite() || *v <= 0.0) {
             return Err("Ungültige maximale Größe".into());
+        }
+        if !(1..=MAX_QUANTITY).contains(&s.max_quantity) {
+            return Err(format!("Die höchste Stückzahl muss zwischen 1 und {MAX_QUANTITY} liegen"));
         }
         let public = s.public_url.trim();
         let public_url = if public.is_empty() || public.contains("://") { public.to_string() } else { format!("https://{public}") };
@@ -275,6 +288,22 @@ fn ceil_half(v: f64) -> f64 {
     (v * 2.0).ceil() / 2.0
 }
 
+/// Space between two pieces on the bed in mm.
+const PIECE_GAP_MM: f64 = 5.0;
+
+/// How many plates `quantity` pieces take, lying next to each other as they do in the file.
+fn plates(size: [f64; 3], bed: [f64; 3], quantity: u32) -> u32 {
+    let fit = |bed: f64, piece: f64| ((bed + PIECE_GAP_MM) / (piece.max(1.0) + PIECE_GAP_MM)).floor();
+    let per_plate = (fit(bed[0], size[0]) * fit(bed[1], size[1])).max(fit(bed[0], size[1]) * fit(bed[1], size[0]));
+    quantity.max(1).div_ceil(per_plate.max(1.0) as u32)
+}
+
+/// Minutes for the pieces after the first: the second takes `minutes`, the more there are the
+/// quicker the routine (the 10th a third, the 101st a tenth of it).
+fn piece_work(minutes: f64, quantity: u32) -> f64 {
+    (1..quantity).map(|n| minutes.max(0.0) / (n as f64).sqrt()).sum::<f64>().round()
+}
+
 pub fn estimate(
     r: &EstimateRequest,
     spools: &[Spool],
@@ -327,12 +356,14 @@ pub fn estimate(
     let every_color = wanted.iter().all(|c| spools.iter().filter(same).any(|s| is_color(s, c) && s.remaining_g() > 0.0));
 
     let total_hours = hours * qty as f64;
+    let plates = plates(r.size_mm, shop.max_size_mm, qty);
+    let labor_minutes = shop.labor_minutes + piece_work(shop.piece_minutes, qty) + shop.plate_minutes.max(0.0) * (plates - 1) as f64;
     let calc = calc::calculate(
         &CalcRequest {
             hours: total_hours.floor(),
             minutes: (total_hours - total_hours.floor()) * 60.0,
             filaments: vec![CalcFilament { grams: grams * qty as f64, price_per_kg }],
-            labor_minutes: shop.labor_minutes,
+            labor_minutes,
             extras: 0.0,
             quantity: qty,
             // learned from measured prints of this material, else the settings (the heater: its
@@ -391,7 +422,7 @@ pub fn estimate(
                     _ => String::new(),
                 },
             }],
-            labor_minutes: shop.labor_minutes,
+            labor_minutes,
             extras: 0.0,
             material: material.name.clone(),
             color_fee,
@@ -400,7 +431,13 @@ pub fn estimate(
             shipping: fees.map(|f| f.shipping).unwrap_or(0.0),
             per_piece_sale: false,
             size_mm: r.size_mm,
-            note: format!("Geschätzt aus dem Modell: Qualität {}, {:.1} g/h Durchsatz, {:.0} % Füllung", quality.name, quality.speed_g_h, quality.infill_pct),
+            note: format!(
+                "Geschätzt aus dem Modell: Qualität {}, {:.1} g/h Durchsatz, {:.0} % Füllung, {plates} {}",
+                quality.name,
+                quality.speed_g_h,
+                quality.infill_pct,
+                if plates == 1 { "Druckplatte" } else { "Druckplatten" }
+            ),
             ..Default::default()
         }),
     })
@@ -485,6 +522,27 @@ mod tests {
         assert!(e.price > plain.price && e.fee > 0.0);
         assert!(e.price + 4.5 - e.fee >= plain.price + 4.5 - 0.005, "{} {} {}", e.price, e.fee, plain.price);
         assert_eq!(e.cost_per_piece, plain.cost_per_piece, "fees are not production cost");
+    }
+
+    #[test]
+    fn many_pieces_cost_work() {
+        let db = Db::open_memory();
+        let (mats, shop) = (db.materials().unwrap(), ShopSettings::default());
+        let get = |quantity, shop: &ShopSettings| {
+            let r = EstimateRequest { volume_mm3: 1100.0, area_mm2: 1800.0, size_mm: [30.9, 14.6, 20.5], material: "ABS".into(), quality: "standard".into(), quantity, ..Default::default() };
+            let f = SaleFees { fees: db.ebay_settings().channel_fees(), shipping: 6.19 };
+            estimate(&r, &[], &mats, shop, &db.settings(), &Default::default(), Some(f)).unwrap()
+        };
+        let labor = |quantity| get(quantity, &shop).calc.unwrap().labor_minutes;
+        // 98 pieces fit on a plate
+        assert_eq!((labor(1), labor(2), labor(10), labor(98), labor(99), labor(500)), (15.0, 30.0, 86.0, 289.0, 296.0, 689.0));
+        let old = ShopSettings { piece_minutes: 0.0, plate_minutes: 0.0, ..shop.clone() };
+        assert_eq!(get(1, &shop).price, get(1, &old).price, "a single piece costs the same as before");
+        let (one, two) = (get(1, &shop).price, get(2, &shop).price);
+        assert!(two > 1.7 * one && two < 2.0 * one, "a second piece nearly doubles it: {one} {two}");
+        assert!(get(500, &shop).price > get(500, &old).price + 200.0);
+        assert_eq!(plates([300.0, 300.0, 5.0], shop.max_size_mm, 3), 3, "too big: one per plate");
+        assert!(db.save_shop_settings(&ShopSettings { max_quantity: 0, ..shop.clone() }).is_err());
     }
 
     #[test]

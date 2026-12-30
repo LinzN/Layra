@@ -1235,7 +1235,10 @@ Die Erinnerung an das Angebot verschickt Layra nur zwischen 9 und 19 Uhr. Als We
 - **Öffentliche Shop-Adresse für Kunden**: z. B. `https://www.example.de`. Sie steht als Link zur Statusseite in den E-Mails an den Kunden und muss mit `https://` anfangen. Ist die Adresse für Layra schon öffentlich, kannst du das Feld leer lassen. Fehlt beides, geht die Mail ohne diesen Link raus.
 - **Zugang**: Der Shop meldet sich mit einem **API-Token** mit Berechtigung **Shop** an (siehe API-Tokens). Ein früher hier erzeugter Token wurde beim Update als „Shop (bisheriger Token)“ übernommen und gilt weiter.
 - **Farbe auf Lager ab (g Rest)**: So viel Rest muss mindestens eine Spule haben, damit eine Farbe im Shop als auf Lager gilt. Welche Farben der Shop anbietet, legst du unter **Lager → Farben im Shop** fest.
-- **Arbeitszeit je Anfrage**: Zeit für Prüfen, Slicen und Verpacken, wird mit dem Stundensatz berechnet.
+- **Arbeitszeit je Anfrage**: Zeit für Prüfen, Slicen und Verpacken, mit dem ersten Stück und der ersten Druckplatte. Alle Arbeitszeiten werden mit dem Stundensatz berechnet.
+- **Arbeitszeit fürs zweite Stück**: Ablösen, Nachbearbeiten und Kontrollieren (Standard 15 Minuten, zwei Stück kosten damit fast doppelt so viel wie eins). Bei mehr Stück geht es je Stück schneller: Das 10. zählt noch ein Drittel davon, das 100. etwa ein Zehntel.
+- **Arbeitszeit je weitere Druckplatte**: Abräumen, Reinigen und den nächsten Druck starten (Standard 5 Minuten). Wie viele Platten es werden, schätzt Layra aus der Größe des Modells und der **Max. Größe**.
+- **Höchste Stückzahl je Anfrage**: Mehr Stück kann ein Kunde im Shop nicht eingeben (Standard 1000).
 - **Aufschlag je weitere Farbe**: kommt bei mehrfarbigen Anfragen einmal pro Anfrage und zusätzlicher Farbe auf den Richtpreis (Standard 0,50 €, 0 = kein Aufschlag).
 - **Mindestpreis** und **Preisspanne ±**: Der Kunde sieht den Richtpreis als Spanne, nie unter dem Mindestpreis.
 - **Max. Größe**: größtes Teil, das deine Drucker schaffen (in beliebiger Lage).
