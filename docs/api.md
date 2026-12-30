@@ -133,6 +133,10 @@ A token has one of two scopes:
 | `GET/PUT/DELETE /api/company/logo` | logo (PUT the raw PNG bytes) |
 | `GET/PUT /api/labels` | label sheets and design |
 | `PUT /api/labels/ship-used` | `{used:[1,2]}` printed places of the sheet with shipping labels |
+| `PUT /api/labels/product` | `{sheet, used, design}` sheet, printed places and design of the product labels |
+| `GET /api/labels/product/rows?jobs=1,2&products=3&order=4` | suggested product labels `{name, number, count}` |
+| `POST /api/labels/product/preview` | `{sheet, design, rows}` → one label per row as SVG elements |
+| `GET /api/labels/product/pdf?job=…` | product labels as PDF, `job` = JSON `{sheet, design, rows, start, used, outline}` |
 | `POST /api/labels/preview` | `{sheet, design}` → one label as SVG elements |
 | `GET /api/labels/pdf?job=…` | label sheets as PDF, `job` = JSON `{sheet, design, start, count, outline}` |
 

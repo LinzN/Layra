@@ -281,6 +281,10 @@ pub fn router(state: AppState) -> Router {
         .route("/ship-labels/{id}/pdf", get(ship_label_pdf))
         .route("/labels", get(get_labels).put(put_labels))
         .route("/labels/ship-used", put(put_ship_used))
+        .route("/labels/product", put(put_product_labels))
+        .route("/labels/product/rows", get(product_label_rows))
+        .route("/labels/product/preview", post(product_label_preview))
+        .route("/labels/product/pdf", get(product_label_pdf))
         .route("/labels/preview", post(label_preview))
         .route("/labels/pdf", get(label_pdf))
         .route("/company/logo", get(get_logo).put(put_logo).delete(delete_logo));
@@ -3403,6 +3407,37 @@ async fn label_pdf(State(st): State<AppState>, Query(q): Query<LabelQuery>) -> R
     Ok(pdf_response(pdf, if job.outline { "Etiketten-Testdruck" } else { "Etiketten" }))
 }
 
+async fn put_product_labels(State(st): State<AppState>, Json(p): Json<crate::labels::ProductLabels>) -> ApiResult<Value> {
+    st.db.save_product_labels(&p)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct LabelRowsQuery {
+    /// Ids with commas in between.
+    jobs: String,
+    products: String,
+    order: Option<i64>,
+}
+
+async fn product_label_rows(State(st): State<AppState>, Query(q): Query<LabelRowsQuery>) -> ApiResult<Value> {
+    let ids = |s: &str| s.split(',').filter_map(|n| n.trim().parse().ok()).take(500).collect();
+    let wanted = crate::labels::Wanted { jobs: ids(&q.jobs), products: ids(&q.products), order: q.order };
+    Ok(Json(json!({ "rows": st.db.product_label_rows(&wanted)? })))
+}
+
+async fn product_label_preview(State(st): State<AppState>, Json(j): Json<crate::labels::ProductJob>) -> ApiResult<Value> {
+    let (svgs, warning) = crate::labels::preview_products(&j.sheet, &j.design, &j.rows, &st.db.company(), st.db.logo().as_deref())?;
+    Ok(Json(json!({ "svgs": svgs, "warning": warning })))
+}
+
+async fn product_label_pdf(State(st): State<AppState>, Query(q): Query<LabelQuery>) -> Result<Response, ApiError> {
+    let job: crate::labels::ProductJob = serde_json::from_str(&q.job).map_err(|e| format!("Ungültige Angaben: {e}"))?;
+    let pdf = crate::labels::render_products(&job, &st.db.company(), st.db.logo().as_deref())?;
+    Ok(pdf_response(pdf, if job.outline { "Produktetiketten-Testdruck" } else { "Produktetiketten" }))
+}
+
 // ---------- shipping labels ----------
 
 async fn upload_ship_label(State(st): State<AppState>, Path(id): Path<i64>, mut mp: Multipart) -> ApiResult<Value> {
@@ -4197,9 +4232,8 @@ async fn ebay_categories(State(st): State<AppState>, Query(q): Query<CategoryQue
     }))
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(default)]
-#[derive(Default)]
 struct SpecificsInput {
     /// Empty: the category from the settings.
     category_id: String,

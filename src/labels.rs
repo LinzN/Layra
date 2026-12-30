@@ -4,6 +4,9 @@
 //! out once ([`layout`]) and drawn as PDF for printing and as SVG for the preview, so both match.
 //! Niklas closes parcels with them: the style "siegel" keeps the middle free for the edge of the box.
 
+mod product;
+pub use product::{preview_products, render_products, ProductJob, ProductLabels, Wanted};
+
 use crate::db::{Db, DbResult};
 use crate::orders::Company;
 use crate::pdf::{text_width, Font, Image, Page, Pdf};
@@ -77,6 +80,23 @@ impl Sheet {
             margin_top: 1.5,
             gap_x: 3.0,
             gap_y: 3.0,
+            ..Self::default()
+        }
+    }
+
+    /// Small labels for products: Avery Zweckform L7872, 80 on A4.
+    fn small(id: u32) -> Self {
+        Self {
+            id,
+            name: "Avery Zweckform L7872 35,6 × 16,9 mm (80 Stück)".into(),
+            label_width: 35.6,
+            label_height: 16.9,
+            columns: 5,
+            rows: 16,
+            margin_left: 11.0,
+            margin_top: 13.3,
+            gap_x: 2.5,
+            gap_y: 0.0,
             ..Self::default()
         }
     }
@@ -218,38 +238,61 @@ pub struct LabelSettings {
     pub ship_used: Vec<usize>,
     pub sheets: Vec<Sheet>,
     pub design: Design,
+    pub product: ProductLabels,
 }
 
 impl Default for LabelSettings {
     fn default() -> Self {
-        Self { sheet: 1, ship_sheet: 2, ship_used: Vec::new(), sheets: vec![Sheet::default(), Sheet::shipping(2)], design: Design::default() }
+        Self {
+            sheet: 1,
+            ship_sheet: 2,
+            ship_used: Vec::new(),
+            sheets: vec![Sheet::default(), Sheet::shipping(2), Sheet::small(3)],
+            design: Design::default(),
+            product: ProductLabels { sheet: 3, ..Default::default() },
+        }
+    }
+}
+
+impl LabelSettings {
+    /// Id of the sheet, which is added unless there is one of that name.
+    fn add_sheet(&mut self, new: fn(u32) -> Sheet) -> u32 {
+        let new = new(self.sheets.iter().map(|x| x.id).max().unwrap_or(0) + 1);
+        if let Some(old) = self.sheets.iter().find(|x| x.name == new.name) {
+            return old.id;
+        }
+        let id = new.id;
+        self.sheets.push(new);
+        id
     }
 }
 
 impl Db {
     pub fn label_settings(&self) -> LabelSettings {
         let saved = self.setting("labels").and_then(|t| serde_json::from_str::<Value>(&t).ok());
-        let known = saved.as_ref().is_some_and(|v| v.get("ship_sheet").and_then(Value::as_u64).unwrap_or(0) > 0);
+        let known = |v: Option<&Value>| v.and_then(Value::as_u64).unwrap_or(0) > 0;
+        let ship_known = known(saved.as_ref().and_then(|v| v.get("ship_sheet")));
+        let product_known = known(saved.as_ref().and_then(|v| v.pointer("/product/sheet")));
         let Some(mut s) = saved.and_then(|v| serde_json::from_value::<LabelSettings>(v).ok()).filter(|s| !s.sheets.is_empty()) else {
             return LabelSettings::default();
         };
-        if !known {
-            // saved before there were shipping labels: add their sheet once
-            let new = Sheet::shipping(s.sheets.iter().map(|x| x.id).max().unwrap_or(0) + 1);
-            s.ship_sheet = s.sheets.iter().find(|x| x.name == new.name).map_or(new.id, |x| x.id);
-            if s.ship_sheet == new.id {
-                s.sheets.push(new);
-            }
+        // saved before there were these labels: add their sheet once
+        if !ship_known {
+            s.ship_sheet = s.add_sheet(Sheet::shipping);
+        }
+        if !product_known {
+            s.product.sheet = s.add_sheet(Sheet::small);
         }
         s
     }
 
-    /// The printed places stay as they are, see [`Db::set_ship_used`].
+    /// The printed places stay as they are, see [`Db::set_ship_used`], and so do the product labels,
+    /// see [`Db::save_product_labels`].
     pub fn save_label_settings(&self, s: &LabelSettings) -> DbResult<()> {
         let old = self.label_settings();
         // another sheet is a new one
         let ship_used = if s.ship_sheet == old.ship_sheet { old.ship_used } else { Vec::new() };
-        self.write_label_settings(&LabelSettings { ship_used, ..s.clone() })
+        self.write_label_settings(&LabelSettings { ship_used, product: old.product, ..s.clone() })
     }
 
     /// Remembers which places of the sheet with shipping labels are printed.
@@ -272,6 +315,7 @@ impl Db {
             }
         }
         s.design.check()?;
+        s.product.design.check()?;
         self.set_setting("labels", &serde_json::to_string(s).map_err(|e| e.to_string())?)
     }
 }
@@ -598,6 +642,29 @@ pub(crate) fn qr_runs(code: &QrCode) -> Vec<[f64; 4]> {
     out
 }
 
+/// The edges of all labels, for a test on plain paper.
+fn outlines(page: &mut Page, sheet: &Sheet) {
+    page.gray(0.55);
+    for i in 0..sheet.per_page() {
+        let (x, y) = sheet.origin(i);
+        page.rounded_rect(x + sheet.offset_x, y + sheet.offset_y, sheet.label_width, sheet.label_height, 2.0, 0.15);
+    }
+    page.gray(0.0);
+}
+
+/// One label with its top-left corner at `ox`, `oy`. The logo is the first image of the PDF.
+fn draw(page: &mut Page, items: &[Item], modules: &[[f64; 4]], ox: f64, oy: f64) {
+    for item in items {
+        match item {
+            Item::Qr { x, y, size } => {
+                page.fill_rects(modules.iter().map(|[mx, my, w, h]| [ox + x + mx * size, oy + y + my * size, w * size, h * size]))
+            }
+            Item::Logo { x, y, w, h } => page.image(0, ox + x, oy + y, *w, *h),
+            Item::Text { x, y, size, font, spacing, s } => page.text_spaced(ox + x, oy + y, *size, *font, s, *spacing),
+        }
+    }
+}
+
 /// The label sheets as PDF. `logo` is PNG data.
 pub fn render(job: &Job, company: &Company, logo: Option<&[u8]>) -> DbResult<Vec<u8>> {
     let sheet = &job.sheet;
@@ -626,12 +693,7 @@ pub fn render(job: &Job, company: &Company, logo: Option<&[u8]>) -> DbResult<Vec
     for p in 0..end.div_ceil(per_page) {
         let mut page = Page::default();
         if job.outline {
-            page.gray(0.55);
-            for i in 0..per_page {
-                let (x, y) = sheet.origin(i);
-                page.rounded_rect(x + sheet.offset_x, y + sheet.offset_y, sheet.label_width, sheet.label_height, 2.0, 0.15);
-            }
-            page.gray(0.0);
+            outlines(&mut page, sheet);
         }
         for i in 0..per_page {
             if !(first..end).contains(&(p * per_page + i)) {
@@ -643,15 +705,7 @@ pub fn render(job: &Job, company: &Company, logo: Option<&[u8]>) -> DbResult<Vec
                 let (inset, w, h) = frame(sheet);
                 page.rounded_rect(ox + inset, oy + inset, w, h, FRAME_RADIUS, FRAME_LINE);
             }
-            for item in &items {
-                match item {
-                    Item::Qr { x, y, size } => page.fill_rects(modules.iter().map(|[mx, my, w, h]| {
-                        [ox + x + mx * size, oy + y + my * size, w * size, h * size]
-                    })),
-                    Item::Logo { x, y, w, h } => page.image(0, ox + x, oy + y, *w, *h),
-                    Item::Text { x, y, size, font, spacing, s } => page.text_spaced(ox + x, oy + y, *size, *font, s, *spacing),
-                }
-            }
+            draw(&mut page, &items, &modules, ox, oy);
         }
         pdf.pages.push(page);
     }
@@ -675,32 +729,17 @@ fn warning(items: &[Item], d: &Design, c: &Company) -> Option<&'static str> {
     None
 }
 
-/// The content of one label as SVG elements in mm, and a warning when it hardly fits.
-pub fn preview(sheet: &Sheet, d: &Design, company: &Company, logo: Option<&[u8]>) -> DbResult<(String, Option<&'static str>)> {
-    check(sheet, d, company, logo.is_some())?;
-    let size = match logo.filter(|_| d.logo) {
-        Some(png) => crate::pdf::decode_rgb(png).map(|(w, h, _)| Some((w as f64, h as f64)))?,
-        None => None,
-    };
+/// The things on a label as SVG elements in mm.
+fn svg(items: &[Item], modules: &[[f64; 4]]) -> String {
     let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-    let qr = d.qr_code(company)?;
     let mut out = String::new();
-    if d.frame {
-        let (inset, w, h) = frame(sheet);
-        let _ = write!(
-            out,
-            r##"<rect x="{inset:.2}" y="{inset:.2}" width="{w:.2}" height="{h:.2}" rx="{FRAME_RADIUS}" fill="none" stroke="#000" stroke-width="{FRAME_LINE}"/>"##
-        );
-    }
-    let items = layout(sheet, d, company, size, qr.is_some());
-    let hint = warning(&items, d, company);
     for item in items {
         let _ = match item {
             Item::Logo { x, y, w, h } => {
                 write!(out, r#"<image href="/api/company/logo" x="{x:.2}" y="{y:.2}" width="{w:.2}" height="{h:.2}"/>"#)
             }
             Item::Qr { x, y, size } => {
-                let path: String = qr.iter().flat_map(qr_runs).fold(String::new(), |mut p, [mx, my, w, h]| {
+                let path: String = modules.iter().fold(String::new(), |mut p, [mx, my, w, h]| {
                     let _ = write!(p, "M{:.3} {:.3}h{:.3}v{:.3}h-{2:.3}z", x + mx * size, y + my * size, w * size, h * size);
                     p
                 });
@@ -717,12 +756,34 @@ pub fn preview(sheet: &Sheet, d: &Design, company: &Company, logo: Option<&[u8]>
                     out,
                     r##"<text x="{x:.2}" y="{y:.2}" font-size="{:.3}" font-family="{family}" font-weight="{weight}" fill="#000" textLength="{:.2}" xml:space="preserve">{}</text>"##,
                     size * MM_PER_PT,
-                    run_width(&s, size, font, spacing).max(0.1),
-                    esc(&s)
+                    run_width(s, *size, *font, *spacing).max(0.1),
+                    esc(s)
                 )
             }
         };
     }
+    out
+}
+
+/// The content of one label as SVG elements in mm, and a warning when it hardly fits.
+pub fn preview(sheet: &Sheet, d: &Design, company: &Company, logo: Option<&[u8]>) -> DbResult<(String, Option<&'static str>)> {
+    check(sheet, d, company, logo.is_some())?;
+    let size = match logo.filter(|_| d.logo) {
+        Some(png) => crate::pdf::decode_rgb(png).map(|(w, h, _)| Some((w as f64, h as f64)))?,
+        None => None,
+    };
+    let qr = d.qr_code(company)?;
+    let mut out = String::new();
+    if d.frame {
+        let (inset, w, h) = frame(sheet);
+        let _ = write!(
+            out,
+            r##"<rect x="{inset:.2}" y="{inset:.2}" width="{w:.2}" height="{h:.2}" rx="{FRAME_RADIUS}" fill="none" stroke="#000" stroke-width="{FRAME_LINE}"/>"##
+        );
+    }
+    let items = layout(sheet, d, company, size, qr.is_some());
+    let hint = warning(&items, d, company);
+    out.push_str(&svg(&items, &qr.as_ref().map(qr_runs).unwrap_or_default()));
     Ok((out, hint))
 }
 
@@ -838,8 +899,8 @@ mod tests {
         let db = Db::open_memory();
         let mut s = db.label_settings();
         assert_eq!(s, LabelSettings::default());
-        s.sheets.push(Sheet { id: 3, name: "Klein".into(), label_width: 50.0, ..Sheet::default() });
-        s.sheet = 3;
+        s.sheets.push(Sheet { id: 4, name: "Klein".into(), label_width: 50.0, ..Sheet::default() });
+        s.sheet = 4;
         db.save_label_settings(&s).unwrap();
         assert_eq!(db.label_settings(), s);
         s.sheets[1].id = 1;
@@ -854,7 +915,7 @@ mod tests {
         let old = json!({ "sheet": 5, "sheets": [Sheet { id: 5, name: "Eigener".into(), ..Sheet::default() }], "design": Design::default() });
         db.set_setting("labels", &old.to_string()).unwrap();
         let mut s = db.label_settings();
-        assert_eq!((s.sheet, s.ship_sheet, s.sheets.len()), (5, 6, 2));
+        assert_eq!((s.sheet, s.ship_sheet, s.product.sheet, s.sheets.len()), (5, 6, 7, 3));
         let ship = &s.sheets[1];
         ship.check().unwrap();
         let (x, y) = ship.origin(3);
@@ -862,7 +923,7 @@ mod tests {
         db.save_label_settings(&s).unwrap();
         assert_eq!(db.label_settings(), s);
         // deleted by hand: it does not come back
-        s.sheets.pop();
+        s.sheets.truncate(1);
         db.save_label_settings(&s).unwrap();
         assert_eq!(db.label_settings().sheets.len(), 1);
     }

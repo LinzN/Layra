@@ -553,6 +553,21 @@ Unter **Artikel → Etiketten** druckst du Etiketten mit deinem Logo, zum Beispi
 
 **So passt der Druck:** Mach zuerst einen **Testdruck** auf normales Papier. Er zeigt auch die Umrisse der Etiketten. Halte ihn mit dem Etikettenbogen gegen das Licht. Wähle beim Drucken **Tatsächliche Größe** bzw. 100 %, nicht „An Seite anpassen“. Ist trotzdem alles gleich verschoben, trag die Abweichung unter **Maße ändern** als **Versatz** ein.
 
+### Produktetiketten
+
+Produktetiketten sind klein und kommen auf jedes gedruckte Teil. Darauf stehen der Name, eine Modellnummer, dein Logo, deine Firma mit Anschrift und deine E-Mail. Der Bogen Avery Zweckform L7872 (35,6 × 16,9 mm, 80 Stück) ist schon angelegt.
+
+Du öffnest sie an vier Stellen:
+
+- **Drucke**: **Etikett** beim Druck. Hakst du mehrere Drucke an, kommen mit **Etiketten** alle auf einen Bogen. Name und Stückzahl nimmt Layra aus dem, was ins Inventar gebucht ist, sonst aus dem Auftrag, sonst aus dem Dateinamen.
+- **Artikel**: **Etikett** in der Zeile. Bei Varianten bekommt jede ein eigenes, setz die Anzahl auf 0, wenn du eine nicht brauchst.
+- **Auftrag**: **Produktetiketten** im Schritt **Kontrollieren und verpacken**, für jedes bestellte Stück eins. Die Nummern sind dieselben wie auf dem Lieferschein.
+- **Artikel → Etiketten → Produktetiketten**: leer, zum Selbstschreiben.
+
+Name, Nummer und Anzahl kannst du vor dem Drucken ändern. **Stelle auf dem Bogen** zeigt, wo gedruckt wird: Klick auf das Etikett, bei dem es losgehen soll. Nach **PDF zum Drucken** merkt sich Layra die bedruckten Stellen und lässt sie beim nächsten Mal aus. Hat der Druck nicht geklappt, gibt ein Klick auf die Stelle sie wieder frei. **Neuer Bogen** gibt alle frei. Der **Testdruck** auf normales Papier verbraucht keine Stelle.
+
+Die Anschrift und eine Nummer auf dem Produkt verlangt die EU-Verordnung zur Produktsicherheit, darum sind beide eingeschaltet. Ein QR-Code allein reicht dafür nicht.
+
 ### Lagerbestand fertiger Teile
 
 Hast du Teile schon gedruckt, trägst du sie beim Artikel unter **Auf Lager** ein, dazu optional den **Lagerort**. In der Artikelliste buchst du mit **+** ein Stück ein und mit **−** eines aus. Ist der Artikel bei eBay eingestellt, geht jede Änderung sofort zu eBay.

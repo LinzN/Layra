@@ -373,6 +373,7 @@ dialog .df { padding: 14px 22px; border-top: 1px solid var(--line); background: 
 @media (max-width: 600px) { .splitrow { grid-template-columns: 1fr 1fr auto; } .splitrow > .art { grid-column: 1 / -1; } }
 .packing { display: grid; gap: 8px; margin: 4px 0 12px; max-width: 640px; } .packing p { margin: 4px 0 0; }
 .packrow { display: grid; grid-template-columns: minmax(0, 1fr) 84px 44px 32px; gap: 8px; align-items: center; } .packrow select, .packrow input { width: 100%; min-width: 0; }
+.plrow { display: grid; grid-template-columns: minmax(0, 1fr) 72px 32px; gap: 4px 8px; margin-bottom: 12px; } .plrow input { width: 100%; min-width: 0; } .plrow input.small { grid-column: 1; }
 @media (max-width: 600px) { .packrow { grid-template-columns: 84px minmax(0, 1fr) 32px; } .packrow > select { grid-column: 1 / -1; } }
 .fine { display: grid; grid-template-columns: 84px minmax(0, 1fr) auto; gap: 12px; padding: 5px 0; font-size: 13.5px; overflow-wrap: anywhere; } .fin .fine { padding-left: 24px; } .fin .fine:last-child { padding-bottom: 12px; }
 a.fin { color: inherit; text-decoration: none; } a.fin::before { display: none; } a.fin:hover strong { text-decoration: underline; }
@@ -1785,7 +1786,7 @@ views.jobs = async () => {
           <div class="small muted parts"><span>F ${eur(j.cost.filament)} ·</span> <span>S ${eur(j.cost.electricity)}${j.cost.measured ? " ⚡" : ""} ·</span> <span>V ${eur(j.cost.wear)}</span></div>${j.cost.heater_kwh >= 0.005 ? `<div class="small muted parts">inkl. Heizung ${num(j.cost.heater_kwh, 2)} kWh</div>` : ""}</td>
         <td class="num">${eur(j.cost.suggested_price)}</td>
         <td>${j.order_id ? `<a class="badge b-run" href="#order-${j.order_id}" style="text-decoration:none">${onr(j.order_id)}</a>` : j.private ? `<span class="muted">–</span>` : `<button class="ghost" data-toorder="${j.id}" style="white-space:nowrap">+ Auftrag</button>`}</td>
-        <td><div class="acts">${j.stocked ? `<a class="badge b-ok" href="#inventory" style="text-decoration:none" title="Ins Inventar gebucht">Inventar ${j.stocked}×</a>` : ""}${j.private ? "" : `<button class="ghost" data-stockjob="${j.id}" title="Fertige Teile aus diesem Druck ins Inventar buchen, auch mehrere Artikel">${j.split ? "Aufteilung" : "Ins Inventar"}</button>`}${j.model_id ? "" : `<button class="ghost" data-jmodel="${j.id}" title="Mit einem Modell aus der Bibliothek verknüpfen">Modell</button>`}<button class="ghost" data-note="${j.id}" title="Notiz${j.manual ? "" : ", Schichthöhe und Cover"} ändern">Bearbeiten</button>${j.order_id ? "" : `<button class="ghost" data-jpriv="${j.id}" title="${j.private ? "Wieder bei den Kosten mitzählen" : "Privat gedruckt: zählt nicht bei den Kosten. Filament wird abgebucht, gelernte Werte zählen mit."}">${j.private ? "Nicht privat" : "Privat"}</button>`}${j.status === "running" ? "" : `<button class="ghost" data-jarch="${j.id}" title="${j.archived ? "Wieder in der normalen Liste zeigen" : "Aus der Liste nehmen. Kosten, Lager und gelernte Werte bleiben gleich."}">${j.archived ? "Zurückholen" : "Archivieren"}</button>`}<button class="ghost danger" data-del="${j.id}">Löschen</button></div></td>
+        <td><div class="acts">${j.stocked ? `<a class="badge b-ok" href="#inventory" style="text-decoration:none" title="Ins Inventar gebucht">Inventar ${j.stocked}×</a>` : ""}${j.private ? "" : `<button class="ghost" data-stockjob="${j.id}" title="Fertige Teile aus diesem Druck ins Inventar buchen, auch mehrere Artikel">${j.split ? "Aufteilung" : "Ins Inventar"}</button>`}${j.model_id ? "" : `<button class="ghost" data-jmodel="${j.id}" title="Mit einem Modell aus der Bibliothek verknüpfen">Modell</button>`}<button class="ghost" data-jlabel="${j.id}" title="Produktetiketten für die Teile aus diesem Druck">Etikett</button><button class="ghost" data-note="${j.id}" title="Notiz${j.manual ? "" : ", Schichthöhe und Cover"} ändern">Bearbeiten</button>${j.order_id ? "" : `<button class="ghost" data-jpriv="${j.id}" title="${j.private ? "Wieder bei den Kosten mitzählen" : "Privat gedruckt: zählt nicht bei den Kosten. Filament wird abgebucht, gelernte Werte zählen mit."}">${j.private ? "Nicht privat" : "Privat"}</button>`}${j.status === "running" ? "" : `<button class="ghost" data-jarch="${j.id}" title="${j.archived ? "Wieder in der normalen Liste zeigen" : "Aus der Liste nehmen. Kosten, Lager und gelernte Werte bleiben gleich."}">${j.archived ? "Zurückholen" : "Archivieren"}</button>`}<button class="ghost danger" data-del="${j.id}">Löschen</button></div></td>
       </tr>`).join("")}</tbody></table>`
       : `<div class="empty">${jobArchive ? "Das Archiv ist leer." : r.archived_count ? "Alle Drucke sind im Archiv." : "Noch keine Drucke erfasst."}</div>`}
     </div>`;
@@ -1817,6 +1818,7 @@ views.jobs = async () => {
   view.querySelectorAll("[data-toorder]").forEach((b) => (b.onclick = () => addJobsToOrder([byId(b.dataset.toorder)])));
   view.querySelectorAll("[data-jmodel]").forEach((b) => (b.onclick = (e) => { e.preventDefault(); jobModelDialog(byId(b.dataset.jmodel)); }));
   view.querySelectorAll("[data-stockjob]").forEach((b) => (b.onclick = () => stockJobDialog([byId(b.dataset.stockjob)])));
+  view.querySelectorAll("[data-jlabel]").forEach((b) => (b.onclick = () => productLabelDialog(`jobs=${b.dataset.jlabel}`)));
   for (const id of [...jobSel]) if (!byId(id)) jobSel.delete(id);
   const selBar = () => {
     const bar = $("#jselbar"), sel = r.jobs.filter((j) => jobSel.has(j.id));
@@ -1824,9 +1826,10 @@ views.jobs = async () => {
     if (!sel.length) return;
     const allPriv = sel.every((j) => j.private);
     bar.innerHTML = `<strong>${sel.length} ${sel.length === 1 ? "Druck" : "Drucke"} ausgewählt</strong><span class="muted small">Kosten zusammen ${eur(sel.reduce((a, j) => a + j.cost.total, 0))}</span>
-      <span style="flex:1"></span>${sel.some((j) => j.private) ? "" : `<button class="primary" id="jselinv">Zusammen ins Inventar</button>`}${sel.some((j) => j.private || j.order_id) ? "" : `<button id="jselorder">Zu Auftrag</button>`}<button id="jselpriv">${allPriv ? "Nicht privat" : "Privat"}</button><button id="jselarch">${jobArchive ? "Zurückholen" : "Archivieren"}</button><button class="ghost" id="jselclear">Auswahl aufheben</button>`;
+      <span style="flex:1"></span>${sel.some((j) => j.private) ? "" : `<button class="primary" id="jselinv">Zusammen ins Inventar</button>`}${sel.some((j) => j.private || j.order_id) ? "" : `<button id="jselorder">Zu Auftrag</button>`}<button id="jsellabel">Etiketten</button><button id="jselpriv">${allPriv ? "Nicht privat" : "Privat"}</button><button id="jselarch">${jobArchive ? "Zurückholen" : "Archivieren"}</button><button class="ghost" id="jselclear">Auswahl aufheben</button>`;
     if ($("#jselinv")) $("#jselinv").onclick = () => stockJobDialog(sel);
     if ($("#jselorder")) $("#jselorder").onclick = () => addJobsToOrder(sel);
+    $("#jsellabel").onclick = () => productLabelDialog(`jobs=${sel.map((j) => j.id).join(",")}`);
     $("#jselpriv").onclick = () => privateJobs(sel.map((j) => j.id), !allPriv);
     $("#jselarch").onclick = () => archiveJobs(sel.map((j) => j.id), !jobArchive);
     $("#jselclear").onclick = () => { jobSel.clear(); views.jobs(); };
@@ -2877,6 +2880,118 @@ async function shipLabelDialog(id) {
   await refresh();
 }
 
+// Labels for the products themselves. `from` says which: "jobs=1,2", "products=3" or "order=4".
+async function productLabelDialog(from) {
+  const [{ settings: st }, { rows }] = await Promise.all([api("/labels"), api(`/labels/product/rows?${from}`)]);
+  const pl = st.product, d = pl.design;
+  const sheet = () => st.sheets.find((s) => s.id === pl.sheet) || st.sheets[0];
+  const per = () => sheet().columns * sheet().rows;
+  // places that are printed already; a full sheet makes room for a new one
+  let used = [], full = false, start = 1, svgs = [], timer = null, run = 0;
+  const firstFree = (n) => { for (let i = n; i <= per(); i++) if (!used.includes(i)) return i; return 0; };
+  const takeSheet = (list) => {
+    used = [...new Set(list)].filter((n) => n >= 1 && n <= per()); full = used.length === per();
+    if (full) used = [];
+    start = firstFree(1);
+  };
+  takeSheet(pl.used);
+  if (!rows.length) rows.push({ name: "", number: "", count: 1 });
+  const active = () => rows.filter((r) => r.name.trim() && r.count > 0);
+  // the places to print, counted on over the sheets from 1
+  const places = () => {
+    const n = active().reduce((a, r) => a + r.count, 0), out = [];
+    for (let i = start; out.length < n && n <= per() * 49; i++) if (i > per() || !used.includes(i)) out.push(i);
+    return out;
+  };
+  const check = (n, label) => `<label class="small"><input type="checkbox" name="${n}" ${d[n] ? "checked" : ""}> ${label}</label>`;
+  dialog("Produktetiketten drucken", `
+    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:20px;align-items:start">
+      <div><h3 style="margin-top:0">Etiketten</h3>
+        <div id="plrows"></div>
+        <button type="button" class="ghost" id="pladd" style="margin-top:8px">+ Weiteres Etikett</button>
+        <h3 style="margin-top:18px">Vorschau</h3>
+        <div id="plone"></div>
+        <div class="row" style="gap:8px 16px;margin-top:12px">${check("logo", "Logo")}${check("number", "Nummer")}${check("address", "Anschrift")}${check("email", "E-Mail")}${check("website", "Webseite")}${check("qr", "QR-Code")}</div>
+        <label class="f" id="pllinkbox" style="margin-top:10px">Link im QR-Code<input name="link" maxlength="300" value="${esc(d.link)}" placeholder="leer = deine Webseite"></label></div>
+      <div><h3 style="margin-top:0">Stelle auf dem Bogen</h3>
+        <div id="plsheet"></div>
+        <p class="small muted" id="plused"></p>
+        <label class="f">Etikettenbogen<select id="plsel">${st.sheets.map((x) => `<option value="${x.id}" ${x === sheet() ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label></div>
+    </div>
+    <p class="small" id="plwarn" style="color:var(--bad)" hidden></p>
+    <p class="small muted" style="margin-bottom:0">Beim Drucken <strong>Tatsächliche Größe</strong> bzw. 100 % wählen. Maße und Versatz des Bogens änderst du unter Artikel → Etiketten.</p>`,
+    [{ label: "Schließen" }]);
+  $("#dlgFoot").insertAdjacentHTML("beforeend", `<a class="btn" id="pltest" target="_blank" title="Mit den Umrissen der Etiketten auf normales Papier drucken und gegen den Bogen halten">Testdruck</a><a class="btn primary" id="plpdf" target="_blank">PDF zum Drucken</a>`);
+  const f = $("#dlgForm").elements;
+  const save = () => api("/labels/product", { method: "PUT", body: { sheet: sheet().id, used, design: d } });
+  const warn = (msg) => { $("#plwarn").textContent = msg || ""; $("#plwarn").hidden = !msg; };
+  let hint = "";
+  const draw = () => {
+    const s = sheet(), list = places(), n = per(), which = active().flatMap((r, i) => Array(Math.min(r.count, n)).fill(i));
+    const edge = `rx="1.5" stroke-width=".25"`;
+    const blank = `<rect width="${s.label_width}" height="${s.label_height}" ${edge} fill="#fff" stroke="#b6bfd3"/>`;
+    $("#plone").innerHTML = `<svg viewBox="-0.5 -0.5 ${s.label_width + 1} ${s.label_height + 1}" width="100%" role="img" aria-label="Ein Etikett" style="display:block;max-width:420px;max-height:260px">${blank}${svgs[0] || ""}</svg>`;
+    let out = `<rect width="${s.page_width}" height="${s.page_height}" fill="#f3f5fa" stroke="#b6bfd3" stroke-width=".4"/>`;
+    for (let i = 0; i < n; i++) {
+      const x = s.margin_left + (i % s.columns) * (s.label_width + s.gap_x), y = s.margin_top + Math.floor(i / s.columns) * (s.label_height + s.gap_y);
+      const at = list.indexOf(i + 1), on = at >= 0, gone = used.includes(i + 1);
+      const text = `<text x="${s.label_width / 2}" y="${s.label_height / 2}" text-anchor="middle" dominant-baseline="central" font-size="${Math.min(s.label_width, s.label_height) / 4}" fill="${gone ? "#76819a" : "#b6bfd3"}">${gone ? "bedruckt" : i + 1}</text>`;
+      out += `<g data-plpos="${i + 1}" transform="translate(${x} ${y})" style="cursor:pointer"><title>Etikett ${i + 1}${gone ? ", schon bedruckt" : ""}</title><rect width="${s.label_width}" height="${s.label_height}" ${edge} fill="${gone ? "#dfe4ee" : "#fff"}" stroke="${on ? "#2f6bff" : "#b6bfd3"}"/>${on ? svgs[which[at]] || "" : text}</g>`;
+    }
+    $("#plsheet").innerHTML = `<svg viewBox="-0.5 -0.5 ${s.page_width + 1} ${s.page_height + 1}" width="100%" style="display:block;margin:auto;max-height:560px">${out}</svg>`;
+    // a click on a free place starts there, a printed one becomes free again
+    document.querySelectorAll("[data-plpos]").forEach((g) => (g.onclick = () => {
+      const p = +g.dataset.plpos;
+      if (used.includes(p)) { used = used.filter((x) => x !== p); save(); }
+      start = p; full = false; draw();
+    }));
+    const pages = list.length ? Math.floor((list[list.length - 1] - 1) / n) + 1 : 0;
+    $("#plused").innerHTML = `${list.length} ${list.length === 1 ? "Etikett" : "Etiketten"}${pages > 1 ? ` auf ${pages} Bögen` : ""}. ${full ? "Der letzte Bogen ist voll, leg einen neuen ein." : "Klick auf die Stelle, an der der Druck anfangen soll. Welche bedruckt sind, merkt sich Layra. Ein Klick darauf gibt sie wieder frei."}${used.length ? ` <button type="button" class="ghost small" id="plnew">Neuer Bogen</button>` : ""}`;
+    if ($("#plnew")) $("#plnew").onclick = () => { takeSheet([]); save(); draw(); };
+    const link = (outline) => "/api/labels/product/pdf?job=" + encodeURIComponent(JSON.stringify({ sheet: s, design: d, rows: active(), start, used, outline }));
+    // the web server in front takes addresses up to 8 KB
+    const long = link(false).length > 7000;
+    for (const [id, outline] of [["#plpdf", false], ["#pltest", true]]) {
+      const ok = list.length && !long;
+      if (ok) $(id).href = link(outline); else $(id).removeAttribute("href");
+      $(id).style.opacity = ok ? "" : ".5";
+    }
+    warn(long ? "Das sind zu viele verschiedene Etiketten auf einmal. Druck sie in zwei Teilen." : hint);
+    $("#pllinkbox").hidden = !d.qr;
+  };
+  // new preview from the server, which lays the labels out exactly as in the PDF
+  const refresh = async () => {
+    const mine = ++run, list = active();
+    let r = { svgs: [], warning: "" };
+    if (list.length) try { r = await api("/labels/product/preview", { method: "POST", body: { sheet: sheet(), design: d, rows: list } }); } catch (e) { r.warning = e.message; }
+    if (mine !== run || !$("#plone")) return;
+    svgs = r.svgs; hint = r.warning; draw();
+  };
+  const later = () => { draw(); clearTimeout(timer); timer = setTimeout(refresh, 250); };
+  const drawRows = () => {
+    $("#plrows").innerHTML = rows.map((r, i) => `<div class="plrow"><input data-pln="${i}" maxlength="120" value="${esc(r.name)}" placeholder="Name" aria-label="Name"><input type="number" data-plc="${i}" min="0" max="1000" step="1" value="${r.count}" aria-label="Anzahl" title="Anzahl"><button type="button" class="ghost icon" data-pld="${i}" title="Entfernen" aria-label="Entfernen">×</button><input data-plk="${i}" class="small" maxlength="60" value="${esc(r.number)}" placeholder="Nummer, z. B. Modellnummer LAYRA-P12" aria-label="Nummer"></div>`).join("");
+    const each = (key, fn) => $("#plrows").querySelectorAll(`[data-${key}]`).forEach((el) => fn(el, rows[+Object.values(el.dataset)[0]]));
+    each("pln", (el, r) => (el.oninput = () => { r.name = el.value; later(); }));
+    each("plk", (el, r) => (el.oninput = () => { r.number = el.value; later(); }));
+    each("plc", (el, r) => (el.oninput = () => { r.count = Math.min(1000, Math.max(0, Math.round(+el.value) || 0)); later(); }));
+    each("pld", (el, r) => (el.onclick = () => { rows.splice(rows.indexOf(r), 1); if (!rows.length) rows.push({ name: "", number: "", count: 1 }); drawRows(); later(); }));
+  };
+  $("#pladd").onclick = () => { rows.push({ name: "", number: "", count: 1 }); drawRows(); $("#plrows").lastElementChild.querySelector("input").focus(); };
+  for (const k of ["logo", "number", "address", "email", "website", "qr"]) f[k].onchange = () => { d[k] = f[k].checked; save(); refresh(); };
+  f.link.oninput = () => { d.link = f.link.value.trim(); later(); };
+  f.link.onchange = () => save();
+  $("#plsel").onchange = (e) => { pl.sheet = +e.target.value; takeSheet([]); save(); refresh(); };
+  // after the click: the link must still be the one of what is printed now
+  $("#plpdf").addEventListener("click", () => { if ($("#plpdf").hasAttribute("href")) setTimeout(() => {
+    const list = places(), n = per(), last = Math.floor((list[list.length - 1] - 1) / n);
+    const now = list.filter((p) => p > last * n).map((p) => p - last * n);
+    takeSheet(last ? now : [...used, ...now]); if (!start) start = 1;
+    save(); draw();
+  }); });
+  drawRows();
+  await refresh();
+}
+
 // The mail with an invoice: Layra writes it, here it can be changed.
 async function mailInvoice(id) {
   const d = await api(`/invoices/${id}/mail`);
@@ -3384,7 +3499,7 @@ function flowPanel(c, s) {
       main = (done || !o.same_parcel.length ? "" : `<p class="warn">Vom selben Käufer ist noch offen: ${o.same_parcel.map((x) => `<a href="#order-${x.id}">${esc(x.number)} ${esc(x.title)}</a>`).join(", ")}. Beides passt vielleicht in ein Paket.</p>`) + goodsLines(o, "Nochmal drucken")
         + (o.packing.materials.length || o.packing.used.length ? (done || isParcel(o) || o.packing.used.length ? `<div id="fpack" class="packing"${done ? " data-done" : ""}></div>` : "")
           : done || !isParcel(o) ? "" : `<p class="small muted">Nimmst du deine Kartons unter <a href="#packaging">Lager → Verpackung</a> auf, wählst du hier den passenden, und Layra rechnet ihn mit.</p>`);
-      b = (done ? (main.includes('id="fpack"') ? act("packsave", "Material speichern") : "") : act("ok", o.flow.steps.some((x) => x.key === "label") ? "Verpackt" : "Liegt bereit", "primary")) + act("slip", lastInvoice(o) ? "Lieferschein, Rechnung und Infobrief drucken" : "Lieferschein und Infobrief drucken", "", "Ein PDF für das Paket. Der Lieferschein ist ohne Preise, mit Hersteller und Modellnummer.") + act("letter", "Infobrief ansehen", "ghost", "Dank, Material, Pflege, Bitte um eine Bewertung und Kontakt") + (main.includes("data-freprint") ? "" : act("reprint", "Nicht in Ordnung, nochmal drucken", "ghost"));
+      b = (done ? (main.includes('id="fpack"') ? act("packsave", "Material speichern") : "") : act("ok", o.flow.steps.some((x) => x.key === "label") ? "Verpackt" : "Liegt bereit", "primary")) + act("slip", lastInvoice(o) ? "Lieferschein, Rechnung und Infobrief drucken" : "Lieferschein und Infobrief drucken", "", "Ein PDF für das Paket. Der Lieferschein ist ohne Preise, mit Hersteller und Modellnummer.") + act("plabels", "Produktetiketten", "", "Kleine Etiketten für die Teile, mit Name, Modellnummer und Hersteller") + act("letter", "Infobrief ansehen", "ghost", "Dank, Material, Pflege, Bitte um eine Bewertung und Kontakt") + (main.includes("data-freprint") ? "" : act("reprint", "Nicht in Ordnung, nochmal drucken", "ghost"));
       break;
     case "label": {
       const labels = o.ship_labels.filter((l) => !l.old);
@@ -3469,7 +3584,7 @@ function bindFlow(c) {
     book: () => go(() => api(`/orders/${id}/steps`, { method: "POST", body: { step: "bestand", book: true } }), "Zurück in den Bestand gebucht"),
     ask: async () => { await c.flush(); customerDialog(o, "rueckfrage"); },
     decline: async () => { await c.flush(); customerDialog(o, "absage"); },
-    calc: () => itemCalcDialog(c.calcItem), item: () => itemDialog(id, null), invoice: () => invoiceDialog(o, c.flush), mailinv: async () => { await c.flush(); mailInvoice(lastInvoice(o).id); }, pdf: () => $("#oquote").click(), slip: async () => { await c.flush(); if (o.letter) openFile(`/api/orders/${id}/papers`); else letterDialog(o); }, letter: async () => { await c.flush(); letterDialog(o); },
+    calc: () => itemCalcDialog(c.calcItem), item: () => itemDialog(id, null), invoice: () => invoiceDialog(o, c.flush), mailinv: async () => { await c.flush(); mailInvoice(lastInvoice(o).id); }, pdf: () => $("#oquote").click(), slip: async () => { await c.flush(); if (o.letter) openFile(`/api/orders/${id}/papers`); else letterDialog(o); }, letter: async () => { await c.flush(); letterDialog(o); }, plabels: async () => { await c.flush(); await productLabelDialog(`order=${id}`); },
     direct: () => directSaleDialog(o, shipping(), c.flush), later: () => tick("spaeter"),
     parcel: () => go(sentWith, "Sendungsnummer gespeichert"),
     handed: () => go(async () => { await sentWith(); await api(`/orders/${id}/steps`, { method: "POST", body: { step } }); }),
@@ -4816,7 +4931,7 @@ views.products = async () => {
         <td class="num" style="white-space:nowrap"><button class="ghost icon" data-stock="${p.id}" data-d="-1" title="1 Stück ausbuchen" ${p.stock ? "" : "disabled"}>−</button><strong style="display:inline-block;min-width:2.2em;text-align:center">${p.stock}</strong><button class="ghost icon" data-stock="${p.id}" data-d="1" title="1 Stück einlagern">+</button>${belowMin(p)}</td>
         ${ebayOn ? `<td>${p.on_request && !(p.ebay && (p.ebay.status === "aktiv" || p.ebay.error)) ? `<span class="small muted">nach Anfrage</span>` : p.ebay && (p.ebay.enabled || p.ebay.status) ? `${p.ebay.url && p.ebay.status === "aktiv" ? `<a href="${esc(p.ebay.url)}" target="_blank" rel="noopener">${ebayBadge(p.ebay)}</a>` : ebayBadge(p.ebay) || `<span class="badge">nicht eingestellt</span>`}${p.ebay.status === "entwurf" && p.ebay.enabled && !p.archived ? `<div><button class="ghost" data-ebact="${p.id}" title="Den Entwurf bei eBay online stellen">Aktivieren</button></div>` : ""}${p.ebay.status === "aktiv" && p.ebay.ends ? `<div class="small muted" title="Danach lässt er sich im Shop wieder anfragen">bis ${shortDay(p.ebay.ends)}</div>` : p.ebay.enabled && p.ebay.on_demand ? `<div class="small muted" title="Auch ohne Vorrat kaufbar, gedruckt wird nach dem Kauf">auf Bestellung</div>` : ""}${p.ebay.sold ? `<div class="small muted">${p.ebay.sold} verkauft</div>` : ""}` : ""}</td>` : ""}
         ${etsyOn ? `<td>${etsyCell(p.etsy)}</td>` : ""}
-        <td class="num"><button class="ghost" data-toord="${p.id}">+ Auftrag</button><button class="ghost" data-pedit="${p.id}">Bearbeiten</button><button class="ghost danger" data-pdel="${p.id}">Löschen</button></td></tr>`).join("")}
+        <td class="num"><button class="ghost" data-toord="${p.id}">+ Auftrag</button><button class="ghost" data-plabel="${p.id}" title="Etiketten für diesen Artikel drucken">Etikett</button><button class="ghost" data-pedit="${p.id}">Bearbeiten</button><button class="ghost danger" data-pdel="${p.id}">Löschen</button></td></tr>`).join("")}
       </tbody></table>` : `<div class="empty">Noch keine Artikel. Lege Produkte aus deinem Shop oder feste Leistungen wie Versand an. Im Kalkulator kannst du ein Ergebnis direkt als Artikel speichern.</div>`}
     </div>`;
   const byId = (id) => products.find((p) => p.id === +id);
@@ -4825,6 +4940,7 @@ views.products = async () => {
   $("#newprod").onclick = () => productDialog(null, null, ebayOn, etsyOn);
   $("#labels").onclick = () => (location.hash = "#labels");
   $("#shipping").onclick = () => (location.hash = "#shipping");
+  view.querySelectorAll("[data-plabel]").forEach((b) => (b.onclick = () => productLabelDialog(`products=${b.dataset.plabel}`)));
   view.querySelectorAll("[data-pedit]").forEach((b) => (b.onclick = () => productDialog(byId(b.dataset.pedit), null, ebayOn, etsyOn)));
   if (ebayOn && products.some((p) => p.ebay && p.ebay.status === "aktiv") && !views.products.refreshed) {
     views.products.refreshed = true;
@@ -4877,7 +4993,7 @@ views.labels = async () => {
   const check = (n, label, title = "") => `<label class="small" title="${title}"><input type="checkbox" name="${n}" ${d[n] ? "checked" : ""}> ${label}</label>`;
   view.innerHTML = `
     <div class="head"><div class="row"><a href="#products" class="small" style="text-decoration:none">← Artikel</a><h2 style="margin-left:8px">Etiketten</h2></div>
-      <div class="row"><a class="btn" id="labtest" target="_blank" title="Mit den Umrissen der Etiketten auf normales Papier drucken und gegen den Bogen halten">Testdruck</a><a class="btn primary" id="labpdf" target="_blank">PDF zum Drucken</a></div></div>
+      <div class="row"><button type="button" id="labprod" title="Kleine Etiketten für die Teile selbst, mit Name, Nummer und Hersteller">Produktetiketten</button><a class="btn" id="labtest" target="_blank" title="Mit den Umrissen der Etiketten auf normales Papier drucken und gegen den Bogen halten">Testdruck</a><a class="btn primary" id="labpdf" target="_blank">PDF zum Drucken</a></div></div>
     <div class="calc halves">
       <form class="card" id="labf">
         <h3>Etikett</h3>
@@ -4911,6 +5027,7 @@ views.labels = async () => {
         <div id="labpage"></div>
       </div>
     </div>`;
+  $("#labprod").onclick = () => productLabelDialog("");
   const f = $("#labf").elements;
   f.style.value = d.style;
   let content = "", timer = null, run = 0;
