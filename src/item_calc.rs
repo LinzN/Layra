@@ -48,6 +48,8 @@ pub struct ItemCalc {
     pub heater_w: Option<f64>,
     /// Surcharge for further colors (shop), on the whole position.
     pub color_fee: f64,
+    /// Surcharge for the quality in percent (shop), a discount if negative.
+    pub quality_pct: f64,
     /// Lowest price of the whole position (shop).
     pub min_price: f64,
     /// "ebay", "etsy" or "direkt": the channel's fees go on top of the price.
@@ -86,6 +88,7 @@ impl Default for ItemCalc {
             cover: None,
             heater_w: None,
             color_fee: 0.0,
+            quality_pct: 0.0,
             min_price: 0.0,
             channel: "ebay".into(),
             shipping: 0.0,
@@ -122,6 +125,8 @@ pub struct ItemCalcResult {
     pub margin: f64,
     /// Raised to the minimum price (shop).
     pub min_price_added: f64,
+    /// Surcharge for the quality, negative for a discount.
+    pub quality_fee: f64,
     pub color_fee: f64,
     /// Price without the channel's fees.
     pub net: f64,
@@ -199,6 +204,11 @@ pub fn from_job(db: &Db, job: &crate::db::Job, quantity: u32) -> DbResult<ItemCa
     })
 }
 
+/// A price with the surcharge for the quality, never below the lowest price.
+pub fn with_quality(price: f64, quality_pct: f64, min_price: f64) -> f64 {
+    (price.max(min_price) * (1.0 + quality_pct.clamp(-90.0, 1000.0) / 100.0)).max(min_price)
+}
+
 /// Calculates the position again, with today's settings (power, prices, fee rates).
 pub fn compute(db: &Db, c: &ItemCalc) -> ItemCalcResult {
     let qty = c.quantity.max(1);
@@ -217,9 +227,11 @@ pub fn compute(db: &Db, c: &ItemCalc) -> ItemCalcResult {
         ..CalcRequest::default()
     };
     let r: CalcResult = crate::power_stats::calculate(db, &req, &db.settings());
-    let base = r.price.max(c.min_price.max(0.0));
+    let min_price = c.min_price.max(0.0);
+    let base = r.price.max(min_price);
+    let quality_fee = with_quality(r.price, c.quality_pct, min_price) - base;
     let color_fee = c.color_fee.max(0.0);
-    let net = base + color_fee;
+    let net = base + quality_fee + color_fee;
     let fees = match c.channel.as_str() {
         "ebay" => Some(db.ebay_settings().channel_fees()),
         "etsy" => Some(db.etsy_settings().channel_fees()),
@@ -255,6 +267,7 @@ pub fn compute(db: &Db, c: &ItemCalc) -> ItemCalcResult {
         total_cost: r.total_cost,
         margin: r.margin,
         min_price_added: base - r.price,
+        quality_fee,
         color_fee,
         net,
         fee: round2(fee),

@@ -372,6 +372,14 @@ pub(crate) fn quoted_message(message: &str) -> Option<String> {
     Some(text.lines().map(|l| format!("> {l}").trim_end().to_string()).collect::<Vec<_>>().join("\n"))
 }
 
+/// "45 min" or "1 h 5 min", in both languages.
+fn time_text(hours: f64) -> String {
+    match (hours * 60.0).round().max(1.0) as i64 {
+        m @ ..60 => format!("{m} min"),
+        m => format!("{} h {} min", m / 60, m % 60),
+    }
+}
+
 /// Confirmation to the customer with the non-binding price.
 pub fn request_confirmation(c: &Company, o: &Order, r: &RequestInfo) -> (String, String) {
     let name = if c.name.is_empty() { "uns" } else { &c.name };
@@ -391,8 +399,8 @@ pub fn request_confirmation(c: &Company, o: &Order, r: &RequestInfo) -> (String,
         let color = r.color.replace(crate::shop::COLOR_OPEN, "to be agreed");
         let subject = format!("Your request {} at {}", crate::orders::order_number(o.id), if c.name.is_empty() { "our shop" } else { &c.name });
         let mut body = format!(
-            "Hello{},\n\nthank you for your request! We received it as number {}.\n\nFile: {}\nMaterial: {}, colour: {}, quality: {}, quantity: {}\nEstimate: about {:.0} g and {:.1} h printing time per piece\n\nEstimated price: {} (non-binding, total, plus shipping)\n",
-            greeting, crate::orders::order_number(o.id), file, r.material, color, r.quality, r.quantity, e.grams, e.hours, range
+            "Hello{},\n\nthank you for your request! We received it as number {}.\n\nFile: {}\nMaterial: {}, colour: {}, quality: {}, quantity: {}\nEstimate: about {:.0} g and {} printing time per piece\n\nEstimated price: {} (non-binding, total, plus shipping)\n",
+            greeting, crate::orders::order_number(o.id), file, r.material, color, r.quality, r.quantity, e.grams, time_text(e.hours), range
         );
         if let Some(d) = r.discount {
             body += &format!("Discount code {} ({}) is already deducted.\n", d.code, d.short().replace(',', "."));
@@ -415,8 +423,8 @@ pub fn request_confirmation(c: &Company, o: &Order, r: &RequestInfo) -> (String,
     }
     let subject = format!("Deine Anfrage {} bei {}", crate::orders::order_number(o.id), name);
     let mut body = format!(
-        "Hallo{},\n\nvielen Dank für deine Anfrage! Wir haben sie unter der Nummer {} erhalten.\n\nDatei: {}\nMaterial: {}, Farbe: {}, Qualität: {}, Stückzahl: {}\nGeschätzt: ca. {} g und {} h Druckzeit pro Stück\n\nVoraussichtlicher Preis: {} (unverbindlich, gesamt, zzgl. Versand)\n",
-        greeting, crate::orders::order_number(o.id), file, r.material, r.color, r.quality, r.quantity, number(e.grams, 0), number(e.hours, 1), range
+        "Hallo{},\n\nvielen Dank für deine Anfrage! Wir haben sie unter der Nummer {} erhalten.\n\nDatei: {}\nMaterial: {}, Farbe: {}, Qualität: {}, Stückzahl: {}\nGeschätzt: ca. {} g und {} Druckzeit pro Stück\n\nVoraussichtlicher Preis: {} (unverbindlich, gesamt, zzgl. Versand)\n",
+        greeting, crate::orders::order_number(o.id), file, r.material, r.color, r.quality, r.quantity, number(e.grams, 0), time_text(e.hours), range
     );
     if let Some(d) = r.discount {
         body += &format!("Rabattcode {} ({}) ist bereits abgezogen.\n", d.code, d.short());
@@ -444,7 +452,7 @@ pub fn request_notification(o: &Order, r: &RequestInfo, link: &str) -> (String, 
     let e = r.estimate;
     let subject = format!("Neue Anfrage {}: {} ({})", crate::orders::order_number(o.id), r.file_name, o.customer_name);
     let body = format!(
-        "Neue Anfrage aus dem Shop\n\nAuftrag: {}\nKunde: {} <{}>\n{}\n\nDatei: {}\nMaterial: {}, Farbe: {}, Qualität: {}, Stückzahl: {}\nSchätzung: {} g, {} h pro Stück, Richtpreis {} ({} – {}){}{}{}\n\nNachricht:\n{}\n\nIn Layra unter Aufträge › {} prüfen, slicen, Preis anpassen und das Angebot schicken.\n{}",
+        "Neue Anfrage aus dem Shop\n\nAuftrag: {}\nKunde: {} <{}>\n{}\n\nDatei: {}\nMaterial: {}, Farbe: {}, Qualität: {}, Stückzahl: {}\nSchätzung: {} g, {} pro Stück, Richtpreis {} ({} – {}){}{}{}\n\nNachricht:\n{}\n\nIn Layra unter Aufträge › {} prüfen, slicen, Preis anpassen und das Angebot schicken.\n{}",
         crate::orders::order_number(o.id),
         o.customer_name,
         o.customer_email,
@@ -455,7 +463,7 @@ pub fn request_notification(o: &Order, r: &RequestInfo, link: &str) -> (String, 
         r.quality,
         r.quantity,
         number(e.grams, 0),
-        number(e.hours, 1),
+        time_text(e.hours),
         money(e.price),
         money(e.low),
         money(e.high),
@@ -868,7 +876,7 @@ mod message_tests {
             status: None,
             note: String::new(),
         };
-        let estimate = Estimate { low: 11.0, high: 16.0, fits: true, ..Default::default() };
+        let estimate = Estimate { hours: 0.07, low: 11.0, high: 16.0, fits: true, ..Default::default() };
         let info = RequestInfo {
             file_name: "a.3mf",
             material: "PLA",
@@ -885,7 +893,8 @@ mod message_tests {
         };
         let de = mail("Schrift in Gold", "de");
         assert!(de.contains("\nDeine Nachricht an uns:\n> Schrift in Gold\n\nDer Preis ist"), "{de}");
-        assert!(de.contains("Farbe: nach Absprache") && de.contains("Voraussichtlicher Preis: 11,00"), "{de}");
+        assert!(de.contains("Farbe: nach Absprache") && de.contains("Voraussichtlicher Preis: 11,00") && de.contains("und 4 min Druckzeit"), "{de}");
+        assert_eq!((time_text(0.0), time_text(0.999), time_text(2.75)), ("1 min".into(), "1 h 0 min".into(), "2 h 45 min".into()));
         let en = mail("Gold letters", "en");
         assert!(en.contains("\nYour message to us:\n> Gold letters\n\nThe price is") && en.contains("colour: to be agreed"), "{en}");
         assert!(!mail("", "de").contains("Deine Nachricht"));

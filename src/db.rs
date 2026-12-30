@@ -369,6 +369,8 @@ pub struct Job {
     /// Printed for the owner: no cost of the business, no order, no stock. The filament and the
     /// learned values still count it.
     pub private: bool,
+    /// Layer height in mm, 0 = not known.
+    pub layer_mm: f64,
 }
 
 /// A finished print with measured energy (for the learned power, see `power_stats`).
@@ -521,11 +523,12 @@ fn row_job(r: &crate::sql::Row) -> crate::sql::Result<Job> {
         cover: r.get::<_, i64>(14)? != 0,
         archived: r.get::<_, i64>(15)? != 0,
         private: r.get::<_, i64>(16)? != 0,
+        layer_mm: r.get(17)?,
     })
 }
 
 const JOB_COLS: &str =
-    "id, printer, filename, status, started, ended, print_duration, last_used_mm, active_toolhead, note, heater_wh, last_sample, meter_wh, manual, cover, archived, private";
+    "id, printer, filename, status, started, ended, print_duration, last_used_mm, active_toolhead, note, heater_wh, last_sample, meter_wh, manual, cover, archived, private, layer_mm";
 
 const PRINTER_COLS: &str = "name, display_name, power_w, last_seen, heater_w, meter_topic, meter_power_key, \
      meter_energy_key, meter_energy_unit, meter_includes_heater, toolheads, source, position, \
@@ -782,6 +785,7 @@ impl Db {
         .into_iter()
         .chain(crate::orders::MIGRATIONS.iter().copied())
         .chain(crate::item_calc::MIGRATIONS.iter().copied())
+        .chain(crate::throughput::MIGRATIONS.iter().copied())
         .chain(crate::ebay_orders::MIGRATIONS.iter().copied())
         .chain(crate::discounts::MIGRATIONS.iter().copied())
         .chain(crate::shipping::MIGRATIONS.iter().copied())

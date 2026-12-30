@@ -55,7 +55,7 @@ A token has one of two scopes:
 | `PUT /api/jobs/archive` | `{"ids": [3, 4], "archived": true}` moves prints to the archive, `false` brings them back |
 | `PUT /api/jobs/private` | `{"ids": [3], "private": true}` marks prints as private: not part of costs, orders and stock, but filament and learned values still count them |
 | `POST /api/jobs/manual` | enter a print by hand (`name`, `printer`, `date`, `hours`, `filaments`, optional `order_id` or `private`) |
-| `PUT/DELETE /api/jobs/{id}` | note / delete (credits the filament back) |
+| `PUT/DELETE /api/jobs/{id}` | `{"note": "…", "cover": true, "layer_mm": 0.2}`, all but the note optional (`layer_mm: 0` = not known) / delete (credits the filament back) |
 | `PUT /api/usages/{id}` | `{"spool_id": 3}`: move usage to another spool |
 | `GET/PUT /api/settings` | cost settings |
 | `GET /api/filament-colors` | colors to choose from, common ones and those of Bambu Lab: `[{vendor, material, subtype, colors:[{name, hex, family}]}]` |
@@ -162,7 +162,8 @@ A token has one of two scopes:
 
 | Method and path | Description |
 |---|---|
-| `GET/PUT /api/shop-settings` | qualities, estimate parameters |
+| `GET/PUT /api/shop-settings` | qualities (`surcharge_pct` = percent on top of the price, negative for a discount), estimate parameters |
+| `GET /api/throughput` | print speed the shop estimate uses: `{materials:[{material, qualities:{key:{g_h, prints, exact}}}], prints, without_layer, min_prints}`; `prints: 0` = set by hand, `exact: false` = worked out from prints with another material or layer height |
 | `GET/PUT /api/backup-settings` | backup interval, retention, folder, WebDAV (password never returned; empty keeps, `-` deletes); GET also returns `state` and `files` |
 | `POST /api/backups` | make a backup now |
 | `GET/DELETE /api/backups/{name}` | download / delete a backup ZIP |

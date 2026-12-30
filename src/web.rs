@@ -1259,6 +1259,7 @@ async fn list_jobs(State(st): State<AppState>, Query(q): Query<JobQuery>) -> Api
             "archived": j.archived,
             "private": j.private,
             "cover": j.cover,
+            "layer_mm": j.layer_mm,
             "status": j.status,
             "started": j.started,
             "ended": j.ended,
@@ -1283,12 +1284,21 @@ struct JobUpdate {
     /// Printed with the active cover (left out = unchanged).
     #[serde(default)]
     cover: Option<bool>,
+    /// 0 = not known (left out = unchanged).
+    #[serde(default)]
+    layer_mm: Option<f64>,
 }
 
 async fn update_job(State(st): State<AppState>, Path(id): Path<i64>, Json(u): Json<JobUpdate>) -> ApiResult<Value> {
+    if u.layer_mm.is_some_and(|mm| !(0.0..=1.0).contains(&mm)) {
+        return Err(bad("Die Schichthöhe muss zwischen 0 und 1 mm liegen"));
+    }
     st.db.set_job_note(id, &u.note)?;
     if let Some(c) = u.cover {
         st.db.set_job_cover(id, c)?;
+    }
+    if let Some(mm) = u.layer_mm {
+        st.db.set_job_layer(id, mm)?;
     }
     Ok(Json(json!({ "ok": true })))
 }
@@ -3478,8 +3488,7 @@ fn request_load(r: &crate::shop::EstimateRequest, e: &crate::shop::Estimate) -> 
 fn run_estimate(db: &Db, r: &crate::shop::EstimateRequest) -> Result<crate::shop::Estimate, String> {
     let learned = crate::power_stats::guess(db, None, Some(&r.material), None);
     // print time with the throughput learned from finished prints, where the quality follows it
-    let shop = db.shop_settings();
-    let shop = crate::throughput::apply(&shop, &crate::throughput::learned(db, &shop));
+    let shop = crate::throughput::apply(&db.shop_settings(), &crate::throughput::prints(db), &r.material);
     let (spools, materials, settings) = (db.shop_spools()?, db.materials()?, db.settings());
     let estimate = |fees| crate::shop::estimate(r, &spools, &materials, &shop, &settings, &learned, fees);
     // every request is sold on eBay (Niklas, 2026-12-25), which takes its fees from the shipping,
@@ -3919,13 +3928,14 @@ async fn get_shop_settings(State(st): State<AppState>) -> ApiResult<Value> {
     Ok(Json(json!(st.db.shop_settings())))
 }
 
-/// Learned throughput and the value that applies to each quality (Einstellungen → Shop).
+/// Throughput that applies to each quality, for the materials of the shop and those printed so far
+/// (Einstellungen → Shop).
 async fn get_throughput(State(st): State<AppState>) -> ApiResult<Value> {
-    let shop = st.db.shop_settings();
-    let l = crate::throughput::learned(&st.db, &shop);
-    let effective: BTreeMap<String, f64> =
-        shop.qualities.iter().map(|q| (q.key.clone(), crate::throughput::effective(&shop, &l, q))).collect();
-    Ok(Json(json!({ "learned": l, "effective": effective, "min_prints": crate::throughput::MIN_PRINTS })))
+    let db = &st.db;
+    let shop = db.shop_settings();
+    let offered = crate::shop::options(&db.shop_spools()?, &db.materials()?, &shop, &db.shop_colors()?);
+    let materials = offered.into_iter().map(|m| m.name).collect();
+    Ok(Json(json!(crate::throughput::overview(&shop, &crate::throughput::prints(db), materials))))
 }
 
 async fn put_shop_settings(State(st): State<AppState>, Json(s): Json<crate::shop::ShopSettings>) -> ApiResult<Value> {

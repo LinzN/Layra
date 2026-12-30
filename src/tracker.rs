@@ -451,6 +451,9 @@ fn track_running(db: &Db, printer: &str, v: &Value, now: f64) -> Result<(), Stri
             db.set_job_material(job.id, &m.trim().to_uppercase())?;
         }
     }
+    if let Some(mm) = v.get("layerHeight").and_then(Value::as_f64).filter(|mm| *mm > 0.0 && *mm != job.layer_mm) {
+        db.set_job_layer(job.id, mm)?;
+    }
     // with an own meter of the heater, its energy is booked by process_meter_at
     let heater_metered = db.printer(printer)?.is_some_and(|p| !p.heater_meter.topic.is_empty());
     if let Some(w) = heater_power(db, printer, v).filter(|_| !heater_metered) {
@@ -773,6 +776,24 @@ mod tests {
         // a later "complete" state must not book anything twice
         process_state(&db, "u1", &state("complete", 3500.0, 1));
         assert!((db.spool(blue).unwrap().unwrap().used_g - g(2500.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_layer_height_of_the_file_is_kept() {
+        let db = Db::open_memory();
+        process_state(&db, "u1", &state("printing", 0.0, 0));
+        assert_eq!(db.running_job("u1").unwrap().unwrap().layer_mm, 0.0);
+        let mut s = state("printing", 100.0, 0);
+        s["layerHeight"] = json!(0.12);
+        process_state(&db, "u1", &s);
+        assert_eq!(db.running_job("u1").unwrap().unwrap().layer_mm, 0.12);
+        // states without it (older bridge, file details gone) do not clear it
+        process_state(&db, "u1", &state("printing", 200.0, 0));
+        s["layerHeight"] = json!(0.0);
+        process_state(&db, "u1", &s);
+        process_state(&db, "u1", &state("complete", 200.0, 0));
+        let job = &db.jobs(10).unwrap()[0];
+        assert_eq!((job.status.as_str(), job.layer_mm), ("finished", 0.12));
     }
 
     #[test]

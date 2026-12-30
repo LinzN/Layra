@@ -186,13 +186,32 @@ pub struct Guess {
     pub heater_missing: bool,
 }
 
+/// Materials of a list of prints.
+pub struct Materials {
+    spools: BTreeMap<i64, String>,
+    known: Vec<String>,
+}
+
+impl Materials {
+    pub fn of_jobs(db: &Db, ids: impl IntoIterator<Item = i64>) -> DbResult<Self> {
+        let known = db.materials()?.into_iter().map(|m| m.name.to_uppercase()).collect();
+        Ok(Self { spools: db.job_main_materials(ids)?, known })
+    }
+
+    /// From the spool, else what the printer `reported`, else the file name ("Box_PLA_34m.gcode"),
+    /// empty if nobody knows.
+    pub fn of(&self, id: i64, reported: &str, filename: &str) -> String {
+        let spool = self.spools.get(&id).cloned();
+        spool.or_else(|| (!reported.is_empty()).then(|| reported.to_string())).or_else(|| material_from_name(filename, &self.known)).unwrap_or_default()
+    }
+}
+
 /// Measured prints from the database.
 pub fn samples(db: &Db) -> DbResult<Vec<Sample>> {
     let printers: BTreeMap<String, bool> =
         db.printers()?.into_iter().map(|p| (p.name.clone(), p.meter.includes_heater)).collect();
     let rows = db.measured_jobs(MIN_SECONDS, MAX_PRINTS)?;
-    let materials = db.job_main_materials(rows.iter().map(|j| j.id))?;
-    let known: Vec<String> = db.materials()?.into_iter().map(|m| m.name.to_uppercase()).collect();
+    let materials = Materials::of_jobs(db, rows.iter().map(|j| j.id))?;
     Ok(rows
         .into_iter()
         .map(|j| {
@@ -205,13 +224,7 @@ pub fn samples(db: &Db) -> DbResult<Vec<Sample>> {
                 m => m,
             };
             Sample {
-                // spool, else what the printer reported, else the file name ("Box_PLA_34m.gcode")
-                material: materials
-                    .get(&j.id)
-                    .cloned()
-                    .or_else(|| (!j.material.is_empty()).then(|| j.material.clone()))
-                    .or_else(|| material_from_name(&j.filename, &known))
-                    .unwrap_or_default(),
+                material: materials.of(j.id, &j.material, &j.filename),
                 printer: j.printer,
                 hours,
                 printer_wh,

@@ -20,6 +20,9 @@ pub struct Quality {
     pub speed_g_h: f64,
     /// Follow the throughput learned from finished prints (see `throughput`); off = `speed_g_h` as set.
     pub learn: bool,
+    /// Percent on top of the price, a discount if negative. None in settings from before 2.98.0,
+    /// see `default_surcharge`.
+    pub surcharge_pct: Option<f64>,
 }
 
 impl Default for Quality {
@@ -32,12 +35,24 @@ impl Default for Quality {
             infill_pct: 15.0,
             speed_g_h: 14.0,
             learn: true,
+            surcharge_pct: None,
         }
     }
 }
 
+/// Material, power and wear hardly tell a fine print from a rough one, but it blocks the printer
+/// two to three times as long.
+fn default_surcharge(key: &str) -> f64 {
+    match key {
+        "draft" => -10.0,
+        "fine" => 25.0,
+        _ => 0.0,
+    }
+}
+
 fn q(key: &str, name: &str, name_en: &str, layer_mm: f64, infill_pct: f64, speed_g_h: f64) -> Quality {
-    Quality { key: key.into(), name: name.into(), name_en: name_en.into(), layer_mm, infill_pct, speed_g_h, learn: true }
+    let surcharge_pct = Some(default_surcharge(key));
+    Quality { key: key.into(), name: name.into(), name_en: name_en.into(), layer_mm, infill_pct, speed_g_h, learn: true, surcharge_pct }
 }
 
 /// Settings of the shop connection (Einstellungen → Shop-Anbindung).
@@ -120,7 +135,11 @@ impl Default for ShopSettings {
 
 impl Db {
     pub fn shop_settings(&self) -> ShopSettings {
-        self.setting_json("shop").unwrap_or_default()
+        let mut s: ShopSettings = self.setting_json("shop").unwrap_or_default();
+        for q in &mut s.qualities {
+            q.surcharge_pct.get_or_insert(default_surcharge(&q.key));
+        }
+        s
     }
 
     pub fn save_shop_settings(&self, s: &ShopSettings) -> Result<(), String> {
@@ -291,6 +310,14 @@ fn ceil_half(v: f64) -> f64 {
 /// Space between two pieces on the bed in mm.
 const PIECE_GAP_MM: f64 = 5.0;
 
+/// Heating up and preparing a plate in hours.
+const PLATE_HOURS: f64 = 0.1;
+
+/// The slicer slows down until a layer takes this long, so that it can cool down: a small part takes
+/// longer than its weight says, above all with thin layers.
+const LAYER_SECONDS: f64 = 8.0;
+const MIN_LAYER_MM: f64 = 0.04;
+
 /// How many plates `quantity` pieces take, lying next to each other as they do in the file.
 fn plates(size: [f64; 3], bed: [f64; 3], quantity: u32) -> u32 {
     let fit = |bed: f64, piece: f64| ((bed + PIECE_GAP_MM) / (piece.max(1.0) + PIECE_GAP_MM)).floor();
@@ -336,7 +363,10 @@ pub fn estimate(
     let shell = (area * shop.wall_mm).min(r.volume_mm3);
     let filled = shell + (r.volume_mm3 - shell) * quality.infill_pct.clamp(0.0, 100.0) / 100.0;
     let grams = filled / 1000.0 * material.density;
-    let hours = grams / quality.speed_g_h + 0.1;
+    let plates = plates(r.size_mm, shop.max_size_mm, qty);
+    let layers = r.size_mm[2].max(0.0) / quality.layer_mm.max(MIN_LAYER_MM);
+    let printing = (grams * qty as f64 / quality.speed_g_h).max(plates as f64 * layers * LAYER_SECONDS / 3600.0);
+    let total_hours = printing + plates as f64 * PLATE_HOURS;
 
     let same = |s: &&Spool| !s.archived && s.material.eq_ignore_ascii_case(&material.name);
     let all = if r.colors.is_empty() { std::slice::from_ref(&r.color) } else { &r.colors[..] };
@@ -355,8 +385,6 @@ pub fn estimate(
     // how much of each color a multicolor print needs is not known, but every color must be there
     let every_color = wanted.iter().all(|c| spools.iter().filter(same).any(|s| is_color(s, c) && s.remaining_g() > 0.0));
 
-    let total_hours = hours * qty as f64;
-    let plates = plates(r.size_mm, shop.max_size_mm, qty);
     let labor_minutes = shop.labor_minutes + piece_work(shop.piece_minutes, qty) + shop.plate_minutes.max(0.0) * (plates - 1) as f64;
     let calc = calc::calculate(
         &CalcRequest {
@@ -380,7 +408,8 @@ pub fn estimate(
     used.sort();
     used.dedup_by(|a, b| !a.is_empty() && a == b);
     let color_fee = shop.color_fee.max(0.0) * used.len().min(MAX_FILAMENTS).saturating_sub(1) as f64;
-    let net = calc.price.max(shop.min_price) + color_fee;
+    let quality_pct = quality.surcharge_pct.unwrap_or(0.0);
+    let net = crate::item_calc::with_quality(calc.price, quality_pct, shop.min_price) + color_fee;
     // the eBay fees go on top, so the margin stays (the listing later takes this price as it is)
     let price = match fees {
         Some(f) => f.fees.gross_up(net, f.shipping),
@@ -398,7 +427,8 @@ pub fn estimate(
 
     Ok(Estimate {
         grams: round2(grams),
-        hours: round2(hours),
+        // the shop multiplies it by the quantity
+        hours: (total_hours / qty as f64 * 10_000.0).round() / 10_000.0,
         price_per_piece: round2(price / qty as f64),
         price: round2(price),
         low,
@@ -426,15 +456,17 @@ pub fn estimate(
             extras: 0.0,
             material: material.name.clone(),
             color_fee,
+            quality_pct,
             min_price: shop.min_price,
             channel: if fees.is_some() { "ebay".into() } else { "direkt".into() },
             shipping: fees.map(|f| f.shipping).unwrap_or(0.0),
             per_piece_sale: false,
             size_mm: r.size_mm,
             note: format!(
-                "Geschätzt aus dem Modell: Qualität {}, {:.1} g/h Durchsatz, {:.0} % Füllung, {plates} {}",
+                "Geschätzt aus dem Modell: Qualität {} ({} mm), {} g/h Durchsatz, {:.0} % Füllung, {plates} {}",
                 quality.name,
-                quality.speed_g_h,
+                format!("{:.2}", quality.layer_mm).replace('.', ","),
+                format!("{:.1}", quality.speed_g_h).replace('.', ","),
                 quality.infill_pct,
                 if plates == 1 { "Druckplatte" } else { "Druckplatten" }
             ),
@@ -543,6 +575,39 @@ mod tests {
         assert!(get(500, &shop).price > get(500, &old).price + 200.0);
         assert_eq!(plates([300.0, 300.0, 5.0], shop.max_size_mm, 3), 3, "too big: one per plate");
         assert!(db.save_shop_settings(&ShopSettings { max_quantity: 0, ..shop.clone() }).is_err());
+    }
+
+    #[test]
+    fn quality_counts_in_time_and_price() {
+        let db = Db::open_memory();
+        let (mats, shop) = (db.materials().unwrap(), db.shop_settings());
+        let get = |quality: &str, quantity, shop: &ShopSettings| {
+            let r = EstimateRequest { volume_mm3: 1100.0, area_mm2: 1800.0, size_mm: [30.9, 14.6, 20.5], material: "PLA".into(), quality: quality.into(), quantity, ..Default::default() };
+            estimate(&r, &[], &mats, shop, &db.settings(), &Default::default(), None).unwrap()
+        };
+        let price = |quality, quantity| get(quality, quantity, &shop).price;
+        for n in [1, 10] {
+            assert!(price("draft", n) < price("standard", n) && price("fine", n) > 1.24 * price("standard", n), "{n} pieces");
+        }
+        // never below the lowest price
+        let dear = ShopSettings { min_price: 20.0, ..shop.clone() };
+        assert_eq!((get("draft", 1, &dear).price, get("standard", 1, &dear).price, get("fine", 1, &dear).price), (20.0, 20.0, 25.0));
+        // the order calculates the same
+        for quality in ["draft", "fine"] {
+            let e = get(quality, 10, &shop);
+            let r = crate::item_calc::compute(&db, &e.calc.unwrap());
+            assert!((r.price - e.price).abs() < 0.06 && (r.quality_fee > 0.0) == (quality == "fine"), "{quality}: {r:?}");
+        }
+        // heating up counts once per plate, and a layer takes its time: 20.5 mm are 103 layers
+        let hours = |quality, quantity| get(quality, quantity, &shop).hours * quantity as f64;
+        assert!((hours("standard", 1) - (102.5 * 8.0 / 3600.0 + 0.1)).abs() < 0.001);
+        let grams = get("standard", 10, &shop).grams * 10.0;
+        assert!((hours("standard", 10) - (grams / 14.0 + 0.1)).abs() < 0.01, "{}", hours("standard", 10));
+        // settings from before know no surcharge, a chosen one stays
+        let old = r#"{"qualities":[{"key":"draft"},{"key":"fine","surcharge_pct":0},{"key":"eigene"}]}"#;
+        db.set_setting("shop", old).unwrap();
+        let pct: Vec<_> = db.shop_settings().qualities.iter().map(|q| q.surcharge_pct).collect();
+        assert_eq!(pct, [Some(-10.0), Some(0.0), Some(0.0)]);
     }
 
     #[test]
