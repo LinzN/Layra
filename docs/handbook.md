@@ -1238,7 +1238,7 @@ Die Erinnerung an das Angebot verschickt Layra nur zwischen 9 und 19 Uhr. Als We
 - **Arbeitszeit je Anfrage**: Zeit für Prüfen, Slicen und Verpacken, mit dem ersten Stück und der ersten Druckplatte. Alle Arbeitszeiten werden mit dem Stundensatz berechnet.
 - **Arbeitszeit fürs zweite Stück**: Ablösen, Nachbearbeiten und Kontrollieren (Standard 15 Minuten, zwei Stück kosten damit fast doppelt so viel wie eins). Bei mehr Stück geht es je Stück schneller: Das 10. zählt noch ein Drittel davon, das 100. etwa ein Zehntel.
 - **Arbeitszeit je weitere Druckplatte**: Abräumen, Reinigen und den nächsten Druck starten (Standard 5 Minuten). Wie viele Platten es werden, schätzt Layra aus der Größe des Modells und der **Max. Größe**.
-- **Höchste Stückzahl je Anfrage**: Mehr Stück kann ein Kunde im Shop nicht eingeben (Standard 1000).
+- **Höchste Stückzahl im Shop**: Mehr Stück kann ein Kunde im Shop nicht anfragen (Standard 500). In Layra selbst, also in Aufträgen und im Kalkulator, gilt diese Grenze nicht.
 - **Aufschlag je weitere Farbe**: kommt bei mehrfarbigen Anfragen einmal pro Anfrage und zusätzlicher Farbe auf den Richtpreis (Standard 0,50 €, 0 = kein Aufschlag).
 - **Mindestpreis** und **Preisspanne ±**: Der Kunde sieht den Richtpreis als Spanne, nie unter dem Mindestpreis.
 - **Max. Größe**: größtes Teil, das deine Drucker schaffen (in beliebiger Lage).

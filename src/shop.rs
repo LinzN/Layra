@@ -101,7 +101,7 @@ impl Default for ShopSettings {
             labor_minutes: 15.0,
             piece_minutes: 15.0,
             plate_minutes: 5.0,
-            max_quantity: 1000,
+            max_quantity: 500,
             min_price: 5.0,
             color_fee: 0.5,
             spread_pct: 15.0,
