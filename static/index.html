@@ -3279,7 +3279,8 @@ async function uploadOrderFiles(id, files, wantSliced = false) {
   if (r) {
     if (wantSliced) flowSel.order = 0; // on to the next step, also if this one was opened by hand
     const g = r.calc.filaments.reduce((a, f) => a + f.grams, 0);
-    toast(`${dur(r.calc.hours * 3600)}, ${grams(g)} übernommen. ${r.price_kept ? "Der Preis bleibt." : `Preis ${eur(r.price)}${r.price_old != null && Math.abs(r.price_old - r.price) > 0.004 ? ` statt ${eur(r.price_old)}` : ""}`}`);
+    if (r.positions) toast(`Druckdateien für ${r.positions} Positionen übernommen. ${r.price_kept ? "Die Preise bleiben." : "Die Preise sind neu berechnet."}`);
+    else toast(`${dur(r.calc.hours * 3600)}, ${grams(g)} übernommen. ${r.price_kept ? "Der Preis bleibt." : `Preis ${eur(r.price)}${r.price_old != null && Math.abs(r.price_old - r.price) > 0.004 ? ` statt ${eur(r.price_old)}` : ""}`}`);
   } else toast("Datei gespeichert");
   route();
 }
@@ -3308,7 +3309,7 @@ function modelLinks(o, sliced = false) {
   return `<p class="small">${files.length > 1 ? "Modelle" : "Modell"} zum Slicen: ${links}<br><span class="muted">Beim Herunterladen steht A${o.order.id % 1e5} vor dem Namen. Lass es stehen, daran erkennt Layra den Druck.</span></p>`;
 }
 function requestFacts(o) {
-  const files = o.files.filter((f) => isModel(f.name)).slice(0, 4);
+  const files = o.files.filter((f) => isModel(f.name)).slice(0, 10);
   return `<div class="ffacts">${files.map((f) => `<a href="/api/files/${f.id}/preview" target="_blank" rel="noopener" title="${esc(f.name)}"><img src="/api/files/${f.id}/preview" alt="Vorschau von ${esc(f.name)}" data-preview></a>`).join("")}
     <div style="flex:1;min-width:220px;display:grid;gap:8px">${o.positions.filter((p) => !isShipping(p.item) && !p.item.discount).map((p) => `<div><strong>${num(p.item.quantity, 0)} × ${esc(firstLine(p.item.description).replace(/^3D-Druck:\s*/, ""))}</strong>
       <div class="small muted">${esc(p.item.description.split("\n").slice(1).join(", "))}${p.item.description.includes("\n") ? " · " : ""}geschätzt ${eur(p.total)}</div></div>`).join("")}

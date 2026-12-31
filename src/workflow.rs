@@ -465,6 +465,11 @@ impl<'a> Facts<'a> {
         self.calcs.iter().any(|(id, c)| (c.edited || c.source == "druck") && self.items.iter().any(|i| i.id == *id && !is_article(i)))
     }
 
+    /// No part of the request is only estimated any more.
+    fn all_sliced(&self) -> bool {
+        self.sliced() && !self.calcs.iter().any(|(id, c)| c.source == "shop" && !c.edited && self.items.iter().any(|i| i.id == *id && !is_article(i)))
+    }
+
     /// Positions that have to be printed.
     fn to_print(&self) -> impl Iterator<Item = &Item> {
         self.items.iter().filter(|i| is_ware(i) && (i.to_print || !is_article(i) && (i.job_id.is_some() || i.description.starts_with("3D-Druck"))))
@@ -572,13 +577,15 @@ impl<'a> Facts<'a> {
 
     fn slice(&self) -> Step {
         let shop = self.o.source == "shop";
-        let hint = if shop {
+        let hint = if shop && self.to_print().count() > 1 {
+            "Slice jedes Teil und zieh die Druckdateien hierher, gern alle auf einmal. Heißen sie wie die Teile, ordnet Layra sie selbst zu und rechnet mit echter Druckzeit und echtem Verbrauch."
+        } else if shop {
             "Slice das Modell und zieh die fertige Druckdatei hierher. Layra rechnet dann mit echter Druckzeit und echtem Verbrauch."
         } else {
             "Zieh eine Druckdatei hierher oder leg die Positionen von Hand an."
         };
         let mut s = self.step("slicen", if shop { "Druckdatei einlesen" } else { "Positionen anlegen" }, hint);
-        if s.state != State::Done && (self.sliced() || !self.prints.is_empty() || (!shop && self.items.iter().any(is_ware))) {
+        if s.state != State::Done && (self.all_sliced() || !self.prints.is_empty() || (!shop && self.items.iter().any(is_ware))) {
             s.state = State::Done;
             s.hint.clear();
         }

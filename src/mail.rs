@@ -304,13 +304,20 @@ pub fn number(v: f64, digits: usize) -> String {
     }
 }
 
+/// One file of a request with what the customer chose for it.
+pub struct RequestPart {
+    pub file_name: String,
+    pub material: String,
+    pub color: String,
+    pub quality: String,
+    pub quantity: u32,
+    pub estimate: Estimate,
+}
+
 /// What the customer asked for, for the mails.
 pub struct RequestInfo<'a> {
-    pub file_name: &'a str,
-    pub material: &'a str,
-    pub color: &'a str,
-    pub quality: &'a str,
-    pub quantity: u32,
+    pub parts: &'a [RequestPart],
+    /// Of all parts together.
     pub estimate: &'a Estimate,
     /// Discount code used in the request; the price range already has it taken off.
     pub discount: Option<&'a crate::discounts::DiscountCode>,
@@ -380,6 +387,18 @@ fn time_text(hours: f64) -> String {
     }
 }
 
+/// A file of the request in the confirmation.
+fn part_text(p: &RequestPart, english: bool) -> String {
+    let file = p.file_name.replace(' ', "_"); // no part of it may look like a web address
+    let e = &p.estimate;
+    let (grams, time) = (number(e.grams, 0), time_text(e.hours));
+    if english {
+        let color = p.color.replace(crate::shop::COLOR_OPEN, "to be agreed");
+        return format!("File: {file}\nMaterial: {}, colour: {color}, quality: {}, quantity: {}\nEstimate: about {:.0} g and {time} printing time per piece", p.material, p.quality, p.quantity, e.grams);
+    }
+    format!("Datei: {file}\nMaterial: {}, Farbe: {}, Qualität: {}, Stückzahl: {}\nGeschätzt: ca. {grams} g und {time} Druckzeit pro Stück", p.material, p.color, p.quality, p.quantity)
+}
+
 /// Confirmation to the customer with the non-binding price.
 pub fn request_confirmation(c: &Company, o: &Order, r: &RequestInfo) -> (String, String) {
     let name = if c.name.is_empty() { "uns" } else { &c.name };
@@ -390,17 +409,17 @@ pub fn request_confirmation(c: &Company, o: &Order, r: &RequestInfo) -> (String,
     }
     let e = &e;
     let greeting = plain_name(&o.customer_name).map(|n| format!(" {n}")).unwrap_or_default();
-    let file = r.file_name.replace(' ', "_"); // no part of it may look like a web address
+    let files: Vec<String> = r.parts.iter().map(|p| part_text(p, o.language == "en")).collect();
+    let files = files.join("\n\n");
     let message = quoted_message(&o.message);
     let range = if (e.high - e.low).abs() < 0.01 { money(e.low) } else { format!("{} – {}", money(e.low), money(e.high)) };
     if o.language == "en" {
         let en_money = |v: f64| format!("€{v:.2}");
         let range = if (e.high - e.low).abs() < 0.01 { en_money(e.low) } else { format!("{} – {}", en_money(e.low), en_money(e.high)) };
-        let color = r.color.replace(crate::shop::COLOR_OPEN, "to be agreed");
         let subject = format!("Your request {} at {}", crate::orders::order_number(o.id), if c.name.is_empty() { "our shop" } else { &c.name });
         let mut body = format!(
-            "Hello{},\n\nthank you for your request! We received it as number {}.\n\nFile: {}\nMaterial: {}, colour: {}, quality: {}, quantity: {}\nEstimate: about {:.0} g and {} printing time per piece\n\nEstimated price: {} (non-binding, total, plus {}shipping)\n",
-            greeting, crate::orders::order_number(o.id), file, r.material, color, r.quality, r.quantity, e.grams, time_text(e.hours), range, e.shipping.map(|v| en_money(v) + " ").unwrap_or_default()
+            "Hello{},\n\nthank you for your request! We received it as number {}.\n\n{}\n\nEstimated price: {} (non-binding, total, plus {}shipping)\n",
+            greeting, crate::orders::order_number(o.id), files, range, e.shipping.map(|v| en_money(v) + " ").unwrap_or_default()
         );
         if let Some(d) = r.discount {
             body += &format!("Discount code {} ({}) is already deducted.\n", d.code, d.short().replace(',', "."));
@@ -423,8 +442,8 @@ pub fn request_confirmation(c: &Company, o: &Order, r: &RequestInfo) -> (String,
     }
     let subject = format!("Deine Anfrage {} bei {}", crate::orders::order_number(o.id), name);
     let mut body = format!(
-        "Hallo{},\n\nvielen Dank für deine Anfrage! Wir haben sie unter der Nummer {} erhalten.\n\nDatei: {}\nMaterial: {}, Farbe: {}, Qualität: {}, Stückzahl: {}\nGeschätzt: ca. {} g und {} Druckzeit pro Stück\n\nVoraussichtlicher Preis: {} (unverbindlich, gesamt, zzgl. {}Versand)\n",
-        greeting, crate::orders::order_number(o.id), file, r.material, r.color, r.quality, r.quantity, number(e.grams, 0), time_text(e.hours), range, e.shipping.map(|v| money(v) + " ").unwrap_or_default()
+        "Hallo{},\n\nvielen Dank für deine Anfrage! Wir haben sie unter der Nummer {} erhalten.\n\n{}\n\nVoraussichtlicher Preis: {} (unverbindlich, gesamt, zzgl. {}Versand)\n",
+        greeting, crate::orders::order_number(o.id), files, range, e.shipping.map(|v| money(v) + " ").unwrap_or_default()
     );
     if let Some(d) = r.discount {
         body += &format!("Rabattcode {} ({}) ist bereits abgezogen.\n", d.code, d.short());
@@ -450,28 +469,39 @@ pub fn request_confirmation(c: &Company, o: &Order, r: &RequestInfo) -> (String,
 /// `link`: page of the order in Layra, may be empty.
 pub fn request_notification(o: &Order, r: &RequestInfo, link: &str) -> (String, String) {
     let e = r.estimate;
-    let subject = format!("Neue Anfrage {}: {} ({})", crate::orders::order_number(o.id), r.file_name, o.customer_name);
+    let number_of = crate::orders::order_number(o.id);
+    let first = r.parts.first().map_or("", |p| p.file_name.as_str());
+    let more = if r.parts.len() > 1 { format!(" und {} weitere", r.parts.len() - 1) } else { String::new() };
+    let subject = format!("Neue Anfrage {number_of}: {first}{more} ({})", o.customer_name);
+    let files: Vec<String> = r
+        .parts
+        .iter()
+        .map(|p| {
+            format!(
+                "Datei: {}\nMaterial: {}, Farbe: {}, Qualität: {}, Stückzahl: {}\nSchätzung: {} g, {} pro Stück{}{}",
+                p.file_name,
+                p.material,
+                p.color,
+                p.quality,
+                p.quantity,
+                number(p.estimate.grams, 0),
+                time_text(p.estimate.hours),
+                if p.estimate.fits { "" } else { "\nACHTUNG: passt nicht in den Bauraum" },
+                if p.estimate.available { "" } else { "\nACHTUNG: Filament nicht ausreichend auf Lager" },
+            )
+        })
+        .collect();
     let body = format!(
-        "Neue Anfrage aus dem Shop\n\nAuftrag: {}\nKunde: {} <{}>\n{}\n\nDatei: {}\nMaterial: {}, Farbe: {}, Qualität: {}, Stückzahl: {}\nSchätzung: {} g, {} pro Stück, Richtpreis {} ({} – {}){}{}{}\n\nNachricht:\n{}\n\nIn Layra unter Aufträge › {} prüfen, slicen, Preis anpassen und das Angebot schicken.\n{}",
-        crate::orders::order_number(o.id),
+        "Neue Anfrage aus dem Shop\n\nAuftrag: {number_of}\nKunde: {} <{}>\n{}\n\n{}\n\nRichtpreis: {} ({} – {}){}\n\nNachricht:\n{}\n\nIn Layra unter Aufträge › {number_of} prüfen, slicen, Preis anpassen und das Angebot schicken.\n{}",
         o.customer_name,
         o.customer_email,
         o.customer_address,
-        r.file_name,
-        r.material,
-        r.color,
-        r.quality,
-        r.quantity,
-        number(e.grams, 0),
-        time_text(e.hours),
+        files.join("\n\n"),
         money(e.price),
         money(e.low),
         money(e.high),
-        if e.fits { "" } else { "\nACHTUNG: passt nicht in den Bauraum" },
-        if e.available { "" } else { "\nACHTUNG: Filament nicht ausreichend auf Lager" },
         r.discount.map(|d| format!("\nRabattcode: {} ({})", d.code, d.short())).unwrap_or_default(),
         if o.message.trim().is_empty() { "–" } else { o.message.trim() },
-        crate::orders::order_number(o.id),
         if link.is_empty() { String::new() } else { format!("{link}\n") }
     );
     (subject, body)
@@ -877,12 +907,10 @@ mod message_tests {
             note: String::new(),
         };
         let estimate = Estimate { hours: 0.07, low: 11.0, high: 16.0, shipping: Some(5.19), fits: true, ..Default::default() };
+        let part = |file: &str| RequestPart { file_name: file.into(), material: "PLA".into(), color: crate::shop::COLOR_OPEN.into(), quality: "Fein".into(), quantity: 1, estimate: estimate.clone() };
+        let parts = [part("a.3mf"), part("b c.stl")];
         let info = RequestInfo {
-            file_name: "a.3mf",
-            material: "PLA",
-            color: crate::shop::COLOR_OPEN,
-            quality: "Fein",
-            quantity: 1,
+            parts: &parts,
             estimate: &estimate,
             discount: None,
             status_url: crate::shop::ShopSettings { url: "https://www.shop.example/".into(), ..Default::default() }.status_url("A-7"),
@@ -898,6 +926,7 @@ mod message_tests {
         let en = mail("Gold letters", "en");
         assert!(de.contains(&format!("zzgl. {} Versand)", money(5.19))) && en.contains("plus €5.19 shipping)"), "{de} {en}");
         assert!(en.contains("\nYour message to us:\n> Gold letters\n\nThe price is") && en.contains("colour: to be agreed"), "{en}");
+        assert!(de.contains("Datei: a.3mf\nMaterial") && de.contains("pro Stück\n\nDatei: b_c.stl\n") && en.contains("per piece\n\nFile: b_c.stl\n"), "{de} {en}");
         assert!(!mail("", "de").contains("Deine Nachricht"));
         assert!(de.contains("bei eBay.\n\nWie weit deine Anfrage ist, siehst du jederzeit hier: https://www.shop.example/status.php?nr=A-7\n\nViele Grüße"), "{de}");
         assert!(en.contains("at any time: https://www.shop.example/status.php?nr=A-7\n\nBest regards"), "{en}");

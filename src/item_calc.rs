@@ -58,6 +58,9 @@ pub struct ItemCalc {
     pub shipping: f64,
     /// true: every piece is one sale (calculator), false: the position is one sale (shop request).
     pub per_piece_sale: bool,
+    /// Sold together with other positions: what those before it and the shipping cost. They already
+    /// carry the fixed fee and the fee on the shipping. 0 = sold alone or the first one.
+    pub before: f64,
     /// What the values are based on, e.g. "Qualität Standard, 14 g/h geschätzt".
     pub note: String,
     /// The values were replaced by hand or from a sliced file.
@@ -93,6 +96,7 @@ impl Default for ItemCalc {
             channel: "ebay".into(),
             shipping: 0.0,
             per_piece_sale: true,
+            before: 0.0,
             note: String::new(),
             edited: false,
             files: Vec::new(),
@@ -242,6 +246,10 @@ pub fn compute(db: &Db, c: &ItemCalc) -> ItemCalcResult {
         Some(f) if net > 0.0 && c.per_piece_sale => {
             let p = f.gross_up(net / qty as f64, shipping);
             (p * qty as f64, f.fee(p + shipping) * qty as f64)
+        }
+        Some(f) if net > 0.0 && c.before > 0.0 => {
+            let p = f.add_up(net, c.before);
+            (p, f.fee(c.before + p) - f.fee(c.before))
         }
         Some(f) if net > 0.0 => {
             let p = f.gross_up(net, shipping);

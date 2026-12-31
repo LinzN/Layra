@@ -169,9 +169,9 @@ pub async fn run(db: std::sync::Arc<Db>) {
     }
 }
 
-/// Tells the owner about a request from the shop, with the customer's file (name, type, data).
-/// If the mail server refuses the mail with the file, it goes out without it.
-pub async fn send_request(db: &Db, o: &Order, info: &RequestInfo<'_>, file: Option<(String, String, Vec<u8>)>) {
+/// Tells the owner about a request from the shop, with the customer's files (name, type, data).
+/// If the mail server refuses the mail with the files, it goes out without them.
+pub async fn send_request(db: &Db, o: &Order, info: &RequestInfo<'_>, files: Vec<(String, String, Vec<u8>)>) {
     let (subject, body) = crate::mail::request_notification(o, info, &db.mail_settings().page(&format!("#order-{}", o.id)));
     let mail = |attachments: Vec<Attachment>, body: String| Mail {
         to: db.mail_settings().owner_email_or_from(),
@@ -182,18 +182,18 @@ pub async fn send_request(db: &Db, o: &Order, info: &RequestInfo<'_>, file: Opti
         to_customer: false,
         answers: None,
     };
-    let without_file = format!("{body}\nDie 3D-Datei war zu groß für die Mail oder wurde vom Mailserver abgelehnt. Du findest sie in Layra beim Auftrag.\n");
-    let first = match file {
-        Some((_, _, data)) if data.len() > ATTACHMENT_MAX => mail(Vec::new(), without_file),
-        Some((name, content_type, data)) => {
-            let name = crate::workflow::tagged_name(o.id, &name);
-            let m = mail(vec![Attachment { name, content_type, data }], body);
-            if crate::mail::send_logged(db, Some(o.id), KIND, m).await.is_ok() {
+    let which = if files.len() > 1 { "Die 3D-Dateien waren zu groß für die Mail oder wurden" } else { "Die 3D-Datei war zu groß für die Mail oder wurde" };
+    let without_file = format!("{body}\n{which} vom Mailserver abgelehnt. Du findest sie in Layra beim Auftrag.\n");
+    let first = if files.is_empty() {
+        mail(Vec::new(), body)
+    } else {
+        if files.iter().map(|f| f.2.len()).sum::<usize>() <= ATTACHMENT_MAX {
+            let attached = files.into_iter().map(|(name, content_type, data)| Attachment { name: crate::workflow::tagged_name(o.id, &name), content_type, data }).collect();
+            if crate::mail::send_logged(db, Some(o.id), KIND, mail(attached, body)).await.is_ok() {
                 return;
             }
-            mail(Vec::new(), without_file)
         }
-        None => mail(Vec::new(), body),
+        mail(Vec::new(), without_file)
     };
     let _ = crate::mail::send_logged(db, Some(o.id), KIND, first).await;
 }
@@ -280,8 +280,9 @@ mod tests {
         let id = db.create_request(&input, "shop", "", "", "de").unwrap();
         let o = db.order(id).unwrap().unwrap();
         let estimate = crate::shop::Estimate { fits: true, available: true, ..Default::default() };
-        let info = RequestInfo { file_name: "a.stl", material: "PLA", color: "Rot", quality: "Fein", quantity: 1, estimate: &estimate, discount: None, status_url: None };
-        let file = |n: usize| Some(("a.stl".to_string(), "model/stl".to_string(), vec![0u8; n]));
+        let part = crate::mail::RequestPart { file_name: "a.stl".into(), material: "PLA".into(), color: "Rot".into(), quality: "Fein".into(), quantity: 1, estimate: estimate.clone() };
+        let info = RequestInfo { parts: &[part], estimate: &estimate, discount: None, status_url: None };
+        let file = |n: usize| vec![("a.stl".to_string(), "model/stl".to_string(), vec![0u8; n])];
         send_request(&db, &o, &info, file(10)).await;
         assert!(rx.recv().await.unwrap().contains("model/stl"));
         send_request(&db, &o, &info, file(ATTACHMENT_MAX + 1)).await;

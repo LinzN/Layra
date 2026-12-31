@@ -137,10 +137,18 @@ impl Load {
         }
     }
 
-    /// One position whose weight and size are known (shop request).
+    /// One position whose weight and size are known.
+    #[cfg(test)]
     pub fn of(grams: f64, mm: [f64; 3], count: u32) -> Self {
+        Self::of_all([(grams, mm, count)])
+    }
+
+    /// Positions whose weight and size are known (shop request).
+    pub fn of_all(positions: impl IntoIterator<Item = (f64, [f64; 3], u32)>) -> Self {
         let mut l = Self::nothing();
-        l.add(Some(grams), whole(mm, count));
+        for (grams, mm, count) in positions {
+            l.add(Some(grams), whole(mm, count));
+        }
         l
     }
 }
@@ -180,8 +188,61 @@ fn blocks(g: &Goods) -> Vec<Size> {
     out
 }
 
-/// Smallest parcel within `max`, None if the goods do not fit. Different pieces lie on top of
-/// each other, each kind as a block of its own.
+/// Shapes of a block that are kept while different pieces are put together.
+const SHAPES: usize = 16;
+
+/// The most compact and the flattest of the shapes, without those that are bigger than another one
+/// on every side.
+fn best_shapes(mut all: Vec<Size>) -> Vec<Size> {
+    all.sort_by(|a, b| surface(a).total_cmp(&surface(b)));
+    all.dedup();
+    let mut out: Vec<Size> = Vec::new();
+    for flat in [false, true] {
+        if flat {
+            all.sort_by(|a, b| a[2].total_cmp(&b[2]).then(surface(a).total_cmp(&surface(b))));
+        }
+        let mut left = SHAPES;
+        for s in &all {
+            if left == 0 {
+                break;
+            }
+            if !out.iter().any(|o| (0..3).all(|i| o[i] <= s[i] + 1e-9)) {
+                out.push(*s);
+                left -= 1;
+            }
+        }
+    }
+    out
+}
+
+/// Every way to lay a block next to or on top of another one.
+fn joined(a: &Size, b: &Size) -> impl Iterator<Item = Size> {
+    let (a, b) = (*a, *b);
+    const TURNS: [[usize; 3]; 6] = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+    TURNS.into_iter().flat_map(move |t| {
+        (0..3).map(move |side| {
+            let b = t.map(|i| b[i]);
+            sorted([0, 1, 2].map(|i| if i == side { a[i] + BETWEEN + b[i] } else { a[i].max(b[i]) }))
+        })
+    })
+}
+
+/// Different pieces next to and on top of each other: the two smallest blocks become one, until a
+/// single one is left. None if it gets too big.
+fn arrange(kinds: &[Vec<Size>], inside: impl Fn(&Size) -> bool) -> Option<Size> {
+    let shapes = |all: Vec<Size>| Some(best_shapes(all.into_iter().filter(|b| inside(b)).collect())).filter(|l| !l.is_empty());
+    let mut left: Vec<Vec<Size>> = kinds.iter().map(|k| shapes(k.clone())).collect::<Option<_>>()?;
+    let volume = |k: &Vec<Size>| k.iter().map(|s| s.iter().product::<f64>()).fold(f64::MAX, f64::min);
+    while left.len() > 1 {
+        left.sort_by(|a, b| volume(b).total_cmp(&volume(a)));
+        let (a, b) = (left.pop()?, left.pop()?);
+        left.push(shapes(a.iter().flat_map(|a| b.iter().flat_map(move |b| joined(a, b))).collect())?);
+    }
+    left.pop()?.into_iter().min_by(|a, b| surface(a).total_cmp(&surface(b)))
+}
+
+/// Smallest parcel within `max`, None if the goods do not fit. Each kind of piece is a block of
+/// its own.
 fn pack(kinds: &[Vec<Size>], max: Option<Size>) -> Option<Size> {
     let inside = |b: &Size| max.is_none_or(|m| (0..3).all(|i| b[i] + AROUND[i] <= m[i]));
     let stacked = |flat: bool| {
@@ -192,10 +253,12 @@ fn pack(kinds: &[Vec<Size>], max: Option<Size>) -> Option<Size> {
             all = [all[0].max(b[0]), all[1].max(b[1]), all[2] + b[2]];
         }
         let all = sorted(all);
-        inside(&all).then(|| [0, 1, 2].map(|i| all[i] + AROUND[i]))
+        inside(&all).then_some(all)
     };
-    // compact or flat blocks, whatever makes the smaller parcel
-    [stacked(false), stacked(true)].into_iter().flatten().min_by(|a, b| surface(a).total_cmp(&surface(b)))
+    // compact or flat blocks, all on top of each other or side by side, whatever makes the smaller parcel
+    let mixed = if kinds.len() > 1 { arrange(kinds, inside) } else { None };
+    let best = [stacked(false), stacked(true), mixed].into_iter().flatten().min_by(|a, b| surface(a).total_cmp(&surface(b)))?;
+    Some([0, 1, 2].map(|i| best[i] + AROUND[i]))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -474,7 +537,12 @@ mod tests {
         assert_eq!(outer([310.0, 160.0, 80.0], 2, Some([60.0, 30.0, 15.0])), None, "half of it is not enough");
         // different things in one parcel
         let two = [blocks(&Goods { mm: [200.0, 100.0, 50.0], count: 1 }), blocks(&Goods { mm: [50.0, 50.0, 30.0], count: 2 })];
-        assert_eq!(pack(&two, None).map(|s| s.map(f64::round)), Some([23.0, 13.0, 10.0]));
+        assert_eq!(pack(&two, None).map(|s| s.map(f64::round)), Some([26.0, 13.0, 7.0]), "side by side");
+        // ten different flat things lie side by side: one over the other would be 21 cm high
+        let ten: Vec<_> = (0..10).map(|i| blocks(&Goods { mm: [50.0 + i as f64, 40.0, 20.0], count: 1 })).collect();
+        let s = pack(&ten, Some([35.0, 25.0, 5.0])).unwrap();
+        assert!(s[2] <= 5.0, "{s:?}");
+        assert_eq!(pack(&ten, Some([25.0, 15.0, 5.0])), None, "too small for all of them");
         // many small ones are quick
         assert!(outer([20.0, 20.0, 20.0], 10_000, Some([120.0, 60.0, 60.0])).is_some());
         assert!(outer([40.0, 40.0, 40.0], 10_000, Some([120.0, 60.0, 60.0])).is_none());

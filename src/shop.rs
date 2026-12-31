@@ -248,6 +248,9 @@ pub const MAX_FILAMENTS: usize = 4;
 /// Most pieces of a part in one request.
 pub const MAX_QUANTITY: u32 = 10_000;
 
+/// Most files in one request.
+pub const MAX_ITEMS: usize = 10;
+
 /// Geometry and choice of a part.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -302,6 +305,26 @@ pub struct SaleFees {
     pub shipping: f64,
 }
 
+/// Where a file stands in a request with several. The work per request, the lowest price, the fixed
+/// fee and the fee on the shipping count once, with the first one.
+#[derive(Clone, Copy, Debug)]
+struct Place {
+    first: bool,
+    min_price: f64,
+    /// What the files before it and the shipping cost.
+    before: f64,
+}
+
+/// Everything in one request.
+#[derive(Clone, Debug, Default)]
+pub struct Estimates {
+    /// One for each file, in their order.
+    pub items: Vec<Estimate>,
+    /// The whole request: `price`, `low`, `high`, `shipping`, `fits`, `available` and `fee`. The other
+    /// values are only those of a piece if there is a single file.
+    pub total: Estimate,
+}
+
 fn floor_half(v: f64) -> f64 {
     (v * 2.0).floor() / 2.0
 }
@@ -333,6 +356,74 @@ fn piece_work(minutes: f64, quantity: u32) -> f64 {
     (1..quantity).map(|n| minutes.max(0.0) / (n as f64).sqrt()).sum::<f64>().round()
 }
 
+/// Low and high end of the price shown to the customer.
+fn price_range(price: f64, shop: &ShopSettings) -> (f64, f64) {
+    let spread = shop.spread_pct.clamp(0.0, 90.0) / 100.0;
+    let low = floor_half(price * (1.0 - spread)).max(shop.min_price.min(price));
+    (low, ceil_half(price * (1.0 + spread)).max(low))
+}
+
+/// What the estimate of one file needs: the shop settings with the speed of its material and what
+/// its material takes.
+pub struct Basis {
+    pub shop: ShopSettings,
+    pub learned: crate::power_stats::Guess,
+}
+
+/// Several files in one request and one parcel. `basis` has one entry for each file.
+pub fn estimate_all(
+    items: &[EstimateRequest],
+    basis: &[Basis],
+    spools: &[Spool],
+    materials: &[Material],
+    settings: &calc::Settings,
+    fees: Option<SaleFees>,
+) -> Result<Estimates, String> {
+    let (Some(first), false) = (basis.first(), items.is_empty() || items.len() != basis.len()) else {
+        return Err("Keine Datei in der Anfrage".into());
+    };
+    let get = |i: usize, fees, place| {
+        let b = &basis[i];
+        let e = estimate_at(&items[i], spools, materials, &b.shop, settings, &b.learned, fees, place);
+        e.map_err(|e| if items.len() > 1 { format!("Datei {}: {e}", i + 1) } else { e })
+    };
+    // the others count for the lowest price, too
+    let mut others = 0.0;
+    for i in 1..items.len() {
+        others += get(i, None, Place { first: false, min_price: 0.0, before: 0.0 })?.price;
+    }
+    let min_price = (first.shop.min_price - others).max(0.0);
+    let mut all = Estimates::default();
+    let mut before = 0.0;
+    for i in 0..items.len() {
+        let place = if i == 0 { Place { first: true, min_price, before } } else { Place { first: false, min_price: 0.0, before } };
+        let e = get(i, fees, place)?;
+        if i == 0 {
+            before = fees.map_or(0.0, |f| f.shipping);
+        }
+        before += e.price;
+        all.items.push(e);
+    }
+    all.total = all.items[0].clone();
+    if items.len() > 1 {
+        let sum = |f: fn(&Estimate) -> f64| round2(all.items.iter().map(f).sum());
+        let price = sum(|e| e.price);
+        let (low, high) = price_range(price, &first.shop);
+        all.total = Estimate {
+            price,
+            price_per_piece: price,
+            low,
+            high,
+            fee: sum(|e| e.fee),
+            fits: all.items.iter().all(|e| e.fits),
+            available: all.items.iter().all(|e| e.available),
+            ..Default::default()
+        };
+    }
+    Ok(all)
+}
+
+#[cfg(test)]
 pub fn estimate(
     r: &EstimateRequest,
     spools: &[Spool],
@@ -341,6 +432,21 @@ pub fn estimate(
     settings: &calc::Settings,
     learned: &crate::power_stats::Guess,
     fees: Option<SaleFees>,
+) -> Result<Estimate, String> {
+    let place = Place { first: true, min_price: shop.min_price, before: 0.0 };
+    estimate_at(r, spools, materials, shop, settings, learned, fees, place)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn estimate_at(
+    r: &EstimateRequest,
+    spools: &[Spool],
+    materials: &[Material],
+    shop: &ShopSettings,
+    settings: &calc::Settings,
+    learned: &crate::power_stats::Guess,
+    fees: Option<SaleFees>,
+    place: Place,
 ) -> Result<Estimate, String> {
     if !(r.volume_mm3.is_finite() && r.volume_mm3 > 0.0) {
         return Err("Das Modell hat kein Volumen".into());
@@ -387,7 +493,9 @@ pub fn estimate(
     // how much of each color a multicolor print needs is not known, but every color must be there
     let every_color = wanted.iter().all(|c| spools.iter().filter(same).any(|s| is_color(s, c) && s.remaining_g() > 0.0));
 
-    let labor_minutes = shop.labor_minutes + piece_work(shop.piece_minutes, qty) + shop.plate_minutes.max(0.0) * (plates - 1) as f64;
+    // the first piece of a further file takes as long as the second one of the same
+    let start = if place.first { shop.labor_minutes } else { shop.piece_minutes.max(0.0) };
+    let labor_minutes = start + piece_work(shop.piece_minutes, qty) + shop.plate_minutes.max(0.0) * (plates - 1) as f64;
     let calc = calc::calculate(
         &CalcRequest {
             hours: total_hours.floor(),
@@ -411,15 +519,14 @@ pub fn estimate(
     used.dedup_by(|a, b| !a.is_empty() && a == b);
     let color_fee = shop.color_fee.max(0.0) * used.len().min(MAX_FILAMENTS).saturating_sub(1) as f64;
     let quality_pct = quality.surcharge_pct.unwrap_or(0.0);
-    let net = crate::item_calc::with_quality(calc.price, quality_pct, shop.min_price) + color_fee;
+    let net = crate::item_calc::with_quality(calc.price, quality_pct, place.min_price) + color_fee;
     // the eBay fees go on top, so the margin stays (the listing later takes this price as it is)
     let price = match fees {
-        Some(f) => f.fees.gross_up(net, f.shipping),
+        Some(f) if place.first => f.fees.gross_up(net, f.shipping),
+        Some(f) => f.fees.add_up(net, place.before),
         None => net,
     };
-    let spread = shop.spread_pct.clamp(0.0, 90.0) / 100.0;
-    let low = floor_half(price * (1.0 - spread)).max(shop.min_price.min(price));
-    let high = ceil_half(price * (1.0 + spread)).max(low);
+    let (low, high) = price_range(price, shop);
 
     let mut size = r.size_mm;
     let mut max = shop.max_size_mm;
@@ -440,7 +547,11 @@ pub fn estimate(
         fits,
         available: every_color && in_stock > 0.0 && in_stock >= grams * qty as f64,
         binding: false,
-        fee: round2(fees.map(|f| f.fees.fee(price + f.shipping)).unwrap_or(0.0)),
+        fee: round2(match fees {
+            Some(f) if place.first => f.fees.fee(price + f.shipping),
+            Some(f) => f.fees.fee(place.before + price) - f.fees.fee(place.before),
+            None => 0.0,
+        }),
         calc: Some(crate::item_calc::ItemCalc {
             source: "shop".into(),
             hours: total_hours,
@@ -460,18 +571,20 @@ pub fn estimate(
             material: material.name.clone(),
             color_fee,
             quality_pct,
-            min_price: shop.min_price,
+            min_price: place.min_price,
             channel: if fees.is_some() { "ebay".into() } else { "direkt".into() },
-            shipping: fees.map(|f| f.shipping).unwrap_or(0.0),
+            shipping: fees.filter(|_| place.first).map(|f| f.shipping).unwrap_or(0.0),
+            before: place.before,
             per_piece_sale: false,
             size_mm: r.size_mm,
             note: format!(
-                "Geschätzt aus dem Modell: Qualität {} ({} mm), {} g/h Durchsatz, {:.0} % Füllung, {plates} {}",
+                "Geschätzt aus dem Modell: Qualität {} ({} mm), {} g/h Durchsatz, {:.0} % Füllung, {plates} {}{}",
                 quality.name,
                 format!("{:.2}", quality.layer_mm).replace('.', ","),
                 format!("{:.1}", quality.speed_g_h).replace('.', ","),
                 quality.infill_pct,
-                if plates == 1 { "Druckplatte" } else { "Druckplatten" }
+                if plates == 1 { "Druckplatte" } else { "Druckplatten" },
+                if place.first { "" } else { ". Arbeitszeit je Anfrage, feste Gebühr und Versand stehen bei der ersten Position" }
             ),
             ..Default::default()
         }),
@@ -578,6 +691,37 @@ mod tests {
         assert!(get(500, &shop).price > get(500, &old).price + 200.0);
         assert_eq!(plates([300.0, 300.0, 5.0], shop.max_size_mm, 3), 3, "too big: one per plate");
         assert!(db.save_shop_settings(&ShopSettings { max_quantity: 0, ..shop.clone() }).is_err());
+    }
+
+    #[test]
+    fn several_files_make_one_sale() {
+        let db = Db::open_memory();
+        let (mats, shop, settings) = (db.materials().unwrap(), db.shop_settings(), db.settings());
+        let part = |volume, quantity| EstimateRequest { volume_mm3: volume, area_mm2: volume, size_mm: [30.0, 15.0, 20.0], material: "PLA".into(), quality: "standard".into(), quantity, ..Default::default() };
+        let fees = SaleFees { fees: db.ebay_settings().channel_fees(), shipping: 5.19 };
+        let of = |shop: &ShopSettings, items: &[EstimateRequest]| {
+            let basis: Vec<_> = items.iter().map(|_| Basis { shop: shop.clone(), learned: Default::default() }).collect();
+            estimate_all(items, &basis, &[], &mats, &settings, Some(fees)).unwrap()
+        };
+        let get = |items: &[EstimateRequest]| of(&shop, items);
+        let (one, two) = (get(&[part(2000.0, 1)]), get(&[part(2000.0, 1), part(2000.0, 1)]));
+        assert_eq!(one.total.price, one.items[0].price);
+        // a second file costs about as much as a second piece, less than a request of its own
+        let same = get(&[part(2000.0, 2)]).total.price;
+        assert!((two.total.price - same).abs() < 1.0 && two.total.price < 2.0 * one.total.price, "{} {same}", two.total.price);
+        // the fees are those of the whole sale
+        let all = get(&[part(30_000.0, 1), part(2000.0, 3), part(9000.0, 5)]);
+        assert!((all.total.fee - fees.fees.fee(all.total.price + 5.19)).abs() < 0.03, "{} {}", all.total.fee, all.total.price);
+        assert!(all.total.low < all.total.price && all.total.price < all.total.high);
+        // the order calculates the same
+        for e in &all.items {
+            assert!((crate::item_calc::compute(&db, e.calc.as_ref().unwrap()).price - e.price).abs() < 0.06);
+        }
+        // the lowest price counts for the request, not for each file
+        let cheap = ShopSettings { min_price: 30.0, labor_minutes: 0.0, piece_minutes: 0.0, ..shop.clone() };
+        let (a, b) = (of(&cheap, &[part(2000.0, 1)]).total.price, of(&cheap, &[part(2000.0, 1), part(2000.0, 1)]).total.price);
+        assert!((a - b).abs() < 0.15, "{a} {b}");
+        assert!(estimate_all(&[], &[], &[], &mats, &settings, None).is_err());
     }
 
     #[test]

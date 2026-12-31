@@ -38,6 +38,8 @@ const ICON_MASKABLE: &[u8] = include_bytes!("../static/app/icon-maskable-512.png
 const HANDBOOK: &str = include_str!("../docs/handbook.md");
 /// Largest upload (3D files).
 const UPLOAD_LIMIT: usize = 64 * 1024 * 1024;
+/// All files of a shop request together.
+const REQUEST_LIMIT: usize = 128 * 1024 * 1024;
 /// Largest backup ZIP that can be uploaded for a restore.
 const RESTORE_LIMIT: usize = 2048 * 1024 * 1024;
 
@@ -212,7 +214,7 @@ pub fn router(state: AppState) -> Router {
         .route("/shop/estimate", post(shop_estimate))
         .route("/shop/discount", post(shop_discount))
         .route("/shop/ebay-deletion", get(ebay_deletion_check).post(ebay_deletion_notice).layer(DefaultBodyLimit::max(64 * 1024)))
-        .route("/shop/requests", post(shop_request).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
+        .route("/shop/requests", post(shop_request).layer(DefaultBodyLimit::max(REQUEST_LIMIT)))
         .route("/shop/requests/{number}", get(shop_request_status))
         .route("/shop/preview", post(shop_preview).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
         .route("/shop-settings", get(get_shop_settings).put(put_shop_settings))
@@ -1774,6 +1776,29 @@ async fn sliced_files(db: &Arc<Db>, order_id: i64, ids: &[i64]) -> Result<Vec<(S
     Ok(out)
 }
 
+/// Files dropped on an order in one go: each goes to the position with its name if there are several
+/// and every file has one, else all of them are for the same position.
+async fn take_slices(db: &Arc<Db>, order_id: i64, files: &[(String, crate::slicer::Sliced)]) -> Result<Value, ApiError> {
+    let items = db.items(order_id)?;
+    let mut groups: Vec<(i64, Vec<(String, crate::slicer::Sliced)>)> = Vec::new();
+    for f in files {
+        let Some(id) = crate::workflow::item_for_file(&items, &f.0) else { return take_slice(db, order_id, files, None, None).await };
+        match groups.iter_mut().find(|g| g.0 == id) {
+            Some(g) => g.1.push(f.clone()),
+            None => groups.push((id, vec![f.clone()])),
+        }
+    }
+    if groups.len() < 2 {
+        return take_slice(db, order_id, files, None, None).await;
+    }
+    let mut last = Value::Null;
+    for (id, files) in &groups {
+        last = take_slice(db, order_id, files, Some(*id), None).await?;
+    }
+    last["positions"] = json!(groups.len());
+    Ok(last)
+}
+
 /// The price changes only while no quote is out. Several positions the files could be for come
 /// back as `choose`; an order without a position gets one.
 async fn take_slice(
@@ -1968,12 +1993,15 @@ async fn rebuild_calc(db: &Db, order_id: i64, item: &crate::orders::Item) -> Opt
         .collect();
     let shop = db.shop_settings();
     let quality = shop.qualities.iter().find(|q| q.name.eq_ignore_ascii_case(quality_name) || q.key.eq_ignore_ascii_case(quality_name))?;
-    let (file, data) = db
+    let models: Vec<_> = db
         .files(order_id)
         .ok()?
         .into_iter()
         .filter(|f| crate::preview::is_model(&f.name))
-        .find_map(|f| db.file(f.id).ok().flatten())?;
+        .collect();
+    let name = item.description.lines().next().unwrap_or("").trim_start_matches("3D-Druck:").trim();
+    let own = models.iter().find(|f| print_name(&f.name) == name).or(models.first())?;
+    let (file, data) = db.file(own.id).ok().flatten()?;
     let m = crate::preview::measure_async(file.name.clone(), data).await.ok()?;
     let req = crate::shop::EstimateRequest {
         volume_mm3: m.volume_mm3,
@@ -3509,33 +3537,65 @@ async fn shop_options(State(st): State<AppState>) -> ApiResult<Value> {
         "max_size_mm": shop.max_size_mm,
         "min_price": shop.min_price,
         "max_quantity": shop.max_quantity,
+        "max_items": crate::shop::MAX_ITEMS,
         "currency": "EUR",
         "small_business": st.db.company().small_business,
     })))
 }
 
 /// What a shop request puts into the parcel.
-fn request_load(r: &crate::shop::EstimateRequest, e: &crate::shop::Estimate) -> crate::parcel::Load {
-    let pieces = r.quantity.max(1);
-    crate::parcel::Load::of(e.grams * pieces as f64, r.size_mm, pieces)
+fn request_load(items: &[crate::shop::EstimateRequest], estimates: &[crate::shop::Estimate]) -> crate::parcel::Load {
+    let pieces = |r: &crate::shop::EstimateRequest| r.quantity.max(1);
+    crate::parcel::Load::of_all(items.iter().zip(estimates).map(|(r, e)| (e.grams * pieces(r) as f64, r.size_mm, pieces(r))))
+}
+
+/// Price of a shop request with one or more files, sold together and sent in one parcel.
+fn run_estimates(db: &Db, items: &[crate::shop::EstimateRequest]) -> Result<crate::shop::Estimates, String> {
+    if items.len() > crate::shop::MAX_ITEMS {
+        return Err(format!("Höchstens {} Dateien", crate::shop::MAX_ITEMS));
+    }
+    let (shop, prints) = (db.shop_settings(), crate::throughput::prints(db));
+    let basis: Vec<_> = items
+        .iter()
+        .map(|r| crate::shop::Basis {
+            // print time with the throughput learned from finished prints, where the quality follows it
+            shop: crate::throughput::apply(&shop, &prints, &r.material),
+            learned: crate::power_stats::guess(db, None, Some(&r.material), None),
+        })
+        .collect();
+    let (spools, materials, settings) = (db.shop_spools()?, db.materials()?, db.settings());
+    let estimate = |fees| crate::shop::estimate_all(items, &basis, &spools, &materials, &settings, fees);
+    // every request is sold on eBay (Niklas, 2026-12-25), which takes its fees from the shipping,
+    // too: the cheapest method for this size and weight
+    let load = request_load(items, &estimate(None)?.items);
+    let shipping = db.method_for(&load).map_or(0.0, |m| m.price);
+    let mut all = estimate(Some(crate::shop::SaleFees { fees: db.ebay_settings().channel_fees(), shipping }))?;
+    all.total.shipping = db.shipping_price(&load);
+    Ok(all)
 }
 
 fn run_estimate(db: &Db, r: &crate::shop::EstimateRequest) -> Result<crate::shop::Estimate, String> {
-    let learned = crate::power_stats::guess(db, None, Some(&r.material), None);
-    // print time with the throughput learned from finished prints, where the quality follows it
-    let shop = crate::throughput::apply(&db.shop_settings(), &crate::throughput::prints(db), &r.material);
-    let (spools, materials, settings) = (db.shop_spools()?, db.materials()?, db.settings());
-    let estimate = |fees| crate::shop::estimate(r, &spools, &materials, &shop, &settings, &learned, fees);
-    // every request is sold on eBay (Niklas, 2026-12-25), which takes its fees from the shipping,
-    // too: the cheapest method for this size and weight
-    let load = request_load(r, &estimate(None)?);
-    let shipping = db.method_for(&load).map_or(0.0, |m| m.price);
-    let e = estimate(Some(crate::shop::SaleFees { fees: db.ebay_settings().channel_fees(), shipping }))?;
-    Ok(crate::shop::Estimate { shipping: db.shipping_price(&load), ..e })
+    Ok(run_estimates(db, std::slice::from_ref(r))?.total)
 }
 
-async fn shop_estimate(State(st): State<AppState>, Json(r): Json<crate::shop::EstimateRequest>) -> ApiResult<Value> {
-    Ok(Json(json!(run_estimate(&st.db, &r)?)))
+/// One file, or several as `items`.
+#[derive(Deserialize)]
+struct EstimateInput {
+    #[serde(default)]
+    items: Vec<crate::shop::EstimateRequest>,
+    #[serde(flatten)]
+    one: crate::shop::EstimateRequest,
+}
+
+async fn shop_estimate(State(st): State<AppState>, Json(r): Json<EstimateInput>) -> ApiResult<Value> {
+    if r.items.is_empty() {
+        return Ok(Json(json!(run_estimate(&st.db, &r.one)?)));
+    }
+    let all = run_estimates(&st.db, &r.items)?;
+    let t = &all.total;
+    let items: Vec<Value> =
+        all.items.iter().map(|e| json!({ "grams": e.grams, "hours": e.hours, "price": e.price, "price_per_piece": e.price_per_piece, "fits": e.fits, "available": e.available })).collect();
+    Ok(Json(json!({ "price": t.price, "low": t.low, "high": t.high, "shipping": t.shipping, "fits": t.fits, "available": t.available, "binding": false, "items": items })))
 }
 
 #[derive(Deserialize, Default)]
@@ -3617,6 +3677,8 @@ struct ShopRequest {
     customer: ShopCustomer,
     message: String,
     item: ShopItem,
+    /// Several files in one request, instead of `item`.
+    items: Vec<ShopItem>,
     discount_code: String,
     /// Handed over later, as Layra was not reachable: the shop has written to the customer already.
     confirmed: bool,
@@ -3657,19 +3719,23 @@ async fn recolor_file(db: &Db, data: Vec<u8>, slots: &[usize], r: &crate::shop::
 
 async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResult<Value> {
     let mut data: Option<ShopRequest> = None;
-    let mut file: Option<(String, String, Vec<u8>)> = None;
+    let mut files: Vec<(String, String, Vec<u8>)> = Vec::new();
     while let Some(field) = mp.next_field().await.map_err(|e| bad(format!("Ungültige Anfrage: {e}")))? {
         match field.name().unwrap_or("") {
             "data" => {
                 let text = field.text().await.map_err(|e| bad(e.to_string()))?;
                 data = Some(serde_json::from_str(&text).map_err(|e| bad(format!("Feld data: {e}")))?);
             }
-            // 3D file of the request (STL, 3MF, OBJ, AMF …); "stl" is the historic field name
-            "stl" | "file" => {
+            // 3D files of the request (STL, 3MF, OBJ, AMF …) in the order of the items: "file0", "file1" …;
+            // "stl" is the historic field name for a single one
+            n if n == "stl" || n.starts_with("file") => {
+                if files.len() == crate::shop::MAX_ITEMS {
+                    return Err(bad(format!("Höchstens {} Dateien", crate::shop::MAX_ITEMS)));
+                }
                 let name = field.file_name().unwrap_or("modell.stl").to_string();
                 let ct = field.content_type().unwrap_or("application/octet-stream").to_string();
                 let bytes = field.bytes().await.map_err(|e| bad(format!("Datei: {e}")))?;
-                file = Some((name, ct, bytes.to_vec()));
+                files.push((name, ct, bytes.to_vec()));
             }
             _ => {}
         }
@@ -3684,61 +3750,87 @@ async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResul
     r.reference = clean_line(&r.reference, 60);
     r.message = clean_text(&r.message, 5000);
     r.discount_code = clean_line(&r.discount_code, 60);
-    let colors = &mut r.item.estimate.colors;
-    colors.truncate(crate::shop::MAX_COLORS);
-    colors.iter_mut().for_each(|c| *c = clean_line(c, 60));
-    let max = 60 * r.item.estimate.colors.len().max(1);
-    r.item.estimate.color = clean_line(&r.item.estimate.color, max);
-    // "Andere" in the form of the shop
-    if r.item.estimate.color == "other" {
-        r.item.estimate.color.clear();
+    if r.items.is_empty() {
+        r.items.push(std::mem::take(&mut r.item));
+    }
+    if r.items.len() > 1 && r.items.len() != files.len() {
+        return Err(bad("Zu jeder Position gehört genau eine Datei"));
+    }
+    for ShopItem { estimate: e, .. } in &mut r.items {
+        e.colors.truncate(crate::shop::MAX_COLORS);
+        e.colors.iter_mut().for_each(|c| *c = clean_line(c, 60));
+        e.color = clean_line(&e.color, 60 * e.colors.len().max(1));
+        // "Andere" in the form of the shop
+        if e.color == "other" {
+            e.color.clear();
+        }
     }
     if r.customer.name.is_empty() || r.customer.email.len() > 254 || r.customer.email.parse::<lettre::Address>().is_err() {
         return Err(bad("Name oder gültige E-Mail-Adresse des Kunden fehlt"));
     }
-    let estimate = run_estimate(&st.db, &r.item.estimate)?;
-    let file_name = [r.item.file_name.as_str(), file.as_ref().map(|f| f.0.as_str()).unwrap_or("")]
-        .iter()
-        .map(|n| clean_line(n.rsplit(['/', '\\']).next().unwrap_or(""), 120))
-        .find(|n| !n.is_empty())
-        .unwrap_or_else(|| "Modell".into());
+    let requests: Vec<_> = r.items.iter().map(|i| i.estimate.clone()).collect();
+    let estimates = run_estimates(&st.db, &requests)?;
+    let estimate = estimates.total.clone();
     let shop = st.db.shop_settings();
-    let quality = shop
-        .qualities
-        .iter()
-        .find(|q| q.key.eq_ignore_ascii_case(r.item.estimate.quality.trim()))
-        .map(|q| q.name.clone())
-        .unwrap_or_else(|| r.item.estimate.quality.clone());
-    let color = if r.item.estimate.color.is_empty() { crate::shop::COLOR_OPEN.to_string() } else { r.item.estimate.color.clone() };
-    let material = r.item.estimate.material.trim().to_uppercase();
-    let qty = r.item.estimate.quantity.max(1);
-
     let mut note = format!("Shop-Anfrage {}", r.reference.trim());
     if !r.customer.phone.trim().is_empty() {
         note += &format!("\nTelefon: {}", r.customer.phone.trim());
     }
-    let missing = missing_colors(&st.db, &r.item.estimate)?;
-    if !missing.is_empty() {
-        note += &format!("\nNicht genug auf Lager: {material} {}.", missing.join(", "));
-    }
-    let slots = std::mem::take(&mut r.item.color_slots);
-    let mut recolored = None;
-    if let Some((name, _, bytes)) = file.as_ref().filter(|_| !slots.is_empty() && slots.len() == r.item.estimate.colors.len()) {
-        match recolor_file(&st.db, bytes.clone(), &slots, &r.item.estimate).await {
-            Ok(c) => {
-                let list: Vec<String> = c.filaments.iter().enumerate().map(|(i, f)| format!("{} = {f}", i + 1)).collect();
-                let copy = crate::recolor::copy_name(name);
-                note += &format!("\nDruckdatei {copy}: Filamente zugeordnet, {}.", list.join(", "));
-                if !c.shows_colors {
-                    note += " Die Farbtöne bitte im Slicer einstellen, in der Datei des Kunden sind keine hinterlegt.";
-                }
-                recolored = Some((copy, c.data));
+    let mut parts: Vec<crate::mail::RequestPart> = Vec::new();
+    let mut recolored = Vec::new();
+    let mut lacking: Vec<String> = Vec::new();
+    for (i, (item, e)) in r.items.iter().zip(&estimates.items).enumerate() {
+        let file = files.get(i);
+        let file_name = [item.file_name.as_str(), file.map(|f| f.0.as_str()).unwrap_or("")]
+            .iter()
+            .map(|n| clean_line(n.rsplit(['/', '\\']).next().unwrap_or(""), 120))
+            .find(|n| !n.is_empty())
+            .unwrap_or_else(|| "Modell".into());
+        let chosen = &item.estimate;
+        let quality = shop.qualities.iter().find(|q| q.key.eq_ignore_ascii_case(chosen.quality.trim())).map_or_else(|| chosen.quality.clone(), |q| q.name.clone());
+        let material = chosen.material.trim().to_uppercase();
+        for color in missing_colors(&st.db, chosen)? {
+            let color = format!("{material} {color}");
+            if !lacking.contains(&color) {
+                lacking.push(color);
             }
-            Err(e) => note += &format!("\nFarben bitte im Slicer selbst zuordnen, es gibt nur die Originaldatei: {e}."),
         }
+        if let Some((name, _, bytes)) = file.filter(|_| !item.color_slots.is_empty() && item.color_slots.len() == chosen.colors.len()) {
+            match recolor_file(&st.db, bytes.clone(), &item.color_slots, chosen).await {
+                Ok(c) => {
+                    let list: Vec<String> = c.filaments.iter().enumerate().map(|(i, f)| format!("{} = {f}", i + 1)).collect();
+                    let copy = crate::recolor::copy_name(name);
+                    note += &format!("\nDruckdatei {copy}: Filamente zugeordnet, {}.", list.join(", "));
+                    if !c.shows_colors {
+                        note += " Die Farbtöne bitte im Slicer einstellen, in der Datei des Kunden sind keine hinterlegt.";
+                    }
+                    recolored.push((copy, c.data));
+                }
+                Err(e) => {
+                    let which = if r.items.len() > 1 { format!(" von {file_name}") } else { String::new() };
+                    note += &format!("\nFarben{which} bitte im Slicer selbst zuordnen, es gibt nur die Originaldatei: {e}.");
+                }
+            }
+        }
+        parts.push(crate::mail::RequestPart {
+            file_name,
+            material,
+            color: if chosen.color.is_empty() { crate::shop::COLOR_OPEN.to_string() } else { chosen.color.clone() },
+            quality,
+            quantity: chosen.quantity.max(1),
+            estimate: e.clone(),
+        });
     }
+    if !lacking.is_empty() {
+        note += &format!("\nNicht genug auf Lager: {}.", lacking.join(", "));
+    }
+    let more = match parts.len() {
+        1 => String::new(),
+        2 => " und 1 weiteres Teil".to_string(),
+        n => format!(" und {} weitere Teile", n - 1),
+    };
     let order = OrderInput {
-        title: format!("Anfrage: {}", print_name(&file_name)),
+        title: format!("Anfrage: {}{more}", print_name(&parts[0].file_name)),
         customer_name: r.customer.name.clone(),
         customer_address: r.customer.address.clone(),
         customer_email: r.customer.email.clone(),
@@ -3751,38 +3843,31 @@ async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResul
             return Ok(Err(o));
         }
         let id = st.db.create_request(&order, "shop", &r.reference, &r.message, &r.language)?;
-        let [x, y, z] = r.item.estimate.size_mm;
-        let item_id = st.db.add_item(
-            id,
-            &ItemInput {
-                job_id: None,
-                description: format!(
-                    "3D-Druck: {}\n{}, {}, Qualität {}\nca. {} × {} × {} mm",
-                    print_name(&file_name),
-                    material,
-                    color,
-                    quality,
-                    x.round(),
-                    y.round(),
-                    z.round()
-                ),
-                quantity: Some(qty as f64),
-                unit_price: estimate.price_per_piece,
-                cost: estimate.cost_per_piece,
-            },
-        )?;
-        // how the price came about, for the owner only
-        if let Some(c) = estimate.calc.clone() {
-            st.db.save_item_calc(item_id, c)?;
+        for (p, chosen) in parts.iter().zip(&requests) {
+            let [x, y, z] = chosen.size_mm.map(f64::round);
+            let item_id = st.db.add_item(
+                id,
+                &ItemInput {
+                    job_id: None,
+                    description: format!("3D-Druck: {}\n{}, {}, Qualität {}\nca. {x} × {y} × {z} mm", print_name(&p.file_name), p.material, p.color, p.quality),
+                    quantity: Some(p.quantity as f64),
+                    unit_price: p.estimate.price_per_piece,
+                    cost: p.estimate.cost_per_piece,
+                },
+            )?;
+            // how the price came about, for the owner only
+            if let Some(c) = p.estimate.calc.clone() {
+                st.db.save_item_calc(item_id, c)?;
+            }
         }
         // the quote needs the shipping, the owner can choose another method
-        if let Some(m) = st.db.method_for(&request_load(&r.item.estimate, &estimate)) {
+        if let Some(m) = st.db.method_for(&request_load(&requests, &estimates.items)) {
             st.db.set_order_shipping_item(id, m.id)?;
         }
-        if let Some((name, ct, bytes)) = &file {
+        for (name, ct, bytes) in &files {
             st.db.add_file(id, name, ct, bytes)?;
         }
-        if let Some((name, bytes)) = &recolored {
+        for (name, bytes) in &recolored {
             st.db.add_file(id, name, "model/3mf", bytes)?;
         }
         // discount code: a code that does not fit (any more) does not stop the request
@@ -3829,17 +3914,11 @@ async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResul
         let db = st.db.clone();
         let est = estimate.clone();
         let disc = discount.clone();
-        let (material, quality, file_name) = (material.clone(), quality.clone(), file_name.clone());
-        let stl = file.clone();
         crate::tasks::go(async move {
             let Ok(Some(o)) = db.order(id) else { return };
             let company = db.company();
             let info = crate::mail::RequestInfo {
-                file_name: &file_name,
-                material: &material,
-                color: &color,
-                quality: &quality,
-                quantity: qty,
+                parts: &parts,
                 estimate: &est,
                 discount: disc.as_ref(),
                 status_url: shop.status_url(&crate::orders::order_number(id)),
@@ -3873,7 +3952,7 @@ async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResul
                 let _ = crate::mail::send_logged(&db, Some(id), "bestaetigung", m).await;
             }
             if send_owner {
-                crate::order_notice::send_request(&db, &o, &info, stl).await;
+                crate::order_notice::send_request(&db, &o, &info, files).await;
             }
         });
     }
@@ -4125,7 +4204,7 @@ async fn upload_file(State(st): State<AppState>, Path(id): Path<i64>, mut mp: Mu
     }
     // files that come from the slicer tell how long the print takes and what it needs
     let sliced = sliced_files(&st.db, id, &ids).await?;
-    let sliced = if sliced.is_empty() { Value::Null } else { take_slice(&st.db, id, &sliced, None, None).await? };
+    let sliced = if sliced.is_empty() { Value::Null } else { take_slices(&st.db, id, &sliced).await? };
     Ok(Json(json!({ "ids": ids, "sliced": sliced })))
 }
 
@@ -4639,6 +4718,54 @@ mod http_tests {
 
     /// The dialog of an article saves it in several steps. eBay is asked once, with the last one.
     #[tokio::test]
+    async fn several_files_make_one_order() {
+        let db = Arc::new(Db::open_memory());
+        db.create_shipping_method(&crate::shipping::ShippingInput { name: "DHL Päckchen S".into(), price: 4.49, ..Default::default() }).unwrap();
+        db.create_shipping_method(&crate::shipping::ShippingInput { name: "DHL Paket 5 kg".into(), price: 7.69, ..Default::default() }).unwrap();
+        let url = serve(&db).await;
+        let (_, token) = db.create_api_token("Shop", "shop").unwrap();
+        let http = reqwest::Client::new();
+        let part = |name: &str, height: f64, quantity: u32| json!({ "file_name": name, "material": "PLA", "color": "Rot", "quality": "standard", "quantity": quantity, "volume_mm3": 20000.0, "area_mm2": 9000.0, "size_mm": [80, 80, height] });
+        let price = |items: Value| {
+            let r = http.post(format!("{url}/api/shop/estimate")).bearer_auth(&token).json(&json!({ "items": items })).send();
+            async move { r.await.unwrap().json::<Value>().await.unwrap() }
+        };
+        // each of them fits the small parcel, both side by side, too, but not twenty of one
+        let two = json!([part("halter.stl", 25.0, 2), part("deckel.stl", 20.0, 1)]);
+        let e = price(two.clone()).await;
+        assert_eq!((&e["shipping"], e["items"].as_array().unwrap().len()), (&json!(4.49), 2), "{e}");
+        assert_eq!(price(json!([part("halter.stl", 25.0, 2), part("deckel.stl", 20.0, 20)])).await["shipping"], 7.69);
+        assert!(e["items"][0].get("cost_per_piece").is_none());
+        assert!(price(json!(vec![part("a.stl", 9.0, 1); 11])).await["error"].is_string());
+
+        let send = |files: &'static [&'static str]| {
+            let data = json!({ "reference": "PL-1", "language": "de", "customer": { "name": "Max", "email": "max@example.org" }, "items": two });
+            let form = files.iter().enumerate().fold(reqwest::multipart::Form::new().text("data", data.to_string()), |f, (i, n)| {
+                f.part(format!("file{i}"), reqwest::multipart::Part::bytes(b"solid x".to_vec()).file_name(*n))
+            });
+            let r = http.post(format!("{url}/api/shop/requests")).bearer_auth(&token).multipart(form).send();
+            async move { r.await.unwrap().json::<Value>().await.unwrap() }
+        };
+        assert!(send(&["halter.stl"]).await["error"].is_string(), "a file is missing");
+        let made = send(&["halter.stl", "deckel.stl"]).await;
+        let id = made["order_id"].as_i64().unwrap_or_else(|| panic!("{made}"));
+        assert_eq!((&made["estimate"]["low"], &made["estimate"]["shipping"]), (&e["low"], &e["shipping"]));
+        assert_eq!(db.order(id).unwrap().unwrap().title, "Anfrage: halter und 1 weiteres Teil");
+        assert_eq!(db.files(id).unwrap().len(), 2);
+        let items = db.items(id).unwrap();
+        let (ship, goods): (Vec<_>, Vec<_>) = items.iter().partition(|i| crate::discounts::is_shipping(&i.description));
+        assert_eq!((ship.len(), ship[0].unit_price, goods[0].quantity, goods[1].quantity), (1, 4.49, 2.0, 1.0));
+        assert!(goods[1].description.starts_with("3D-Druck: deckel\nPLA, Rot, Qualität Standard\nca. 80 × 80 × 20 mm"));
+        assert!((goods.iter().map(|i| i.total()).sum::<f64>() - e["price"].as_f64().unwrap()).abs() < 0.03);
+        // the step is done when every part has its print file
+        let sliced = || crate::workflow::flow(&db, &db.order(id).unwrap().unwrap()).unwrap().steps.iter().any(|s| s.key == "slicen" && s.state == crate::workflow::State::Done);
+        for (i, done) in goods.iter().zip([false, true]) {
+            db.save_item_calc(i.id, crate::item_calc::ItemCalc { edited: true, ..db.item_calc(i.id).unwrap().unwrap() }).unwrap();
+            assert_eq!(sliced(), done);
+        }
+    }
+
+    #[tokio::test]
     async fn an_article_goes_to_ebay_once() {
         let db = Arc::new(Db::open_memory());
         let url = serve(&db).await;
@@ -4725,7 +4852,7 @@ mod slice_tests {
         let files = sliced_files(db, order, &ids).await.unwrap_or_else(|e| panic!("{}", e.1));
         assert_eq!(files.len(), names.len());
         assert!(db.files(order).unwrap().iter().filter(|f| ids.contains(&f.id)).all(|f| f.sliced.is_some()), "kept with the file");
-        take_slice(db, order, &files, None, None).await.unwrap_or_else(|e| panic!("{}", e.1))
+        take_slices(db, order, &files).await.unwrap_or_else(|e| panic!("{}", e.1))
     }
 
     #[test]
@@ -4798,6 +4925,10 @@ mod slice_tests {
         assert_eq!(upload(&db, id, &["Deckel.gcode"]).await["item_id"], json!(lid));
         let v = upload(&db, id, &["Platte 1.gcode"]).await;
         assert_eq!(v["choose"].as_array().unwrap().len(), 2);
+        // files of both in one go
+        db.save_item_calc(lid, Default::default()).unwrap();
+        assert_eq!(upload(&db, id, &["Halter V2.gcode", "Deckel.gcode"]).await["positions"], json!(2));
+        assert_eq!(db.item_calc(lid).unwrap().unwrap().files, ["Deckel.gcode"]);
         // a project that was not sliced says nothing
         let raw = db.add_file(id, "Halter.stl", "model/stl", b"solid x").unwrap();
         assert!(sliced_files(&db, id, &[raw]).await.is_ok_and(|f| f.is_empty()));
