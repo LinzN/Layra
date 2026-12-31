@@ -1152,6 +1152,29 @@ fn specifications(attrs: &[String], variants: &[crate::variants::Variant]) -> Va
     Value::Array(specs)
 }
 
+/// Which pictures go where. eBay shows those of the listing and then those of each variant one after
+/// the other, so every picture goes to one place only.
+#[derive(Debug, PartialEq)]
+struct Pictures {
+    listing: Vec<String>,
+    /// One per variant, eBay wants at least that.
+    variants: Vec<String>,
+    /// The picture changes with the variant the buyer picks.
+    by_variant: bool,
+}
+
+/// `all`: the pictures of the article, the title picture first; `own`: what each variant has chosen.
+fn split_pictures(all: &[String], own: &[Option<String>]) -> Pictures {
+    let title = all.first().cloned().unwrap_or_default();
+    // the same picture for all of them says nothing about a variant
+    let by_variant = own.iter().all(Option::is_some) && own.iter().any(|o| *o != own[0]);
+    let belongs = |u: &String| by_variant && own.iter().flatten().any(|o| o == u);
+    // the title picture stays, it is the one in the search results
+    let mut listing: Vec<String> = all.iter().enumerate().filter(|(i, u)| *i == 0 || !belongs(u)).map(|(_, u)| u.clone()).collect();
+    listing.truncate(12);
+    Pictures { listing, variants: own.iter().map(|o| o.clone().unwrap_or_else(|| title.clone())).collect(), by_variant }
+}
+
 /// An article with variants on eBay: one inventory item and offer per variant, held together
 /// by an inventory item group, published as one listing with a choice.
 async fn sync_group(db: &Db, api: &Api, p: &Product, e: &mut EbayProduct, variants: &[crate::variants::Variant], l: Listing, there: &Online) -> DbResult<()> {
@@ -1168,24 +1191,22 @@ async fn sync_group(db: &Db, api: &Api, p: &Product, e: &mut EbayProduct, varian
     let mut pushed_variants = serde_json::Map::new();
     // a variant that is not in the listing yet
     let mut missing = false;
-    for v in variants {
+    let own: Vec<Option<String>> = variants.iter().map(|v| v.image_id.and_then(|i| l.image_urls.get(&i).cloned())).collect();
+    let pictures = split_pictures(&l.images, &own);
+    for (v, picture) in variants.iter().zip(&pictures.variants) {
         let sku = v.sku();
         let quantity = e.offered(v.stock);
         let mut aspects = base.clone();
         for (a, val) in attrs.iter().zip(&v.values) {
             aspects[a.as_str()] = json!([val]);
         }
-        // its own picture first, then the article's
-        let mut images: Vec<String> = v.image_id.and_then(|i| l.image_urls.get(&i).cloned()).into_iter().collect();
-        images.extend(l.images.iter().filter(|u| !images.contains(u)).cloned().collect::<Vec<_>>());
-        images.truncate(12);
         api.send(
             reqwest::Method::PUT,
             &format!("/sell/inventory/v1/inventory_item/{sku}"),
             &json!({
                 "availability": { "shipToLocationAvailability": { "quantity": quantity } },
                 "condition": "NEW",
-                "product": with_ean(json!({ "title": l.title, "description": l.description, "aspects": aspects, "imageUrls": images }), &l.ean),
+                "product": with_ean(json!({ "title": l.title, "description": l.description, "aspects": aspects, "imageUrls": [picture] }), &l.ean),
             }),
         )
         .await?;
@@ -1238,18 +1259,16 @@ async fn sync_group(db: &Db, api: &Api, p: &Product, e: &mut EbayProduct, varian
         skus.push(sku);
     }
     let mut varies = json!({ "specifications": specifications(&attrs, variants) });
-    // pictures per value of the first name, when every variant has its own
-    if variants.iter().all(|v| v.image_id.is_some_and(|i| l.image_urls.contains_key(&i))) {
+    // pictures per value of the first name
+    if pictures.by_variant {
         varies["aspectsImageVariesBy"] = json!([attrs[0]]);
     }
-    let mut group_images = l.images.clone();
-    group_images.truncate(12);
     let group_path = format!("/sell/inventory/v1/inventory_item_group/{}", e.group_key);
     let group = json!({
         "inventoryItemGroupKey": e.group_key,
         "title": l.title,
         "description": l.description,
-        "imageUrls": group_images,
+        "imageUrls": pictures.listing,
         "aspects": base,
         "variantSKUs": skus,
         "variesBy": varies,
@@ -1836,6 +1855,23 @@ mod tests {
         assert_eq!(product(&db, id).unwrap().stock, 4);
         assert!(!sold(&db, id, None, 4, 2).unwrap());
         assert_eq!(product(&db, id).unwrap().stock, 0);
+    }
+
+    #[test]
+    fn every_picture_goes_to_one_place() {
+        let list = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let split = |all: &[&str], own: &[&str]| {
+            let own: Vec<Option<String>> = own.iter().map(|o| Some(o.to_string()).filter(|o| !o.is_empty())).collect();
+            let p = split_pictures(&list(all), &own);
+            (p.listing, p.variants, p.by_variant)
+        };
+        assert_eq!(split(&["title", "red", "size", "blue"], &["red", "blue"]), (list(&["title", "size"]), list(&["red", "blue"]), true));
+        // the same for all, for some only, or none: all pictures belong to the listing
+        assert_eq!(split(&["title", "size"], &["size", "size"]), (list(&["title", "size"]), list(&["size", "size"]), false));
+        assert_eq!(split(&["title", "red"], &["red", ""]), (list(&["title", "red"]), list(&["red", "title"]), false));
+        assert_eq!(split(&["title", "red"], &["red"]), (list(&["title", "red"]), list(&["red"]), false));
+        // the title picture stays in front
+        assert_eq!(split(&["red", "blue"], &["red", "blue"]), (list(&["red"]), list(&["red", "blue"]), true));
     }
 
     #[test]
