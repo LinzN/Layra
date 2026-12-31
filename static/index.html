@@ -4003,10 +4003,15 @@ const varPrice = (p, v) => (v.price > 0 ? v.price : p.price);
 const varSelect = (p, name = "pvar") => `<select name="${name}">${p.variants.map((v) => `<option value="${v.id}">${esc(varName(v))} · ${eur(varPrice(p, v))} · ${v.stock} auf Lager</option>`).join("")}</select>`;
 const belowMin = (p) => (p.min_stock > 0 && !p.archived && (hasVar(p) ? p.variants.some((v) => v.stock < p.min_stock) : p.stock < p.min_stock) ? `<div class="small" style="color:var(--warn, #b45309)">unter ${p.min_stock}</div>` : "");
 const varSummary = (p) => (hasVar(p) ? `<div class="small muted">${p.variants.map((v) => `${esc(varName(v))}: ${v.stock}`).join(" · ")}</div>` : "");
-function priceText(p) {
-  if (!hasVar(p)) return eur(p.price);
-  const ps = p.variants.map((v) => varPrice(p, v)), lo = Math.min(...ps), hi = Math.max(...ps);
-  return lo === hi ? eur(lo) : `${eur(lo)} – ${eur(hi)}`;
+const varCost = (p, v) => (v.cost > 0 ? v.cost : p.cost);
+// price, cost and eBay fee of a piece: one entry per variant, or the article itself
+const wares = (p) => (hasVar(p) ? p.variants.map((v) => ({ price: varPrice(p, v), cost: varCost(p, v), fee: v.ebay_fee || 0 })) : [{ price: p.price, cost: p.cost, fee: p.ebay_fee || 0 }]);
+const eurRange = (list) => { const lo = Math.min(...list), hi = Math.max(...list); return eur(lo) === eur(hi) ? eur(lo) : `${eur(lo)} – ${eur(hi)}`; };
+const priceText = (p) => eurRange(wares(p).map((x) => x.price));
+const costText = (p) => eurRange(wares(p).map((x) => x.cost));
+function profitCell(p) {
+  const w = wares(p), fee = w.some((x) => x.fee) ? eurRange(w.map((x) => x.fee)) : "";
+  return `<td class="num"${fee ? ` title="Bei Verkauf über eBay: ${priceText(p)} − Kosten ${costText(p)} − eBay-Gebühren ~${fee} (auf Preis + Versand)"` : ""}>${eurRange(w.map((x) => x.price - x.cost - x.fee))}${fee ? `<div class="small muted">nach eBay ~${fee}</div>` : ""}</td>`;
 }
 
 // `files` were dropped on the list: the dialog opens with what they say.
@@ -4348,10 +4353,14 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
   offerBoxes();
   if (f.elements.etc) f.elements.etc.onchange = () => { $("#etfields").style.display = f.elements.etc.checked ? "" : "none"; feePreview(); };
   // what stays per piece after the marketplace fees, live while typing
+  const varLabel = (x) => x.values.filter(Boolean).join(" ") || "Variante";
+  let feeVar = 0;
   const feePreview = () => {
     const el = f.elements, box = $("#feeprev");
     if (!box) return;
-    const price = +el.p.value || 0, cost = +el.c.value || 0, ship = ships.find((m) => m.id === +el.sh.value);
+    // a variant counts with its own price and cost
+    const one = vrows[Math.min(feeVar, vrows.length - 1)];
+    const price = (one && +one.price) || +el.p.value || 0, cost = (one && one.model && +one.cost) || +el.c.value || 0, ship = ships.find((m) => m.id === +el.sh.value);
     const sp = ship ? ship.price : 0, porto = ship ? ship.cost : 0, total = price + sp;
     const r2 = (x) => Math.round(x * 100) / 100;
     const rows = [];
@@ -4368,8 +4377,10 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
       row("eBay", r2(pct + fix), `Provision ${num(e.percent, 1)} % ${eur(r2(pct))} · Fixgebühr ${eur(fix)} je Bestellung`);
     }
     if (!showEtsy && !showEbay) { box.innerHTML = ""; return; }
-    box.innerHTML = `<span>Was pro Stück übrig bleibt <span class="small muted">(Vorschau${vrows.length ? " zum Grundpreis" : ""}${ship ? `, mit Versand ${esc(ship.name)}` : ", ohne Versandart"}; Gebühren geschätzt mit den Werten aus den Einstellungen)</span></span>
+    box.innerHTML = `<span>Was pro Stück übrig bleibt <span class="small muted">(Vorschau${vrows.length === 1 ? ` für ${esc(varLabel(one))}` : ""}${ship ? `, mit Versand ${esc(ship.name)}` : ", ohne Versandart"}; Gebühren geschätzt mit den Werten aus den Einstellungen)</span></span>
+      ${vrows.length > 1 ? `<label class="small" style="display:block;margin-top:4px">Variante <select id="feevar" style="max-width:240px;padding:3px 28px 3px 8px">${vrows.map((x, i) => `<option value="${i}" ${x === one ? "selected" : ""}>${esc(varLabel(x))}</option>`).join("")}</select></label>` : ""}
       <div style="overflow-x:auto;max-width:100%"><table class="nostack" style="margin-top:4px"><thead><tr><th></th><th class="num">Kunde zahlt</th><th class="num">Gebühren</th><th class="num">Porto</th><th class="num">Herstellung</th><th class="num">Bleibt</th></tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
+    if ($("#feevar")) $("#feevar").onchange = (e) => { feeVar = +e.target.value; feePreview(); };
   };
   for (const k of ["p", "c"]) f.elements[k].addEventListener("input", feePreview);
   f.elements.sh.addEventListener("change", feePreview);
@@ -4602,7 +4613,6 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
   // a variant can be another part: its own model with cost, price and picture
   const ownPic = (x) => !!x.model && (x.image_id === "model" || (x.image_id === "new" && !!x.pic));
   const varSrc = (x) => x.model && (x.model.file || `/models/${x.model.id}`);
-  const varLabel = (x) => x.values.filter(Boolean).join(" ") || "Variante";
   // a variant that says its material ("PETG") is estimated with it
   const varMaterial = (x) => estCh.materials.find((m) => x.values.some((y) => sameText(y || "", m))) || (calc && estCh.materials.includes(calc.material) ? calc.material : "");
   const drawVarPrint = (x) => {
@@ -4622,7 +4632,7 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
     S("[data-vmod]").onchange = (e) => { if (e.target.value !== "file") setVarModel(x, libModels.find((y) => y.id === +e.target.value) || null); };
     S("[data-vfile]").onchange = (e) => { const file = e.target.files[0]; if (file) setVarModel(x, { file, name: file.name }); };
     for (const [q, k] of [["[data-vmat]", "material"], ["[data-vqual]", "quality"]]) if (S(q)) S(q).onchange = (e) => { x.calc[k] = e.target.value; calcVar(x); };
-    if (S("[data-vtake]")) S("[data-vtake]").onclick = () => { price.value = x.price = r.price_per_piece.toFixed(2); x.auto = r.price_per_piece; drawVarPrint(x); };
+    if (S("[data-vtake]")) S("[data-vtake]").onclick = () => { price.value = x.price = r.price_per_piece.toFixed(2); x.auto = r.price_per_piece; drawVarPrint(x); feePreview(); };
     if (S("[data-vpic]")) S("[data-vpic]").onclick = () => {
       readVars();
       const s = m.file ? { name: m.file.name, file: m.file } : { name: m.name, model: `/models/${m.id}/cutout`, thumb: `/api/models/${m.id}/preview` };
@@ -4648,7 +4658,7 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
         const el = $("#varwrap").querySelector(`tr[data-vrow="${vrows.indexOf(x)}"] [data-vprice]`); if (el) el.value = x.price;
       }
     } catch (e) { if (x.run === run) x.why = `Kein Preis aus dem 3D-Modell: ${e.message}`; } finally { if (x.run === run) x.busy = false; }
-    if (x.run === run && $("#varwrap")) drawVarPrint(x);
+    if (x.run === run && $("#varwrap")) { drawVarPrint(x); feePreview(); }
   };
   let varTimer = 0;
   const recalcVars = () => { clearTimeout(varTimer); varTimer = setTimeout(() => vrows.forEach((x) => { if (x.model && x.calc) calcVar(x); }), 300); };
@@ -4702,6 +4712,8 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
         <td><select data-vimg style="max-width:150px"><option value="">${imgs.length ? "– wie Artikel –" : "– keine Bilder –"}</option>${imgs.map((im, k) => `<option value="${im.id}" ${+x.image_id === im.id ? "selected" : ""}>Bild ${k + 1}${k ? "" : " (Titelbild)"}</option>`).join("")}${x.model ? `<option value="model" ${x.image_id === "model" ? "selected" : ""}>Vorschau des 3D-Modells</option>` : ""}${x.pic ? `<option value="new" ${x.image_id === "new" ? "selected" : ""}>Neues Bild</option>` : ""}</select></td>
         <td><button type="button" class="ghost danger icon" data-vdel="${i}" title="Variante entfernen">×</button></td></tr><tr><td colspan="${at.length + 4}" data-vprint="${i}" style="border-top:0;padding-top:0"></td></tr>`).join("")}</tbody></table>` : "";
     vrows.forEach(drawVarPrint);
+    $("#varwrap").querySelectorAll("[data-vprice],[data-vval]").forEach((el) => el.addEventListener("input", () => { readVars(); feePreview(); }));
+    feePreview();
     $("#varhint").textContent = vrows.length ? `Zusammen ${vrows.reduce((a, x) => a + Math.max(0, Math.round(+x.stock || 0)), 0)} auf Lager. Preis leer = Verkaufspreis des Artikels.${pr ? "" : " Eigene Fotos zuordnen kannst du nach dem ersten Speichern."}` : "";
     f.elements.s.disabled = !!vrows.length;
     f.elements.s.title = vrows.length ? "Der Bestand steht bei den Varianten" : "Fertig gedruckte Teile. Bei eBay wird genau diese Menge angeboten, Verkäufe ziehen sie ab.";
@@ -5097,7 +5109,7 @@ views.inventory = async () => {
       ${items.map((p) => `<tr style="${p.archived ? "opacity:.55" : ""}"><td>${prodThumb(p)}<strong>${esc(p.name)}</strong>${p.archived ? ` <span class="badge">archiviert</span>` : ""}${p.description ? `<div class="small muted" style="white-space:pre-line">${esc(p.description)}</div>` : ""}${varSummary(p)}</td>
         <td class="small">${esc(p.location) || `<span class="muted">–</span>`}</td>
         <td class="num" style="white-space:nowrap"><button class="ghost icon" data-iout="${p.id}" title="Ausbuchen" ${p.stock ? "" : "disabled"}>−</button><strong style="display:inline-block;min-width:2.2em;text-align:center">${p.stock}</strong><button class="ghost icon" data-iin="${p.id}" title="Einlagern">+</button>${belowMin(p)}</td>
-        <td class="num muted">${eur(p.cost)}</td><td class="num">${priceText(p)}</td><td class="num">${eur(hasVar(p) ? p.variants.reduce((a, v) => a + varPrice(p, v) * v.stock, 0) : p.price * p.stock)}</td>
+        <td class="num muted">${costText(p)}</td><td class="num">${priceText(p)}</td><td class="num">${eur(hasVar(p) ? p.variants.reduce((a, v) => a + varPrice(p, v) * v.stock, 0) : p.price * p.stock)}</td>
         <td>${p.ebay && (p.ebay.enabled || p.ebay.status) ? (p.ebay.url && p.ebay.status === "aktiv" ? `<a href="${esc(p.ebay.url)}" target="_blank" rel="noopener">${ebayBadge(p.ebay)}</a>` : ebayBadge(p.ebay)) : p.etsy && (p.etsy.enabled || p.etsy.status) ? "" : `<span class="muted small">–</span>`} ${etsyCell(p.etsy)}</td>
         <td class="num"><button class="ghost" data-ihist="${p.id}">Verlauf</button><button class="ghost" data-iedit="${p.id}">Bearbeiten</button><button class="ghost danger" data-idel="${p.id}">Löschen</button></td></tr>`).join("")}
       </tbody></table>` : `<div class="empty">${r.items.length ? "Gerade liegt nichts auf Lager." : "Noch keine Artikel."} Buche fertige Teile unter <a href="#jobs">Drucke</a> mit <strong>Ins Inventar</strong> ein oder lege einen Artikel mit Bestand an.</div>`}
@@ -5134,8 +5146,8 @@ views.products = async () => {
     <div class="card tablewrap" id="plist">
     ${products.length ? `<table><thead><tr><th>Name</th><th>Details</th><th class="num">Preis</th><th class="num">Kosten</th><th class="num">Gewinn</th>${sh.methods.length ? "<th>Versand</th>" : ""}<th class="num" title="Fertig gedruckte Teile">Auf Lager</th>${ebayOn ? "<th>eBay</th>" : ""}${etsyOn ? "<th>Etsy</th>" : ""}<th></th></tr></thead><tbody>
       ${products.map((p) => `<tr style="${p.archived ? "opacity:.55" : ""}"><td><button class="ghost icon fav" data-fav="${p.id}" aria-pressed="${p.favorite}" aria-label="Favorit" title="${p.favorite ? "Steht im Shop vorn auf der Startseite" : "Im Shop vorn auf der Startseite zeigen"}">${p.favorite ? "★" : "☆"}</button>${prodThumb(p)}<strong>${esc(p.name)}</strong>${p.archived ? ` <span class="badge">archiviert</span>` : ""}${p.on_request ? ` <span class="badge b-run" title="Steht im Shop mit einem Anfrage-Knopf">auf Anfrage</span>` : ""}${varSummary(p)}</td>
-        <td class="small muted" style="white-space:pre-line">${esc(p.description)}</td><td class="num">${priceText(p)}</td><td class="num muted">${eur(p.cost)}</td>
-        <td class="num"${p.ebay_fee ? ` title="Bei Verkauf über eBay: ${eur(p.price)} − Kosten ${eur(p.cost)} − eBay-Gebühren ~${eur(p.ebay_fee)} (auf Preis + Versand)"` : ""}>${eur(p.price - p.cost - (p.ebay_fee || 0))}${p.ebay_fee ? `<div class="small muted">nach eBay ~${eur(p.ebay_fee)}</div>` : ""}</td>
+        <td class="small muted" style="white-space:pre-line">${esc(p.description)}</td><td class="num">${priceText(p)}</td><td class="num muted">${costText(p)}</td>
+        ${profitCell(p)}
         ${sh.methods.length ? `<td class="small">${p.shipping_id && shipName(p.shipping_id) ? esc(shipName(p.shipping_id)) : `<span class="muted">–</span>`}</td>` : ""}
         <td class="num" style="white-space:nowrap"><button class="ghost icon" data-stock="${p.id}" data-d="-1" title="1 Stück ausbuchen" ${p.stock ? "" : "disabled"}>−</button><strong style="display:inline-block;min-width:2.2em;text-align:center">${p.stock}</strong><button class="ghost icon" data-stock="${p.id}" data-d="1" title="1 Stück einlagern">+</button>${belowMin(p)}</td>
         ${ebayOn ? `<td>${p.on_request && !(p.ebay && (p.ebay.status === "aktiv" || p.ebay.error)) ? `<span class="small muted">nach Anfrage</span>` : p.ebay && (p.ebay.enabled || p.ebay.status) ? `${p.ebay.url && p.ebay.status === "aktiv" ? `<a href="${esc(p.ebay.url)}" target="_blank" rel="noopener">${ebayBadge(p.ebay)}</a>` : ebayBadge(p.ebay) || `<span class="badge">nicht eingestellt</span>`}${p.ebay.status === "entwurf" && p.ebay.enabled && !p.archived ? `<div><button class="ghost" data-ebact="${p.id}" title="Den Entwurf bei eBay online stellen">Aktivieren</button></div>` : ""}${p.ebay.status === "aktiv" && p.ebay.ends ? `<div class="small muted" title="Danach lässt er sich im Shop wieder anfragen">bis ${shortDay(p.ebay.ends)}</div>` : p.ebay.enabled && p.ebay.on_demand ? `<div class="small muted" title="Auch ohne Vorrat kaufbar, gedruckt wird nach dem Kauf">auf Bestellung</div>` : ""}${p.ebay.sold ? `<div class="small muted">${p.ebay.sold} verkauft</div>` : ""}` : ""}</td>` : ""}

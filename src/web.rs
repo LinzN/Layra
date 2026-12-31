@@ -2289,14 +2289,19 @@ async fn list_products(State(st): State<AppState>) -> ApiResult<Value> {
         v["ebay"] = json!(listing);
         v["etsy"] = json!(etsy.iter().find(|e| e.product_id == p.id));
         // estimated eBay fees per piece (on price + shipping), for the profit column
+        let mut variants = json!(st.db.variants(p.id)?);
         if settings.fee_all_orders || listing.is_some_and(|e| e.enabled || e.status == "aktiv") {
             let shipping = p.shipping_id.and_then(|id| st.db.shipping_method(id).ok().flatten()).map(|m| m.price).unwrap_or(0.0);
             v["ebay_fee"] = json!(settings.estimate_fee(p.price + shipping));
+            for x in variants.as_array_mut().into_iter().flatten() {
+                let price = x["price"].as_f64().filter(|n| *n > 0.0).unwrap_or(p.price);
+                x["ebay_fee"] = json!(settings.estimate_fee(price + shipping));
+            }
         }
         v["images"] = json!(st.db.product_images(p.id)?);
         v["model"] = json!(st.db.product_model(p.id)?);
         v["variant_attrs"] = json!(st.db.variant_attrs(p.id));
-        v["variants"] = json!(st.db.variants(p.id)?);
+        v["variants"] = variants;
         v["calc"] = json!(st.db.product_calc(p.id)?);
         Ok(v)
     };

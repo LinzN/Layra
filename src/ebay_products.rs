@@ -136,6 +136,11 @@ impl EbayProduct {
     /// eBay has no offer of it (any more).
     fn offer_gone(&mut self) {
         self.offer_id.clear();
+        self.listing_over();
+    }
+
+    /// The listing has ended, its item number leads nowhere.
+    fn listing_over(&mut self) {
         self.listing_id.clear();
         self.url.clear();
         self.status.clear();
@@ -794,6 +799,11 @@ async fn sync_inner(db: &Db, product_id: i64, e: &mut EbayProduct) -> DbResult<(
         trim_draft(&mut offer);
     }
     let offer_path = |id: &str| format!("/sell/inventory/v1/offer/{id}");
+    // ended on eBay in the meantime: an update alone would not bring it back
+    if e.status == "aktiv" && !e.offer_id.is_empty() && api.find(&offer_path(&e.offer_id)).await?.is_some_and(|o| !is_online(&o)) {
+        tracing::info!("eBay: das Angebot von Artikel {} ist beendet, es wird neu eingestellt", p.name);
+        e.listing_over();
+    }
     // a published offer is updated live on eBay
     let mut sent = !e.offer_id.is_empty() && api.change(reqwest::Method::PUT, &offer_path(&e.offer_id), &offer).await?.is_some();
     if !sent && !e.offer_id.is_empty() {
@@ -831,8 +841,7 @@ async fn sync_inner(db: &Db, product_id: i64, e: &mut EbayProduct) -> DbResult<(
     if e.status != "aktiv" && !e.draft {
         let publish = format!("/sell/inventory/v1/offer/{}/publish", e.offer_id);
         let v = api.send(reqwest::Method::POST, &publish, &json!({})).await.map_err(|m| crate::taxonomy::explain(m, &missing))?;
-        e.listing_id = v.get("listingId").and_then(Value::as_str).unwrap_or(&e.listing_id).to_string();
-        e.url = s.item_url(&e.listing_id);
+        published(&api, e, &v, &offer_path(&e.offer_id)).await;
         tracing::info!("eBay: Artikel {} eingestellt als {}", p.name, e.listing_id);
     }
     uploaded(e);
@@ -842,6 +851,16 @@ async fn sync_inner(db: &Db, product_id: i64, e: &mut EbayProduct) -> DbResult<(
         &json!({ "title": title, "description": description, "images": images, "price": p.price, "quantity": quantity }),
     )?;
     Ok(())
+}
+
+/// Notes the item number eBay gave the listing. Should the answer lack it, the offer knows it.
+async fn published(api: &Api, e: &mut EbayProduct, answer: &Value, offer_path: &str) {
+    if let Some(id) = answer.get("listingId").and_then(Value::as_str) {
+        e.listing_id = id.to_string();
+        e.url = api.s.item_url(id);
+    } else if let Ok(o) = api.get(offer_path).await {
+        take_listing(e, &api.s, &o);
+    }
 }
 
 /// eBay has the article now: online, or as a draft without an item number.
@@ -888,6 +907,23 @@ fn existing_offer(v: &Value, marketplace: &str) -> Option<FoundOffer> {
     Some(FoundOffer { offer_id, listing_id })
 }
 
+/// Whether an offer, as eBay tells it, is part of a running listing.
+fn is_online(offer: &Value) -> bool {
+    offer["status"] != "UNPUBLISHED" && offer.pointer("/listing/listingStatus").is_none_or(|s| s != "ENDED")
+}
+
+/// Takes over the item number of a running listing. True if it is another one than before.
+fn take_listing(e: &mut EbayProduct, s: &crate::ebay::EbaySettings, offer: &Value) -> bool {
+    match offer.pointer("/listing/listingId").and_then(Value::as_str) {
+        Some(id) if is_online(offer) && !id.is_empty() && id != e.listing_id => {
+            e.listing_id = id.to_string();
+            e.url = s.item_url(id);
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Ends the listing of an article on eBay (single offer or listing with variants).
 async fn end_listing(api: &Api, e: &EbayProduct) -> DbResult<()> {
     // what eBay does not know any more is over, too
@@ -898,7 +934,7 @@ async fn end_listing(api: &Api, e: &EbayProduct) -> DbResult<()> {
         let path = format!("/sell/inventory/v1/offer/{}", e.offer_id);
         if let Err(m) = api.change(reqwest::Method::POST, &format!("{path}/withdraw"), &json!({})).await {
             // ended there already, by hand or because it is sold out
-            let online = api.get(&path).await.map_or(true, |o| o["status"] == "PUBLISHED" && o.pointer("/listing/listingStatus").is_none_or(|s| s != "ENDED"));
+            let online = api.get(&path).await.map_or(true, |o| is_online(&o));
             if online {
                 return Err(m);
             }
@@ -1002,10 +1038,32 @@ async fn sync_group(db: &Db, api: &Api, p: &Product, e: &mut EbayProduct, varian
         // what varies is set per variant
         b.retain(|k, _| !attrs.iter().any(|a| a.eq_ignore_ascii_case(k)));
     }
+    let (mut live, mut idle) = (0, 0);
+    if e.status == "aktiv" {
+        for v in variants.iter().filter(|v| !v.offer_id.is_empty()) {
+            match api.find(&format!("/sell/inventory/v1/offer/{}", v.offer_id)).await? {
+                Some(o) if is_online(&o) => live += 1,
+                _ => idle += 1,
+            }
+        }
+    }
+    // None of its variants is online (any more), e.g. because all were replaced. eBay ends a listing
+    // with its last variant, so it starts over instead of going on with an item number that is over.
+    let anew = e.status == "aktiv" && live == 0;
+    if anew {
+        if let Err(m) = end_listing(api, e).await {
+            tracing::warn!("eBay: altes Angebot von Artikel {} beenden: {m}", p.name);
+        }
+        let key = e.group_key.clone();
+        e.status.clear();
+        drop_group(db, api, e).await?;
+        e.group_key = key;
+    }
     let old = db.pushed(p.id);
     let mut skus = Vec::new();
+    let mut first_offer = String::new();
     let mut pushed_variants = serde_json::Map::new();
-    let mut new_offer = false;
+    let mut new_offer = idle > 0;
     for v in variants {
         let sku = v.sku();
         let quantity = e.offered(v.stock);
@@ -1051,7 +1109,7 @@ async fn sync_group(db: &Db, api: &Api, p: &Product, e: &mut EbayProduct, varian
             trim_draft(&mut offer);
         }
         let offer_path = |id: &str| format!("/sell/inventory/v1/offer/{id}");
-        let mut offer_id = v.offer_id.clone();
+        let mut offer_id = if anew { String::new() } else { v.offer_id.clone() };
         if offer_id.is_empty() || api.change(reqwest::Method::PUT, &offer_path(&offer_id), &offer).await?.is_none() {
             // none yet, or gone on eBay
             offer_id.clear();
@@ -1069,6 +1127,9 @@ async fn sync_group(db: &Db, api: &Api, p: &Product, e: &mut EbayProduct, varian
             }
         }
         db.save_variant_ebay(v.id, &offer_id, v.sold)?;
+        if first_offer.is_empty() {
+            first_offer = offer_id.clone();
+        }
         pushed_variants.insert(sku.clone(), json!({ "offer": offer_id, "price": price, "quantity": quantity }));
         skus.push(sku);
     }
@@ -1110,8 +1171,7 @@ async fn sync_group(db: &Db, api: &Api, p: &Product, e: &mut EbayProduct, varian
                 &json!({ "inventoryItemGroupKey": e.group_key, "marketplaceId": s.marketplace }),
             )
             .await?;
-        e.listing_id = r.get("listingId").and_then(Value::as_str).unwrap_or(&e.listing_id).to_string();
-        e.url = s.item_url(&e.listing_id);
+        published(api, e, &r, &format!("/sell/inventory/v1/offer/{first_offer}")).await;
         tracing::info!("eBay: Artikel {} mit {} Varianten eingestellt als {}", p.name, variants.len(), e.listing_id);
     }
     e.offer_id.clear();
@@ -1176,11 +1236,12 @@ fn listing_state(e: &mut EbayProduct, r: &mut Pulled, offered: i64, available: i
 async fn pull_group(db: &Db, api: &Api, e: &mut EbayProduct) -> DbResult<Pulled> {
     let mut pushed = db.pushed(e.product_id);
     let mut r = Pulled::default();
-    let mut ended = false;
+    let (mut online, mut over) = (0, 0);
     let mut left = 0;
     let before = (pushed.clone(), e.sold, e.status.clone());
     let offers: Vec<_> = db.variants(e.product_id)?.into_iter().filter(|v| !v.offer_id.is_empty()).collect();
     let mut gone = Vec::new();
+    let mut relisted = false;
     for v in &offers {
         let Some(o) = api.find(&format!("/sell/inventory/v1/offer/{}", v.offer_id)).await? else {
             gone.push(v);
@@ -1208,7 +1269,12 @@ async fn pull_group(db: &Db, api: &Api, e: &mut EbayProduct) -> DbResult<Pulled>
             db.save_variant_ebay(v.id, &v.offer_id, sold)?;
             r.changed = true;
         }
-        ended |= o.pointer("/listing/listingStatus").and_then(Value::as_str) == Some("ENDED");
+        if is_online(&o) {
+            online += 1;
+            relisted |= take_listing(e, &api.s, &o);
+        } else {
+            over += 1;
+        }
         let price = o.pointer("/pricingSummary/price/value").and_then(|x| x.as_str().and_then(|t| t.parse::<f64>().ok()).or(x.as_f64()));
         let key = format!("/variants/{}/price", v.sku());
         if let (Some(price), Some(was)) = (price, pushed.pointer(&key).and_then(Value::as_f64)) {
@@ -1259,7 +1325,13 @@ async fn pull_group(db: &Db, api: &Api, e: &mut EbayProduct) -> DbResult<Pulled>
     let vs = db.variants(e.product_id)?;
     e.sold = vs.iter().map(|v| v.sold).sum();
     let offered = vs.iter().map(|v| e.offered(v.stock)).sum();
-    listing_state(e, &mut r, offered, left, ended);
+    // a single variant that is not online is published again
+    r.push |= online > 0 && over > 0;
+    listing_state(e, &mut r, offered, left, online == 0 && over > 0);
+    r.changed |= relisted;
+    if relisted {
+        db.save_ebay_state(e)?;
+    }
     pulled(db, e, &pushed, before)?;
     Ok(r)
 }
@@ -1411,7 +1483,11 @@ async fn pull_changes(db: &Db, api: &Api, e: &mut EbayProduct) -> DbResult<Pulle
 
     // sales and quantity
     let sold = v.pointer("/listing/soldQuantity").and_then(Value::as_i64).unwrap_or(e.sold);
-    let ended = v.pointer("/listing/listingStatus").and_then(Value::as_str) == Some("ENDED");
+    let ended = !is_online(&v);
+    if take_listing(e, &api.s, &v) {
+        db.save_ebay_state(e)?;
+        r.changed = true;
+    }
     if sold > e.sold {
         e.sold = sold;
         r.changed = true;
@@ -2157,6 +2233,127 @@ mod tests {
     /// Against a mock eBay: an article gets variants → its single listing ends and one
     /// listing with a choice is published; sales come back per variant; removing all
     /// variants makes it a single listing again.
+    /// eBay ends a listing with its last variant and tells no listing for an offer that is not online.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn replacing_the_only_variant_starts_a_new_listing() {
+        use axum::http::{Method, StatusCode, Uri};
+        use std::collections::BTreeMap;
+        use std::sync::{Arc, Mutex};
+        #[derive(Default)]
+        struct Shop {
+            made: usize,
+            /// Offer → item number while it is online.
+            offers: BTreeMap<String, Option<String>>,
+            listings: usize,
+        }
+        let shop: Arc<Mutex<Shop>> = Arc::default();
+        let on_ebay = shop.clone();
+        let app = axum::Router::new().fallback(move |m: Method, u: Uri| {
+            let mut s = on_ebay.lock().unwrap();
+            let mut status = StatusCode::OK;
+            let path = u.path().to_string();
+            let id = path.strip_prefix("/sell/inventory/v1/offer/").filter(|x| x.starts_with('O')).map(str::to_string);
+            let v = match (&m, path.as_str(), id) {
+                (_, "/identity/v1/oauth2/token", _) => json!({ "access_token": "tok", "expires_in": 7200 }),
+                (_, p, _) if p.ends_with("create_image_from_file") => json!({ "imageUrl": "https://i.ebayimg.com/1" }),
+                (_, p, _) if p.ends_with("/publish_by_inventory_item_group") => {
+                    s.listings += 1;
+                    let n = format!("22{}", s.listings);
+                    s.offers.values_mut().for_each(|o| *o = Some(n.clone()));
+                    json!({ "listingId": n })
+                }
+                (_, p, _) if p.contains("/withdraw") => {
+                    s.offers.values_mut().for_each(|o| *o = None);
+                    json!({})
+                }
+                (&Method::POST, "/sell/inventory/v1/offer", _) => {
+                    s.made += 1;
+                    let n = format!("O{}", s.made);
+                    s.offers.insert(n.clone(), None);
+                    json!({ "offerId": n })
+                }
+                (_, _, Some(id)) if !s.offers.contains_key(&id) => {
+                    status = StatusCode::NOT_FOUND;
+                    json!({ "errors": [{ "errorId": 25713, "message": "This Offer is not available" }] })
+                }
+                (&Method::DELETE, _, Some(id)) => {
+                    s.offers.remove(&id);
+                    json!({})
+                }
+                (&Method::GET, _, Some(id)) => match &s.offers[&id] {
+                    Some(n) => json!({ "status": "PUBLISHED", "availableQuantity": 1, "listing": { "listingId": n, "listingStatus": "ACTIVE" } }),
+                    None => json!({ "status": "UNPUBLISHED", "availableQuantity": 1 }),
+                },
+                _ => json!({}),
+            };
+            async move { (status, axum::Json(v)) }
+        });
+        let _guard = crate::ebay::TEST_LOCK.lock().await;
+        let lis = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        std::env::set_var("LAYRA_EBAY_API", format!("http://{}", lis.local_addr().unwrap()));
+        tokio::spawn(async move { axum::serve(lis, app).await.unwrap() });
+        crate::ebay::clear_token_for_tests();
+        let db = Db::open_memory();
+        db.write_ebay(&crate::ebay::EbaySettings {
+            client_id: "app".into(), client_secret: "sec".into(), ru_name: "ru".into(), refresh_token: "rt".into(),
+            category_id: "29511".into(), payment_policy: "P".into(), return_policy: "R".into(), fulfillment_policy: "F".into(),
+            postal_code: "10115".into(), country: "DE".into(), marketplace: "EBAY_DE".into(), ..Default::default()
+        })
+        .unwrap();
+        let id = db.create_product(&ProductInput { name: "Adapter".into(), ..Default::default() }).unwrap();
+        db.add_product_image(id, "a.jpg", "", b"GIF89a a").unwrap();
+        db.set_ebay_product(id, &EbayProductInput { enabled: true, ..Default::default() }).unwrap();
+        let only = |name: &str, price: f64| crate::variants::VariantsInput {
+            attrs: "Typ".into(),
+            variants: vec![crate::variants::VariantInput { values: vec![name.into()], price, stock: Some(1), ..Default::default() }],
+        };
+        db.set_variants(id, &only("RAVL", 6.58)).unwrap();
+        assert_eq!(sync(&db, id).await.unwrap().listing_id, "221");
+
+        // removed and entered again: a new listing, and the link goes there
+        db.set_variants(id, &only("RAVL 26 mm", 7.87)).unwrap();
+        let e = sync(&db, id).await.unwrap();
+        assert_eq!((e.status.as_str(), e.listing_id.as_str()), ("aktiv", "222"));
+        assert!(e.url.ends_with("/222"), "{}", e.url);
+        assert_eq!(shop.lock().unwrap().offers.values().cloned().collect::<Vec<_>>(), [Some("222".to_string())]);
+
+        // an item number that is over gives way to the one that is online
+        let mut old = db.ebay_product(id).unwrap().unwrap();
+        old.listing_id = "221".into();
+        db.save_ebay_state(&old).unwrap();
+        refresh_all(&db).await.unwrap();
+        assert_eq!(db.ebay_product(id).unwrap().unwrap().listing_id, "222");
+
+        // ended on eBay: Layra says so, and saving the article puts it online again
+        shop.lock().unwrap().offers.values_mut().for_each(|o| *o = None);
+        refresh_all(&db).await.unwrap();
+        assert_eq!(db.ebay_product(id).unwrap().unwrap().status, "beendet");
+        let e = sync(&db, id).await.unwrap();
+        assert_eq!((e.status.as_str(), e.listing_id.as_str()), ("aktiv", "223"));
+
+        // ended and saved before Layra looked
+        shop.lock().unwrap().offers.values_mut().for_each(|o| *o = None);
+        let e = sync(&db, id).await.unwrap();
+        assert_eq!((e.status.as_str(), e.listing_id.as_str()), ("aktiv", "224"));
+
+        // one of two variants is missing online: it is added
+        let vs = db.variants(id).unwrap();
+        let two = crate::variants::VariantsInput {
+            attrs: "Typ".into(),
+            variants: vec![
+                crate::variants::VariantInput { id: Some(vs[0].id), values: vs[0].values.clone(), price: 7.87, stock: Some(1), ..Default::default() },
+                crate::variants::VariantInput { values: vec!["RA".into()], price: 7.0, stock: Some(1), ..Default::default() },
+            ],
+        };
+        db.set_variants(id, &two).unwrap();
+        sync(&db, id).await.unwrap();
+        *shop.lock().unwrap().offers.values_mut().last().unwrap() = None;
+        refresh_all(&db).await.unwrap();
+        assert!(shop.lock().unwrap().offers.values().all(Option::is_some));
+        assert_eq!(db.ebay_product(id).unwrap().unwrap().status, "aktiv");
+        std::env::remove_var("LAYRA_EBAY_API");
+    }
+
     #[tokio::test]
     async fn variants_become_one_listing_with_a_choice() {
         use axum::http::{Method, Uri};
