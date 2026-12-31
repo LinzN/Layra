@@ -450,6 +450,7 @@ a.fin { color: inherit; text-decoration: none; } a.fin::before { display: none; 
 <main id="view"></main>
 
 <dialog id="dlg"><form method="dialog" id="dlgForm"><div class="dh" id="dlgTitle"></div><div class="db" id="dlgBody"></div><div class="df" id="dlgFoot"></div></form></dialog>
+<dialog id="askdlg"><div class="dh" id="asktitle"></div><div class="db" id="askbody"></div><div class="df" id="askfoot"></div></dialog>
 <dialog id="picdlg"><div class="dh" id="pictitle"></div><div class="db" id="picbody"></div>
   <div class="df"><button type="button" id="piccancel">Abbrechen</button><span class="spacer"></span><span id="picpick"></span><button type="button" id="picsave">Herunterladen</button><button type="button" class="primary" id="picuse"></button></div></dialog>
 <dialog id="pwdlg"><form method="dialog" id="pwForm"><div class="dh">Bitte bestätigen</div><div class="db">
@@ -665,6 +666,22 @@ function dialog(title, body, buttons) {
 }
 const confirmDlg = (title, text, label = "Löschen") =>
   dialog(title, `<p>${text}</p>`, [{ label: "Abbrechen", value: false }, { label, cls: "primary", value: true }]);
+
+// A question on top of an open dialog, which stays as it is: the value of the button, or undefined.
+function ask(title, text, buttons) {
+  const d = $("#askdlg"), foot = $("#askfoot");
+  $("#asktitle").textContent = title; $("#askbody").innerHTML = `<p style="margin:0">${text}</p>`; foot.innerHTML = "";
+  return new Promise((resolve) => {
+    for (const b of [{ label: "Zurück" }, ...buttons]) {
+      const el = document.createElement("button");
+      el.type = "button"; el.textContent = b.label; if (b.cls) el.className = b.cls;
+      el.onclick = () => { d.close(); resolve(b.value); };
+      foot.appendChild(el);
+    }
+    d.onclose = () => { if (!d.open) resolve(undefined); };
+    openDialog(d);
+  });
+}
 
 // ---------- router ----------
 const views = {};
@@ -4278,6 +4295,24 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
       const newPics = new Set(vrows.filter(ownPic).map((x) => (x.image_id === "new" ? x.pic : x.model.id || x.model.file))).size;
       const allPics = $("#dlgForm").querySelectorAll("[data-img]").length + f.imgs.files.length + made.length + newPics;
       if (newPics && allPics > 12) { toast(`Ein Artikel hat höchstens 12 Bilder, mit denen der Varianten wären es ${allPics}. Nimm bei einigen Varianten „wie Artikel“.`, true); return false; }
+      // A new eBay listing may cost a fee: nothing ends or starts one without asking first.
+      const asked = f.oreq.checked; // on eBay only for a time, Layra starts and ends that
+      const wanted = !!f.eb && f.eb.checked && !asked && !body.archived, online = e.status === "aktiv";
+      const paid = "Ein neues Angebot kann bei eBay wieder eine Gebühr kosten.";
+      let restart = false, onlySave = false;
+      if (f.eb && online && (body.archived || (!wanted && !asked))) {
+        if (!(await ask("Angebot bei eBay beenden?", `Der Artikel ist gerade bei eBay online. Wenn du so speicherst, beendet Layra das Angebot. Willst du ihn später wieder anbieten, braucht er ein neues. ${paid}`, [{ label: "Beenden und speichern", cls: "danger", value: true }]))) return false;
+      } else if (f.eb && online) {
+        const names = (list) => list.map((x) => x.trim().toLowerCase()).sort().join("|");
+        const why = !e.group_key && vrows.length ? "Das laufende Angebot hat keine Auswahl. Varianten lassen sich bei eBay nicht nachträglich hinzufügen."
+          : e.group_key && !vrows.length ? "Das laufende Angebot hat eine Auswahl. Ohne Varianten lässt es sich bei eBay nicht weiterführen."
+            : e.group_key && !vrows.some((x) => x.id) && names(vattrs()) !== names(pr.variant_attrs || []) ? "Alle Varianten sind neu und unterscheiden sich in etwas anderem als im laufenden Angebot. Das lässt sich bei eBay nicht umstellen." : "";
+        if (why && !(restart = await ask("Dafür braucht es ein neues eBay-Angebot", `${why} Layra würde das laufende Angebot beenden und ein neues einstellen, mit neuer eBay-Nummer. ${paid}`, [{ label: "Beenden und neu einstellen", cls: "danger", value: true }]))) return false;
+      } else if (wanted && e.status === "beendet" && !(f.edr && f.edr.value === "1")) {
+        const how = await ask("Neu bei eBay einstellen?", `Das Angebot dieses Artikels ist bei eBay beendet. ${paid}`, [{ label: "Nur speichern", value: "save" }, { label: "Speichern und neu einstellen", cls: "primary", value: "new" }]);
+        if (!how) return false;
+        restart = how === "new"; onlySave = !restart;
+      }
       // Should a step fail, the dialog stays open, and saving again goes on with the article that is there by then.
       const again = created !== null, id = pr ? pr.id : (created ??= (await api("/products", { method: "POST", body })).id);
       // eBay gets everything at once, with the last step
@@ -4320,11 +4355,16 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
       if (f.mdlwp && f.mdlwp.checked !== !!md.with_photos) await step("/model", "PUT", { with_photos: f.mdlwp.checked });
       if (f.mdl.files.length) await upload("/model", "model", [f.mdl.files[0]]);
       let errs = [];
-      const asked = f.oreq.checked; // on eBay only for a time, Layra starts and ends that
       if (f.eb && (f.eb.checked || asked || (pr && pr.ebay))) {
-        const r = await api(`/products/${id}/ebay`, { method: "PUT", body: { enabled: asked ? !!e.enabled && e.status === "aktiv" : f.eb.checked, title: f.et.value, description: f.ed.value, category_id: f.ec.value, aspects: specs.text(), draft: asked ? false : f.edr ? f.edr.value === "1" : null, on_demand: asked ? null : f.eod.checked ? Math.min(50, Math.max(1, Math.round(+f.eodn.value || 1))) : 0 } });
+        const put = (restart) => api(`/products/${id}/ebay`, { method: "PUT", body: { restart, enabled: asked ? !!e.enabled && e.status === "aktiv" : f.eb.checked, title: f.et.value, description: f.ed.value, category_id: f.ec.value, aspects: specs.text(), draft: asked ? false : f.edr ? f.edr.value === "1" : null, on_demand: asked ? null : f.eod.checked ? Math.min(50, Math.max(1, Math.round(+f.eodn.value || 1))) : 0 } });
+        let r = await put(restart);
+        if (wanted && !restart && !onlySave && !r.ebay_error && r.ebay && r.ebay.status === "beendet") {
+          onlySave = !(await ask("Bei eBay ist das Angebot beendet", `Der Artikel ist gespeichert, sein Angebot gibt es bei eBay aber nicht mehr. ${paid}`, [{ label: "Neu einstellen", cls: "primary", value: true }]));
+          if (!onlySave) r = await put(true);
+        }
         errs = r.ebay_error ? [r.ebay_error] : [];
-        if (!errs.length && r.ebay && f.eb.checked) r.ebay.status === "aktiv" ? toast("Artikel gespeichert und bei eBay aktuell") : r.ebay.status === "entwurf" ? toast("Artikel gespeichert, der Entwurf liegt bei eBay") : toast("Gespeichert. Zu eBay geht der Artikel, sobald etwas auf Lager ist.", false, 5000);
+        if (onlySave && !errs.length) toast("Artikel gespeichert. Das eBay-Angebot bleibt beendet.");
+        else if (!errs.length && r.ebay && f.eb.checked) r.ebay.status === "aktiv" ? toast("Artikel gespeichert und bei eBay aktuell") : r.ebay.status === "entwurf" ? toast("Artikel gespeichert, der Entwurf liegt bei eBay") : toast("Gespeichert. Zu eBay geht der Artikel, sobald etwas auf Lager ist.", false, 5000);
       }
       if (f.etc && (f.etc.checked || (pr && pr.etsy))) {
         const r = await api(`/products/${id}/etsy`, { method: "PUT", body: { enabled: f.etc.checked, title: f.ett.value, description: f.etd.value, tags: f.etg.value, taxonomy_id: f.etx.value, shipping_profile_id: f.ets.value } });
@@ -4891,6 +4931,7 @@ function prodThumb(p) {
 const isModel = (n) => /\.(stl|3mf|obj|amf)$/i.test(n);
 
 function ebayBadge(e) {
+  if (e.status === "aktiv" && !e.quantity && !e.on_demand) return `<span class="badge b-warn" title="${esc(e.error || "Das Angebot läuft weiter und ist mit neuem Bestand wieder kaufbar.")}">eBay ausverkauft</span>`;
   const m = { entwurf: ["b-run", "eBay Entwurf"], aktiv: ["b-ok", "eBay online"], beendet: ["", "eBay beendet"], ausverkauft: ["b-warn", "eBay ausverkauft"], fehler: ["b-bad", "eBay Fehler"] };
   const [c, t] = m[e.status] || ["", ""];
   return t ? `<span class="badge ${c}" ${e.error ? `title="${esc(e.error)}"` : ""}>${t}</span>` : "";
@@ -5176,7 +5217,7 @@ views.products = async () => {
     } finally { views.products(); }
   }));
   view.querySelectorAll("[data-pdel]").forEach((b) => (b.onclick = async () => {
-    if (!(await confirmDlg("Artikel löschen?", `„${esc(byId(b.dataset.pdel).name)}“ wird gelöscht. Aufträge und Rechnungen, die ihn enthalten, bleiben unverändert.`))) return;
+    if (!(await confirmDlg("Artikel löschen?", `„${esc(byId(b.dataset.pdel).name)}“ wird gelöscht.${(byId(b.dataset.pdel).ebay || {}).status === "aktiv" ? " Sein Angebot bei eBay wird beendet." : ""} Aufträge und Rechnungen, die ihn enthalten, bleiben unverändert.`))) return;
     await api(`/products/${b.dataset.pdel}`, { method: "DELETE" }); views.products();
   }));
   view.querySelectorAll("[data-stock]").forEach((b) => (b.onclick = async () => {

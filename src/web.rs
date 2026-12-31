@@ -520,7 +520,7 @@ async fn shop_listings(State(st): State<AppState>) -> ApiResult<Value> {
         .db
         .ebay_products()?
         .into_iter()
-        .filter(|e| e.status == "aktiv" && !e.listing_id.is_empty())
+        .filter(|e| e.status == "aktiv" && !e.listing_id.is_empty() && (e.quantity > 0 || e.on_demand > 0))
         .map(|e| json!({ "listing_id": e.listing_id, "product_id": e.product_id, "url": e.url, "favorite": favorites.contains(&e.product_id) }))
         .collect();
     // Custom offers for single customers: the shop must never show them, even when eBay's search finds them.

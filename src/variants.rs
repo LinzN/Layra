@@ -224,12 +224,6 @@ impl Db {
             self.c()
                 .execute("UPDATE products SET variant_attrs = ?2 WHERE id = ?1", params![product_id, attrs.join(", ")])
                 .map_err(err)?;
-            for o in old.iter().filter(|o| !input.variants.iter().any(|v| v.id == Some(o.id))) {
-                if o.stock > 0 {
-                    self.set_variant_stock(o.id, 0, &Move { note: "Variante entfernt", ..Move::new("korrektur") })?;
-                }
-                self.c().execute("DELETE FROM product_variants WHERE id = ?1", params![o.id]).map_err(err)?;
-            }
             for (pos, v) in input.variants.iter().enumerate() {
                 let vals = serde_json::to_string(&v.values.iter().map(|x| x.trim()).collect::<Vec<_>>()).map_err(err)?;
                 let price = (v.price * 100.0).round() / 100.0;
@@ -262,6 +256,13 @@ impl Db {
                 if let Some(n) = v.stock {
                     self.set_variant_stock(id, n, &Move::new("korrektur"))?;
                 }
+            }
+            // after the new ones are there: SQLite would give their ids, and so their eBay SKU, to new ones
+            for o in old.iter().filter(|o| !input.variants.iter().any(|v| v.id == Some(o.id))) {
+                if o.stock > 0 {
+                    self.set_variant_stock(o.id, 0, &Move { note: "Variante entfernt", ..Move::new("korrektur") })?;
+                }
+                self.c().execute("DELETE FROM product_variants WHERE id = ?1", params![o.id]).map_err(err)?;
             }
             if !input.variants.is_empty() || !old.is_empty() {
                 self.sync_variant_total(product_id)?;

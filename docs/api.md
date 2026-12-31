@@ -76,7 +76,7 @@ A token has one of two scopes:
 | `POST /api/ebay/specifics` | item specifics of a category: `{category_id (empty = settings), text, filaments, varies}` → `{category, specifics: [{name, required, recommended, required_from, multi, fixed, max_len, varies, values}], known, general, sandbox, error}` |
 | `GET/POST /api/orders/{id}/ebay` | listing of an order (`?refresh=1` asks eBay) / list it |
 | `POST /api/orders/{id}/ebay/end` | end the listing |
-| `PUT/POST /api/products/{id}/ebay` | eBay settings of an article and sync / sync now |
+| `PUT/POST /api/products/{id}/ebay` | eBay settings of an article and sync / sync now. A new listing in place of an ended or running one needs `restart: true`, it may cost a fee |
 | `POST /api/products/{id}/ebay/activate` | publish the eBay draft of an article (`draft: true` in the settings above) |
 | `POST /api/products/ebay/refresh` | read sales / stock back from eBay |
 | `POST /api/ebay/orders/sync` | fetch eBay orders now |

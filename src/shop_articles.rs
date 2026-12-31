@@ -192,6 +192,7 @@ pub async fn put_online(db: &Db, id: i64, quantity: i64) -> DbResult<EbayProduct
     if !keep {
         // first the end: whatever happens now, the listing does not stay for good
         db.set_ebay_end(id, true, &stamp(end_of(Utc::now())))?;
+        db.allow_ebay_restart(id, true)?; // confirmed by the owner with the request
     }
     let r = crate::ebay_products::sync(db, id).await;
     let after = db.ebay_product(id)?.ok_or("Artikel nicht gefunden")?;
