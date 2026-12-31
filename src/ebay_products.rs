@@ -1167,7 +1167,7 @@ struct Pictures {
 fn split_pictures(all: &[String], own: &[Option<String>]) -> Pictures {
     let title = all.first().cloned().unwrap_or_default();
     // the same picture for all of them says nothing about a variant
-    let by_variant = own.iter().all(Option::is_some) && own.iter().any(|o| *o != own[0]);
+    let by_variant = own.iter().all(Option::is_some) && (own.len() == 1 || own.iter().any(|o| *o != own[0]));
     let belongs = |u: &String| by_variant && own.iter().flatten().any(|o| o == u);
     // the title picture stays, it is the one in the search results
     let mut listing: Vec<String> = all.iter().enumerate().filter(|(i, u)| *i == 0 || !belongs(u)).map(|(_, u)| u.clone()).collect();
@@ -1175,9 +1175,80 @@ fn split_pictures(all: &[String], own: &[Option<String>]) -> Pictures {
     Pictures { listing, variants: own.iter().map(|o| o.clone().unwrap_or_else(|| title.clone())).collect(), by_variant }
 }
 
-/// An article with variants on eBay: one inventory item and offer per variant, held together
-/// by an inventory item group, published as one listing with a choice.
+/// Sends the final group of a listing. eBay keeps the pictures of a variant that was removed or
+/// renamed and then refuses the group (25013), because they belong to a value it does not have any
+/// more. Ending the listing would help, but costs a fee, so the pictures are led out step by step.
+/// `gone`: offers of removed variants. They are taken off in any case: nobody may buy them.
+async fn put_group(api: &Api, path: &str, group: &Value, attr: &str, gone: &[String]) -> DbResult<()> {
+    let put = |g: Value| async move { api.send(reqwest::Method::PUT, path, &g).await.map(|_| ()) };
+    // pictures per variant come to an end: they have to fit the variants one last time
+    let has = |g: &Value| g.pointer("/variesBy/aspectsImageVariesBy").and_then(Value::as_array).is_some_and(|a| !a.is_empty());
+    if !has(group) && api.find(path).await?.is_some_and(|was| has(&was)) {
+        let mut last = group.clone();
+        last["variesBy"]["aspectsImageVariesBy"] = json!([attr]);
+        if let Err(m) = put(last).await {
+            tracing::info!("eBay: Bilder der Varianten in {path}: {m}");
+        }
+    }
+    let Err(first) = put(group.clone()).await else { return Ok(()) };
+    if !first.contains("25013") {
+        return Err(first);
+    }
+    // name the pictures anew instead of leaving them as they are
+    let mut named = group.clone();
+    named["variesBy"]["aspectsImageVariesBy"] = json!([attr]);
+    if named != *group && put(named.clone()).await.is_ok() {
+        return Ok(());
+    }
+    for o in gone {
+        delete_quiet(api, &format!("/sell/inventory/v1/offer/{o}")).await;
+    }
+    if !gone.is_empty() && put(named.clone()).await.is_ok() {
+        return Ok(());
+    }
+    // the old values stay in the list for a moment, without a variant that has them
+    let Ok(was) = api.get(path).await else { return Err(first) };
+    let mut both = named.clone();
+    join_group(&mut both, &was);
+    both["variantSKUs"] = group["variantSKUs"].clone();
+    both["variesBy"]["aspectsImageVariesBy"] = json!([attr]);
+    if both == named || put(both).await.is_err() {
+        return Err(first);
+    }
+    if let Err(m) = put(named).await {
+        tracing::info!("eBay: alte Werte bleiben vorerst in der Auswahl von {path}: {m}");
+    }
+    Ok(())
+}
+
+/// An article with variants on eBay, see [`send_group`]. A listing that still has the pictures of
+/// a value that is gone refuses every change, so it is put in order first.
 async fn sync_group(db: &Db, api: &Api, p: &Product, e: &mut EbayProduct, variants: &[crate::variants::Variant], l: Listing, there: &Online) -> DbResult<()> {
+    let r = send_group(db, api, p, e, variants, &l, there).await;
+    match &r {
+        Err(m) if m.contains("25013") && e.status == "aktiv" => {}
+        _ => return r,
+    }
+    // the variants that are online, as Layra has them now
+    let kept: Vec<_> = variants.iter().filter(|v| there.kept.contains(&v.offer_id)).cloned().collect();
+    let path = format!("/sell/inventory/v1/inventory_item_group/{}", e.group_key);
+    let (attrs, Ok(mut group)) = (db.variant_attrs(p.id), api.get(&path).await) else { return r };
+    if kept.is_empty() || !group.is_object() || !same_attrs(&group, &attrs) {
+        return r;
+    }
+    group["variantSKUs"] = json!(kept.iter().map(|v| v.sku()).collect::<Vec<_>>());
+    group["variesBy"] = json!({ "specifications": specifications(&attrs, &kept), "aspectsImageVariesBy": [attrs[0]] });
+    let gone: &[String] = if kept.iter().any(|v| e.offered(v.stock) > 0) { &there.removed } else { &[] };
+    if let Err(m) = put_group(api, &path, &group, &attrs[0], gone).await {
+        tracing::warn!("eBay: Bilder der Varianten von Artikel {} ließen sich nicht ordnen: {m}", p.name);
+        return r;
+    }
+    send_group(db, api, p, e, variants, &l, there).await
+}
+
+/// One inventory item and offer per variant, held together by an inventory item group, published
+/// as one listing with a choice.
+async fn send_group(db: &Db, api: &Api, p: &Product, e: &mut EbayProduct, variants: &[crate::variants::Variant], l: &Listing, there: &Online) -> DbResult<()> {
     let s = &api.s;
     let attrs = db.variant_attrs(p.id);
     let mut base = l.aspects.clone();
@@ -1288,7 +1359,9 @@ async fn sync_group(db: &Db, api: &Api, p: &Product, e: &mut EbayProduct, varian
             missing = false;
         }
     }
-    api.send(reqwest::Method::PUT, &group_path, &group).await?;
+    let still_sold = e.status == "aktiv" && variants.iter().any(|v| e.offered(v.stock) > 0);
+    let gone: &[String] = if still_sold { &there.removed } else { &[] };
+    put_group(api, &group_path, &group, &attrs[0], gone).await?;
     // variants removed in Layra: their offer and item go
     if let Some(was) = old.get("variants").and_then(Value::as_object) {
         for (sku, info) in was.iter().filter(|(k, _)| !skus.contains(k)) {
@@ -1869,7 +1942,7 @@ mod tests {
         // the same for all, for some only, or none: all pictures belong to the listing
         assert_eq!(split(&["title", "size"], &["size", "size"]), (list(&["title", "size"]), list(&["size", "size"]), false));
         assert_eq!(split(&["title", "red"], &["red", ""]), (list(&["title", "red"]), list(&["red", "title"]), false));
-        assert_eq!(split(&["title", "red"], &["red"]), (list(&["title", "red"]), list(&["red"]), false));
+        assert_eq!(split(&["title", "red"], &["red"]), (list(&["title"]), list(&["red"]), true));
         // the title picture stays in front
         assert_eq!(split(&["red", "blue"], &["red", "blue"]), (list(&["red"]), list(&["red", "blue"]), true));
     }
@@ -2404,6 +2477,12 @@ mod tests {
             group: Value,
             /// Listings that were started: each may cost a fee.
             listings: usize,
+            uploads: usize,
+            /// Values that have pictures. They stay when a group does not name them, or always.
+            pictured: Vec<String>,
+            stubborn: bool,
+            /// Takes such a group all the same, and then refuses changes of its variants.
+            late: bool,
         }
         impl Shop {
             fn publish(&mut self, which: impl Fn(&Offer) -> bool) -> Value {
@@ -2424,10 +2503,18 @@ mod tests {
             let path = u.path().to_string();
             let id = path.strip_prefix("/sell/inventory/v1/offer/").map(|p| p.split('/').next().unwrap_or_default().to_string()).filter(|x| x.starts_with('O'));
             let skus = |g: &Value| -> Vec<String> { serde_json::from_value(g["variantSKUs"].clone()).unwrap_or_default() };
+            let set: Vec<String> = serde_json::from_value(s.group["variesBy"]["specifications"][0]["values"].clone()).unwrap_or_default();
             let v = match (&m, path.as_str(), id) {
+                (&Method::PUT, p, _) if s.late && (p.contains("/inventory_item/") || p.contains("/offer/")) && s.pictured.iter().any(|x| !set.contains(x)) => {
+                    status = StatusCode::BAD_REQUEST;
+                    json!({ "errors": [{ "errorId": 25013, "message": "Ungültige Daten in der Warenbestandsartikel-Gruppe." }] })
+                }
                 (_, "/identity/v1/oauth2/token", _) => json!({ "access_token": "tok", "expires_in": 7200 }),
                 (_, "/sell/fulfillment/v1/order", _) => json!({ "orders": [], "total": 0 }),
-                (_, p, _) if p.ends_with("create_image_from_file") => json!({ "imageUrl": "https://i.ebayimg.com/1" }),
+                (_, p, _) if p.ends_with("create_image_from_file") => {
+                    s.uploads += 1;
+                    json!({ "imageUrl": format!("https://i.ebayimg.com/{}", s.uploads) })
+                }
                 (_, p, _) if p.ends_with("/publish_by_inventory_item_group") => {
                     let g = skus(&s.group);
                     s.publish(|o| g.contains(&o.sku))
@@ -2437,7 +2524,15 @@ mod tests {
                     json!({})
                 }
                 (_, p, _) if p.contains("/inventory_item_group/") => {
-                    if m == Method::PUT {
+                    let values: Vec<String> = serde_json::from_value(body["variesBy"]["specifications"][0]["values"].clone()).unwrap_or_default();
+                    let named = body["variesBy"]["aspectsImageVariesBy"].is_array();
+                    if m == Method::PUT && (s.stubborn || !named && !s.late) && s.pictured.iter().any(|x| !values.contains(x)) {
+                        status = StatusCode::BAD_REQUEST;
+                        json!({ "errors": [{ "errorId": 25013, "message": "Ungültige Daten in der Warenbestandsartikel-Gruppe." }] })
+                    } else if m == Method::PUT {
+                        if named {
+                            s.pictured = values;
+                        }
                         // what is not in the group any more leaves the listing
                         let g = skus(&body);
                         s.offers.values_mut().filter(|o| !g.contains(&o.sku)).for_each(|o| o.listing = None);
@@ -2591,6 +2686,41 @@ mod tests {
             sync(&db, id).await.unwrap();
             assert_eq!((state().0.as_str(), online()), ("aktiv", (vec![2, 1], n + 1)));
         }
+
+        // a variant with a picture of its own goes: eBay holds on to the picture, the listing stays
+        let pics: Vec<i64> = (0..3).map(|i| db.add_product_image(id, &format!("{i}.jpg"), "", format!("GIF89a {i}").as_bytes()).unwrap()).collect();
+        let pictured = |list: &[(Option<i64>, &str, usize)]| {
+            let one = |v: &(Option<i64>, &str, usize)| crate::variants::VariantInput { id: v.0, values: vec![v.1.into()], price: 7.87, stock: Some(1), image_id: Some(pics[v.2]), ..Default::default() };
+            db.set_variants(id, &crate::variants::VariantsInput { attrs: "Farbe".into(), variants: list.iter().map(one).collect() }).unwrap()
+        };
+        let listing = state().1;
+        for stubborn in [false, true] {
+            let v = pictured(&[(Some(v[0].id), "Rot", 0), (None, "Grün", 1)]);
+            sync(&db, id).await.unwrap();
+            assert_eq!((state(), online().0), (is("aktiv", &listing), vec![1, 1]));
+            shop.lock().unwrap().stubborn = stubborn;
+            pictured(&[(Some(v[0].id), "Rot", 0)]);
+            sync(&db, id).await.unwrap();
+            assert_eq!((state(), online().0), (is("aktiv", &listing), vec![1]), "the green one can't be bought any more");
+            assert_eq!(shop.lock().unwrap().group["variesBy"]["specifications"][0]["values"][0], "Rot");
+            // the same with another name
+            pictured(&[(Some(v[0].id), "Dunkelrot", 0)]);
+            sync(&db, id).await.unwrap();
+            assert_eq!((state(), online().0), (is("aktiv", &listing), vec![1]));
+            {
+                let mut s = shop.lock().unwrap();
+                (s.stubborn, s.pictured) = (false, vec![]);
+            }
+        }
+        // the listing has the pictures of a value that is gone already: the next save mends it
+        {
+            let mut s = shop.lock().unwrap();
+            (s.late, s.pictured) = (true, vec!["Danfoss RAV".into()]);
+        }
+        pictured(&[(Some(v[0].id), "Dunkelrot", 0), (None, "Gelb", 2)]);
+        sync(&db, id).await.unwrap();
+        assert_eq!((state(), online().0), (is("aktiv", &listing), vec![1, 1]));
+        assert_eq!(shop.lock().unwrap().pictured, ["Dunkelrot", "Gelb"]);
         std::env::remove_var("LAYRA_EBAY_API");
     }
 
