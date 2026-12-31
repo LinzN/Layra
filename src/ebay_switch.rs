@@ -1,5 +1,5 @@
 //! Switching between eBay's test site (sandbox) and the real eBay. Keys, connection, policies,
-//! offers and uploaded pictures belong to one of them and mean nothing on the other. Layra puts
+//! offers, categories and uploaded pictures belong to one of them and mean nothing on the other. Layra puts
 //! them aside on a switch and starts clean. Switching back brings them out again.
 
 use crate::db::{Db, DbResult};
@@ -26,11 +26,12 @@ struct Place {
 }
 
 const PLACES: &[Place] = &[
-    // not offered on the other site until somebody says so: a listing costs money there
+    // not offered on the other site until somebody says so: a listing costs money there. The sandbox
+    // finds categories at random, so each article gets a new one on the real eBay.
     Place {
         table: "ebay_products",
         key: "product_id",
-        text: &["offer_id", "listing_id", "url", "status", "error", "synced", "group_key", "pushed", "ends"],
+        text: &["offer_id", "listing_id", "url", "status", "error", "synced", "group_key", "pushed", "ends", "category_id"],
         numbers: &["enabled", "draft", "sold", "price", "waiting"],
     },
     Place { table: "product_variants", key: "id", text: &["offer_id"], numbers: &["sold"] },
@@ -54,6 +55,7 @@ struct Aside {
     payment_policy: String,
     return_policy: String,
     fulfillment_policy: String,
+    category_id: String,
     orders_since: Option<String>,
     /// Table → row → columns.
     rows: BTreeMap<String, Rows>,
@@ -124,6 +126,7 @@ pub async fn save(db: &Db, s: EbaySettings) -> DbResult<()> {
     }
     let _articles = crate::ebay_products::UPDATE.lock().await;
     let _orders = crate::ebay::LISTING.lock().await;
+    let _policies = crate::policies::LOCK.lock().await;
     db.save_ebay_settings(s)
 }
 
@@ -141,6 +144,7 @@ pub fn switch(db: &Db, old: &EbaySettings, s: &mut EbaySettings) -> DbResult<()>
         payment_policy: old.payment_policy.clone(),
         return_policy: old.return_policy.clone(),
         fulfillment_policy: old.fulfillment_policy.clone(),
+        category_id: old.category_id.clone(),
         orders_since: db.setting(SINCE),
         ..Aside::default()
     };
@@ -157,6 +161,7 @@ pub fn switch(db: &Db, old: &EbaySettings, s: &mut EbaySettings) -> DbResult<()>
         (&mut s.payment_policy, &old.payment_policy, back.payment_policy),
         (&mut s.return_policy, &old.return_policy, back.return_policy),
         (&mut s.fulfillment_policy, &old.fulfillment_policy, back.fulfillment_policy),
+        (&mut s.category_id, &old.category_id, back.category_id),
     ] {
         if new == was {
             *new = other;
@@ -230,7 +235,7 @@ mod tests {
         db.save_ebay_settings_raw(&test).unwrap();
         db.set_setting(SINCE, "2026-12-20T10:00:00.000Z").unwrap();
         let id = db.create_product(&ProductInput { name: "Hase".into(), price: 9.0, ..Default::default() }).unwrap();
-        db.set_ebay_product(id, &EbayProductInput { enabled: true, quantity: Some(3), title: "Hase aus PLA".into(), ..Default::default() }).unwrap();
+        db.set_ebay_product(id, &EbayProductInput { enabled: true, quantity: Some(3), title: "Hase aus PLA".into(), category_id: "360".into(), ..Default::default() }).unwrap();
         db.set_variants(id, &VariantsInput { attrs: "Farbe".into(), variants: vec![VariantInput { values: vec!["Rot".into()], stock: Some(3), ..Default::default() }] }).unwrap();
         let img = db.add_product_image(id, "a.png", "", b"\x89PNG\r\n\x1a\n").unwrap();
         let ship = db.create_shipping_method(&ShippingInput { name: "DHL Paket".into(), price: 6.19, service: "DE_DHLPaket".into(), ..Default::default() }).unwrap();
@@ -263,10 +268,10 @@ mod tests {
         db.save_ebay_settings(live).unwrap();
         let s = db.ebay_settings();
         assert_eq!((s.client_id.as_str(), s.client_secret.as_str(), s.refresh_token.as_str(), s.payment_policy.as_str(), s.fulfillment_policy.as_str()), ("live-app", "live-geheim", "", "", ""));
-        assert_eq!(s.category_id, "29511", "the category is the same");
+        assert_eq!(s.category_id, "", "chosen in the sandbox");
         let e = db.ebay_product(id).unwrap().unwrap();
         assert_eq!((e.enabled, e.status.as_str(), e.listing_id.as_str(), e.group_key.as_str(), e.sold), (false, "", "", "", 0), "listed on the real eBay only after a click");
-        assert_eq!((e.quantity, e.title.as_str()), (3, "Hase aus PLA"));
+        assert_eq!((e.quantity, e.title.as_str(), e.category_id.as_str()), (3, "Hase aus PLA", ""));
         assert_eq!(db.variants(id).unwrap()[0].offer_id, "");
         assert_eq!(db.product_image(img).unwrap().unwrap().2, "");
         assert_eq!(db.shipping_method(ship).unwrap().unwrap().ebay_policy, "");
@@ -282,9 +287,10 @@ mod tests {
         db.save_ebay_settings(from_browser(true)).unwrap();
         let s = db.ebay_settings();
         assert_eq!((s.client_id.as_str(), s.client_secret.as_str(), s.ru_name.as_str(), s.refresh_token.as_str(), s.payment_policy.as_str()), ("test-app", "test-geheim", "test-ru", "test-token", "P1"));
-        assert_eq!(s.refresh_expires, "2028-01-01T00:00:00Z");
+        assert_eq!((s.refresh_expires.as_str(), s.category_id.as_str()), ("2028-01-01T00:00:00Z", "29511"));
         let e = db.ebay_product(id).unwrap().unwrap();
         assert_eq!((e.enabled, e.status.as_str(), e.listing_id.as_str(), e.group_key.as_str(), e.sold, e.price), (true, "aktiv", "110", "G1", 2, 9.0));
+        assert_eq!(e.category_id, "360");
         assert_eq!((db.variants(id).unwrap()[0].offer_id.as_str(), db.variants(id).unwrap()[0].sold), ("V1", 2));
         assert_eq!(db.product_image(img).unwrap().unwrap().2, "https://i/1");
         assert_eq!(db.shipping_method(ship).unwrap().unwrap().ebay_policy, "F9");

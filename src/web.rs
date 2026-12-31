@@ -166,7 +166,7 @@ pub fn router(state: AppState) -> Router {
         .route("/shipping-methods", get(list_shipping).post(create_shipping))
         .route("/shipping-methods/services", get(shipping_services))
         .route("/parcel", post(article_parcel))
-        .route("/shipping-methods/ebay-check", get(shipping_ebay_check))
+        .route("/shipping-methods/ebay-check", get(shipping_ebay_check).post(shipping_ebay_apply))
         .route("/shipping-methods/{id}", put(update_shipping).delete(delete_shipping))
         .route("/shipping-order", put(order_shipping))
         .route("/orders/{id}/shipping", post(add_order_shipping))
@@ -243,6 +243,7 @@ pub fn router(state: AppState) -> Router {
         .route("/ebay/connect", post(ebay_connect))
         .route("/ebay/disconnect", post(ebay_disconnect))
         .route("/ebay/policies", get(ebay_policies))
+        .route("/ebay/policies/{kind}/{id}", put(change_ebay_policy))
         .route("/ebay/sandbox-policies", post(ebay_sandbox_policies))
         .route("/orders/{id}/ebay", get(get_order_ebay).post(create_order_ebay))
         .route("/orders/{id}/ebay/end", post(end_order_ebay))
@@ -3143,7 +3144,16 @@ async fn list_shipping(State(st): State<AppState>) -> ApiResult<Value> {
 }
 
 async fn shipping_ebay_check(State(st): State<AppState>) -> ApiResult<Value> {
-    Ok(Json(crate::shipping::ebay_check(&st.db).await?))
+    Ok(Json(crate::policies::check(&st.db).await?))
+}
+
+async fn shipping_ebay_apply(State(st): State<AppState>, Json(d): Json<crate::policies::Decisions>) -> ApiResult<Value> {
+    Ok(Json(json!({ "errors": crate::policies::apply(&st.db, &d).await? })))
+}
+
+async fn change_ebay_policy(State(st): State<AppState>, Path((kind, id)): Path<(String, String)>, Json(c): Json<crate::policies::Change>) -> ApiResult<Value> {
+    crate::policies::change(&st.db, &kind, &id, &c).await?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn shipping_services(State(st): State<AppState>) -> ApiResult<Value> {
@@ -3160,6 +3170,11 @@ async fn sync_shipping(db: &Db, id: i64, before: &str) -> Option<String> {
     if m.archived || (m.ebay_auto && m.service.trim().is_empty()) {
         return None;
     }
+    if !m.ebay_auto && !m.ebay_policy.is_empty() {
+        if let Err(e) = crate::policies::follow(db, id).await {
+            return Some(e);
+        }
+    }
     match crate::shipping::ebay_policy(db, id).await {
         Err(e) => Some(e),
         Ok(policy) if policy != before => {
@@ -3168,10 +3183,15 @@ async fn sync_shipping(db: &Db, id: i64, before: &str) -> Option<String> {
                     return Some(e);
                 }
             }
-            None
+            undecided(db, id)
         }
-        Ok(_) => None,
+        Ok(_) => undecided(db, id),
     }
+}
+
+/// What the owner still has to decide about a method.
+fn undecided(db: &Db, id: i64) -> Option<String> {
+    db.shipping_method(id).ok().flatten().map(|m| m.ebay_error).filter(|e| !e.is_empty())
 }
 
 async fn create_shipping(State(st): State<AppState>, Json(m): Json<crate::shipping::ShippingInput>) -> ApiResult<Value> {
@@ -4363,6 +4383,9 @@ struct EbayCode {
 async fn ebay_connect(State(st): State<AppState>, Json(c): Json<EbayCode>) -> ApiResult<Value> {
     let code = crate::ebay::extract_code(&c.code).ok_or_else(|| bad("Kein Code gefunden – füge die ganze Adresse ein, auf der eBay dich gelandet hat"))?;
     crate::ebay::connect(&st.db, &code).await?;
+    if let Err(e) = crate::policies::sync_all(&st.db).await {
+        tracing::warn!("eBay-Richtlinien: {e}");
+    }
     Ok(Json(st.db.ebay_settings().public()))
 }
 
@@ -4372,7 +4395,7 @@ async fn ebay_disconnect(State(st): State<AppState>) -> ApiResult<Value> {
 }
 
 async fn ebay_policies(State(st): State<AppState>) -> ApiResult<Value> {
-    Ok(Json(crate::ebay::policies(&st.db).await?))
+    Ok(Json(crate::policies::overview(&st.db).await?))
 }
 
 #[derive(Deserialize)]

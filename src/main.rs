@@ -50,6 +50,7 @@ mod packaging;
 mod piece_packaging;
 mod parcel;
 mod pictures;
+mod policies;
 mod preview;
 mod pdf;
 mod power_stats;

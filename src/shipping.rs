@@ -211,7 +211,7 @@ impl Db {
         let old = self.shipping_method(id)?.ok_or("Versandart nicht gefunden")?;
         let auto = m.ebay_auto.unwrap_or(old.ebay_auto);
         // switching to an own policy forgets Layra's; switching back creates a new one
-        let policy = if auto { if old.ebay_auto { old.ebay_policy.clone() } else { String::new() } } else { m.ebay_policy.trim().to_string() };
+        let policy = if m.ebay_auto.is_none() { old.ebay_policy.clone() } else if auto { if old.ebay_auto { old.ebay_policy.clone() } else { String::new() } } else { m.ebay_policy.trim().to_string() };
         self.c()
             .execute(
                 "UPDATE shipping_methods SET name = ?1, price = ?2, extra_price = ?3, cost = ?4, service = ?5, handling_days = ?6,
@@ -267,7 +267,30 @@ impl Db {
         Ok(())
     }
 
-    fn set_shipping_ebay(&self, id: i64, policy: &str, pushed: &str, error: &str) -> DbResult<()> {
+    /// Connects the method with a policy they have not been compared for. `auto`: it is Layra's.
+    pub(crate) fn set_shipping_link(&self, id: i64, auto: bool, policy: &str) -> DbResult<()> {
+        self.c()
+            .execute(
+                "UPDATE shipping_methods SET ebay_auto = ?2, ebay_policy = ?3, ebay_pushed = '', ebay_error = '' WHERE id = ?1",
+                params![id, auto as i64, policy],
+            )
+            .map_err(err)?;
+        Ok(())
+    }
+
+    /// Takes over what eBay asks for shipping. What eBay does not say stays.
+    pub(crate) fn adopt_shipping_terms(&self, id: i64, t: &crate::policies::Terms) -> DbResult<()> {
+        let m = self.shipping_method(id)?.ok_or("Versandart nicht gefunden")?;
+        self.c()
+            .execute(
+                "UPDATE shipping_methods SET service = ?2, price = ?3, extra_price = ?4, handling_days = ?5 WHERE id = ?1",
+                params![id, t.service, t.price as f64 / 100.0, t.extra.map_or(m.extra_price, |c| c as f64 / 100.0), t.days.unwrap_or(m.handling_days)],
+            )
+            .map_err(err)?;
+        Ok(())
+    }
+
+    pub(crate) fn set_shipping_ebay(&self, id: i64, policy: &str, pushed: &str, error: &str) -> DbResult<()> {
         self.c()
             .execute(
                 "UPDATE shipping_methods SET ebay_policy = ?2, ebay_pushed = ?3, ebay_error = ?4 WHERE id = ?1",
@@ -277,7 +300,7 @@ impl Db {
         Ok(())
     }
 
-    fn shipping_pushed(&self, id: i64) -> String {
+    pub(crate) fn shipping_pushed(&self, id: i64) -> String {
         self.c()
             .query_row("SELECT ebay_pushed FROM shipping_methods WHERE id = ?1", params![id], |r| r.get(0))
             .unwrap_or_default()
@@ -348,22 +371,22 @@ impl Db {
 
 // ---------- eBay ----------
 
-/// The fulfillment policy body for a method.
-fn policy_body(m: &ShippingMethod, marketplace: &str) -> Value {
+/// The fulfillment policy body for a method. eBay takes no more for a further piece than for the first.
+pub(crate) fn policy_body(m: &ShippingMethod, marketplace: &str) -> Value {
     let free = m.price <= 0.0;
     let eur = |v: f64| json!({ "value": format!("{:.2}", v), "currency": "EUR" });
     let mut service = json!({
         "sortOrder": 1,
         "shippingServiceCode": m.service.trim(),
         "shippingCost": eur(m.price),
-        "additionalShippingCost": eur(if free { 0.0 } else { m.extra_price }),
+        "additionalShippingCost": eur(if free { 0.0 } else { m.extra_price.min(m.price) }),
         "freeShipping": free,
         "buyerResponsibleForShipping": false,
     });
     if free {
         service["shippingCost"] = eur(0.0);
     }
-    let name: String = format!("Layra: {}", m.name.trim()).chars().take(64).collect();
+    let name: String = format!("{}{}", crate::policies::PREFIX, m.name.trim()).chars().take(64).collect();
     json!({
         "name": name,
         "description": "Von Layra verwaltet",
@@ -375,7 +398,7 @@ fn policy_body(m: &ShippingMethod, marketplace: &str) -> Value {
 }
 
 /// The eBay fulfillment policy id for a method: an own policy as chosen, or Layra's policy,
-/// created or updated on eBay when the method changed since the last push.
+/// created or brought in line when the method changed since the last time.
 pub async fn ebay_policy(db: &Db, id: i64) -> DbResult<String> {
     let m = db.shipping_method(id)?.ok_or("Versandart nicht gefunden")?;
     if !m.ebay_auto {
@@ -387,70 +410,11 @@ pub async fn ebay_policy(db: &Db, id: i64) -> DbResult<String> {
     if m.service.trim().is_empty() {
         return Err(format!("Versandart „{}“: es fehlt der eBay-Versandservice (z. B. DHL Paket)", m.name));
     }
-    let s = db.ebay_settings();
-    let body = policy_body(&m, &s.marketplace);
-    let pushed = body.to_string();
-    if !m.ebay_policy.is_empty() && db.shipping_pushed(id) == pushed {
+    let body = policy_body(&m, &db.ebay_settings().marketplace).to_string();
+    if !m.ebay_policy.is_empty() && m.ebay_error.is_empty() && db.shipping_pushed(id) == body {
         return Ok(m.ebay_policy);
     }
-    let r = push_policy(db, &m, &body).await;
-    match &r {
-        Ok(pid) => db.set_shipping_ebay(id, pid, &pushed, "")?,
-        Err(e) => db.set_shipping_ebay(id, &m.ebay_policy, "", e)?,
-    }
-    r.map_err(|e| format!("Versandart „{}“: {e}", m.name))
-}
-
-async fn push_policy(db: &Db, m: &ShippingMethod, body: &Value) -> DbResult<String> {
-    let api = Api::new(db).await?;
-    if !m.ebay_policy.is_empty() {
-        let r = api
-            .req(reqwest::Method::PUT, &format!("/sell/account/v1/fulfillment_policy/{}", m.ebay_policy))
-            .json(body)
-            .send()
-            .await;
-        match crate::ebay::read(r).await {
-            Ok(_) => {
-                tracing::info!("eBay: Versandrichtlinie für {} aktualisiert", m.name);
-                return Ok(m.ebay_policy.clone());
-            }
-            // deleted on eBay: create it again below
-            Err(e) if e.contains("404") || e.to_lowercase().contains("not found") || e.contains("20404") => {}
-            Err(e) => return Err(deny_hint(e)),
-        }
-    }
-    match api.send(reqwest::Method::POST, "/sell/account/v1/fulfillment_policy", body).await {
-        Ok(v) => {
-            tracing::info!("eBay: Versandrichtlinie für {} angelegt", m.name);
-            v.get("fulfillmentPolicyId").and_then(Value::as_str).map(str::to_string).ok_or_else(|| "eBay hat keine Richtlinien-ID geliefert".into())
-        }
-        Err(e) => {
-            // a policy with this name exists already (e.g. from an earlier Layra database): take it over
-            let name = body["name"].as_str().unwrap_or_default();
-            let mp = body["marketplaceId"].as_str().unwrap_or_default();
-            let list = api.get(&format!("/sell/account/v1/fulfillment_policy?marketplace_id={mp}")).await.unwrap_or(Value::Null);
-            let found = list
-                .get("fulfillmentPolicies")
-                .and_then(Value::as_array)
-                .and_then(|a| a.iter().find(|p| p.get("name").and_then(Value::as_str) == Some(name)))
-                .and_then(|p| p.get("fulfillmentPolicyId"))
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            let Some(pid) = found else { return Err(deny_hint(e)) };
-            api.send(reqwest::Method::PUT, &format!("/sell/account/v1/fulfillment_policy/{pid}"), body).await.map_err(deny_hint)?;
-            tracing::info!("eBay: vorhandene Versandrichtlinie {pid} für {} übernommen", m.name);
-            Ok(pid)
-        }
-    }
-}
-
-fn deny_hint(e: String) -> String {
-    let l = e.to_lowercase();
-    if e.contains("403") || l.contains("insufficient") || l.contains("scope") || l.contains("access denied") {
-        format!("{e} – trenne die eBay-Verbindung und verbinde neu, damit Layra Versandrichtlinien anlegen darf")
-    } else {
-        e
-    }
+    crate::policies::policy_for(db, id, false).await.map_err(|e| format!("Versandart „{}“: {e}", m.name))
 }
 
 /// Removes Layra's eBay policy of a method (best effort, eBay refuses while listings use it).
@@ -481,86 +445,6 @@ pub async fn policy_for_order(db: &Db, order_id: i64) -> DbResult<String> {
         Some(sid) if db.shipping_method(sid)?.is_some() => ebay_policy(db, sid).await,
         _ => Ok(db.ebay_settings().fulfillment_policy),
     }
-}
-
-/// What eBay has stored in a fulfillment policy, in short: name, services with price.
-fn policy_summary(v: &Value) -> Value {
-    let services: Vec<Value> = v
-        .get("shippingOptions")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .flat_map(|o| {
-            let kind = o.get("optionType").and_then(Value::as_str).unwrap_or("").to_string();
-            let cost_type = o.get("costType").and_then(Value::as_str).unwrap_or("").to_string();
-            o.get("shippingServices").and_then(Value::as_array).cloned().unwrap_or_default().into_iter().map(move |x| {
-                json!({
-                    "option": kind,
-                    "cost_type": cost_type,
-                    "service": x.get("shippingServiceCode").and_then(Value::as_str).unwrap_or(""),
-                    "price": x.pointer("/shippingCost/value").and_then(Value::as_str).unwrap_or(""),
-                    "extra": x.pointer("/additionalShippingCost/value").and_then(Value::as_str).unwrap_or(""),
-                    "free": x.get("freeShipping").and_then(Value::as_bool).unwrap_or(false),
-                })
-            })
-        })
-        .collect();
-    json!({
-        "name": v.get("name").and_then(Value::as_str).unwrap_or(""),
-        "handling_days": v.pointer("/handlingTime/value").and_then(Value::as_i64),
-        "local_pickup": v.get("localPickup").and_then(Value::as_bool).unwrap_or(false),
-        "services": services,
-    })
-}
-
-/// Reads the policies of all methods and the default policy back from eBay, to see what
-/// eBay really charges (the sandbox item page is not reliable).
-pub async fn ebay_check(db: &Db) -> DbResult<Value> {
-    let api = Api::new(db).await?;
-    let s = db.ebay_settings();
-    let mut wanted: Vec<(String, String)> = Vec::new();
-    if !s.fulfillment_policy.is_empty() {
-        wanted.push(("Standard-Versandrichtlinie (Einstellungen → eBay)".into(), s.fulfillment_policy.clone()));
-    }
-    for m in db.shipping_methods()?.into_iter().filter(|m| !m.archived && !m.ebay_policy.is_empty()) {
-        wanted.push((format!("Versandart {}", m.name), m.ebay_policy));
-    }
-    let mut out = Vec::new();
-    for (label, id) in wanted {
-        let r = match api.get(&format!("/sell/account/v1/fulfillment_policy/{id}")).await {
-            Ok(v) => json!({ "label": label, "id": id, "ebay": policy_summary(&v) }),
-            Err(e) => json!({ "label": label, "id": id, "error": e }),
-        };
-        out.push(r);
-    }
-    // which policy each active article listing really uses on eBay
-    let products = db.products()?;
-    let methods = db.shipping_methods()?;
-    let mut offers = Vec::new();
-    for e in db.ebay_products()?.into_iter().filter(|e| e.status == "aktiv") {
-        // a listing with variants: all its offers share the policy, the first one tells
-        let offer_id = if e.offer_id.is_empty() {
-            db.variants(e.product_id)?.into_iter().map(|v| v.offer_id).find(|o| !o.is_empty()).unwrap_or_default()
-        } else {
-            e.offer_id.clone()
-        };
-        if offer_id.is_empty() {
-            continue;
-        }
-        let name = products.iter().find(|p| p.id == e.product_id).map(|p| p.name.clone()).unwrap_or_default();
-        let want = products.iter().find(|p| p.id == e.product_id).and_then(|p| p.shipping_id).and_then(|sid| methods.iter().find(|m| m.id == sid));
-        let entry = match api.get(&format!("/sell/inventory/v1/offer/{offer_id}")).await {
-            Ok(v) => json!({
-                "article": name,
-                "policy": v.pointer("/listingPolicies/fulfillmentPolicyId").and_then(Value::as_str).unwrap_or(""),
-                "method": want.map(|m| m.name.clone()),
-                "expected": want.map(|m| m.ebay_policy.clone()).unwrap_or_else(|| s.fulfillment_policy.clone()),
-            }),
-            Err(err) => json!({ "article": name, "error": err }),
-        };
-        offers.push(entry);
-    }
-    Ok(json!({ "policies": out, "offers": offers }))
 }
 
 /// eBay's domestic shipping services for the marketplace (Metadata API), else the built-in list.
@@ -678,23 +562,24 @@ mod tests {
     /// created again when it was deleted on eBay.
     #[tokio::test]
     async fn policy_follows_the_method() {
-        use axum::{extract::Path, routing::{post, put}, Router};
+        use axum::{extract::Path, routing::{get, post}, Router};
         use std::sync::{Arc, Mutex};
         let log: Arc<Mutex<Vec<String>>> = Arc::default();
-        let (l1, l2) = (log.clone(), log.clone());
+        let (l1, l2, l3) = (log.clone(), log.clone(), log.clone());
         let app = Router::new()
             .route("/identity/v1/oauth2/token", post(|| async { axum::Json(json!({ "access_token": "tok", "expires_in": 7200 })) }))
             .route("/sell/account/v1/fulfillment_policy", post(move |body: String| async move {
                 let n = { let mut l = l1.lock().unwrap(); l.push(format!("POST {body}")); l.len() };
                 (axum::http::StatusCode::CREATED, axum::Json(json!({ "fulfillmentPolicyId": format!("F{n}") })))
-            }))
-            .route("/sell/account/v1/fulfillment_policy/{id}", put(move |Path(id): Path<String>, body: String| async move {
+            }).get(|| async { axum::Json(json!({})) }))
+            .route("/sell/account/v1/fulfillment_policy/{id}", get(move |Path(id): Path<String>| async move {
+                // what was written last
+                let last = l3.lock().unwrap().iter().rev().find_map(|l| l.find('{').map(|i| l[i..].to_string())).unwrap_or_default();
+                let code = if id == "F1" { axum::http::StatusCode::OK } else { axum::http::StatusCode::NOT_FOUND };
+                (code, axum::Json(serde_json::from_str::<Value>(&last).unwrap_or_default()))
+            }).put(move |Path(id): Path<String>, body: String| async move {
                 l2.lock().unwrap().push(format!("PUT {id} {body}"));
-                if id == "F1" {
-                    (axum::http::StatusCode::OK, axum::Json(json!({ "fulfillmentPolicyId": id })))
-                } else {
-                    (axum::http::StatusCode::NOT_FOUND, axum::Json(json!({ "errors": [{ "errorId": 20404, "message": "Not found" }] })))
-                }
+                axum::Json(json!({ "fulfillmentPolicyId": id }))
             }));
         let _guard = crate::ebay::TEST_LOCK.lock().await;
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -724,12 +609,12 @@ mod tests {
 
         // policy gone on eBay → created again
         db.set_shipping_ebay(id, "GONE", "", "").unwrap();
-        assert_eq!(ebay_policy(&db, id).await.unwrap(), "F5");
+        assert_eq!(ebay_policy(&db, id).await.unwrap(), "F4");
 
         let p = db.create_product(&ProductInput { name: "Vase".into(), price: 9.0, ..Default::default() }).unwrap();
         assert_eq!(policy_for_product(&db, p).await.unwrap(), "STD");
         db.set_product_shipping(p, Some(id)).unwrap();
-        assert_eq!(policy_for_product(&db, p).await.unwrap(), "F5");
+        assert_eq!(policy_for_product(&db, p).await.unwrap(), "F4");
 
         let bad = db.create_shipping_method(&ShippingInput { name: "Abholung".into(), ..Default::default() }).unwrap();
         assert!(ebay_policy(&db, bad).await.unwrap_err().contains("Versandservice"));

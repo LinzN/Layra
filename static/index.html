@@ -4899,7 +4899,7 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
   const ebayFacts = async (suggest = true) => {
     const x = f.elements;
     if (!x.eb || !onEbay()) return;
-    if (suggest) await cat.suggest(x.et.value || x.n.value, !pr);
+    if (suggest) await cat.suggest(x.et.value || x.n.value, !pr || !["aktiv", "entwurf"].includes(e.status));
     const run = ++factsRun;
     const r = await api("/ebay/specifics", { method: "POST", body: { category_id: x.ec.value, text: [x.n.value, x.et.value, x.d.value].join("\n"), filaments: calc ? calc.filaments : [], varies: varies() } });
     if (run !== factsRun || !$("#ebspecs")) return;
@@ -5552,13 +5552,13 @@ views.shipping = async () => {
   const act = methods.filter((m) => !m.archived);
   const ebayState = (m) => {
     if (!ebayOn) return `<span class="muted small">–</span>`;
-    if (m.ebay_error) return `<span class="badge b-bad" title="${esc(m.ebay_error)}">Fehler</span>`;
-    if (!m.ebay_auto) return m.ebay_policy ? `<span class="badge">eigene Richtlinie</span>` : `<span class="badge b-warn">keine Richtlinie</span>`;
+    if (m.ebay_error) return m.ebay_error.includes("Mit eBay abgleichen") ? `<span class="badge b-warn">bitte entscheiden</span>` : `<span class="badge b-bad" title="${esc(m.ebay_error)}">Fehler</span>`;
+    if (!m.ebay_auto) return m.ebay_policy ? `<span class="badge b-ok" title="Versandart und deine eBay-Richtlinie folgen einander">abgeglichen</span>` : `<span class="badge b-warn">keine Richtlinie</span>`;
     if (!m.service) return `<span class="badge b-warn">Versandservice fehlt</span>`;
-    return m.ebay_policy ? `<span class="badge b-ok">Richtlinie aktuell</span>` : `<span class="badge" title="Layra legt die Richtlinie an, sobald du die Versandart speicherst oder ein Artikel sie bei eBay braucht">noch nicht bei eBay</span>`;
+    return m.ebay_policy ? `<span class="badge b-ok">abgeglichen</span>` : `<span class="badge" title="Layra legt die Richtlinie an, sobald du die Versandart speicherst oder ein Artikel sie bei eBay braucht">noch nicht bei eBay</span>`;
   };
   view.innerHTML = `
-    <div class="head"><div class="row"><a href="#products" class="small" style="text-decoration:none">← Artikel</a><h2 style="margin-left:8px">Versandarten</h2></div><div class="row">${ebayOn ? `<button id="shipcheck" title="Liest die Versandrichtlinien und die Richtlinie jedes Angebots direkt von eBay">Bei eBay prüfen</button>` : ""}<button class="primary" id="newship">+ Neue Versandart</button></div></div>
+    <div class="head"><div class="row"><a href="#products" class="small" style="text-decoration:none">← Artikel</a><h2 style="margin-left:8px">Versandarten</h2></div><div class="row">${ebayOn ? `<button id="shipcheck" title="Vergleicht Versand, Zahlung, Rücknahme und Kategorien mit deinem eBay-Konto">Mit eBay abgleichen</button>` : ""}<button class="primary" id="newship">+ Neue Versandart</button></div></div>
     <div class="card tablewrap">
     ${methods.length ? `<table><thead><tr><th></th><th>Name</th><th class="num">Preis</th>${ebayOn ? `<th class="num" title="bei eBay, für jedes weitere Stück derselben Bestellung">je weiteres Stück</th>` : ""}<th class="num">Porto (deine Kosten)</th><th title="Danach wählt Layra die Versandart">Nimmt höchstens</th>${ebayOn ? `<th class="num" title="eBay-Bearbeitungszeit">Versand in</th>` : ""}<th class="num">Artikel</th>${ebayOn ? "<th>eBay</th>" : ""}<th></th></tr></thead>
       <tbody>${methods.map((m) => { const i = act.indexOf(m); return `<tr style="${m.archived ? "opacity:.55" : ""}">
@@ -5572,25 +5572,9 @@ views.shipping = async () => {
       : `<div class="empty">Noch keine Versandarten. Lege z. B. „DHL Paket“ für 5,49 € oder „Großbrief“ an.</div>`}
     </div>
     <p class="small muted">Bei Shop-Anfragen und neuen Artikeln wählt Layra die günstigste Versandart, in die das Paket nach Größe und Gewicht passt. Sinnvoll sind deshalb mehrere, zum Beispiel DHL Päckchen M, Paket 2 kg und Paket 5 kg.</p>
-    <p class="small muted">Wähle die Versandart beim Artikel. Fügst du den Artikel einem Auftrag hinzu, kommt der Versand als Position mit. ${ebayOn ? `Bei eBay legt Layra pro Versandart eine Versandrichtlinie „Layra: Name“ an und hält sie mit Preis und Versandservice aktuell. Artikel ohne Versandart nutzen die Standard-Versandrichtlinie aus Einstellungen → eBay${default_policy ? "" : " (noch keine gewählt)"}.` : "Ist eBay verbunden, legt Layra pro Versandart eine passende Versandrichtlinie an."}</p>`;
+    <p class="small muted">Wähle die Versandart beim Artikel. Fügst du den Artikel einem Auftrag hinzu, kommt der Versand als Position mit. ${ebayOn ? `Bei eBay legt Layra pro Versandart eine Versandrichtlinie „Layra: Name“ an, oder du verbindest sie mit einer, die es bei eBay schon gibt. Preis, Versandservice und Tage gleicht Layra in beide Richtungen ab. Artikel ohne Versandart nutzen die Standard-Versandrichtlinie aus Einstellungen → eBay${default_policy ? "" : " (noch keine gewählt)"}.` : "Ist eBay verbunden, legt Layra pro Versandart eine passende Versandrichtlinie an."}</p>`;
   $("#newship").onclick = () => shipDialog(null);
-  if ($("#shipcheck")) $("#shipcheck").onclick = async () => {
-    const r = await api("/shipping-methods/ebay-check");
-    const pname = (id) => (r.policies.find((p) => p.id === id) || {}).label || id || "–";
-    const svc = (x) => `${esc(x.service)}: ${x.free ? "<strong>kostenlos</strong>" : x.price ? `${eur(+x.price)}${+x.extra ? ` (+${eur(+x.extra)} je weiteres)` : ""}` : "kein Preis"}${x.option === "INTERNATIONAL" ? " (Ausland)" : ""}${x.cost_type && x.cost_type !== "FLAT_RATE" ? ` (${esc(x.cost_type)})` : ""}`;
-    dialog("Versand bei eBay", `
-      <p class="small muted">So steht es gerade bei eBay, direkt abgefragt.</p>
-      <table class="nostack"><thead><tr><th>Richtlinie</th><th>Versand laut eBay</th><th class="num">Tage</th></tr></thead><tbody>
-      ${r.policies.map((p) => `<tr><td>${esc(p.label)}<div class="small muted">${esc(p.ebay ? p.ebay.name : "")} · ${esc(p.id)}</div></td>
-        <td class="small">${p.error ? `<span style="color:var(--bad)">${esc(p.error)}</span>` : p.ebay.services.map(svc).join("<br>") || "keine Versandservices"}${p.ebay && p.ebay.local_pickup ? "<br>Abholung" : ""}</td>
-        <td class="num">${p.ebay && p.ebay.handling_days != null ? p.ebay.handling_days : "–"}</td></tr>`).join("") || `<tr><td colspan="3" class="muted">Keine Richtlinien hinterlegt.</td></tr>`}
-      </tbody></table>
-      ${r.offers.length ? `<h3 style="margin-top:16px">Aktive Artikel</h3><table class="nostack"><thead><tr><th>Artikel</th><th>Richtlinie am Angebot</th><th></th></tr></thead><tbody>
-      ${r.offers.map((o) => `<tr><td>${esc(o.article)}${o.method ? `<div class="small muted">Versandart ${esc(o.method)}</div>` : ""}</td>
-        <td class="small">${o.error ? `<span style="color:var(--bad)">${esc(o.error)}</span>` : esc(pname(o.policy))}</td>
-        <td>${o.error ? "" : o.policy === o.expected ? `<span class="badge b-ok">passt</span>` : `<span class="badge b-bad" title="Speichere den Artikel einmal, dann setzt Layra die richtige Richtlinie">alte Richtlinie</span>`}</td></tr>`).join("")}</tbody></table>` : ""}`,
-      [{ label: "Schließen", cls: "primary" }]);
-  };
+  if ($("#shipcheck")) $("#shipcheck").onclick = () => ebayCompare(() => views.shipping());
   view.querySelectorAll("[data-sedit]").forEach((b) => (b.onclick = () => shipDialog(methods.find((m) => m.id === +b.dataset.sedit))));
   view.querySelectorAll("[data-sdel]").forEach((b) => (b.onclick = async () => {
     const m = methods.find((x) => x.id === +b.dataset.sdel);
@@ -5605,6 +5589,90 @@ views.shipping = async () => {
     await api("/shipping-order", { method: "PUT", body: { ids } }); views.shipping();
   }));
 };
+
+// ---------- both sides of eBay's policies ----------
+// `after` runs once something may have changed.
+async function ebayCompare(after) {
+  const r = await api("/shipping-methods/ebay-check"), svcs = await api("/shipping-methods/services").catch(() => ({ services: [] }));
+  const svc = (code) => (svcs.services.find((x) => x.code === code) || {}).name || code;
+  const days = (n) => (n == null ? "" : `, ${n} ${n === 1 ? "Tag" : "Tage"}`);
+  const says = (t) => `${t.price ? eur(t.price) : "kostenlos"}${t.price && t.extra_price ? ` (+${eur(t.extra_price)} je weiteres)` : ""}<div class="small muted">${esc(svc(t.service))}${days(t.handling_days)}</div>`;
+  const pol = (p) => (p.terms ? says(p.terms) : `<span class="small muted">wird genutzt, aber nicht abgeglichen (${esc(p.unfit)})</span>`);
+  const opts = (l, cur) => l.map(([v, t]) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(t)}</option>`).join("");
+  const badge = { same: ["b-ok", "gleich"], unfit: ["", "nur bei eBay"], differs: ["b-warn", "unterschiedlich"], none: ["", "noch nicht bei eBay"] };
+  const choice = (m) => m.state === "differs" ? opts([["", "– bitte entscheiden –"], ["ebay", "eBay gilt, Layra übernimmt"], ["layra", "Layra gilt, eBay wird geändert"]], "")
+    : m.state === "none" ? opts([["", "so lassen, Layra legt sie bei Bedarf an"], ...r.free.map((p) => [`=${p.id}`, `gehört zu „${p.name}“`]), ["new", "jetzt neu bei eBay anlegen"]], m.suggest ? `=${m.suggest}` : "") : "";
+  const kind = (k, title, text) => {
+    const cur = r[k].find((p) => p.id === r.chosen[k]);
+    return `<tr><td style="overflow-wrap:anywhere"><strong>${title}</strong></td><td><select data-kind="${k}" style="width:100%;max-width:340px;min-width:0">${cur ? "" : `<option value="">– wählen –</option>`}${r[k].map((p) => `<option value="${esc(p.id)}" ${p === cur ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>
+      <div class="small muted" data-says="${k}">${cur ? text(cur) : r[k].length ? "noch keine gewählt" : "bei eBay gibt es noch keine"}</div></td><td class="num">${k === "fulfillment" ? "" : `<button type="button" class="ghost" data-change="${k}" ${cur ? "" : "disabled"}>Ändern</button>`}</td></tr>`;
+  };
+  const texts = {
+    payment: (p) => (p.immediate ? "Käufer muss sofort bezahlen" : "Käufer muss nicht sofort bezahlen"),
+    return: (p) => (p.accepted ? `${p.days ? `${p.days} Tage` : "Rücknahme"}, Rückversand zahlt ${p.payer === "SELLER" ? "du" : "der Käufer"}` : "keine Rücknahme"),
+    fulfillment: (p) => (p.terms ? `${p.terms.price ? eur(p.terms.price) : "kostenlos"}, ${esc(svc(p.terms.service))}${days(p.terms.handling_days)}` : esc(p.unfit)),
+  };
+  const old = r.offers.filter((o) => o.error || o.old.length), cats = r.categories, lack = cats.filter((c) => c.error || !c.own || c.missing.length);
+  const done = dialog("Mit eBay abgleichen", `
+    <p class="small muted" style="margin-top:0">Änderst du etwas nur auf einer Seite, übernimmt es die andere von selbst (alle 10 Minuten). Haben sich beide Seiten geändert oder wurden sie noch nie verglichen, ändert Layra nichts, bis du hier entscheidest. Laufende Angebote bleiben dabei immer online.</p>
+    ${r.done.length ? `<p class="small"><span class="badge b-ok">gerade erledigt</span> ${esc(r.done.join(", "))}</p>` : ""}
+    <h3>Versandarten</h3>
+    ${r.shipping.length ? `<table><thead><tr><th>Versandart</th><th>In Layra</th><th>Bei eBay</th><th>Stand</th></tr></thead><tbody>
+      ${r.shipping.map((m) => `<tr><td><strong>${esc(m.name)}</strong></td><td>${m.layra ? says(m.layra) : "–"}</td><td>${m.ebay ? `${pol(m.ebay)}<div class="small muted">„${esc(m.ebay.name)}“</div>` : "–"}</td>
+        <td><span class="badge ${badge[m.state][0]}">${badge[m.state][1]}</span>${m.state === "differs" || m.state === "none" ? `<div style="margin-top:6px"><select data-method="${m.id}" aria-label="Entscheidung für ${esc(m.name)}">${choice(m)}</select></div>` : ""}
+        ${m.error && m.state !== "differs" ? `<div class="small" style="color:var(--bad)">${esc(m.error)}</div>` : ""}</td></tr>`).join("")}</tbody></table>` : `<p class="muted small">Noch keine Versandarten in Layra.</p>`}
+    ${r.free.length ? `<h3 style="margin-top:16px">Nur bei eBay</h3><table><thead><tr><th>Versandrichtlinie</th><th>Bei eBay</th><th></th></tr></thead><tbody>
+      ${r.free.map((p) => `<tr><td>${esc(p.name)}</td><td>${pol(p)}</td><td>${p.terms ? `<label class="small"><input type="checkbox" data-import="${esc(p.id)}"> als neue Versandart in Layra anlegen</label>` : ""}</td></tr>`).join("")}</tbody></table>` : ""}
+    <h3 style="margin-top:16px">Zahlung, Rücknahme und Standard-Versand</h3>
+    <p class="small muted">Diese Angaben stehen nur bei eBay, Layra zeigt und ändert sie direkt dort. Der Standard-Versand gilt für Angebote ohne Versandart.</p>
+    <table class="nostack"><tbody>${kind("payment", "Zahlung", texts.payment)}${kind("return", "Rücknahme", texts.return)}${kind("fulfillment", "Standard-Versand", texts.fulfillment)}</tbody></table>
+    ${r.offers.length ? `<h3 style="margin-top:16px">Laufende Angebote</h3>${old.length ? `<ul class="small">${old.map((o) => `<li>${esc(o.article)}: ${o.error ? `<span style="color:var(--bad)">${esc(o.error)}</span>` : `noch die alte Richtlinie für ${esc(o.old.join(", "))}, „Übernehmen“ passt sie an`}</li>`).join("")}</ul>` : `<p class="small"><span class="badge b-ok">passt</span> Alle ${r.offers.length} nutzen die richtigen Richtlinien.</p>`}` : ""}
+    <h3 style="margin-top:16px">Kategorien der Artikel</h3>
+    ${r.sandbox ? `<p class="small muted">Die Sandbox kennt nur Beispielkategorien. Nach dem Umstellen auf das echte eBay steht hier, welche Artikel noch eine Kategorie oder Pflichtmerkmale brauchen.</p>`
+      : !cats.length ? `<p class="small muted">Noch kein Artikel für eBay eingerichtet.</p>`
+      : `${lack.length ? "" : `<p class="small"><span class="badge b-ok">passt</span> Jeder Artikel hat eine Kategorie und alle Pflichtmerkmale.</p>`}
+        <table class="nostack"><tbody>${cats.map((c) => `<tr><td>${esc(c.article)}</td><td class="small">${c.error ? `<span style="color:var(--bad)">${esc(c.error)}</span>` : c.own ? esc(c.path) : `<span class="badge b-warn">keine eigene Kategorie</span>`}${c.missing && c.missing.length ? `<div style="color:var(--bad)">Pflicht und noch leer: ${esc(c.missing.join(", "))}</div>` : ""}</td></tr>`).join("")}</tbody></table>
+        ${lack.length ? `<p class="small muted">Öffne den Artikel und wähle dort eine Kategorie. Ohne eigene gilt die aus den Einstellungen, die selten passt.</p>` : ""}`}`,
+    [{ label: "Schließen" }, { label: "Übernehmen", cls: "primary", value: "again", action: async () => {
+      const body = { methods: [], import: [...box.querySelectorAll("[data-import]:checked")].map((x) => x.dataset.import) };
+      for (const x of box.querySelectorAll("[data-method]")) {
+        const id = +x.dataset.method, v = x.value;
+        if (v) body.methods.push(v === "new" ? { id, create: true } : v[0] === "=" ? { id, link: v.slice(1) } : { id, wins: v });
+      }
+      // a policy that belongs to a method now does not become another one
+      const taken = body.methods.map((m) => m.link);
+      if (body.import.some((id) => taken.includes(id))) { toast("Eine Richtlinie ist doppelt gewählt: Ordne sie einer Versandart zu oder leg eine neue an, nicht beides", true); return false; }
+      for (const x of box.querySelectorAll("[data-kind]")) if (x.value && x.value !== r.chosen[x.dataset.kind]) body[x.dataset.kind] = x.value;
+      const { errors } = await api("/shipping-methods/ebay-check", { method: "POST", body });
+      toast(errors.length ? errors.join(" · ") : "Übernommen", errors.length > 0, errors.length ? 9000 : undefined);
+    } }]), box = $("#dlgBody");
+  box.querySelectorAll("[data-kind]").forEach((x) => (x.onchange = () => {
+    const k = x.dataset.kind, p = r[k].find((y) => y.id === x.value), b = box.querySelector(`[data-change="${k}"]`);
+    box.querySelector(`[data-says="${k}"]`).innerHTML = p ? texts[k](p) : ""; if (b) b.disabled = !p;
+  }));
+  box.querySelectorAll("[data-change]").forEach((b) => (b.onclick = async () => {
+    const k = b.dataset.change, sel = box.querySelector(`[data-kind="${k}"]`), p = r[k].find((y) => y.id === sel.value);
+    const body = await policyAsk(k, p);
+    if (!body) return;
+    await api(`/ebay/policies/${k}/${encodeURIComponent(p.id)}`, { method: "PUT", body });
+    if (k === "payment") p.immediate = body.immediate; else Object.assign(p, { accepted: true, days: body.days, payer: body.payer });
+    sel.onchange(); toast("Bei eBay geändert, gilt für alle Angebote mit dieser Richtlinie");
+  }));
+  const next = await done;
+  if (after) await after();
+  if (next === "again") return ebayCompare(after);
+}
+// What a payment or return policy should say, on top of the open dialog.
+async function policyAsk(kind, p) {
+  if (kind === "payment") {
+    const v = await ask(p.name, "Muss der Käufer sofort bei der Bestellung bezahlen? Die Änderung gilt gleich für alle Angebote mit dieser Richtlinie.", [{ label: "Nein", value: 0 }, { label: "Ja, sofort", cls: "primary", value: 1 }]);
+    return v === undefined ? null : { immediate: !!v };
+  }
+  const row = (n, l) => `<label class="f" style="margin-top:10px">${n === "days" ? "Rückgabefrist" : "Rückversand zahlt"}<select data-ask="${n}">${l.map(([v, t]) => `<option value="${v}" ${String(p[n]) === String(v) ? "selected" : ""}>${t}</option>`).join("")}</select></label>`;
+  const go = ask(p.name, `Die Änderung gilt gleich für alle Angebote mit dieser Richtlinie. Achte darauf, dass sie zu deiner Widerrufsbelehrung passt.${row("days", [[14, "14 Tage"], [30, "30 Tage"], [60, "60 Tage"]])}${row("payer", [["BUYER", "der Käufer"], ["SELLER", "du"]])}`, [{ label: "Bei eBay ändern", cls: "primary", value: 1 }]);
+  const of = (n) => $("#askbody").querySelector(`[data-ask="${n}"]`).value;
+  return (await go) ? { days: +of("days"), payer: of("payer") } : null;
+}
 
 async function shipDialog(m) {
   const { ebay: ebayOn, postage } = views.shipping, l = m ? m.limits : {}, own = (x, was) => (x > 0 ? x : was);
@@ -5621,8 +5689,8 @@ async function shipDialog(m) {
       <div class="f fcol">Höchstmaß (cm)<span class="row" style="gap:6px;flex-wrap:nowrap">${["Länge", "Breite", "Höhe"].map((t, i) => `<input type="number" name="cm${i}" min="0" step="any" aria-label="${t}" title="${t}" value="${own((v.max_size || [])[i], "")}" placeholder="${l.size ? numMax(l.size[i]) : t[0]}" style="min-width:0">`).join("")}</span></div>
       ${ebayOn ? `
       <div class="wide" style="border-top:1px solid var(--line);margin-top:6px;padding-top:12px"><strong class="small">eBay</strong></div>
-      <label class="f wide">Versandrichtlinie<select name="mode"><option value="auto" ${v.ebay_auto ? "selected" : ""}>Layra legt sie an und hält sie aktuell</option>${mine.map((p) => `<option value="${esc(p.id)}" ${!v.ebay_auto && p.id === v.ebay_policy ? "selected" : ""}>Eigene: ${esc(p.name)}</option>`).join("")}</select></label>
-      <div class="wide form" id="shauto" style="padding:0;${v.ebay_auto ? "" : "display:none"}">
+      <label class="f wide">Versandrichtlinie<select name="mode"><option value="auto" ${v.ebay_auto ? "selected" : ""}>Layra legt sie an</option>${mine.map((p) => `<option value="${esc(p.id)}" ${!v.ebay_auto && p.id === v.ebay_policy ? "selected" : ""}>Eigene: ${esc(p.name)}</option>`).join("")}</select></label>
+      <div class="wide form" style="padding:0">
         <label class="f wide">Versandservice bei eBay<select name="service">${services.map((x) => `<option value="${esc(x.code)}" ${x.code === v.service ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label>
         <label class="f">Je weiteres Stück (€)<input type="number" name="extra_price" min="0" step="0.01" value="${+(+v.extra_price).toFixed(2)}" title="Kauft jemand mehrere Stück, zahlt er für jedes weitere diesen Betrag (0 = Versand nur einmal)"></label>
         <label class="f">Versand innerhalb (Tage)<input type="number" name="handling_days" min="0" max="30" step="1" value="${v.handling_days}" title="eBay-Bearbeitungszeit bis zum Versand"></label>
@@ -5640,7 +5708,15 @@ async function shipDialog(m) {
       toast(r.ebay_error ? "Gespeichert, aber eBay: " + r.ebay_error : ebayOn ? "Versandart gespeichert und bei eBay aktuell" : "Versandart gespeichert", !!r.ebay_error); views.shipping();
     }}]);
   const f = $("#dlgForm").elements;
-  if (f.mode) f.mode.onchange = () => ($("#shauto").style.display = f.mode.value === "auto" ? "" : "none");
+  // another policy of the owner: its values count
+  if (f.mode) f.mode.onchange = () => {
+    const t = (mine.find((p) => p.id === f.mode.value) || {}).terms;
+    if (!t) return;
+    if (![...f.service.options].some((x) => x.value === t.service)) f.service.add(new Option(t.service, t.service));
+    f.service.value = t.service; f.price.value = t.price.toFixed(2);
+    if (t.extra_price != null) f.extra_price.value = t.extra_price.toFixed(2);
+    if (t.handling_days != null) f.handling_days.value = t.handling_days;
+  };
   if (f.tpl) f.tpl.onchange = () => {
     const p = postage[f.tpl.value];
     if (!p) return;
@@ -6321,7 +6397,7 @@ views.settings = async () => {
         <div class="small muted" style="margin-top:8px">Zum Kopieren anklicken. ${eb.deletion.checked ? `Adresse von eBay geprüft: ${dt(eb.deletion.checked)}.` : "eBay hat die Adresse noch nicht geprüft."} ${eb.deletion.received ? `Letzte Meldung: ${dt(eb.deletion.received)}.` : "Noch keine Meldung bekommen."}</div>`
         : `<div class="small"><span class="badge b-warn">es fehlt</span> Trag zuerst unter Shop-Anbindung die öffentliche Shop-Adresse ein (mit https://).</div>`}
         ${eb.connected ? `<div class="small muted" style="margin-top:10px">Bestellungen und Verkäufe holt Layra alle 10 Minuten von eBay${eb.orders_checked ? `, zuletzt ${dt(eb.orders_checked)}` : ""}.</div>` : ""}
-        <div class="row" style="margin-top:14px"><button type="button" id="ebpol" ${eb.connected ? "" : "disabled"}>Richtlinien laden</button>${eb.connected && eb.sandbox ? `<button type="button" id="ebsbpol" title="Nur Sandbox: schaltet die Geschäftsrichtlinien frei und legt je eine Test-Richtlinie an">Sandbox-Richtlinien anlegen</button>` : ""}${eb.connected ? `<button type="button" id="ebsync">Bestellungen jetzt abrufen</button>` : ""}<span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
+        <div class="row" style="margin-top:14px"><button type="button" id="ebpol" ${eb.connected ? "" : "disabled"}>Richtlinien laden</button>${eb.connected ? `<button type="button" id="ebcomp">Mit eBay abgleichen</button>` : ""}${eb.connected && eb.sandbox ? `<button type="button" id="ebsbpol" title="Nur Sandbox: schaltet die Geschäftsrichtlinien frei und legt je eine Test-Richtlinie an">Sandbox-Richtlinien anlegen</button>` : ""}${eb.connected ? `<button type="button" id="ebsync">Bestellungen jetzt abrufen</button>` : ""}<span class="spacer"></span><button class="primary" type="submit">Speichern</button></div>
       </form>
       <form class="card" id="etsyf"><h3>Etsy</h3>
         <div class="small muted" style="margin-bottom:10px">Layra stellt Artikel mit „Bei Etsy anbieten“ in deinen Etsy-Shop (Preis, Texte, Tags, Bilder, Varianten und Bestand), holt alle 10 Minuten die Etsy-Bestellungen als Auftrag mit Rechnung ab und meldet den Versand an Etsy. Ein Etsy-Verkauf senkt den Bestand, eBay zieht mit. Wie du die Schlüssel bekommst, steht unter Hilfe → Etsy.</div>
@@ -6717,6 +6793,7 @@ views.settings = async () => {
       views.settings();
     } finally { e.target.disabled = false; }
   };
+  if ($("#ebcomp")) $("#ebcomp").onclick = () => ebayCompare(() => views.settings());
   $("#ebpol").onclick = async () => {
     const pol = await api("/ebay/policies");
     view.querySelectorAll("select[data-pol]").forEach((sel) => {

@@ -556,12 +556,26 @@ Das Gewicht kommt aus der Druckdatei, die Größe aus dem 3D-Modell, Karton und 
 
 Ist eBay verbunden, kommen dazu:
 
-- **Versandrichtlinie**: Standard ist „Layra legt sie an und hält sie aktuell“. Layra legt bei eBay eine Versandrichtlinie „Layra: Name“ an und ändert sie, wenn du Preis, Versandservice oder Tage änderst. Alle Angebote mit dieser Versandart haben dann sofort den neuen Versand. Du kannst stattdessen auch eine deiner eigenen eBay-Versandrichtlinien wählen.
+- **Versandrichtlinie**: Standard ist „Layra legt sie an“. Layra legt bei eBay eine Versandrichtlinie „Layra: Name“ an, sobald ein Artikel sie braucht. Du kannst stattdessen eine deiner eigenen eBay-Versandrichtlinien wählen, dann übernimmt das Fenster deren Werte. In beiden Fällen gleicht Layra Preis, Versandservice, Preis je weiteres Stück und Tage mit eBay ab. Änderungen gelten bei eBay für alle Angebote mit dieser Versandart.
 - **Versandservice bei eBay**: zum Beispiel DHL Paket oder Hermes Paket. Layra lädt die Liste von eBay.
 - **Je weiteres Stück**: kauft jemand mehrere Stück, zahlt er für jedes weitere diesen Betrag. 0 € heißt, der Versand wird nur einmal berechnet.
 - **Versand innerhalb**: Tage bis zum Versand (eBay-Bearbeitungszeit).
 
-Die Spalte **eBay** zeigt, ob die Richtlinie aktuell ist. **Bei eBay prüfen** fragt eBay direkt, was in jeder Richtlinie steht (Versandservice, Preis, kostenlos, Tage) und welche Richtlinie jedes aktive Angebot gerade hat. Steht dort „alte Richtlinie“, speichere den Artikel einmal. Die Artikelseite in der eBay-Sandbox zeigt den Versand nicht immer richtig an, verlass dich auf diese Prüfung. Meldet eBay fehlende Berechtigung, trenne die eBay-Verbindung und verbinde neu. Artikel und Aufträge ohne Versandart nutzen bei eBay die Standard-Versandrichtlinie aus Einstellungen → eBay.
+Die Spalte **eBay** zeigt, ob beide Seiten übereinstimmen. Artikel und Aufträge ohne Versandart nutzen bei eBay die Standard-Versandrichtlinie aus Einstellungen → eBay.
+
+#### Mit eBay abgleichen
+
+Der Knopf **Mit eBay abgleichen** (unter Versandarten und unter Einstellungen → eBay) stellt Layra und dein eBay-Konto nebeneinander:
+
+- **Nur eine Seite geändert**: Die andere übernimmt es von selbst, spätestens nach 10 Minuten. Speicherst du in Layra, geht es sofort zu eBay. Ein neuer Preis von eBay gilt in Layra auch für die Preisschätzung im Shop. Dein Porto änderst du selbst.
+- **Beide Seiten geändert oder noch nie verglichen**: Layra ändert nichts und fragt dich. Du wählst **eBay gilt** oder **Layra gilt**. Bis dahin steht bei der Versandart „bitte entscheiden“.
+- **Noch nicht bei eBay**: Gibt es dort schon eine passende Richtlinie, schlägt Layra sie vor. Mit **Übernehmen** gehört sie zur Versandart, geändert wird dabei noch nichts. Sonst legt Layra bei Bedarf eine neue an. Neben eine Richtlinie mit demselben Namen legt Layra keine zweite.
+- **Nur bei eBay**: Mit dem Haken wird aus der Richtlinie eine neue Versandart. Als Porto trägt Layra den Preis für den Käufer ein, prüf das kurz.
+- **Zahlung und Rücknahme** stehen nur bei eBay. Layra zeigt sie an, und **Ändern** ändert sie direkt dort: Rückgabefrist, wer den Rückversand zahlt und ob der Käufer sofort bezahlen muss. Gibt es bei eBay nur eine, wählt Layra sie beim Verbinden selbst aus.
+- **Laufende Angebote**: Nutzt ein Angebot noch eine alte Richtlinie, stellt **Übernehmen** es um. Das Angebot bleibt dabei online.
+- **Kategorien der Artikel**: zeigt für jeden Artikel die Kategorie und welche Pflichtmerkmale fehlen (nicht in der Sandbox).
+
+Was Layra nicht kennt, zum Beispiel den Auslandsversand einer eigenen Richtlinie, bleibt bei eBay unverändert. Richtlinien ohne festen Preis nutzt Layra, gleicht sie aber nicht ab. Kann ein Angebot die Änderung nicht übernehmen, etwa kurz nach einem Verkauf, legt eBay selbst eine Kopie der alten Richtlinie dafür an. Meldet eBay fehlende Berechtigung, trenne die eBay-Verbindung und verbinde neu.
 
 ### Etiketten
 
@@ -1328,9 +1342,9 @@ Mit eBay verbunden verwaltest du in Layra deine Custom-Angebote, deine Artikel a
 In Layra unter **Einstellungen → eBay**:
 
 - **Umgebung** (Live oder Sandbox), **App ID**, **Cert ID** und **RuName** eintragen und **Speichern**.
-- **Von der Sandbox auf das echte eBay umstellen**: Trag die Production-Schlüssel ein, stell die Umgebung auf Live und speichere. Schlüssel, Verbindung, Richtlinien, Angebote und Gutscheine der Sandbox legt Layra beiseite, auf dem echten eBay fängt es damit neu an. Dann verbindest du dein Konto, wählst die Richtlinien und schaltest bei jedem Artikel, den du verkaufen willst, **Bei eBay anbieten** ein. Vorher stellt Layra nichts ein, es entstehen also keine Gebühren. Stellst du zurück, ist auf der anderen Seite alles wieder wie vorher. Testbestellungen und Testrechnungen bleiben, du entfernst sie unter **Einstellungen → Daten zurücksetzen**.
+- **Von der Sandbox auf das echte eBay umstellen**: Trag die Production-Schlüssel ein, stell die Umgebung auf Live und speichere. Schlüssel, Verbindung, Richtlinien, Kategorien, Angebote und Gutscheine der Sandbox legt Layra beiseite, auf dem echten eBay fängt es damit neu an. Dann verbindest du dein Konto, klickst auf **Mit eBay abgleichen** (siehe Artikel → Versandarten) und wählst die **Kategorie für Sonderanfertigungen** neu. Zuletzt schaltest du bei jedem Artikel, den du verkaufen willst, **Bei eBay anbieten** ein. eBay schlägt dabei zum Namen eine Kategorie vor. Prüf sie und füll die Pflichtmerkmale aus. Vorher stellt Layra nichts ein, es entstehen also keine Gebühren. Stellst du zurück, ist auf der anderen Seite alles wieder wie vorher. Testbestellungen und Testrechnungen bleiben, du entfernst sie unter **Einstellungen → Daten zurücksetzen**.
 - **Mit eBay verbinden**: Ein neuer Tab öffnet eBay. Anmelden und zustimmen. Danach landest du auf der Seite aus Schritt 4. Kopiere die **ganze Adresse** aus der Adresszeile (sie enthält `code=…`) in das Feld in Layra und klicke **Verbinden**. Der Code gilt nur 5 Minuten. Die Verbindung hält 18 Monate, danach einfach neu verbinden.
-- **Richtlinien laden**, die drei Richtlinien auswählen. Die **Standard-Versandrichtlinie** gilt nur für Artikel und Aufträge ohne Versandart, sonst nimmt Layra die Richtlinie der Versandart.
+- **Richtlinien laden**, die drei Richtlinien auswählen, oder **Mit eBay abgleichen**. Die **Standard-Versandrichtlinie** gilt nur für Artikel und Aufträge ohne Versandart, sonst nimmt Layra die Richtlinie der Versandart.
 - Nur in der **Sandbox**: Neue Sandbox-Testbenutzer haben keine Geschäftsrichtlinien, und die Sandbox-Seiten von eBay dafür funktionieren nicht zuverlässig. **Sandbox-Richtlinien anlegen** schaltet die Richtlinien für den verbundenen Testbenutzer frei, legt je eine Test-Richtlinie für Zahlung, Rücknahme und Versand an (sofern noch keine da ist) und wählt sie aus. Meldet eBay fehlende Berechtigung, trenne die Verbindung und verbinde neu (Verbindungen vor Layra 2.16.2 dürfen keine Richtlinien anlegen).
 - **Kategorie für Sonderanfertigungen**: Tippe einen Suchbegriff oder die Nummer einer eBay-Kategorie ein. Sie gilt für die Angebote aus Aufträgen und für Artikel ohne eigene Kategorie. In der Sandbox findet eBay nur Beispielkategorien.
 - **Artikelstandort**: PLZ, Ort und Land, von wo du versendest.

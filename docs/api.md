@@ -71,7 +71,10 @@ A token has one of two scopes:
 |---|---|
 | `GET/PUT /api/ebay-settings` | eBay keys, policies, category, automation (no secrets returned); GET also returns `deletion:{url, token, checked, received}`, address and token for eBay's account deletion notices |
 | `GET /api/ebay/consent`, `POST /api/ebay/connect` | eBay consent URL / exchange the code (`{"code": "<url or code>"}`) |
-| `GET /api/ebay/policies` | business policies of the connected seller |
+| `GET /api/ebay/policies` | business policies of the connected seller with what they say |
+| `PUT /api/ebay/policies/{payment\|return}/{id}` | change a policy on eBay: `immediate`, or `days` and `payer` |
+| `GET /api/shipping-methods/ebay-check` | Layra and eBay side by side: shipping, policies, listings, categories |
+| `POST /api/shipping-methods/ebay-check` | carry out what the owner decided |
 | `GET /api/ebay/categories?q=` | categories eBay suggests for a name: `{categories: [{id, name, path}], sandbox, error}` |
 | `POST /api/ebay/specifics` | item specifics of a category: `{category_id (empty = settings), text, filaments, varies}` → `{category, specifics: [{name, required, recommended, required_from, multi, fixed, max_len, varies, values}], known, general, sandbox, error}` |
 | `GET/POST /api/orders/{id}/ebay` | listing of an order (`?refresh=1` asks eBay) / list it |

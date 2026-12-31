@@ -911,6 +911,13 @@ pub async fn run(db: std::sync::Arc<Db>) {
                     error.get_or_insert(format!("Gutscheine: {n} mit Fehler (siehe Aufträge → Rabattcodes)"));
                 }
             }
+            match crate::policies::sync_all(&db).await {
+                Ok(_) => match crate::policies::problems(&db) {
+                    0 => {}
+                    n => _ = error.get_or_insert(format!("Versand: {n} mit Hinweis (siehe Artikel → Versandarten)")),
+                },
+                Err(e) => tracing::warn!("eBay-Richtlinien: {e}"),
+            }
             if let Err(e) = crate::ebay_products::refresh_all(&db).await {
                 tracing::warn!("eBay-Artikel: {e}");
                 error.get_or_insert(format!("Artikel: {e}"));

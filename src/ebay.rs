@@ -774,24 +774,6 @@ pub(crate) fn picture_there(url: &str, until: &str) -> bool {
     !url.is_empty() && crate::shop_articles::parse(until).is_some_and(|t| t > chrono::Utc::now() + chrono::Duration::days(1))
 }
 
-/// Business policies of the seller, for the settings page.
-pub async fn policies(db: &Db) -> DbResult<Value> {
-    let api = Api::new(db).await?;
-    let mp = api.s.marketplace.clone();
-    let mut out = json!({});
-    for (kind, key) in [("payment", "paymentPolicies"), ("return", "returnPolicies"), ("fulfillment", "fulfillmentPolicies")] {
-        let v = api.get(&format!("/sell/account/v1/{kind}_policy?marketplace_id={mp}")).await?;
-        let id_key = format!("{kind}PolicyId");
-        let list: Vec<Value> = v
-            .get(key)
-            .and_then(Value::as_array)
-            .map(|a| a.iter().map(|p| json!({ "id": p.get(&id_key).cloned().unwrap_or_default(), "name": p.get("name").cloned().unwrap_or_default() })).collect())
-            .unwrap_or_default();
-        out[kind] = json!(list);
-    }
-    Ok(out)
-}
-
 /// Shipping services tried for the sandbox test policy, first that eBay accepts wins.
 const SANDBOX_SHIPPING: [&str; 4] = ["DE_DHLPaket", "DE_DHLPackchen", "DE_HermesPaket", "DE_SonstigeDomestic"];
 

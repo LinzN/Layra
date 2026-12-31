@@ -538,6 +538,39 @@ fn facts(db: &Db, p: &Product, e: &EbayProduct, s: &crate::ebay::EbaySettings) -
     }
 }
 
+/// Articles that are or were meant for eBay: their category and what it still asks for. Empty in
+/// the sandbox, its categories are made up.
+pub async fn category_check(db: &Db) -> DbResult<Vec<Value>> {
+    let s = db.ebay_settings();
+    let mut out = Vec::new();
+    if s.sandbox {
+        return Ok(out);
+    }
+    let products = db.products()?;
+    for e in db.ebay_products()? {
+        let Some(p) = products.iter().find(|p| p.id == e.product_id && !p.archived) else { continue };
+        let mut row = json!({ "id": p.id, "article": p.name, "active": e.status == "aktiv", "own": !e.category_id.trim().is_empty() });
+        if e.category_id.trim().is_empty() {
+            out.push(row);
+            continue;
+        }
+        match crate::taxonomy::category(db, &e.category_id).await {
+            Ok(c) => {
+                row["path"] = json!(c.path);
+                let wanted = crate::taxonomy::specifics(db, &e.category_id).await.unwrap_or_default();
+                let varies = db.variant_attrs(p.id);
+                let mut aspects = texts(db, p, &e).2;
+                crate::taxonomy::drop_foreign(&wanted, &mut aspects, &aspects_from(&e.aspects));
+                crate::taxonomy::complete(&wanted, &mut aspects, &facts(db, p, &e, &s), &varies);
+                row["missing"] = json!(crate::taxonomy::missing(&wanted, &aspects, &varies));
+            }
+            Err(e) => row["error"] = json!(e),
+        }
+        out.push(row);
+    }
+    Ok(out)
+}
+
 fn with_ean(mut product: Value, ean: &Option<Value>) -> Value {
     if let Some(ean) = ean {
         product["ean"] = ean.clone();
