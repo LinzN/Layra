@@ -234,8 +234,13 @@ impl Db {
         Ok(if preview.is_empty() { Vec::new() } else { products })
     }
 
-    /// Deletes the model. Prints lose the link, articles and orders keep their copy.
+    /// Deletes the model. Prints lose the link, articles and orders keep their copy. Variants have
+    /// none, so it stays as long as one of them is printed from it.
     pub fn delete_model(&self, id: i64) -> DbResult<()> {
+        let used = self.variants_of_model(id)?;
+        if !used.is_empty() {
+            return Err(format!("Aus diesem Modell entsteht noch {}. Nimm es dort zuerst heraus.", used.join(", ")));
+        }
         let mut c = self.c();
         let tx = c.transaction().map_err(err)?;
         tx.execute("UPDATE jobs SET model_id = NULL WHERE model_id = ?1", params![id]).map_err(err)?;
@@ -360,13 +365,14 @@ impl Db {
         Ok(())
     }
 
-    /// model id → articles (id, name) that use it.
+    /// model id → articles (id, name) that use it, themselves or for a variant.
     pub fn model_products(&self) -> DbResult<BTreeMap<i64, Vec<(i64, String)>>> {
         let rows = self
             .c()
             .query_all(
-                "SELECT m.library_id, p.id, p.name FROM product_models m JOIN products p ON p.id = m.product_id
-                 WHERE m.library_id IS NOT NULL ORDER BY p.name",
+                "SELECT m.library_id, p.id, p.name FROM product_models m JOIN products p ON p.id = m.product_id WHERE m.library_id IS NOT NULL
+                 UNION SELECT v.model_id, p.id, p.name FROM product_variants v JOIN products p ON p.id = v.product_id WHERE v.model_id IS NOT NULL
+                 ORDER BY 3",
                 [],
             )
             .map_err(err)?;

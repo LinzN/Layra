@@ -370,7 +370,7 @@ impl Db {
                 return Ok(text);
             }
         }
-        let text = self.product_calc(id)?.map_or(String::new(), |c| self.calc_filament(&c).unwrap_or_default());
+        let text = self.ware_calc((id, v.map(|v| v.id)))?.map_or(String::new(), |c| self.calc_filament(&c).unwrap_or_default());
         let Some(color) = v.and_then(|v| crate::colors::named_in(&v.name())) else { return Ok(text) };
         // the calculation may be for another color
         let material = text.rsplit(" · ").next().unwrap_or("").to_string();

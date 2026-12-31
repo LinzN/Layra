@@ -223,7 +223,7 @@ fn facts(db: &Db, o: &Order) -> DbResult<Facts> {
         // the name of an article is the owner's, that of a request comes from the customer's file
         let title = if i.product_id.is_some() { title.to_string() } else { without_name(title, &o.customer_name) };
         f.goods.push(format!("{} × {}", crate::mail::number(i.quantity, if i.quantity.fract() == 0.0 { 0 } else { 2 }), title));
-        let article = i.product_id.map(|p| db.product_calc(p)).transpose()?.flatten();
+        let article = i.product_id.map(|p| db.ware_calc((p, i.variant_id))).transpose()?.flatten();
         let calc = calcs.iter().find(|(id, _)| *id == i.id).map(|(_, c)| c).or(article.as_ref());
         let known: Vec<&'static Care> = calc
             .map(|c| c.filaments.iter().filter_map(|f| Care::of(&f.material).or_else(|| Care::of(&f.label))).chain(Care::of(&c.material)).collect())

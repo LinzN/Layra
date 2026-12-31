@@ -220,7 +220,7 @@ fn plan(db: &Db, job: &Job, input: &[PartInput]) -> DbResult<Vec<f64>> {
                     return Err("Ein Artikel steht zweimal in der Liste. Zähl die Stück zusammen.".into());
                 }
                 // what this very print has taught is no help here
-                if let Some(c) = db.product_calc(id)?.filter(|c| !crate::article_prints::learned_from(c, job)) {
+                if let Some(c) = db.ware_calc((id, i.variant_id))?.filter(|c| !crate::article_prints::learned_from(c, job)) {
                     grams = Some(c.filaments.iter().map(|f| f.grams).sum::<f64>() / c.quantity.max(1) as f64).filter(|g| *g > 0.0);
                 }
             }
@@ -325,15 +325,15 @@ pub fn split(db: &Db, job_id: i64, input: &[PartInput]) -> DbResult<Vec<i64>> {
     apply(db, &job, &parts, "aufgeteilter Druck")
 }
 
-/// Pieces and share by article, its variants together.
-fn by_article(parts: &[Part]) -> BTreeMap<i64, (i64, f64)> {
+/// Pieces and share by article, its variants together if they are not printed from other models.
+fn by_article(db: &Db, parts: &[Part]) -> DbResult<BTreeMap<Ware, (i64, f64)>> {
     let mut out = BTreeMap::new();
     for p in parts {
-        let e = out.entry(p.product_id).or_insert((0, 0.0));
+        let e = out.entry(db.printed_ware(p.ware())?).or_insert((0, 0.0));
         e.0 += p.pieces;
         e.1 += p.share;
     }
-    out
+    Ok(out)
 }
 
 fn apply(db: &Db, job: &Job, parts: &[Part], note: &str) -> DbResult<Vec<i64>> {
@@ -342,9 +342,9 @@ fn apply(db: &Db, job: &Job, parts: &[Part], note: &str) -> DbResult<Vec<i64>> {
     if old.is_empty() {
         old = before.iter().map(|(w, n)| Part { product_id: w.0, variant_id: w.1, pieces: *n, share: 1.0, fixed: false }).collect();
     }
-    let old = by_article(&old);
+    let old = by_article(db, &old)?;
     let total = cost_of(db, job)?.total;
-    for (id, (pieces, share)) in by_article(parts) {
+    for (id, (pieces, share)) in by_article(db, parts)? {
         let was = old.get(&id).map(|(n, s)| round2(total * s / *n as f64));
         crate::article_prints::learn_part(db, id, job, share, pieces, round2(total * share / pieces as f64), was)?;
     }
@@ -387,7 +387,7 @@ pub(crate) fn book_again(db: &Db, job: &Job) -> DbResult<Vec<i64>> {
     }
     apply(db, job, &parts, AUTO)?;
     tracing::info!("Druck #{}: wie beim letzten Mal auf {} Artikel aufgeteilt", job.id, parts.len());
-    Ok(by_article(&parts).into_keys().collect())
+    Ok(parts.iter().map(|p| p.product_id).collect::<std::collections::BTreeSet<_>>().into_iter().collect())
 }
 
 #[cfg(test)]

@@ -276,11 +276,12 @@ impl Db {
     }
 
     /// Calculations of the positions, by the id of the position. For an article that has to be
-    /// printed it is the one of its print.
+    /// printed it is the one of its print, also if only this variant is made from another model.
     pub fn order_calcs(&self, order_id: i64) -> DbResult<Vec<(i64, ItemCalc)>> {
         let sql = format!(
-            "SELECT i.id, i.calc, COALESCE(p.calc, ''), i.quantity, i.order_id FROM order_items i LEFT JOIN products p ON p.id = i.product_id AND i.to_print = 1
-             WHERE i.order_id {IN_LIST} AND (i.calc <> '' OR p.calc <> '') ORDER BY i.id"
+            "SELECT i.id, i.calc, COALESCE(v.calc, p.calc, ''), i.quantity, i.order_id FROM order_items i LEFT JOIN products p ON p.id = i.product_id AND i.to_print = 1
+             LEFT JOIN product_variants v ON v.id = i.variant_id AND v.model_id IS NOT NULL AND i.to_print = 1
+             WHERE i.order_id {IN_LIST} AND (i.calc <> '' OR COALESCE(v.calc, p.calc, '') <> '') ORDER BY i.id"
         );
         let read = |own: &str, article: &str, quantity: f64| {
             if own.is_empty() {
@@ -1675,9 +1676,15 @@ fn article_todo(db: &Db) -> DbResult<Vec<Todo>> {
             continue;
         }
         let mut hint = format!("{}, mindestens {} {} da sein.", low.join(", "), p.min_stock, if p.min_stock == 1 { "soll" } else { "sollen" });
-        if let Some(c) = calc.as_ref().filter(|c| !c.files.is_empty()) {
-            let label = if c.files.len() > 1 { "Druckdateien" } else { "Druckdatei" };
-            hint += &format!(" {label}: {}", c.files.join(", "));
+        // variants with a model of their own are prints of their own
+        let short: Vec<_> = variants.iter().filter(|v| v.stock < p.min_stock).collect();
+        let shared = variants.is_empty() || short.iter().any(|v| v.model_id.is_none());
+        let calcs: Vec<ItemCalc> = calc.into_iter().filter(|_| shared).chain(short.iter().filter_map(|v| v.calc.clone())).collect();
+        let mut files: Vec<&str> = calcs.iter().flat_map(|c| &c.files).map(String::as_str).collect();
+        files.dedup();
+        if !files.is_empty() {
+            let label = if files.len() > 1 { "Druckdateien" } else { "Druckdatei" };
+            hint += &format!(" {label}: {}", files.join(", "));
         }
         list.push(Todo {
             product_id: Some(p.id),
@@ -1685,7 +1692,7 @@ fn article_todo(db: &Db) -> DbResult<Vec<Todo>> {
             key: "nachdrucken",
             title: "Nachdrucken",
             hint,
-            warn: calc.and_then(|c| crate::slicer::shortage(&[c], &spools)),
+            warn: crate::slicer::shortage(&calcs, &spools),
             state: if printing.contains(&p.id) { State::Running } else { State::Open },
             ..Default::default()
         });

@@ -156,6 +156,10 @@ A token has one of two scopes:
 | `POST /api/pictures/realistic` | has OpenAI rework a finished picture into a photo `{picture: data URL, finish: matt/seidig/glaenzend, photo, wish}` → `{id}`, fetched like a background |
 | `POST /api/slice/read` | what sliced files (multipart) say about an article: `{name, details, print_pieces, mode, names:[{file, name}], variants, shortage, calc, parts}`, `calc` is `null` without values of a slicer; `parts` are the sizes `{mm, count}` in the 3D models among the files; `?mode=teile\|varianten\|einzeln` for several files |
 | `POST /api/slice/calc` | calculates a print again (cost, price, fees); nothing is stored |
+| `POST /api/model-measure` (multipart), `GET /api/models/{id}/measure`, `GET /api/products/{id}/model/measure` | `{volume_mm3, area_mm2, size_mm:[x,y,z]}` of a 3D model |
+| `GET /api/model-estimate` | materials and qualities to choose from `{materials, material, qualities:[{key, name}], quality}` |
+| `POST /api/model-estimate` | `{volume_mm3, area_mm2, size_mm, material, quality, color?, quantity?, channel?, shipping?}` → `{calc, fits}`: cost and price of an article before it is sliced, `quantity` are the pieces of one print; nothing is stored |
+| `PUT /api/products/{id}/variants` | `{attrs:"Farbe, Größe", variants:[{id?, values, price, stock, image_id, model_id, cost, calc}]}` replaces the variants; `model_id` is a model of the library if the variant is another part than the article, `cost` and `calc` count only with it |
 | `GET/POST /api/products`, `PUT/DELETE /api/products/{id}` | catalog articles; `stock: null` leaves the stock as it is; `?later=true` on `PUT` (also for the pictures and the model) if more changes follow: eBay gets all of them with the last one; with `on_request: true` the shop offers the article only on request (needs `shipping_id`) |
 | `GET /api/article-requests` | requests from the shop for articles on request: `{waiting:[…], answered:[…], mail_ready, ebay_ready}`, answered ones for 28 days |
 | `POST /api/article-requests/{id}/confirm` | puts the article on eBay for up to 28 days, or keeps its listing, and mails the link to the customer → `{url}` |

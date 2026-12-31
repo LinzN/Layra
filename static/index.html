@@ -316,6 +316,7 @@ nav a .cnt.calm { background: var(--accent); }
   .fp::before { content: ""; position: absolute; top: -7px; left: calc((var(--i) + .5) / var(--n) * 100% - 7px); width: 13px; height: 13px; background: #f5f8fe; box-shadow: inset 1px 1px 0 var(--line); transform: rotate(45deg); }
 }
 .fcalc { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; }
+.vtop > td { border-bottom: 0; } [data-vprint] > div { max-width: calc(100vw - 104px); } .vtop + tr:hover > td, .vtop:hover > td { background: none; }
 .fcalc .usage { display: inline-flex; margin: 0; }
 .areq { padding: 14px 0; border-top: 1px solid var(--line); } .areq p { margin: 10px 0; } .card > .row + .areq { margin-top: 12px; } .card > .row + details { margin-top: 12px; } .card > details > summary { cursor: pointer; margin-bottom: 8px; } .card > details .areq { padding: 10px 0; display: grid; gap: 4px; justify-items: start; }
 .ffacts { display: flex; gap: 14px; flex-wrap: wrap; align-items: flex-start; }
@@ -2165,6 +2166,50 @@ async function pictureDialog(title, sources, use) {
   if (sources.length) load(sources[0]); else { drawSources(); say("Wähle ein Foto"); }
 }
 
+// ---------- price from a 3D model ----------
+/// `src` is a file or the address of a stored model ("/models/3"). Measured once, then only calculated.
+const modelSizes = new WeakMap(), estPick = {};
+async function measureModel(src) {
+  if (typeof src === "string") return api(`${src}/measure`, { silent: true });
+  if (!modelSizes.has(src)) {
+    const fd = new FormData(); fd.append("file", src, src.name);
+    const r = await fetch("/api/model-measure", { method: "POST", body: fd }), j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || "Das Modell ließ sich nicht messen");
+    modelSizes.set(src, j);
+  }
+  return modelSizes.get(src);
+}
+const estimateModel = async (src, how) => api("/model-estimate", { method: "POST", silent: true, body: { ...(await measureModel(src)), ...how } });
+const estSelect = (attr, list, val) => `<select ${attr} style="padding:3px 28px 3px 8px">${list.map(([k, n]) => `<option value="${esc(k)}" ${k === val ? "selected" : ""}>${esc(n)}</option>`).join("")}</select>`;
+const estMaterials = (c) => c.materials.map((m) => [m, m]), estQualities = (c) => c.qualities.map((q) => [q.key, q.name]);
+const isGuess = (c) => !!c && c.source === "modell" && !c.edited;
+/// What the models would cost and sell for, `models`: { name, src }.
+async function estimateBox(box, models) {
+  const ch = await api("/model-estimate"), pick = { material: estPick.material || ch.material, quality: estPick.quality || ch.quality, quantity: 1 };
+  box.innerHTML = `<div class="card" style="padding:12px 14px"><strong>Preis schätzen</strong>
+    <div class="row" style="gap:8px 14px;flex-wrap:wrap;margin:8px 0"><label class="small">Material ${estSelect("data-em", estMaterials(ch), pick.material)}</label><label class="small">Qualität ${estSelect("data-eq", estQualities(ch), pick.quality)}</label><label class="small">Stück je Druck <input type="number" data-en min="1" step="1" value="1" style="width:70px;padding:3px 8px"></label></div>
+    <div data-eout class="small muted">Wird berechnet …</div></div>`;
+  const out = box.querySelector("[data-eout]"), S = (x) => box.querySelector(x);
+  let run = 0, timer = 0;
+  const calc = async () => {
+    const mine = ++run;
+    const rows = await Promise.all(models.map((m) => estimateModel(m.src, pick).then((e) => ({ m, e }), (x) => ({ m, x }))));
+    if (mine !== run || !out.isConnected) return;
+    out.className = "";
+    out.innerHTML = rows.map(({ m, e, x }) => {
+      const head = models.length > 1 ? `<div><strong>${esc(m.name)}</strong></div>` : "";
+      if (x) return `<div style="margin-bottom:8px">${head}<span class="small muted">Keine Schätzung: ${esc(x.message)}</span></div>`;
+      const c = e.calc, r = c.result;
+      return `<div style="margin-bottom:8px">${head}<div class="fcalc"><span>Preisvorschlag <strong>${eur(r.price_per_piece)}</strong></span><span>Selbstkosten ${eur(r.cost_per_piece)}</span><span>${grams(r.filament_grams / c.quantity)}</span><span>${dur(c.hours * 3600)}${c.quantity > 1 ? ` für ${c.quantity} Stück` : ""}</span><span class="small muted">${c.size_mm.map((s) => num(s, 0)).join(" × ")} mm</span></div>
+        ${e.fits ? "" : `<div class="small" style="color:var(--warn, #b45309)">Das Modell ist größer als dein Druckraum.</div>`}</div>`;
+    }).join("") + `<div class="small muted">Je Stück, geschätzt aus dem 3D-Modell mit ${num((rows.find((x) => x.e) || { e: { calc: { labor_minutes: 0 } } }).e.calc.labor_minutes, 0)} min Arbeit je Druck, eBay-Gebühren und deiner Marge. Genau wird es mit der Druckdatei oder nach dem ersten Druck.</div>`;
+  };
+  S("[data-em]").onchange = (e) => { pick.material = estPick.material = e.target.value; calc(); };
+  S("[data-eq]").onchange = (e) => { pick.quality = estPick.quality = e.target.value; calc(); };
+  S("[data-en]").oninput = (e) => { pick.quantity = Math.max(1, Math.round(+e.target.value || 1)); clearTimeout(timer); timer = setTimeout(calc, 300); };
+  await calc();
+}
+
 // ---------- model library ----------
 const fsize = (b) => b >= 1048576 ? `${num(b / 1048576, 1)} MB` : `${num(b / 1024, 0)} KB`;
 const modelImg = (m, cls = "") => m.has_preview ? `<img class="${cls}" src="/api/models/${m.id}/preview?v=${encodeURIComponent(m.updated)}" alt="" loading="lazy">` : `<span>keine Vorschau</span>`;
@@ -2229,15 +2274,18 @@ views.models = async () => {
     const files = [...e.target.files]; e.target.value = "";
     if (!files.length) return;
     const cats = categories;
-    await dialog(files.length === 1 ? "Modell hochladen" : `${files.length} Modelle hochladen`, `<div class="form">
+    const done = dialog(files.length === 1 ? "Modell hochladen" : `${files.length} Modelle hochladen`, `<div class="form">
         ${files.length === 1 ? `<label class="f wide">Name<input name="name" value="${esc(files[0].name.replace(/(\.gcode)?\.(stl|3mf|obj|amf)$/i, "").replace(/_/g, " "))}"></label>` : `<div class="wide small muted">${files.map((f) => esc(f.name)).join("<br>")}</div>`}
         <label class="f wide">Kategorie (optional)<input name="category" list="mcats" value="${esc(modelFilter.cat && modelFilter.cat !== "-" ? modelFilter.cat : "")}" placeholder="z. B. Halterungen, Deko, Kundenteile"><datalist id="mcats">${cats.map((c) => `<option value="${esc(c)}">`).join("")}</datalist></label>
         <label class="f wide">Notiz (optional)<input name="note" placeholder="z. B. Einstellungen, Quelle, Lizenz"></label>
+        <div class="wide" id="mest"></div>
       </div>`, [{ label: "Abbrechen" }, { label: "Hochladen", cls: "primary", action: async () => {
         const f = $("#dlgForm").elements;
         await uploadModels(files, { ...(f.name ? { name: f.name.value } : {}), category: f.category.value, note: f.note.value });
         views.models();
       }}]);
+    estimateBox($("#mest"), files.map((x) => ({ name: x.name, src: x }))).catch(() => {});
+    await done;
   };
 };
 
@@ -2259,6 +2307,7 @@ async function modelDialog(m, categories = []) {
           ${m.has_preview ? `<button type="button" id="mpic" title="Bild vom Modell vor einem schönen Hintergrund, zum Herunterladen oder für einen Artikel">✨ Bild erstellen</button>` : ""}
           ${prods.length ? `<select id="mprod" style="max-width:220px"><option value="">Als 3D-Modell für Artikel …</option>${prods.map((x) => `<option value="${x.id}">${esc(x.name)}${x.model && x.model.library_id === m.id ? " ✓" : ""}</option>`).join("")}</select>` : ""}
         </div>
+        <div id="mest"></div>
         ${m.products.length ? `<div class="small"><span class="muted">Artikel mit diesem Modell:</span> ${m.products.map((x) => esc(x.name)).join(", ")}</div>` : ""}
         <div><h3 style="margin:8px 0 4px">Drucke${m.prints ? ` (${m.prints})` : ""}</h3>
           ${prints.length ? `<table class="nostack"><tbody>${prints.map((j) => `<tr><td class="small">${dt(j.started)}</td><td class="small">${esc(j.printer_name)}</td><td class="small">${badge(statusBadge, j.status)}</td><td class="num small">${grams(j.grams)}</td><td class="num small">${eur(j.cost.total)}</td></tr>`).join("")}</tbody></table>
@@ -2298,6 +2347,7 @@ async function modelDialog(m, categories = []) {
       toast(j.ebay_error ? "Bild gespeichert, aber eBay: " + j.ebay_error : "Bild beim Artikel gespeichert", !!j.ebay_error);
     },
   });
+  estimateBox($("#mest"), [{ name: m.name, src: `/models/${m.id}` }]).catch(() => {});
   $("#mjob").onclick = () => { $("#dlg").close(); manualJobDialog(null, m.id); };
   $("#morder").onclick = () => { $("#dlg").close(); pickOrder("Modell zu Auftrag", `<p class="muted">${esc(m.file_name)} wird als Datei in den Auftrag kopiert.</p>`, (oid) => api(`/models/${m.id}/order`, { method: "POST", body: { order_id: oid } }), m.name); };
   if ($("#mprod")) $("#mprod").onchange = async (e) => {
@@ -3302,7 +3352,7 @@ function calcLines(o, pieces = false) {
 }
 function modelLinks(o, sliced = false) {
   const files = o.files.filter((f) => isModel(f.name) && !f.sliced).map((f) => [`/api/files/${f.id}`, f.name])
-    .concat(o.models.map((m) => [`/api/products/${m.product_id}/model?order=${o.order.id}`, m.name]));
+    .concat(o.models.map((m) => [`${m.model_id ? `/api/models/${m.model_id}/file` : `/api/products/${m.product_id}/model`}?order=${o.order.id}`, m.name]));
   if (!files.length) return "";
   const links = files.map(([url, name]) => `<a href="${url}" download>${esc(name)}</a>`).join(", ");
   if (sliced) return `<div class="small muted">3D-Modell${files.length > 1 ? "e" : ""}, falls du neu slicen musst: ${links}</div>`;
@@ -4135,7 +4185,7 @@ function specFields(box, { name, value, label, placeholder = "", onlyRequired = 
 
 // `files`: dropped files the article starts with, `later`: those of further articles, one dialog each.
 async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = [], later = [], total = 1) {
-  const [{ methods: ships }, { models: libModels }, fees] = await Promise.all([api("/shipping-methods"), loadModels(), api("/fees")]);
+  const [{ methods: ships }, { models: libModels }, fees, estCh] = await Promise.all([api("/shipping-methods"), loadModels(), api("/fees"), api("/model-estimate")]);
   const v = pr || preset || { name: "", description: "", price: 0, cost: 0, archived: false };
   const shipSel = ships.filter((m) => !m.archived || m.id === v.shipping_id);
   const e = (pr && pr.ebay) || (preset && preset.ebay) || { enabled: false, quantity: 1, title: "", description: "", category_id: "", aspects: "", on_demand: 0 };
@@ -4186,10 +4236,10 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
         <span class="small" id="shpar"></span>
         <span class="small muted">${ebayOn ? "Gilt bei eBay als Versand des Angebots und kommt" : "Kommt"} automatisch als Position in den Auftrag, wenn du den Artikel hinzufügst.</span></label>
       <div class="f wide" id="feeprev"></div>
-      <div class="f wide" style="border-top:1px solid var(--line);margin-top:6px;padding-top:12px"><strong>Varianten</strong> <span class="small muted">(z. B. Farben mit eigenem Preis, Bestand und Bild${ebayOn ? ". Bei eBay wird daraus ein Angebot mit Auswahl" : ""})</span>
+      <div class="f wide" style="border-top:1px solid var(--line);margin-top:6px;padding-top:12px"><strong>Varianten</strong> <span class="small muted">(z. B. Farben oder Größen mit eigenem Preis, Bestand, Bild und 3D-Modell${ebayOn ? ". Bei eBay wird daraus ein Angebot mit Auswahl" : ""})</span>
         <label class="f" style="margin-top:6px;max-width:320px">Unterscheiden sich in<input name="vattrs" value="${esc(((pr && pr.variant_attrs) || []).join(", "))}" placeholder="z. B. Farbe oder Farbe, Größe"></label>
         <div class="tablewrap" id="varwrap"></div>
-        <div class="row" style="gap:8px;margin-top:6px"><button type="button" class="ghost" id="varadd">+ Variante</button><span class="small muted" id="varhint"></span></div></div>
+        <div class="row" style="gap:8px;margin-top:6px"><button type="button" class="ghost" id="varadd">+ Variante</button><label class="btn ghost" style="cursor:pointer" title="Jede Datei wird eine Variante mit eigenem 3D-Modell, geschätztem Preis und Vorschaubild">+ Modelle als Varianten …<input type="file" id="varfiles" multiple accept=".stl,.3mf,.obj,.amf" style="display:none"></label><span class="small muted" id="varhint"></span></div></div>
       ${pr ? `<label class="small wide"><input type="checkbox" name="a" ${v.archived ? "checked" : ""}> archiviert (nicht mehr auswählbar${e.enabled ? ", eBay-Angebot wird beendet" : ""})</label>` : ""}
       <div class="f wide">Bilder <span class="small muted">(höchstens 12, das erste ist das Titelbild${ebayOn ? ", gehen automatisch zu eBay" : ""}; eBay verlangt mindestens 500 px)</span>
         <div class="row" id="imgbox" style="gap:10px;flex-wrap:wrap;margin-top:6px">${imgs.map((im, i) => `<span class="pimg" data-img="${im.id}">
@@ -4219,7 +4269,10 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
       const body = { name: f.n.value, description: f.d.value, price: +f.p.value || 0, cost: +f.c.value || 0, archived: f.a ? f.a.checked : false, stock, location: f.l.value, shipping_id: +f.sh.value || 0,
         print_pieces: Math.max(0, Math.round(+f.pp.value || 0)), min_stock: Math.max(0, Math.round(+f.ms.value || 0)), on_request: f.oreq.checked, calc: calc || undefined };
       if (f.oreq.checked && !body.shipping_id) { toast("Wähl eine Versandart. Der Shop zeigt sie beim Artikel, und eBay braucht sie für das Angebot.", true); return false; }
-      const vbody = { attrs: vrows.length ? f.vattrs.value : "", variants: vrows.map((x) => ({ id: x.id || null, values: vattrs().map((_, i) => x.values[i] || ""), price: +x.price || 0, stock: x.id && +x.stock === x.was ? null : pieces(x.stock), image_id: +x.image_id || null })) };
+      const vbody = () => ({ attrs: vrows.length ? f.vattrs.value : "", variants: vrows.map((x) => ({ id: x.id || null, values: vattrs().map((_, i) => x.values[i] || ""), price: +x.price || 0, stock: x.id && +x.stock === x.was ? null : pieces(x.stock), image_id: +x.image_id || null, model_id: x.model ? x.model.id || null : null, cost: x.model ? x.cost || 0 : 0, calc: x.model ? x.calc || null : null })) });
+      const newPics = new Set(vrows.filter(ownPic).map((x) => (x.image_id === "new" ? x.pic : x.model.id || x.model.file))).size;
+      const allPics = $("#dlgForm").querySelectorAll("[data-img]").length + f.imgs.files.length + made.length + newPics;
+      if (newPics && allPics > 12) { toast(`Ein Artikel hat höchstens 12 Bilder, mit denen der Varianten wären es ${allPics}. Nimm bei einigen Varianten „wie Artikel“.`, true); return false; }
       // Should a step fail, the dialog stays open, and saving again goes on with the article that is there by then.
       const again = created !== null, id = pr ? pr.id : (created ??= (await api("/products", { method: "POST", body })).id);
       // eBay gets everything at once, with the last step
@@ -4227,10 +4280,13 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
       const upload = async (path, field, list) => {
         const fd = new FormData(); for (const x of list) fd.append(field, x, x.name);
         const r = await fetch(`/api/products/${id}${path}?later=true`, { method: "POST", body: fd });
-        if (!r.ok) { const msg = (await r.json().catch(() => ({}))).error || "Upload fehlgeschlagen"; toast(msg, true); throw new Error(msg); }
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) { const msg = j.error || "Upload fehlgeschlagen"; toast(msg, true); throw new Error(msg); }
+        return j;
       };
+      await saveVarModels();
       if (vrows.length || hasVar(pr) || again) {
-        const r = await step("/variants", "PUT", vbody);
+        const r = await step("/variants", "PUT", vbody());
         r.variants.forEach((x, i) => { vrows[i].id = x.id; vrows[i].was = x.stock; });
       }
       if (pr || again) await step("", "PUT", body);
@@ -4238,6 +4294,23 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
         await upload("/images", "image", [...f.imgs.files, ...made.map((m) => m.file)]);
         f.imgs.value = ""; f.imgs.onchange(); made.length = 0; drawMade(); imgChanged = true;
       }
+      // pictures of single variants: the preview of their model or one made from it
+      const pics = new Map();
+      for (const x of vrows.filter(ownPic)) {
+        const key = x.image_id === "new" ? x.pic : x.model.id;
+        if (!pics.has(key)) {
+          let file = x.pic;
+          if (x.image_id !== "new") {
+            const r = await fetch(`/api/models/${x.model.id}/preview`);
+            if (!r.ok) throw new Error(`Von ${x.model.name} gibt es kein Vorschaubild. Wähl bei der Variante ein anderes Bild.`);
+            file = new File([await r.blob()], `${x.model.name}.png`, { type: "image/png" });
+          }
+          pics.set(key, (await upload("/images", "image", [file])).ids[0]);
+          imgs.push({ id: pics.get(key) }); imgChanged = true;
+        }
+        x.image_id = pics.get(key);
+      }
+      if (pics.size) { await step("/variants", "PUT", vbody()); renderVars(); }
       if (!f.mdl.files.length && f.mlib && f.mlib.value) await step("/model/library", "POST", { model_id: +f.mlib.value });
       if (f.mdlwp && f.mdlwp.checked !== !!md.with_photos) await step("/model", "PUT", { with_photos: f.mdlwp.checked });
       if (f.mdl.files.length) await upload("/model", "model", [f.mdl.files[0]]);
@@ -4313,15 +4386,22 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
   const drawCalc = () => {
     const r = calc && calc.result, box = $("#pcsum");
     $("#pcopen summary").textContent = `Druckzeit, Filament und Arbeitszeit ${calc ? "ändern" : "eintragen"}`;
-    if (!r || !(r.total_cost > 0)) { box.innerHTML = `<span class="small muted">Kosten und Preis rechnet Layra aus der Druckdatei oder dem ersten Druck.</span>`; return; }
-    const from = calc.files.length ? `aus ${calc.files.join(", ")}` : calc.source === "druck" ? "aus dem Druck" : "";
+    const src = modelSrc(), guess = isGuess(calc);
+    if (!r || !(r.total_cost > 0)) {
+      box.innerHTML = `<span class="small muted">Kosten und Preis rechnet Layra aus der Druckdatei, dem ersten Druck oder geschätzt aus dem 3D-Modell.</span>${src ? ` <button type="button" class="ghost small" id="pcguess">Aus dem 3D-Modell schätzen</button>` : ""}`;
+      if (src) $("#pcguess").onclick = guessPrice;
+      return;
+    }
+    const from = guess ? "geschätzt aus dem 3D-Modell" : calc.files.length ? `aus ${calc.files.join(", ")}` : calc.source === "druck" ? "aus dem Druck" : "";
     box.innerHTML = `<div class="fcalc"><strong>${calc.prints > 1 ? `${calc.prints} Drucke` : "Ein Druck"}</strong><span>${dur(calc.hours * 3600)}</span>${calc.filaments.filter((x) => x.grams > 0).map(dotLabel).join("")}
         <span>${calc.quantity} Stück</span><span>Selbstkosten ${eur(r.cost_per_piece)} je Stück</span><span class="small muted">${esc(from)}</span></div>
       <div class="row" style="gap:8px;margin-top:4px"><span>Preisvorschlag <strong>${eur(r.price_per_piece)}</strong> <span class="small muted">mit ${num(calc.labor_minutes, 0)} min Arbeit${r.fee > 0 ? `, ${calc.channel === "etsy" ? "Etsy" : "eBay"}-Gebühren` : ""} und deiner Marge</span></span>
         ${cents(f.elements.p.value, r.price_per_piece) ? "" : `<button type="button" class="ghost small" id="pctake">Übernehmen</button>`}</div>
+      ${guess && src ? `<div class="row small" style="gap:6px 14px;flex-wrap:wrap;margin-top:6px"><label>Material ${estSelect(`id="pcmat"`, estMaterials(estCh), calc.material)}</label><label>Qualität ${estSelect(`id="pcqual"`, estQualities(estCh), calc.quality)}</label><span class="muted">Genau wird es mit der Druckdatei oder nach dem ersten Druck.</span></div>${guessFits ? "" : `<div class="small" style="color:var(--warn, #b45309)">Das Modell ist größer als dein Druckraum.</div>`}` : ""}
       ${prints > 1 ? `<label class="small" style="display:block;margin-top:6px">Die ${prints} Druckdateien sind <select id="pcmode" style="padding:3px 28px 3px 8px"><option value="teile">Teile, die zusammen ein Stück ergeben</option><option value="varianten">derselbe Artikel in anderer Farbe</option>${pr ? "" : `<option value="einzeln">verschiedene Artikel, einer nach dem anderen</option>`}</select></label>` : ""}
       ${short ? `<div class="small" style="color:var(--warn, #b45309);margin-top:4px">${esc(short)}</div>` : ""}`;
     if ($("#pctake")) $("#pctake").onclick = () => { f.elements.p.value = r.price_per_piece.toFixed(2); auto.p = r.price_per_piece; feePreview(); drawCalc(); };
+    for (const [id, k] of [["#pcmat", "material"], ["#pcqual", "quality"]]) if ($(id)) $(id).onchange = (ev) => { calc[k] = estPick[k] = ev.target.value; recalc(); };
     if ($("#pcmode")) {
       $("#pcmode").value = batch ? "einzeln" : sliceMode;
       $("#pcmode").onchange = () => {
@@ -4331,8 +4411,33 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
       };
     }
   };
+  // ---- estimate from the 3D model, until a sliced file or a print says how it really is
+  let guessFits = true;
+  const modelSrc = () => {
+    const x = f.elements;
+    return x.mdl.files[0] || (x.mlib && x.mlib.value ? `/models/${x.mlib.value}` : md && $("#mdlcur") ? `/products/${pr.id}/model` : null);
+  };
+  const channel = () => { const el = f.elements; return onEbay() ? "ebay" : el.etc && el.etc.checked ? "etsy" : ebayOn ? "ebay" : etsyOn ? "etsy" : "direkt"; };
+  const guessHow = (c) => { const ship = ships.find((m) => m.id === +f.elements.sh.value); return { material: (c && c.material) || estPick.material || estCh.material, quality: (c && c.quality) || estPick.quality || estCh.quality, quantity: Math.max(1, Math.round(+f.elements.pp.value || 1)), channel: channel(), ...(ship ? { shipping: ship.price } : {}) }; };
+  const guessPrice = async () => {
+    const src = modelSrc();
+    if (calc && !isGuess(calc)) return;
+    if (!src) { if (calc) { calc = null; if (!pr) { follow("c", 0); follow("p", 0); } drawCalc(); feePreview(); } return; }
+    const run = ++calcRun;
+    let e;
+    try { e = await estimateModel(src, guessHow(calc)); } catch (x) { if (run === calcRun) toast(`Kein Preis aus dem 3D-Modell: ${x.message}`, true); return; }
+    // the values of the slicer may have come in between
+    if (run !== calcRun || !$("#pcsum") || (calc && !isGuess(calc))) return;
+    calc = e.calc; guessFits = e.fits;
+    follow("c", calc.result.cost_per_piece);
+    if (!pr) follow("p", calc.result.price_per_piece);
+    if ($("#pcopen").open) calcFields();
+    feePreview(); drawCalc();
+    await checkParcel();
+  };
   const recalc = async () => {
     if (!calc) return drawCalc();
+    if (isGuess(calc) && modelSrc()) return guessPrice();
     const el = f.elements, ship = ships.find((m) => m.id === +el.sh.value), run = ++calcRun;
     if (+el.pp.value >= 1) calc.quantity = Math.round(+el.pp.value);
     if (onEbay()) calc.channel = "ebay"; else if (el.etc && el.etc.checked) calc.channel = "etsy";
@@ -4447,9 +4552,9 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
     if (models.length) put(x.mdl, [models[0]]);
     if (sl.length || models.length) {
       dropped = [...before, ...list]; sliced = sl.length ? sl : models; sliceMode = ""; batch = null;
-      if (!(await readSliced())) { sliced = []; toast(models.length ? "Modell übernommen. Druckzeit und Filament stehen erst nach dem Slicen in der Datei." : "In der Datei stehen keine Werte vom Slicer. Exportiere den G-Code oder speichere das Projekt nach dem Slicen.", !models.length); }
+      if (!(await readSliced())) { sliced = []; toast(models.length ? "Modell übernommen, Kosten und Preis sind daraus geschätzt. Genau werden sie mit der Druckdatei." : "In der Datei stehen keine Werte vom Slicer. Exportiere den G-Code oder speichere das Projekt nach dem Slicen.", !models.length); }
       const stem = (y) => y.name.replace(/\.[^.]+$/, ""), [own, ...more] = modelsOf(dropped), lost = more.filter((y) => stem(y) !== stem(own));
-      if (lost.length) toast(`Ein Artikel hat nur ein 3D-Modell, hier ${own.name}. ${lost.map((y) => y.name).join(", ")} wird nicht gespeichert.`, false, 7000);
+      if (lost.length) toast(`Ein Artikel hat nur ein 3D-Modell, hier ${own.name}. ${lost.map((y) => y.name).join(", ")} wird nicht gespeichert. Sind es Varianten, nimm unten „+ Modelle als Varianten“.`, false, 9000);
     }
     if (!x.n.value.trim() && (models.length || photos.length)) x.n.value = (models[0] || photos[0]).name.replace(/(\.gcode)?\.[^.]+$/i, "").replace(/[_-]+/g, " ").trim();
     titleCount(); ebayFacts();
@@ -4476,7 +4581,8 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
     pickShip(best && (!usual.id || !fits || (parcel.known && !usual.chosen)) ? best : usual.id);
   };
   bindDrop($("#pdrop"), takeFiles);
-  f.elements.pp.addEventListener("input", recalcSoon);
+  f.elements.pp.addEventListener("input", () => { recalcSoon(); recalcVars(); });
+  for (const k of ["sh", "eb", "etc"]) if (f.elements[k]) f.elements[k].addEventListener("change", () => recalcVars());
   f.elements.sh.addEventListener("change", () => { drawParcel(); if (calc) recalc(); });
   const demandHint = () => {
     const x = f.elements, m = ships.find((y) => y.id === +x.sh.value);
@@ -4492,7 +4598,92 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
     f.elements.eb.addEventListener("change", () => { if (onEbay()) usualShipping(); if (calc) recalc(); });
   }
   // variants table: one column per name ("Farbe, Größe"), price (empty = article price), stock, picture
-  let vrows = ((pr && pr.variants) || []).map((x) => ({ id: x.id, values: [...x.values], price: x.price || "", stock: x.stock, was: x.stock, image_id: x.image_id || "" }));
+  let vrows = ((pr && pr.variants) || []).map((x) => ({ id: x.id, values: [...x.values], price: x.price || "", stock: x.stock, was: x.stock, image_id: x.image_id || "", cost: x.cost, calc: x.calc, model: x.model_id ? libModels.find((m) => m.id === x.model_id) || { id: x.model_id, name: "3D-Modell" } : null }));
+  // a variant can be another part: its own model with cost, price and picture
+  const ownPic = (x) => !!x.model && (x.image_id === "model" || (x.image_id === "new" && !!x.pic));
+  const varSrc = (x) => x.model && (x.model.file || `/models/${x.model.id}`);
+  const varLabel = (x) => x.values.filter(Boolean).join(" ") || "Variante";
+  // a variant that says its material ("PETG") is estimated with it
+  const varMaterial = (x) => estCh.materials.find((m) => x.values.some((y) => sameText(y || "", m))) || (calc && estCh.materials.includes(calc.material) ? calc.material : "");
+  const drawVarPrint = (x) => {
+    const i = vrows.indexOf(x), box = $("#varwrap").querySelector(`[data-vprint="${i}"]`);
+    if (!box) return;
+    const r = x.model && x.calc && x.calc.result, m = x.model, price = $("#varwrap").querySelector(`tr[data-vrow="${i}"] [data-vprice]`);
+    const lib = libModels.filter((y) => y.has_preview || (m && y.id === m.id));
+    box.innerHTML = `<div class="row small" style="gap:6px 12px;flex-wrap:wrap">
+        ${m && m.id ? `<img class="thumb" src="/api/models/${m.id}/preview" alt="">` : ""}<label>3D-Modell <select data-vmod style="max-width:190px;padding:3px 28px 3px 8px">${m && m.file ? `<option value="file" selected>${esc(m.file.name)}</option>` : ""}${modelOptions(lib, m && m.id, "– wie Artikel –")}</select></label>
+        <label class="btn ghost small" style="cursor:pointer">Datei …<input type="file" data-vfile accept=".stl,.3mf,.obj,.amf" style="display:none"></label>
+        ${m ? `<button type="button" class="ghost small" data-vpic title="Bild aus diesem Modell vor einem schönen Hintergrund">✨ Bild erstellen</button>` : ""}
+        ${m && isGuess(x.calc) ? `<label>Material ${estSelect("data-vmat", estMaterials(estCh), x.calc.material)}</label><label>Qualität ${estSelect("data-vqual", estQualities(estCh), x.calc.quality)}</label>` : ""}</div>
+      ${r ? `<div class="fcalc small" style="margin-top:4px"><span>${grams(r.filament_grams / x.calc.quantity)}</span><span>${dur(x.calc.hours * 3600)}${x.calc.quantity > 1 ? ` für ${x.calc.quantity} Stück` : ""}</span><span>Selbstkosten ${eur(x.cost)}</span><span>Preisvorschlag <strong>${eur(r.price_per_piece)}</strong></span>
+        ${cents(price.value, r.price_per_piece) ? "" : `<button type="button" class="ghost small" data-vtake>Übernehmen</button>`}<span class="muted">${isGuess(x.calc) ? "geschätzt" : x.calc.files.length ? `aus ${esc(x.calc.files.join(", "))}` : ""}</span></div>` : m ? `<div class="small muted" style="margin-top:4px">${esc(x.why || (x.busy ? "Preis wird geschätzt …" : "Noch kein Preis geschätzt"))}</div>` : ""}
+      ${m && x.fits === false ? `<div class="small" style="color:var(--warn, #b45309)">Das Modell ist größer als dein Druckraum.</div>` : ""}`;
+    const S = (q) => box.querySelector(q);
+    S("[data-vmod]").onchange = (e) => { if (e.target.value !== "file") setVarModel(x, libModels.find((y) => y.id === +e.target.value) || null); };
+    S("[data-vfile]").onchange = (e) => { const file = e.target.files[0]; if (file) setVarModel(x, { file, name: file.name }); };
+    for (const [q, k] of [["[data-vmat]", "material"], ["[data-vqual]", "quality"]]) if (S(q)) S(q).onchange = (e) => { x.calc[k] = e.target.value; calcVar(x); };
+    if (S("[data-vtake]")) S("[data-vtake]").onclick = () => { price.value = x.price = r.price_per_piece.toFixed(2); x.auto = r.price_per_piece; drawVarPrint(x); };
+    if (S("[data-vpic]")) S("[data-vpic]").onclick = () => {
+      readVars();
+      const s = m.file ? { name: m.file.name, file: m.file } : { name: m.name, model: `/models/${m.id}/cutout`, thumb: `/api/models/${m.id}/preview` };
+      pictureDialog(`Bild für ${varLabel(x)}`, [s], { label: "Für diese Variante nehmen", run: (file) => { readVars(); x.pic = file; x.image_id = "new"; renderVars(); toast("Bild erstellt, zum Hochladen den Artikel speichern"); } });
+    };
+  };
+  // `fill`: the model is new, so the price follows unless the owner has set one
+  const calcVar = async (x, fill = false) => {
+    if (!x.model) return;
+    const run = (x.run = (x.run || 0) + 1), how = guessHow(isGuess(x.calc) ? x.calc : null);
+    if (!isGuess(x.calc)) how.material = varMaterial(x) || how.material;
+    how.color = x.values.find((y) => y) || "";
+    x.why = ""; x.busy = true;
+    try {
+      let c;
+      if (x.calc && !isGuess(x.calc)) c = await api("/slice/calc", { method: "POST", silent: true, body: { ...x.calc, quantity: +f.elements.pp.value >= 1 ? how.quantity : x.calc.quantity, channel: how.channel, shipping: how.shipping ?? x.calc.shipping, result: null } });
+      else { const e = await estimateModel(varSrc(x), how); if (x.run === run) x.fits = e.fits; c = e.calc; }
+      if (x.run !== run || !$("#varwrap")) return;
+      x.calc = c; x.cost = Math.round(c.result.cost_per_piece * 100) / 100;
+      readVars();
+      if ((fill && !+x.price) || (x.auto !== undefined && cents(x.price, x.auto))) {
+        x.price = c.result.price_per_piece.toFixed(2); x.auto = c.result.price_per_piece;
+        const el = $("#varwrap").querySelector(`tr[data-vrow="${vrows.indexOf(x)}"] [data-vprice]`); if (el) el.value = x.price;
+      }
+    } catch (e) { if (x.run === run) x.why = `Kein Preis aus dem 3D-Modell: ${e.message}`; } finally { if (x.run === run) x.busy = false; }
+    if (x.run === run && $("#varwrap")) drawVarPrint(x);
+  };
+  let varTimer = 0;
+  const recalcVars = () => { clearTimeout(varTimer); varTimer = setTimeout(() => vrows.forEach((x) => { if (x.model && x.calc) calcVar(x); }), 300); };
+  const picCount = () => f.querySelectorAll("[data-img]").length + f.elements.imgs.files.length + made.length + vrows.filter(ownPic).length;
+  const setVarModel = async (x, m) => {
+    readVars();
+    x.model = m; x.calc = null; x.cost = 0; x.fits = true; x.pic = null; x.run = (x.run || 0) + 1;
+    if (ownPic(x) || x.image_id === "new" || x.image_id === "model") x.image_id = "";
+    if (m && !x.image_id && picCount() < 12) x.image_id = "model";
+    if (!m && x.auto !== undefined && cents(x.price, x.auto)) x.price = "";
+    x.busy = !!m;
+    renderVars();
+    if (!m) return;
+    // a sliced project knows its values
+    if (m.file && /\.3mf$/i.test(m.file.name)) {
+      const run = x.run, r = await uploadTo("/slice/read?mode=teile", [m.file]).catch(() => null);
+      if (x.run !== run || !$("#varwrap")) return;
+      if (r && r.calc) x.calc = r.calc;
+    }
+    await calcVar(x, true);
+  };
+  /// Models chosen as files go to the library, the variants point to them there.
+  const saveVarModels = async () => {
+    for (const x of vrows.filter((y) => y.model && y.model.file)) {
+      if (!x.model.file) continue; // the same file as another one
+      const file = x.model.file, fd = new FormData();
+      fd.append("name", `${f.elements.n.value.trim()} ${varLabel(x)}`.trim()); fd.append("file", file, file.name);
+      const r = await fetch("/api/models", { method: "POST", body: fd }), j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || "Upload fehlgeschlagen");
+      const m = { id: j.ids[0], name: `${f.elements.n.value.trim()} ${varLabel(x)}`.trim(), has_preview: !j.no_preview.length };
+      libModels.push(m);
+      if (!m.has_preview) toast(`Von ${file.name} ließ sich kein Vorschaubild zeichnen`, true);
+      for (const y of vrows) if (y.model && y.model.file === file) { y.model = m; if (!m.has_preview && y.image_id === "model") y.image_id = ""; }
+    }
+  };
   feePreview(); demandHint();
   const vattrs = () => f.elements.vattrs.value.split(/[,;/]/).map((x) => x.trim()).filter(Boolean);
   const readVars = () => {
@@ -4505,12 +4696,13 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
   const renderVars = () => {
     const at = vattrs().length ? vattrs() : ["Variante"];
     $("#varwrap").innerHTML = vrows.length ? `<table class="nostack"><thead><tr>${at.map((a) => `<th>${esc(a)}</th>`).join("")}<th>Preis (€)</th><th>Auf Lager</th><th>Bild</th><th></th></tr></thead><tbody>
-      ${vrows.map((x, i) => `<tr data-vrow="${i}">${at.map((a, k) => `<td><input data-vval="${k}" value="${esc(x.values[k] || "")}" placeholder="z. B. ${k ? "M" : "Rot"}" style="min-width:90px" required></td>`).join("")}
+      ${vrows.map((x, i) => `<tr data-vrow="${i}" class="vtop">${at.map((a, k) => `<td><input data-vval="${k}" value="${esc(x.values[k] || "")}" placeholder="z. B. ${k ? "M" : "Rot"}" style="min-width:90px" required></td>`).join("")}
         <td><input type="number" data-vprice step="0.01" min="0" value="${x.price === "" ? "" : +(+x.price).toFixed(2)}" placeholder="${+(+f.elements.p.value || 0).toFixed(2)}" style="width:90px"></td>
         <td><input type="number" data-vstock step="1" min="0" value="${x.stock || 0}" style="width:70px"></td>
-        <td><select data-vimg style="max-width:150px"><option value="">${imgs.length ? "– wie Artikel –" : "– keine Bilder –"}</option>${imgs.map((im, k) => `<option value="${im.id}" ${+x.image_id === im.id ? "selected" : ""}>Bild ${k + 1}${k ? "" : " (Titelbild)"}</option>`).join("")}</select></td>
-        <td><button type="button" class="ghost danger icon" data-vdel="${i}" title="Variante entfernen">×</button></td></tr>`).join("")}</tbody></table>` : "";
-    $("#varhint").textContent = vrows.length ? `Zusammen ${vrows.reduce((a, x) => a + Math.max(0, Math.round(+x.stock || 0)), 0)} auf Lager. Preis leer = Verkaufspreis des Artikels.${pr ? "" : " Bilder zuordnen kannst du nach dem ersten Speichern."}` : "";
+        <td><select data-vimg style="max-width:150px"><option value="">${imgs.length ? "– wie Artikel –" : "– keine Bilder –"}</option>${imgs.map((im, k) => `<option value="${im.id}" ${+x.image_id === im.id ? "selected" : ""}>Bild ${k + 1}${k ? "" : " (Titelbild)"}</option>`).join("")}${x.model ? `<option value="model" ${x.image_id === "model" ? "selected" : ""}>Vorschau des 3D-Modells</option>` : ""}${x.pic ? `<option value="new" ${x.image_id === "new" ? "selected" : ""}>Neues Bild</option>` : ""}</select></td>
+        <td><button type="button" class="ghost danger icon" data-vdel="${i}" title="Variante entfernen">×</button></td></tr><tr><td colspan="${at.length + 4}" data-vprint="${i}" style="border-top:0;padding-top:0"></td></tr>`).join("")}</tbody></table>` : "";
+    vrows.forEach(drawVarPrint);
+    $("#varhint").textContent = vrows.length ? `Zusammen ${vrows.reduce((a, x) => a + Math.max(0, Math.round(+x.stock || 0)), 0)} auf Lager. Preis leer = Verkaufspreis des Artikels.${pr ? "" : " Eigene Fotos zuordnen kannst du nach dem ersten Speichern."}` : "";
     f.elements.s.disabled = !!vrows.length;
     f.elements.s.title = vrows.length ? "Der Bestand steht bei den Varianten" : "Fertig gedruckte Teile. Bei eBay wird genau diese Menge angeboten, Verkäufe ziehen sie ab.";
     $("#varwrap").querySelectorAll("[data-vdel]").forEach((b) => (b.onclick = () => { readVars(); vrows.splice(+b.dataset.vdel, 1); renderVars(); if (!vrows.length) ebayFacts(); }));
@@ -4523,7 +4715,22 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
     if (!vattrs().length) f.elements.vattrs.value = "Farbe";
     vrows.push({ values: [], price: "", stock: vrows.length ? 0 : (+f.elements.s.value || 0), image_id: "" }); renderVars();
     if (vrows.length === 1) ebayFacts();
-    const last = $("#varwrap").querySelector("tr:last-child [data-vval]"); if (last) last.focus();
+    const last = $("#varwrap").querySelector(`tr[data-vrow="${vrows.length - 1}"] [data-vval]`); if (last) last.focus();
+  };
+  // "Halter_Klein.stl", "Halter_Gross.stl" → Halter with the variants Klein and Gross
+  $("#varfiles").onchange = (ev) => {
+    const list = [...ev.target.files]; ev.target.value = "";
+    if (!list.length) return;
+    readVars();
+    const x = f.elements, names = list.map((y) => y.name.replace(/(\.gcode)?\.[^.]+$/i, "").replace(/[_-]+/g, " ").trim().split(/\s+/));
+    let same = 0;
+    while (list.length > 1 && names.every((n) => n.length > same + 1 && n[same].toLowerCase() === names[0][same].toLowerCase())) same++;
+    if (!x.n.value.trim() && same) { x.n.value = names[0].slice(0, same).join(" "); titleCount(); }
+    if (!vattrs().length) x.vattrs.value = "Ausführung";
+    const fresh = list.map((file, i) => ({ values: [names[i].slice(same).join(" ")], price: "", stock: vrows.length || i ? 0 : +x.s.value || 0, image_id: "", file }));
+    vrows.push(...fresh);
+    fresh.forEach(({ file }, i) => setVarModel(fresh[i], { file, name: file.name }));
+    ebayFacts();
   };
   f.elements.vattrs.oninput = () => { readVars(); renderVars(); };
   f.elements.vattrs.onchange = () => ebayFacts();
@@ -4594,8 +4801,8 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
     };
     toast("Ausgefüllt, bitte prüfen und speichern");
   };
-  f.elements.mdl.onchange = () => { $("#mdlsel").textContent = f.elements.mdl.files.length ? `${f.elements.mdl.files[0].name} (Vorschau entsteht beim Speichern)` : ""; if (f.elements.mlib) f.elements.mlib.value = ""; };
-  if (f.elements.mlib) f.elements.mlib.onchange = () => { if (f.elements.mlib.value) { f.elements.mdl.value = ""; $("#mdlsel").textContent = "wird beim Speichern übernommen"; } else $("#mdlsel").textContent = ""; };
+  f.elements.mdl.onchange = () => { if (f.elements.mdl.files.length || !(f.elements.mlib && f.elements.mlib.value)) setTimeout(guessPrice); $("#mdlsel").textContent = f.elements.mdl.files.length ? `${f.elements.mdl.files[0].name} (Vorschau entsteht beim Speichern)` : ""; if (f.elements.mlib) f.elements.mlib.value = ""; };
+  if (f.elements.mlib) f.elements.mlib.onchange = () => { if (f.elements.mlib.value) { f.elements.mdl.value = ""; $("#mdlsel").textContent = "wird beim Speichern übernommen"; } else $("#mdlsel").textContent = ""; guessPrice(); };
   if ($("#mdltolib")) $("#mdltolib").onclick = async (e) => {
     await api(`/products/${pr.id}/model/library`, { method: "PUT" });
     e.target.replaceWith(Object.assign(document.createElement("span"), { className: "muted", textContent: "aus der Modell-Bibliothek" })); imgChanged = true; toast("In die Modell-Bibliothek übernommen");

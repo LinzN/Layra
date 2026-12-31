@@ -227,6 +227,7 @@ impl Db {
         if has("models") {
             run("UPDATE jobs SET model_id = NULL")?;
             run("UPDATE product_models SET library_id = NULL")?;
+            run("UPDATE product_variants SET model_id = NULL, cost = 0, calc = ''")?;
         }
         for t in areas.iter().flat_map(|a| a.tables).filter(|t| !KEEP_COUNTING.contains(t)) {
             restart_ids(&tx, t)?;

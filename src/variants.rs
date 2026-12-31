@@ -2,11 +2,14 @@
 //! The article names what its variants differ in ("Farbe" or "Farbe, Größe"); every variant
 //! gives one value per name. The stock of the article is the sum of its variants. On eBay an
 //! article with variants becomes one listing with a choice (inventory item group): one
-//! inventory item and offer per variant, SKU LAYRA-P{article}-V{variant}.
+//! inventory item and offer per variant, SKU LAYRA-P{article}-V{variant}. A variant can be another
+//! part: with a model of the library of its own it also has its own print, cost and calculation.
 
 use crate::db::{Db, DbResult};
 use crate::many::{Of, IN_LIST};
+use crate::article_prints::Ware;
 use crate::inventory::Move;
+use crate::item_calc::ItemCalc;
 use crate::sql::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 
@@ -34,6 +37,9 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("products", "variant_attrs", "TEXT NOT NULL DEFAULT ''"),
     ("stock_moves", "variant_id", "INTEGER"),
     ("ebay_products", "group_key", "TEXT NOT NULL DEFAULT ''"),
+    ("product_variants", "model_id", "INTEGER"),
+    ("product_variants", "cost", "REAL NOT NULL DEFAULT 0"),
+    ("product_variants", "calc", "TEXT NOT NULL DEFAULT ''"),
 ];
 
 /// eBay allows 5 variation names and 250 variants per listing.
@@ -54,6 +60,12 @@ pub struct Variant {
     pub offer_id: String,
     /// Sold on eBay so far.
     pub sold: i64,
+    /// Model of the library this variant is printed from. None: that of the article.
+    pub model_id: Option<i64>,
+    /// Cost of a piece, 0: that of the article. Only with an own model, like `calc`.
+    pub cost: f64,
+    /// Calculation of one print of this variant.
+    pub calc: Option<ItemCalc>,
 }
 
 impl Variant {
@@ -63,6 +75,10 @@ impl Variant {
     /// The price the buyer pays.
     pub fn price_or(&self, article: f64) -> f64 {
         if self.price > 0.0 { self.price } else { article }
+    }
+    /// What a piece costs to make.
+    pub fn cost_or(&self, article: f64) -> f64 {
+        if self.cost > 0.0 { self.cost } else { article }
     }
     /// "Rot / M"
     pub fn name(&self) -> String {
@@ -84,6 +100,9 @@ pub struct VariantInput {
     /// `None` = leave it as it is (a new variant starts with 0).
     pub stock: Option<i64>,
     pub image_id: Option<i64>,
+    pub model_id: Option<i64>,
+    pub cost: f64,
+    pub calc: Option<ItemCalc>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -94,10 +113,10 @@ pub struct VariantsInput {
     pub variants: Vec<VariantInput>,
 }
 
-const COLS: &str = "id, product_id, vals, price, stock, image_id, offer_id, sold";
+const COLS: &str = "id, product_id, vals, price, stock, image_id, offer_id, sold, model_id, cost, calc";
 
 fn row(r: &Row) -> crate::sql::Result<Variant> {
-    let vals: String = r.get(2)?;
+    let (vals, calc): (String, String) = (r.get(2)?, r.get(10)?);
     Ok(Variant {
         id: r.get(0)?,
         product_id: r.get(1)?,
@@ -107,6 +126,9 @@ fn row(r: &Row) -> crate::sql::Result<Variant> {
         image_id: r.get(5)?,
         offer_id: r.get(6)?,
         sold: r.get(7)?,
+        model_id: r.get(8)?,
+        cost: r.get(9)?,
+        calc: serde_json::from_str(&calc).ok(),
     })
 }
 
@@ -180,6 +202,14 @@ impl Db {
                 if !v.price.is_finite() || v.price < 0.0 {
                     return Err("Ungültiger Preis bei einer Variante".into());
                 }
+                if !v.cost.is_finite() || v.cost < 0.0 {
+                    return Err("Ungültige Kosten bei einer Variante".into());
+                }
+                if let Some(m) = v.model_id {
+                    if self.model(m)?.is_none() {
+                        return Err(format!("Das 3D-Modell der Variante {} gibt es nicht mehr", vals.join(" / ")));
+                    }
+                }
                 if v.id.is_some_and(|id| !old.iter().any(|o| o.id == id)) {
                     return Err("Unbekannte Variante".into());
                 }
@@ -223,6 +253,12 @@ impl Db {
                         c.last_insert_rowid()
                     }
                 };
+                // without an own model it is the print of the article
+                let own = v.model_id.is_some();
+                self.c()
+                    .execute("UPDATE product_variants SET model_id = ?2 WHERE id = ?1", params![id, v.model_id])
+                    .map_err(err)?;
+                self.set_variant_print(id, if own { v.cost } else { 0.0 }, v.calc.as_ref().filter(|_| own))?;
                 if let Some(n) = v.stock {
                     self.set_variant_stock(id, n, &Move::new("korrektur"))?;
                 }
@@ -294,6 +330,55 @@ impl Db {
         })
     }
 
+    fn set_variant_print(&self, id: i64, cost: f64, calc: Option<&ItemCalc>) -> DbResult<()> {
+        let json = match calc {
+            Some(c) => serde_json::to_string(&ItemCalc { result: Some(crate::item_calc::compute(self, c)), ..c.clone() }).map_err(err)?,
+            None => String::new(),
+        };
+        self.c().execute("UPDATE product_variants SET cost = ?2, calc = ?3 WHERE id = ?1", params![id, cost, json]).map_err(err)?;
+        Ok(())
+    }
+
+    /// Whose print a piece is: the variant if it has a model of its own, else the article.
+    pub(crate) fn printed_ware(&self, a: Ware) -> DbResult<Ware> {
+        let own = a.1.map(|v| self.variant(v)).transpose()?.flatten().is_some_and(|v| v.model_id.is_some());
+        Ok((a.0, a.1.filter(|_| own)))
+    }
+
+    /// Calculation of one print of an article or, if it has a model of its own, of the variant.
+    pub(crate) fn ware_calc(&self, a: Ware) -> DbResult<Option<ItemCalc>> {
+        match self.printed_ware(a)?.1 {
+            Some(v) => Ok(self.variant(v)?.and_then(|v| v.calc)),
+            None => self.product_calc(a.0),
+        }
+    }
+
+    /// Stores what a print has shown, `cost` only if it changes.
+    pub(crate) fn set_ware_print(&self, a: Ware, cost: Option<f64>, calc: Option<&ItemCalc>) -> DbResult<()> {
+        if let Some(v) = self.printed_ware(a)?.1 {
+            let old = self.variant(v)?.ok_or("Variante nicht gefunden")?;
+            return self.set_variant_print(v, cost.unwrap_or(old.cost), calc.or(old.calc.as_ref()));
+        }
+        if let Some(c) = cost {
+            self.c().execute("UPDATE products SET cost = ?2 WHERE id = ?1", params![a.0, c]).map_err(err)?;
+        }
+        calc.map_or(Ok(()), |c| self.set_product_calc(a.0, c))
+    }
+
+    /// Variants printed from a model of the library, as "Halter (Groß)".
+    pub(crate) fn variants_of_model(&self, model_id: i64) -> DbResult<Vec<String>> {
+        let rows = self
+            .c()
+            .query_all("SELECT p.name, v.vals FROM product_variants v JOIN products p ON p.id = v.product_id WHERE v.model_id = ?1 ORDER BY p.name, v.position", params![model_id])
+            .map_err(err)?;
+        rows.iter()
+            .map(|r| {
+                let (name, vals): (String, String) = (r.get(0).map_err(err)?, r.get(1).map_err(err)?);
+                Ok(format!("{name} ({})", serde_json::from_str::<Vec<String>>(&vals).unwrap_or_default().join(" / ")))
+            })
+            .collect()
+    }
+
     /// eBay state of a variant (offer id, sold).
     pub(crate) fn save_variant_ebay(&self, id: i64, offer_id: &str, sold: i64) -> DbResult<()> {
         self.c()
@@ -328,7 +413,7 @@ mod tests {
             attrs: attrs.into(),
             variants: v
                 .iter()
-                .map(|(id, vals, price, stock)| VariantInput { id: *id, values: vals.iter().map(|s| s.to_string()).collect(), price: *price, stock: Some(*stock), image_id: None })
+                .map(|(id, vals, price, stock)| VariantInput { id: *id, values: vals.iter().map(|s| s.to_string()).collect(), price: *price, stock: Some(*stock), ..Default::default() })
                 .collect(),
         }
     }

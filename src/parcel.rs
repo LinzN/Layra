@@ -358,6 +358,15 @@ impl Db {
         Ok(serde_json::from_str(&raw).unwrap_or_default())
     }
 
+    /// Sizes of the parts of one piece. A variant with a model of its own knows them from its calculation.
+    pub(crate) fn ware_parts(&self, a: crate::article_prints::Ware) -> DbResult<Vec<Goods>> {
+        if self.printed_ware(a)?.1.is_none() {
+            return self.product_parts(a.0);
+        }
+        let size = self.ware_calc(a)?.map_or([0.0; 3], |c| c.size_mm);
+        Ok(if size.iter().all(|s| *s > 0.0) { grouped(&[size]) } else { Vec::new() })
+    }
+
     fn set_product_parts(&self, product_id: i64, parts: &[Goods]) -> DbResult<()> {
         let json = serde_json::to_string(parts).map_err(err)?;
         self.c().execute("UPDATE product_models SET parts = ?2 WHERE product_id = ?1", params![product_id, json]).map_err(err)?;
@@ -376,7 +385,7 @@ impl Db {
         for i in self.items(order_id)?.iter().filter(|i| !i.discount && !crate::discounts::is_shipping(&i.description)) {
             let quantity = i.quantity.ceil().clamp(1.0, 10_000.0) as u32;
             let of = match i.product_id {
-                Some(p) => article_load(self.product_calc(p)?.as_ref(), &self.product_parts(p)?, quantity),
+                Some(p) => article_load(self.ware_calc((p, i.variant_id))?.as_ref(), &self.ware_parts((p, i.variant_id))?, quantity),
                 None => {
                     let c = calcs.iter().find(|(id, _)| *id == i.id).map(|(_, c)| c);
                     let mut l = article_load(c, &[], quantity);

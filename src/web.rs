@@ -186,6 +186,10 @@ pub fn router(state: AppState) -> Router {
         .route("/products/{id}/model/preview", get(get_product_model_preview))
         .route("/products/{id}/model/cutout", get(product_model_cutout))
         .route("/models/{id}/cutout", get(model_cutout))
+        .route("/products/{id}/model/measure", get(measure_product_model))
+        .route("/models/{id}/measure", get(measure_model))
+        .route("/model-measure", post(measure_file).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
+        .route("/model-estimate", get(estimate_choices).post(estimate_model))
         .route("/pictures/model", post(file_cutout).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
         .route("/pictures/mask", post(picture_mask))
         .route("/pictures/background", post(start_background))
@@ -1550,7 +1554,12 @@ fn order_view(db: &Db, o: &crate::orders::Order) -> crate::db::DbResult<Value> {
     // models of ordered articles that have to be printed
     let mut models = Vec::new();
     for i in db.items(id)?.iter().filter(|i| i.to_print) {
-        if let Some((p, m)) = i.product_id.and_then(|p| Some((p, db.product_model(p).ok().flatten()?))) {
+        let Some(p) = i.product_id else { continue };
+        // a variant may be another part than the article
+        let own = i.variant_id.map(|v| db.variant(v)).transpose()?.flatten().and_then(|v| v.model_id);
+        if let Some(m) = own.map(|m| db.model(m)).transpose()?.flatten() {
+            models.push(json!({ "product_id": p, "model_id": m.id, "name": m.file_name }));
+        } else if let Some(m) = db.product_model(p)? {
             models.push(json!({ "product_id": p, "name": m.name }));
         }
     }
@@ -2489,6 +2498,38 @@ async fn delete_product_model(State(st): State<AppState>, Path(id): Path<i64>) -
 
 // ---------- model library ----------
 
+/// Volume, surface and size of a model, what its price is estimated from.
+async fn measure(name: String, data: Vec<u8>) -> ApiResult<crate::preview::Measure> {
+    if !crate::preview::is_model(&name) {
+        return Err(bad(format!("{name} ist kein 3D-Modell (STL, 3MF, OBJ, AMF)")));
+    }
+    Ok(Json(crate::preview::measure_async(name, data).await.map_err(bad)?))
+}
+
+async fn measure_file(mut mp: Multipart) -> ApiResult<crate::preview::Measure> {
+    let (name, _, data) = first_file(&mut mp).await?;
+    measure(name, data).await
+}
+
+async fn measure_model(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<crate::preview::Measure> {
+    let (name, _, data) = st.db.model_file(id)?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Modell nicht gefunden".into()))?;
+    measure(name, data).await
+}
+
+async fn measure_product_model(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<crate::preview::Measure> {
+    let (name, _, data) = st.db.product_model_file(id)?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Kein 3D-Modell".into()))?;
+    measure(name, data).await
+}
+
+async fn estimate_choices(State(st): State<AppState>) -> ApiResult<crate::model_estimate::Choices> {
+    Ok(Json(crate::model_estimate::choices(&st.db)?))
+}
+
+/// Price of an article before it is sliced. Nothing is stored.
+async fn estimate_model(State(st): State<AppState>, Json(r): Json<crate::model_estimate::Input>) -> ApiResult<crate::model_estimate::Answer> {
+    Ok(Json(crate::model_estimate::estimate(&st.db, &r)?))
+}
+
 /// Renders the preview; an empty picture when the file can't be drawn (it is kept anyway).
 async fn library_preview(name: &str, data: &[u8]) -> Vec<u8> {
     match render_async(name.to_string(), data.to_vec()).await {
@@ -2593,8 +2634,9 @@ async fn delete_model(State(st): State<AppState>, Path(id): Path<i64>) -> ApiRes
     Ok(Json(json!({ "ok": true })))
 }
 
-async fn get_model_file(State(st): State<AppState>, Path(id): Path<i64>) -> Result<Response, ApiError> {
+async fn get_model_file(State(st): State<AppState>, Path(id): Path<i64>, Query(q): Query<ForOrder>) -> Result<Response, ApiError> {
     let (name, ct, data) = st.db.model_file(id)?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Modell nicht gefunden".into()))?;
+    let name = q.order.map_or(name.clone(), |o| crate::workflow::tagged_name(o, &name));
     let ascii: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || ".-_".contains(c) { c } else { '_' }).collect();
     Ok(([(header::CONTENT_TYPE, ct), (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{ascii}\""))], data).into_response())
 }
@@ -2917,7 +2959,7 @@ async fn adjust_stock(State(st): State<AppState>, Path(id): Path<i64>, Json(c): 
     let (stock, orders) = st.db.atomic(|| {
         // a print of the article shows what it takes
         if let Some(job) = job_id.filter(|_| reason == "druck" && c.job_ids.len() < 2).map(|j| st.db.job(j)).transpose()?.flatten() {
-            crate::article_prints::learn(&st.db, id, &job)?;
+            crate::article_prints::learn(&st.db, (id, c.variant_id), &job)?;
         }
         let stock = match c.variant_id {
             Some(vid) => {

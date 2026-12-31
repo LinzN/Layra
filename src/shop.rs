@@ -344,7 +344,7 @@ const LAYER_SECONDS: f64 = 8.0;
 const MIN_LAYER_MM: f64 = 0.04;
 
 /// How many plates `quantity` pieces take, lying next to each other as they do in the file.
-fn plates(size: [f64; 3], bed: [f64; 3], quantity: u32) -> u32 {
+pub(crate) fn plates(size: [f64; 3], bed: [f64; 3], quantity: u32) -> u32 {
     let fit = |bed: f64, piece: f64| ((bed + PIECE_GAP_MM) / (piece.max(1.0) + PIECE_GAP_MM)).floor();
     let per_plate = (fit(bed[0], size[0]) * fit(bed[1], size[1])).max(fit(bed[0], size[1]) * fit(bed[1], size[0]));
     quantity.max(1).div_ceil(per_plate.max(1.0) as u32)

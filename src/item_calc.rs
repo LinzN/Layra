@@ -32,8 +32,10 @@ pub struct Filament {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ItemCalc {
-    /// "shop" (estimate of a shop request) or "kalkulator".
+    /// "shop" (estimate of a shop request), "kalkulator", "druck" or "modell" (estimate from a 3D model).
     pub source: String,
+    /// Print quality an estimate from a 3D model is for (key as in `ShopSettings`).
+    pub quality: String,
     /// Print time for all pieces, in hours.
     pub hours: f64,
     pub quantity: u32,
@@ -81,6 +83,7 @@ impl Default for ItemCalc {
     fn default() -> Self {
         Self {
             source: "kalkulator".into(),
+            quality: String::new(),
             hours: 0.0,
             quantity: 1,
             filaments: Vec::new(),
@@ -145,6 +148,11 @@ pub struct ItemCalcResult {
 }
 
 impl ItemCalc {
+    /// Only guessed from the 3D model, nobody put in other values.
+    pub fn is_estimate(&self) -> bool {
+        self.source == "modell" && !self.edited
+    }
+
     /// The same print for `quantity` pieces: as many whole prints as it takes.
     pub fn for_pieces(&self, quantity: u32) -> Self {
         let runs = quantity.max(1).div_ceil(self.quantity.max(1));

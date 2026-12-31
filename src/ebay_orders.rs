@@ -677,8 +677,9 @@ fn take(db: &Db, o: &Value) -> DbResult<Option<i64>> {
             // a variant: "Farbe: Rot" below the name
             let variant = crate::variants::parse_sku(s(l, "/sku"))
                 .and_then(|(_, v)| v)
-                .and_then(|vid| db.variant(vid).ok().flatten())
-                .map(|v| v.label(&db.variant_attrs(v.product_id)));
+                .and_then(|vid| db.variant(vid).ok().flatten());
+            let cost = product.as_ref().map_or(0.0, |p| variant.as_ref().map_or(p.cost, |v| v.cost_or(p.cost)));
+            let variant = variant.map(|v| v.label(&db.variant_attrs(v.product_id)));
             let description = match &product {
                 Some(p) => [Some(p.name.clone()), variant, Some(p.description.trim().to_string()).filter(|d| !d.is_empty())]
                     .into_iter()
@@ -689,7 +690,7 @@ fn take(db: &Db, o: &Value) -> DbResult<Option<i64>> {
             };
             let item = db.add_item(
                 oid,
-                &ItemInput { job_id: None, description, quantity: Some(qty), unit_price: (line / qty * 100.0).round() / 100.0, cost: product.as_ref().map_or(0.0, |p| p.cost) },
+                &ItemInput { job_id: None, description, quantity: Some(qty), unit_price: (line / qty * 100.0).round() / 100.0, cost },
             )?;
             if let Some(p) = product {
                 let variant = crate::variants::parse_sku(s(l, "/sku")).and_then(|(_, v)| v);

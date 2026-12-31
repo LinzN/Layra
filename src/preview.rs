@@ -94,7 +94,7 @@ pub async fn render_async(name: String, data: Vec<u8>) -> Result<Vec<u8>, String
 }
 
 /// Size of a model, as the shop measures it for its estimate (in mm).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize)]
 pub struct Measure {
     pub volume_mm3: f64,
     pub area_mm2: f64,

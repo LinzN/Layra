@@ -372,6 +372,7 @@ Strom und Verschleiß rechnet Layra wie bei erfassten Drucken: mit der Leistung 
 Unter **Modelle** liegt deine Modell-Bibliothek: alle STL-, 3MF-, OBJ- und AMF-Dateien, die du druckst oder verkaufst, an einem Ort. Die Dateien liegen in der Layra-Datenbank und sind damit in jedem Backup enthalten.
 
 - **+ Modelle hochladen**: eine oder mehrere Dateien wählen. Bei einer Datei gibst du gleich den Namen an (vorgeschlagen wird der Dateiname), dazu optional eine **Kategorie** (z. B. Halterungen, Deko, Kundenteile) und eine **Notiz** (Einstellungen, Quelle, Lizenz). Layra zeichnet für jedes Modell ein Vorschaubild in den Farben der Datei, wie bei Artikeln.
+- **Preis schätzen** steht schon beim Hochladen im Fenster und später bei jedem Modell: Wähle Material, Qualität und Stück je Druck, dann siehst du Preisvorschlag, Selbstkosten, Gewicht und Druckzeit. Layra schätzt sie aus Größe und Volumen und rechnet Arbeitszeit, eBay-Gebühren und deine Marge ein. Die Schätzung geht von einem Material und einer Farbe aus. Genau wird es mit der Druckdatei.
 - **Suchen** und **Kategorie** filtern die Liste. Jede Karte zeigt, wie oft das Modell gedruckt wurde und was ein Druck im Schnitt an Filament und Kosten gebraucht hat. Das hilft beim Preis.
 - Ein Klick auf ein Modell öffnet es: Name, Kategorie und Notiz ändern, Datei herunterladen, die letzten Drucke sehen und
   - **Neue Version hochladen**: ersetzt die Datei. Artikel, die das Modell nutzen, bekommen die neue Datei und das neue Vorschaubild gleich mit (auch bei eBay, solange der Artikel keine eigenen Fotos hat).
@@ -379,7 +380,7 @@ Unter **Modelle** liegt deine Modell-Bibliothek: alle STL-, 3MF-, OBJ- und AMF-D
   - **Zu Auftrag**: kopiert die Datei in einen bestehenden oder neuen Auftrag.
   - **✨ Bild erstellen**: zeigt das Modell vor einem schönen Hintergrund, zum Herunterladen oder für einen Artikel (siehe Artikel → Bilder mit neuem Hintergrund).
   - **Als 3D-Modell für Artikel …**: der gewählte Artikel bekommt dieses Modell (und damit sein Vorschaubild).
-  - **Löschen**: entfernt das Modell. Drucke verlieren nur die Verknüpfung, Artikel und Aufträge behalten ihre Kopie der Datei.
+  - **Löschen**: entfernt das Modell. Drucke verlieren nur die Verknüpfung, Artikel und Aufträge behalten ihre Kopie der Datei. Gehört das Modell zu einer Variante, nimmst du es dort zuerst heraus.
 
 **Drucke verknüpfen**: Meldet ein Drucker eine Datei, die so heißt wie ein Modell (Name oder Dateiname, Groß-/Kleinschreibung und Endungen wie `.gcode` oder `.gcode.3mf` egal), verknüpft Layra den Druck von selbst. Passen mehrere Modelle, entscheidest du unter **Drucke → Modell**.
 
@@ -457,7 +458,7 @@ Mit **+ Auftrag** in der Artikelliste fügst du ihn direkt einem Auftrag hinzu. 
 Zieh Druckdatei, 3D-Modell und Fotos auf die Artikelliste oder auf das Feld oben im Fenster **Neuer Artikel**, gern alles auf einmal. Layra sortiert die Dateien selbst:
 
 - **Druckdatei** (G-Code oder geslictes Projekt): füllt Name, Details, Kosten, **Stück je Druck** und den Preis aus. Der Preis enthält deine Marge und, wenn du über eBay verkaufst, die eBay-Gebühren. Von G-Code merkt sich Layra nur die Werte, nicht die Datei.
-- **3D-Modell** (3MF, STL, OBJ, AMF): kommt an den Artikel und liefert das Vorschaubild. Ein geslictes Projekt ist beides, Druckdatei und Modell.
+- **3D-Modell** (3MF, STL, OBJ, AMF): kommt an den Artikel und liefert das Vorschaubild. Ist keine Druckdatei dabei, schätzt Layra daraus Kosten und Preis, Material und Qualität stellst du unter dem Preisvorschlag ein. Eine Druckdatei oder der erste fertige Druck ersetzt die geschätzten Kosten, den Verkaufspreis änderst du selbst. Ein geslictes Projekt ist beides, Druckdatei und Modell.
 - **Fotos** (JPG, PNG, WebP): werden die Bilder des Artikels.
 
 Stimmt etwas nicht, klapp **Druckzeit, Filament und Arbeitszeit ändern** auf. Kosten und Preisvorschlag rechnen sofort mit. Ein neuer Artikel übernimmt die Arbeitszeit und den Haken **Bei eBay anbieten** vom letzten. Als Versandart nimmt Layra die günstigste, in die das Paket passt. Hast du beim letzten Artikel eine andere gewählt, zum Beispiel eine mit Sendungsverfolgung, nimmt Layra diese wieder.
@@ -475,7 +476,7 @@ Bei einem Artikel, der schon da ist, geht dasselbe: Eine neue Druckdatei ändert
 Ist ein Druck fertig und erkennt Layra den Artikel, bucht es **Stück je Druck** in den Bestand, und eBay bekommt die neue Menge. Erkannt wird er am verknüpften Modell, am Namen der Druckdatei oder daran, dass der Dateiname mit dem Artikelnamen beginnt (`Wandhaken_PLA_1h9m.gcode` ist der Artikel „Wandhaken“). Steht noch etwas anderes im Namen, zum Beispiel ein Kundenname, bucht Layra nichts.
 
 - **Erst die Aufträge**: Wartet ein Auftrag auf den Artikel, bekommt er die Stück zuerst, der mit der nächsten Frist vorn. Nur was übrig ist, geht ins Lager.
-- **Varianten** erkennt Layra am Dateinamen (`Vase_Rot_PLA.gcode`), sonst an der Farbe der Spule. Ist es nicht klar, steht der Druck unter **Zu tun** und du wählst die Variante aus.
+- **Varianten** erkennt Layra an ihrem eigenen 3D-Modell oder am Dateinamen (`Vase_Rot_PLA.gcode`), sonst an der Farbe der Spule. Ist es nicht klar, steht der Druck unter **Zu tun** und du wählst die Variante aus.
 - **Fehldrucke** zählen nicht. War Layra beim Ende des Drucks nicht an, fragt es nach, ob er gelungen ist.
 - **Stück je Druck auf 0** schaltet das Einbuchen für einen Artikel ab, zum Beispiel wenn ein Stück aus mehreren Drucken besteht. Ganz abschalten kannst du es unter Einstellungen → Automatik.
 
@@ -506,8 +507,16 @@ Gibt es einen Artikel in mehreren Farben oder Größen, legst du ihn einmal an u
 3. Trage für jede Variante den Wert ein (zum Beispiel „Rot“), dazu bei Bedarf:
    - **Preis**: leer heißt Verkaufspreis des Artikels. So kann eine Farbe teurer sein als die anderen.
    - **Auf Lager**: der Bestand dieser Variante.
-   - **Bild**: eines der Bilder des Artikels, das diese Variante zeigt. Lade die Bilder zuerst beim Artikel hoch und speichere einmal, dann stehen sie hier zur Auswahl.
+   - **Bild**: eines der Bilder des Artikels, das diese Variante zeigt. Lade eigene Fotos zuerst beim Artikel hoch und speichere einmal, dann stehen sie hier zur Auswahl.
+   - **3D-Modell**: wenn die Variante eine andere Druckdatei hat als der Artikel, zum Beispiel eine andere Größe (siehe unten).
 4. **Speichern**.
+
+**Varianten mit eigenem 3D-Modell**: Wähle in der Zeile der Variante ein Modell aus der Bibliothek oder mit **Datei …** eine neue Datei, sie kommt beim Speichern in die Bibliothek.
+
+- Layra schätzt Gewicht, Druckzeit und Selbstkosten und trägt den Preisvorschlag ein, wenn noch kein Preis dasteht. Sonst übernimmst du ihn mit **Übernehmen**. Ein geslictes 3MF-Projekt bringt die genauen Werte mit.
+- Als Bild nimmt Layra die **Vorschau des 3D-Modells**, wenn du nichts anderes wählst. Mit **✨ Bild erstellen** stellst du das Modell vor einen schönen Hintergrund, das Bild gehört dann zu dieser Variante. Alle Bilder zusammen sind höchstens 12.
+- **+ Modelle als Varianten …** macht aus mehreren Dateien auf einmal Varianten: Aus `Halter_Klein.stl` und `Halter_Gross.stl` werden Klein und Gross.
+- Im Auftrag stehen Preis, Kosten und Modell der Variante. Nach ihrem ersten Druck ersetzt Layra die Schätzung durch die echten Werte.
 
 Hat ein Artikel Varianten, gilt:
 

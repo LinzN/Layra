@@ -288,7 +288,7 @@ fn take(db: &Db, r: &Value, touched: &mut Vec<i64>) -> DbResult<Option<i64>> {
         };
         db.add_item(
             oid,
-            &ItemInput { job_id: None, description, quantity: Some(qty as f64), unit_price: money(t, "price"), cost: product.as_ref().map_or(0.0, |p| p.cost) },
+            &ItemInput { job_id: None, description, quantity: Some(qty as f64), unit_price: money(t, "price"), cost: product.as_ref().map_or(0.0, |p| variant.as_ref().map_or(p.cost, |v| v.cost_or(p.cost))) },
         )?;
         // the pieces leave the stock (Etsy has already lowered its own quantity)
         if let Some(p) = product {

@@ -54,7 +54,7 @@ impl Db {
     }
 
     /// Minutes of work per print: as in the newest calculated article, else as in the calculator.
-    fn usual_labor(&self) -> DbResult<f64> {
+    pub(crate) fn usual_labor(&self) -> DbResult<f64> {
         let raw: Option<String> = self
             .c()
             .query_row("SELECT calc FROM products WHERE calc <> '' ORDER BY id DESC LIMIT 1", [], |r| r.get(0))
@@ -127,7 +127,16 @@ pub fn articles_of(db: &Db, model: Option<i64>, filename: &str, strict: bool) ->
     Ok(best.1)
 }
 
-/// Every article with the names its prints may have: its sliced files, its 3D model, itself.
+/// The variants with a model of their own, as (article, variant, names of the model).
+fn variant_models(db: &Db) -> DbResult<Vec<(i64, i64, Vec<String>)>> {
+    db.once("variant_models", "", || {
+        let sql = "SELECT v.product_id, v.id, m.file_name, m.name FROM product_variants v JOIN models m ON m.id = v.model_id";
+        let row = |r: &crate::sql::Row| -> crate::sql::Result<_> { Ok((r.get(0)?, r.get(1)?, vec![r.get(2)?, r.get(3)?])) };
+        db.c().query_all(sql, []).map_err(err)?.iter().map(|r| row(r).map_err(err)).collect()
+    })
+}
+
+/// Every article with the names its prints may have: its sliced files, its 3D model and those of its variants, itself.
 fn article_names(db: &Db) -> DbResult<Vec<(i64, Vec<String>)>> {
     db.once("article_names", "", || {
         let sql = "SELECT p.id, p.name, p.calc, COALESCE(m.name, '') FROM products p LEFT JOIN product_models m ON m.product_id = p.id";
@@ -136,7 +145,11 @@ fn article_names(db: &Db) -> DbResult<Vec<(i64, Vec<String>)>> {
             names.extend([r.get(3)?, r.get(1)?]);
             Ok((r.get(0)?, names))
         };
-        db.c().query_all(sql, []).map_err(err)?.iter().map(|r| row(r).map_err(err)).collect()
+        let mut out: Vec<(i64, Vec<String>)> = db.c().query_all(sql, []).map_err(err)?.iter().map(|r| row(r).map_err(err)).collect::<DbResult<_>>()?;
+        for (article, _, names) in variant_models(db)? {
+            out.iter_mut().filter(|a| a.0 == article).for_each(|a| a.1.extend(names.iter().cloned()));
+        }
+        Ok(out)
     })
 }
 
@@ -144,10 +157,32 @@ fn variant_words(db: &Db, product_id: i64) -> DbResult<Vec<String>> {
     Ok(db.variants(product_id)?.iter().flat_map(|v| &v.values).flat_map(|v| words(v)).collect())
 }
 
-/// The variant a print is of: by the words in its file name, else with the color of the filament
-/// it used most of.
+/// The variant a print is of: by its model, the words in its file name, else with the color of the
+/// filament it used most of.
 fn variant_of(db: &Db, product_id: i64, job: &Job) -> DbResult<Option<i64>> {
-    let variants = db.variants(product_id)?;
+    let mut variants = db.variants(product_id)?;
+    // printed from the model of some of them, the others are out
+    if let Some(m) = db.job_model(job.id)? {
+        let article = db.product_model_library(product_id)? == Some(m);
+        let of = |v: &crate::variants::Variant| v.model_id == Some(m) || (article && v.model_id.is_none());
+        if variants.iter().any(of) {
+            variants.retain(of);
+        }
+    } else if variants.iter().any(|v| v.model_id.is_some()) {
+        let print = words(&job.filename);
+        let score = |names: &[String]| names.iter().filter(|n| same_file(&print, n)).map(|n| words(n).len()).max().unwrap_or(0);
+        let models = variant_models(db)?;
+        let of = |v: &crate::variants::Variant| models.iter().find(|m| m.1 == v.id).map_or(0, |m| score(&m.2));
+        let best = variants.iter().map(of).max().unwrap_or(0);
+        let own = [db.product_model(product_id)?.map(|m| m.name), db.product(product_id)?.map(|p| p.name)];
+        // the name of the article says nothing about the variant
+        if best > score(&own.into_iter().flatten().collect::<Vec<_>>()) {
+            variants.retain(|v| of(v) == best);
+        }
+    }
+    if let [only] = &variants[..] {
+        return Ok(Some(only.id));
+    }
     let find = |have: &[String]| {
         let hits: Vec<(usize, i64)> = variants
             .iter()
@@ -205,12 +240,20 @@ fn left_from(db: &Db, job: &Job) -> DbResult<Option<Booking>> {
     for a in of(job.id, &job.filename)? {
         fits.extend(needed.iter().map(|n| n.0).filter(|n| n.0 == a));
     }
+    fits.sort();
     fits.dedup();
+    // several variants of the same article: the print says which one
+    let mixed = fits.len() > 1 && fits.iter().all(|f| f.0 == fits[0].0);
+    if mixed {
+        let v = variant_of(db, fits[0].0, job)?;
+        fits.retain(|f| f.1 == v);
+    }
     let [article] = fits[..] else { return Ok(None) };
     let Some(p) = db.product(article.0)?.filter(|p| p.print_pieces > 0) else { return Ok(None) };
     let mut made = 0;
     for x in &prints {
-        made += if of(x.job_id, &x.filename)?.contains(&p.id) { p.print_pieces } else { 0 };
+        let other = || -> DbResult<bool> { Ok(mixed && db.job(x.job_id)?.map(|j| variant_of(db, p.id, &j)).transpose()?.flatten() != article.1) };
+        made += if of(x.job_id, &x.filename)?.contains(&p.id) && !other()? { p.print_pieces } else { 0 };
     }
     let need: i64 = needed.iter().filter(|n| n.0 == article).map(|n| n.1).sum();
     let pieces = (made - need - db.left_over(order, p.id)?).clamp(0, p.print_pieces);
@@ -228,7 +271,7 @@ fn book(db: &Db, job_id: i64) -> DbResult<Vec<i64>> {
         return Ok(split);
     }
     let Some(b) = left_from(db, &job)? else { return Ok(Vec::new()) };
-    learn(db, b.article.0, &job)?;
+    learn(db, b.article, &job)?;
     if b.pieces == 0 {
         return Ok(Vec::new());
     }
@@ -240,21 +283,43 @@ fn book(db: &Db, job_id: i64) -> DbResult<Vec<i64>> {
     Ok(vec![b.article.0])
 }
 
-/// Fills in what the first print of an article shows: print time, filament and cost.
-pub fn learn(db: &Db, product_id: i64, job: &Job) -> DbResult<()> {
-    let Some(p) = db.product(product_id)? else { return Ok(()) };
-    if db.product_calc(p.id)?.is_some() || job.print_duration <= 0.0 {
+/// Cost of a piece as it is stored, for a variant with a model of its own that of the variant.
+fn stored_cost(db: &Db, p: &Product, a: Ware) -> DbResult<f64> {
+    Ok(match db.printed_ware(a)?.1 {
+        Some(v) => db.variant(v)?.map_or(0.0, |v| v.cost),
+        None => p.cost,
+    })
+}
+
+fn same_cost(a: f64, b: Option<f64>) -> bool {
+    b.is_some_and(|b| (a - b).abs() < 0.006)
+}
+
+/// The print shows how it really is, the rest stays as the owner had it in the estimate.
+fn keep_choices(c: &mut ItemCalc, estimate: Option<&ItemCalc>) {
+    if let Some(e) = estimate {
+        (c.labor_minutes, c.extras, c.size_mm) = (e.labor_minutes, e.extras, e.size_mm);
+        (c.channel, c.shipping) = (e.channel.clone(), e.shipping);
+    }
+}
+
+/// Fills in what the first print of an article shows: print time, filament and cost. An estimate
+/// from the 3D model makes room for it.
+pub fn learn(db: &Db, a: Ware, job: &Job) -> DbResult<()> {
+    let Some(p) = db.product(a.0)? else { return Ok(()) };
+    let before = db.ware_calc(a)?;
+    if before.as_ref().is_some_and(|c| !c.is_estimate()) || job.print_duration <= 0.0 {
         return Ok(());
     }
     let mut c = crate::item_calc::from_job(db, job, p.print_pieces.max(1) as u32)?;
+    keep_choices(&mut c, before.as_ref());
     c.per_piece_sale = true;
     c.files = vec![job.filename.clone()];
     let r = crate::item_calc::compute(db, &c);
-    if p.cost <= 0.0 && r.cost_per_piece > 0.0 {
-        db.c().execute("UPDATE products SET cost = ?2 WHERE id = ?1", params![p.id, r.cost_per_piece]).map_err(err)?;
-    }
+    let (old, guessed) = (stored_cost(db, &p, a)?, before.and_then(|c| c.result).map(|r| r.cost_per_piece));
+    let cost = Some(r.cost_per_piece).filter(|c| *c > 0.0 && (old <= 0.0 || same_cost(old, guessed)));
     c.result = Some(r);
-    db.set_product_calc(p.id, &c)
+    db.set_ware_print(a, cost, Some(&c))
 }
 
 /// Whether the values of an article come from this print and nobody changed them since.
@@ -265,14 +330,14 @@ pub(crate) fn learned_from(c: &ItemCalc, job: &Job) -> bool {
 /// Like [`learn`] for an article that is only a part of the print: `pieces` with this share of it
 /// and this cost of one. What the article learned from the same print before is put right, also
 /// its cost if that is still what the print said (`was`).
-pub(crate) fn learn_part(db: &Db, product_id: i64, job: &Job, share: f64, pieces: i64, cost: f64, was: Option<f64>) -> DbResult<()> {
-    let Some(p) = db.product(product_id)? else { return Ok(()) };
-    let before = db.product_calc(p.id)?;
-    let own = before.as_ref().is_some_and(|c| learned_from(c, job));
-    let same = |x: Option<f64>| x.is_some_and(|x| (x - p.cost).abs() < 0.006);
+pub(crate) fn learn_part(db: &Db, a: Ware, job: &Job, share: f64, pieces: i64, cost: f64, was: Option<f64>) -> DbResult<()> {
+    let Some(p) = db.product(a.0)? else { return Ok(()) };
+    let before = db.ware_calc(a)?;
+    let own = before.as_ref().is_some_and(|c| c.is_estimate() || learned_from(c, job));
+    let old = stored_cost(db, &p, a)?;
     let learned = before.as_ref().filter(|_| own).and_then(|c| c.result.as_ref()).map(|r| r.cost_per_piece);
-    if cost > 0.0 && (p.cost <= 0.0 || same(was) || same(learned)) {
-        db.c().execute("UPDATE products SET cost = ?2 WHERE id = ?1", params![p.id, cost]).map_err(err)?;
+    if cost > 0.0 && (old <= 0.0 || same_cost(old, was) || same_cost(old, learned)) {
+        db.set_ware_print(a, Some(cost), None)?;
     }
     if (before.is_some() && !own) || job.print_duration <= 0.0 {
         return Ok(());
@@ -282,10 +347,11 @@ pub(crate) fn learn_part(db: &Db, product_id: i64, job: &Job, share: f64, pieces
     let mut c = crate::item_calc::from_job(db, job, quantity as u32)?;
     c.hours *= part;
     c.filaments.iter_mut().for_each(|f| f.grams *= part);
+    keep_choices(&mut c, before.as_ref().filter(|c| c.is_estimate()));
     c.per_piece_sale = true;
     c.note += &format!(" {pieces} Stück waren {} % des Drucks.", (share * 100.0).round());
     c.result = Some(crate::item_calc::compute(db, &c));
-    db.set_product_calc(p.id, &c)
+    db.set_ware_print(a, None, Some(&c))
 }
 
 /// A print ended.
@@ -729,6 +795,48 @@ mod tests {
         ended(&db, job);
         assert!(todo(&db).unwrap()[0].hint.contains("nicht, ob er gelungen ist"));
         assert_eq!(stock(0), 1);
+    }
+
+    #[test]
+    fn variants_with_models_of_their_own() {
+        let db = Db::open_memory();
+        let model = |file: &str| db.add_model(&Default::default(), file, "model/stl", b"solid", b"png").unwrap();
+        let (small, big) = (model("Halter_Klein.stl"), model("Topf.stl"));
+        let guess = |hours: f64| ItemCalc { source: "modell".into(), hours, labor_minutes: 7.0, size_mm: [50.0, 40.0, 30.0], quantity: 1, filaments: vec![crate::item_calc::Filament { grams: 30.0, price_per_kg: 20.0, ..Default::default() }], ..Default::default() };
+        let id = article(&db, "Halter", 1);
+        db.update_product(id, &ProductInput { name: "Halter".into(), price: 9.0, cost: 1.0, ..Default::default() }).unwrap();
+        let row = |name: &str, price: f64, model_id: Option<i64>| VariantInput { values: vec![name.into()], price, model_id, cost: if model_id.is_some() { 3.0 } else { 0.0 }, calc: Some(guess(5.0)), ..Default::default() };
+        let set = |rows| db.set_variants(id, &VariantsInput { attrs: "Ausführung".into(), variants: rows });
+        assert!(set(vec![row("Mini", 0.0, Some(99))]).is_err(), "no such model");
+        let v = set(vec![row("Mini", 5.0, Some(small)), row("Maxi", 15.0, Some(big)), row("Normal", 0.0, None)]).unwrap();
+        assert_eq!(v.iter().map(|v| (v.model_id, v.cost, v.calc.is_some())).collect::<Vec<_>>(), [(Some(small), 3.0, true), (Some(big), 3.0, true), (None, 0.0, false)]);
+        assert!(db.delete_model(big).unwrap_err().contains("Halter (Maxi)"));
+        assert_eq!(db.model_products().unwrap()[&big], [(id, "Halter".to_string())]);
+
+        // an order takes price, cost, print and size of the variant
+        let order = db.create_order(&Default::default()).unwrap();
+        db.add_product_item(order, id, 2.0, Some(v[1].id)).unwrap();
+        db.add_product_item(order, id, 1.0, Some(v[2].id)).unwrap();
+        let items = db.items(order).unwrap();
+        assert_eq!(items.iter().map(|i| (i.unit_price, i.cost)).collect::<Vec<_>>(), [(15.0, 3.0), (9.0, 1.0)]);
+        let calcs = db.order_calcs(order).unwrap();
+        assert_eq!((calcs.len(), calcs[0].1.hours), (1, 10.0));
+        db.delete_order(order).unwrap();
+
+        // the print is found by the model, and shows what the estimate only guessed
+        let stock = |i: usize| db.variant(v[i].id).unwrap().unwrap().stock;
+        print(&db, "Topf_PLA_1h.gcode");
+        print(&db, "Halter_Klein.gcode");
+        assert_eq!((stock(0), stock(1), stock(2)), (1, 1, 0));
+        let maxi = db.variant(v[1].id).unwrap().unwrap();
+        let calc = maxi.calc.unwrap();
+        assert_eq!((calc.source.as_str(), calc.hours, calc.labor_minutes, calc.size_mm), ("druck", 1.0, 7.0, [50.0, 40.0, 30.0]));
+        assert!(db.product_calc(id).unwrap().is_none(), "says nothing about the article");
+        // a name that fits all of them is a question for the owner
+        print(&db, "Halter_PLA_1h.gcode");
+        assert_eq!((stock(0), stock(1), stock(2)), (1, 1, 0));
+        assert_eq!(todo(&db).unwrap().iter().filter(|t| t.key == "einlagern").count(), 1);
+        assert_eq!(db.parts_on_stock().unwrap().0, 2);
     }
 
     #[test]

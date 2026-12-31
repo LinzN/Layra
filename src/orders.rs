@@ -1143,7 +1143,7 @@ impl Db {
                 description += &format!("\n{}", p.description);
             }
             let price = variant.map(|v| v.price_or(p.price)).unwrap_or(p.price);
-            let id = self.add_item(order_id, &ItemInput { job_id: None, description, quantity: Some(quantity), unit_price: price, cost: p.cost })?;
+            let id = self.add_item(order_id, &ItemInput { job_id: None, description, quantity: Some(quantity), unit_price: price, cost: variant.map_or(p.cost, |v| v.cost_or(p.cost)) })?;
             let stock = variant.map(|v| v.stock).unwrap_or(p.stock);
             self.set_item_product(id, product_id, variant_id, (stock as f64) < quantity)?;
             self.add_product_shipping(order_id, product_id)?;

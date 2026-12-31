@@ -43,6 +43,7 @@ mod letter;
 mod library;
 mod mail;
 mod many;
+mod model_estimate;
 mod order_notice;
 mod orders;
 mod packaging;

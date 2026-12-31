@@ -130,12 +130,14 @@ impl Db {
         let variants = self.many(&[(Of::Product, &ids)], || ids.iter().map(|p| self.variants(*p)).collect::<DbResult<Vec<_>>>())?;
         for (p, variants) in products.iter().zip(variants) {
             pieces += p.stock;
-            cost += p.cost * p.stock as f64;
-            value += if variants.is_empty() {
-                p.price * p.stock as f64
-            } else {
-                variants.iter().map(|x| x.price_or(p.price) * x.stock as f64).sum()
-            };
+            if variants.is_empty() {
+                cost += p.cost * p.stock as f64;
+                value += p.price * p.stock as f64;
+            }
+            for v in &variants {
+                cost += v.cost_or(p.cost) * v.stock as f64;
+                value += v.price_or(p.price) * v.stock as f64;
+            }
         }
         Ok((pieces, crate::orders::round2(cost), crate::orders::round2(value)))
     }
