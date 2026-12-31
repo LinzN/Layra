@@ -792,6 +792,7 @@ impl Db {
         .chain(crate::shipping::MIGRATIONS.iter().copied())
         .chain(crate::ship_labels::MIGRATIONS.iter().copied())
         .chain(crate::parcel::MIGRATIONS.iter().copied())
+        .chain(crate::workflow::MIGRATIONS.iter().copied())
         .chain(crate::letter::MIGRATIONS.iter().copied())
         .chain(crate::library::MIGRATIONS.iter().copied())
         .chain(crate::variants::MIGRATIONS.iter().copied())

@@ -265,9 +265,9 @@ impl Db {
         // the cost of some is in the position of their order already
         let orders: HashSet<i64> = failed.iter().filter_map(|j| linked.get(&j.id).copied()).collect();
         let orders: Vec<i64> = orders.into_iter().collect();
-        let paid = self.many(&[(Of::Order, &orders)], || orders.iter().map(|o| crate::workflow::prints_in_cost(self, *o)).collect::<DbResult<Vec<bool>>>())?;
-        let paid: HashSet<i64> = orders.into_iter().zip(paid).filter(|o| o.1).map(|o| o.0).collect();
-        failed.retain(|j| linked.get(&j.id).is_none_or(|o| !paid.contains(o)));
+        let paid = self.many(&[(Of::Order, &orders)], || orders.iter().map(|o| crate::workflow::prints_in_cost(self, *o)).collect::<DbResult<Vec<Vec<i64>>>>())?;
+        let paid: HashSet<i64> = paid.into_iter().flatten().collect();
+        failed.retain(|j| !paid.contains(&j.id));
         let costs = crate::web::job_costs(self, &failed, &settings)?;
         let entry = |(j, (_, cost)): (Job, (_, crate::calc::JobCost))| {
             let date = local(&j.started)?.date();

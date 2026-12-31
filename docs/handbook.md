@@ -777,7 +777,9 @@ Lädst du eine 3D-Datei aus einem Auftrag herunter, steht eine kurze Kennung dav
 
 Bestellte Artikel, die gedruckt werden müssen, kennt Layra schon: Im Schritt **Drucken** stehen Druckzeit, Filament und der Name der Druckdatei. Ergibt ein Druck mehr Stück, als bestellt sind, geht der Rest an den nächsten wartenden Auftrag oder ins Lager.
 
-Im Schritt **Drucken** stehen alle Drucke des Auftrags. Mit **Lösen** nimmst du einen falschen heraus, unter **Druck von Hand zuordnen** wählst du einen anderen. Sind alle Drucke fertig, ersetzt Layra bei Aufträgen mit einer Position die geschätzten Kosten durch die echten, Fehldrucke eingerechnet. Der Preis für den Kunden ändert sich dadurch nie.
+Im Schritt **Drucken** stehen alle Drucke des Auftrags. Mit **Lösen** nimmst du einen falschen heraus, unter **Druck von Hand zuordnen** wählst du einen anderen. Sind alle Drucke fertig, ersetzt Layra die geschätzten Kosten durch die echten, Fehldrucke eingerechnet. Der Preis für den Kunden ändert sich dadurch nie, nur Kosten und Gewinn.
+
+Besteht der Auftrag aus mehreren Teilen, bekommt jedes die Kosten seiner Drucke. Layra erkennt das Teil am Dateinamen. Klappt das nicht, wählst du es hinter dem Druck aus. Lagen mehrere Teile auf einer Platte, nimm **Mehrere zusammen**: Layra verteilt die Kosten auf die Teile ohne eigenen Druck, im Verhältnis der Schätzung. Fertig ist der Schritt, wenn jedes Teil gedruckt ist.
 
 **Mehrere Drucke in einem Auftrag**: Hak sie unter **Drucke** an und klick auf **Zu Auftrag**, oder nimm im Auftrag **+ Mehrere Drucke …**. Dann wählst du:
 
@@ -785,7 +787,7 @@ Im Schritt **Drucken** stehen alle Drucke des Auftrags. Mit **Lösen** nimmst du
 - **Jeden Druck als eigene Position**: für verschiedene Teile, jedes mit seinen Kosten und seinem Preisvorschlag.
 - **Zusammen als eine Position**: für ein Objekt aus mehreren Teilen. Die Kosten sind die Summe.
 
-Versand, Verpackung und eBay-Gebühren zählen je Auftrag nur einmal, egal wie viele Drucke dazugehören. Die eBay-Gebühr richtet sich nach der Summe des Auftrags mit Versand. Trägst du Drucke als Position ein, sind die eBay-Gebühren im Preisvorschlag schon drin, damit deine Marge bleibt: die feste Gebühr und die auf den Versand nur einmal je Auftrag. Kommt später ein Druck dazu, bleiben die Preise der anderen Positionen. Ohne Aufschlag bleibt es bei Aufträgen, die schon bei eBay gekauft sind oder nicht über eBay laufen. Der **VK-Vorschlag** in der Liste der Drucke ist ohne Gebühren. Hat der Auftrag mehrere Positionen und du ordnest Drucke nur zu, bleiben die eingetragenen Kosten der Positionen stehen.
+Versand, Verpackung und eBay-Gebühren zählen je Auftrag nur einmal, egal wie viele Drucke dazugehören. Die eBay-Gebühr richtet sich nach der Summe des Auftrags mit Versand. Trägst du Drucke als Position ein, sind die eBay-Gebühren im Preisvorschlag schon drin, damit deine Marge bleibt: die feste Gebühr und die auf den Versand nur einmal je Auftrag. Kommt später ein Druck dazu, bleiben die Preise der anderen Positionen. Ohne Aufschlag bleibt es bei Aufträgen, die schon bei eBay gekauft sind oder nicht über eBay laufen. Der **VK-Vorschlag** in der Liste der Drucke ist ohne Gebühren.
 
 ### Lieferschein, Rechnung und Infobrief
 

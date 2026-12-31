@@ -63,6 +63,7 @@ A token has one of two scopes:
 | `PUT/DELETE /api/printers/{name}` | display name, power, chamber heater power |
 | `POST /api/calculate` | quote calculator |
 | `PUT /api/jobs/{id}/order` | `{"order_id": 7}` links a print to an order without a position, `null` takes the link away |
+| `PUT /api/jobs/{id}/part` | `{"item_id": 12}` says which part of its order a linked print is for, `0` = several parts together, `null` = by its name |
 | `PUT /api/jobs/{id}/stock` | `{"skip": true}`: the print of an article does not go on stock |
 
 ## eBay and Etsy

@@ -204,6 +204,7 @@ pub fn router(state: AppState) -> Router {
         .route("/models/{id}/order", post(model_to_order))
         .route("/jobs/{id}/model", put(put_job_model))
         .route("/jobs/{id}/order", put(put_job_order))
+        .route("/jobs/{id}/part", put(put_job_part))
         .route("/jobs/{id}/stock", put(put_job_stock))
         .route("/jobs/{id}/split", get(get_job_split).post(split_job))
         .route("/files/{id}/library", post(file_to_library))
@@ -1642,6 +1643,17 @@ struct JobOrder {
 /// Links a print to an order without making it a position.
 async fn put_job_order(State(st): State<AppState>, Path(id): Path<i64>, Json(j): Json<JobOrder>) -> ApiResult<Value> {
     crate::workflow::link_print(&st.db, id, j.order_id)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct JobPart {
+    item_id: Option<i64>,
+}
+
+/// Which part of its order a print is for.
+async fn put_job_part(State(st): State<AppState>, Path(id): Path<i64>, Json(j): Json<JobPart>) -> ApiResult<Value> {
+    crate::workflow::choose_part(&st.db, id, j.item_id)?;
     Ok(Json(json!({ "ok": true })))
 }
 

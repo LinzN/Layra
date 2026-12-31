@@ -3476,7 +3476,7 @@ function calcLines(o, pieces = false, made = []) {
     const plates = c.files.reduce((a, n) => a + ((o.files.find((f) => f.name === n) || {}).sliced?.plates || 1), 0);
     const inFile = c.prints && plates ? Math.max(1, Math.round((c.quantity * plates) / c.prints)) : c.quantity;
     return `<div class="fcalc">${name(p)}<span>${dur(c.hours * 3600)}</span>${c.filaments.filter((f) => f.grams > 0).map(dotLabel).join("")}
-      ${c.prints > 1 ? `<span>${c.prints} Drucke</span>` : ""}${c.cost != null ? `<span class="muted">Selbstkosten ${eur(c.printed ?? c.cost)}</span>` : ""}<span class="small muted">${esc(from)}</span>
+      ${c.prints > 1 ? `<span>${c.prints} Drucke</span>` : ""}${c.cost != null ? `<span class="muted">${c.printed != null ? "Echte Kosten" : "Selbstkosten"} ${eur(c.printed ?? c.cost)}</span>` : ""}<span class="small muted">${esc(from)}</span>
       ${pieces && c.files.length && c.quantity > 1 ? `<label class="small muted">Stück in der Datei <input type="number" min="1" max="${c.quantity}" value="${inFile}" data-fpieces="${p.item.id}" style="width:70px;padding:3px 8px"></label>` : ""}${open(p)}</div>`;
   }).join("");
 }
@@ -3496,7 +3496,10 @@ function requestFacts(o) {
       ${o.order.message ? `<div class="msg small">${esc(o.order.message)}</div>` : ""}</div></div>`;
 }
 function printLines(o) {
-  return o.flow.prints.map((p) => `<div class="fcalc">${badge(statusBadge, p.status)}<span>${esc(p.filename.split("/").pop())}</span><span class="muted small">${esc(p.printer)} · ${dt(p.started)}${p.seconds ? ` · ${dur(p.seconds)}` : ""}${p.grams ? ` · ${grams(p.grams)}` : ""}</span>${p.position ? "" : `<button type="button" class="ghost small" data-funlink="${p.job_id}" title="Der Druck gehört nicht zu diesem Auftrag">Lösen</button>`}</div>`).join("");
+  // which part a print is for: its real cost goes there
+  const parts = o.positions.filter((p) => !isShipping(p.item) && !p.item.discount && !p.item.product_id && !p.item.job_id);
+  const part = (p) => (!p.choose ? "" : `<select data-fpart="${p.job_id}" aria-label="Teil zu diesem Druck" title="Die echten Kosten des Drucks gehen an dieses Teil" style="max-width:260px;padding:3px 26px 3px 8px">${p.item_id == null ? `<option value="" selected>Welches Teil?</option>` : ""}${parts.map((x) => `<option value="${x.item.id}" ${x.item.id === p.item_id ? "selected" : ""}>${esc(partName(x.item))}</option>`).join("")}<option value="0" ${p.item_id === 0 ? "selected" : ""}>Mehrere zusammen</option></select>`);
+  return o.flow.prints.map((p) => `<div class="fcalc">${badge(statusBadge, p.status)}<span>${esc(p.filename.split("/").pop())}</span><span class="muted small">${esc(p.printer)} · ${dt(p.started)}${p.seconds ? ` · ${dur(p.seconds)}` : ""}${p.grams ? ` · ${grams(p.grams)}` : ""}</span>${part(p)}${p.position ? "" : `<button type="button" class="ghost small" data-funlink="${p.job_id}" title="Der Druck gehört nicht zu diesem Auftrag">Lösen</button>`}</div>`).join("");
 }
 
 // None of the shipping methods takes the parcel: the postage that does, with a button to use it.
@@ -3802,6 +3805,7 @@ function bindFlow(c) {
   card.querySelectorAll("[data-fcalc]").forEach((b) => (b.onclick = () => itemCalcDialog(+b.dataset.fcalc)));
   card.querySelectorAll("[data-freprint]").forEach((b) => (b.onclick = () => reprint(+b.dataset.freprint)));
   card.querySelectorAll("[data-funlink]").forEach((b) => (b.onclick = () => go(() => api(`/jobs/${b.dataset.funlink}/order`, { method: "PUT", body: { order_id: null } }), "Druck gelöst")));
+  card.querySelectorAll("[data-fpart]").forEach((s) => (s.onchange = () => go(() => api(`/jobs/${s.dataset.fpart}/part`, { method: "PUT", body: { item_id: +s.value } }), "Teil gespeichert")));
   if ($("#fjobs")) $("#fjobs").onclick = () => $("#addprints").click();
   if ($("#fjob")) $("#fjob").onchange = (e) => { if (e.target.value) go(() => api(`/jobs/${e.target.value}/order`, { method: "PUT", body: { order_id: id } }), "Druck zugeordnet"); };
   if ($("#fqship")) {

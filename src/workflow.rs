@@ -39,6 +39,12 @@ CREATE TABLE IF NOT EXISTS order_jobs (
 CREATE INDEX IF NOT EXISTS order_jobs_order ON order_jobs(order_id);
 "#;
 
+/// The part a print is for, as the owner chose it: NULL = by its name, 0 = several parts together.
+pub const MIGRATIONS: &[(&str, &str, &str)] = &[("order_jobs", "item_id", "INTEGER")];
+
+/// Kept like a tick: the positions carry the real cost of the prints.
+const IN_COST: &str = "druckkosten";
+
 /// What Layra does by itself (Einstellungen → Automatik).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -111,6 +117,24 @@ pub struct OrderPrint {
     pub grams: f64,
     /// The print is a position of the order (else only linked).
     pub position: bool,
+    /// Part the owner chose for it, see `MIGRATIONS`.
+    #[serde(skip)]
+    pub chosen: Option<i64>,
+    /// With several parts: the one it is for, 0 = several of them together.
+    pub item_id: Option<i64>,
+    /// The owner can choose the part.
+    pub choose: bool,
+}
+
+/// What a linked print is for.
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    Item(i64),
+    /// Several parts on one plate, as the owner said.
+    Together,
+    /// An article of the order that is not on stock.
+    Article,
+    Unknown,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -219,7 +243,8 @@ impl Db {
         let sql = format!(
             "SELECT j.id, j.printer, j.filename, j.status, j.started, j.ended, j.print_duration,
                     COALESCE((SELECT SUM(u.grams) FROM job_usage u WHERE u.job_id = j.id), 0.0),
-                    CASE WHEN EXISTS (SELECT 1 FROM order_items i WHERE i.job_id = j.id) THEN 1 ELSE 0 END, x.order_id
+                    CASE WHEN EXISTS (SELECT 1 FROM order_items i WHERE i.job_id = j.id) THEN 1 ELSE 0 END,
+                    (SELECT o.item_id FROM order_jobs o WHERE o.job_id = j.id), x.order_id
              FROM (SELECT job_id, order_id FROM order_jobs WHERE order_id {IN_LIST}
                    UNION SELECT job_id, order_id FROM order_items WHERE order_id {IN_LIST} AND job_id IS NOT NULL) x
              JOIN jobs j ON j.id = x.job_id ORDER BY j.id"
@@ -235,6 +260,9 @@ impl Db {
                 seconds: r.get(6)?,
                 grams: r.get(7)?,
                 position: r.get::<_, i64>(8)? != 0,
+                chosen: r.get(9)?,
+                item_id: None,
+                choose: false,
             })
         })
             .map_err(err)
@@ -261,6 +289,15 @@ impl Db {
                 .map_err(err)?;
         }
         Ok(())
+    }
+
+    fn set_print_part(&self, job_id: i64, item_id: Option<i64>) -> DbResult<()> {
+        self.c().execute("UPDATE order_jobs SET item_id = ?2 WHERE job_id = ?1", params![job_id, item_id]).map(|_| ()).map_err(err)
+    }
+
+    /// Only for the owner, the price is not touched.
+    fn set_item_cost(&self, item_id: i64, cost: f64) -> DbResult<()> {
+        self.c().execute("UPDATE order_items SET cost = ?2 WHERE id = ?1", params![item_id, cost]).map(|_| ()).map_err(err)
     }
 
     /// Order a print is linked to or a position of.
@@ -481,20 +518,81 @@ impl<'a> Facts<'a> {
         self.items.iter().filter(|i| is_ware(i) && !i.to_print && (is_article(i) || self.market()))
     }
 
-    /// How many prints the order takes: as many as the sliced files or the articles say, else one
-    /// per position.
-    fn prints_needed(&self) -> DbResult<usize> {
-        let mut n = 0;
+    /// How many prints each position takes: as many as the sliced files or the articles say, else one.
+    fn prints_needed(&self) -> DbResult<Vec<(i64, usize)>> {
+        let mut out = Vec::new();
         for i in self.to_print() {
-            n += match self.calcs.iter().find(|(id, _)| *id == i.id) {
+            let n = match self.calcs.iter().find(|(id, _)| *id == i.id) {
                 Some((_, c)) => c.prints.max(1),
                 None => {
                     let pieces = i.product_id.map(|p| self.db.product(p)).transpose()?.flatten().map_or(1, |p| p.print_pieces.max(1));
                     if is_article(i) { (i.quantity / pieces as f64).ceil().max(1.0) as u32 } else { 1 }
                 }
             };
+            out.push((i.id, n as usize));
         }
-        Ok(n.max(1) as usize)
+        Ok(out)
+    }
+
+    /// The part of the order a linked print is for: what the owner chose, else by the names of its
+    /// files and the parts.
+    fn part_of(&self, p: &OrderPrint) -> DbResult<Part> {
+        let items = print_items(&self.items);
+        match p.chosen {
+            Some(0) => return Ok(Part::Together),
+            Some(id) if items.iter().any(|i| i.id == id) => return Ok(Part::Item(id)),
+            _ => {}
+        }
+        let print = untagged(&p.filename);
+        let fit = |name: &str| {
+            let name = untagged(name);
+            if same_file(&print, &name.join(" ")) { name.len() } else { 0 }
+        };
+        let score = |i: &Item| {
+            let files = self.calcs.iter().filter(|(id, _)| *id == i.id).flat_map(|(_, c)| &c.files).map(|f| fit(f)).max();
+            fit(&item_name(i)).max(files.unwrap_or(0))
+        };
+        let scores: Vec<(usize, i64)> = items.iter().map(|i| (score(i), i.id)).collect();
+        let best = scores.iter().map(|s| s.0).max().unwrap_or(0);
+        if best > 0 {
+            let hits: Vec<i64> = scores.iter().filter(|s| s.0 == best).map(|s| s.1).collect();
+            return Ok(if let [one] = hits[..] { Part::Item(one) } else { Part::Unknown });
+        }
+        let articles: Vec<i64> = self.items.iter().filter(|i| i.to_print).filter_map(|i| i.product_id).collect();
+        if !articles.is_empty() && crate::article_prints::articles_of(self.db, self.db.job_model(p.job_id)?, &p.filename, false)?.iter().any(|a| articles.contains(a)) {
+            return Ok(Part::Article);
+        }
+        // nothing else it could be for
+        Ok(if let [only] = items[..] { Part::Item(only.id) } else { Part::Unknown })
+    }
+
+    /// How many of the prints the order takes are there, and the names of the parts that are not.
+    /// A second print of one part does not stand for another.
+    fn prints_there(&self, finished: &[&OrderPrint], needed: &[(i64, usize)]) -> DbResult<(usize, Vec<String>)> {
+        let parts = print_items(&self.items);
+        if parts.len() < 2 {
+            return Ok((finished.len(), Vec::new()));
+        }
+        let mut count: HashMap<i64, usize> = HashMap::new();
+        let mut other = 0;
+        for p in finished {
+            match self.part_of(p)? {
+                _ if p.position => other += 1,
+                Part::Item(id) => *count.entry(id).or_default() += 1,
+                Part::Together => parts.iter().for_each(|i| *count.entry(i.id).or_default() += 1),
+                Part::Article | Part::Unknown => other += 1,
+            }
+        }
+        let (mut there, mut missing) = (other, Vec::new());
+        for i in parts {
+            let need = needed.iter().find(|n| n.0 == i.id).map_or(0, |n| n.1);
+            let have = count.get(&i.id).copied().unwrap_or(0).min(need);
+            there += have;
+            if have < need && other == 0 {
+                missing.push(item_name(i));
+            }
+        }
+        Ok((there, missing))
     }
 
     /// Prints that count: after "Nochmal drucken" only newer ones.
@@ -687,8 +785,10 @@ impl<'a> Facts<'a> {
     fn print(&self) -> DbResult<Step> {
         let mut s = self.step("drucken", "Drucken", "Starte den Druck. Layra erkennt ihn am Dateinamen.");
         let prints: Vec<&OrderPrint> = self.prints().collect();
-        let finished: Vec<&&OrderPrint> = prints.iter().filter(|p| p.status == "finished").collect();
+        let finished: Vec<&OrderPrint> = prints.iter().copied().filter(|p| p.status == "finished").collect();
         let needed = self.prints_needed()?;
+        let (there, missing) = self.prints_there(&finished, &needed)?;
+        let needed = needed.iter().map(|n| n.1).sum::<usize>().max(1);
         if self.all_shelved() {
             s.state = State::Done;
             s.hint.clear();
@@ -697,7 +797,7 @@ impl<'a> Facts<'a> {
             s.hint = format!("Druckt gerade: {}", file_label(&p.filename));
             s.ticked = false;
         } else if s.state == State::Done {
-        } else if finished.len() >= needed {
+        } else if there >= needed {
             s.state = State::Done;
             s.at = finished.last().and_then(|p| p.ended.clone()).unwrap_or_default();
             let (sec, g) = finished.iter().fold((0.0, 0.0), |a, p| (a.0 + p.seconds, a.1 + p.grams));
@@ -710,7 +810,10 @@ impl<'a> Facts<'a> {
                 _ => format!("Der Druck „{}“ ist zu Ende, aber Layra weiß nicht, ob er gelungen ist.", file_label(&p.filename)),
             };
         } else if !finished.is_empty() {
-            s.hint = format!("{} von {needed} Drucken fertig.", finished.len());
+            s.hint = format!("{there} von {needed} Drucken fertig.");
+            if !missing.is_empty() {
+                s.hint += &format!(" Es fehlt noch: {}.", missing.join(", "));
+            }
         } else if needed > 1 {
             s.hint = format!("Dafür sind {needed} Drucke nötig. Layra erkennt sie am Dateinamen.");
         }
@@ -965,25 +1068,47 @@ pub fn print_items(items: &[Item]) -> Vec<&Item> {
     items.iter().filter(|i| is_ware(i) && !is_article(i) && i.job_id.is_none()).collect()
 }
 
+/// "3D-Druck: Halter V2\nPLA, Schwarz" → "Halter V2"
+fn item_name(i: &Item) -> String {
+    i.description.lines().next().unwrap_or("").trim_start_matches("3D-Druck:").trim().to_string()
+}
+
+/// Words of a file name without the mark of the order.
+fn untagged(filename: &str) -> Vec<String> {
+    let mut file = words(filename);
+    if file.len() > 1 && file[0].strip_prefix('a').is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())) {
+        file.remove(0);
+    }
+    file
+}
+
 /// The position a file is for: the only one, or the one with the same name.
 pub fn item_for_file(items: &[Item], filename: &str) -> Option<i64> {
     let list = print_items(items);
     if let [only] = list[..] {
         return Some(only.id);
     }
-    let mut file = words(filename);
-    if file.first().is_some_and(|w| w.starts_with('a') && w.len() > 1 && w[1..].chars().all(|c| c.is_ascii_digit())) {
-        file.remove(0);
-    }
-    let name = |i: &Item| i.description.lines().next().unwrap_or("").trim_start_matches("3D-Druck:").trim().to_string();
-    let hits: Vec<i64> = list.iter().filter(|i| same_file(&file, &name(i))).map(|i| i.id).collect();
+    let file = untagged(filename);
+    let hits: Vec<i64> = list.iter().filter(|i| same_file(&file, &item_name(i))).map(|i| i.id).collect();
     if let [one] = hits[..] { Some(one) } else { None }
 }
 
 /// The steps of an order and where it stands.
 pub fn flow(db: &Db, o: &Order) -> DbResult<Flow> {
-    let f = Facts::load(db, o)?;
+    let mut f = Facts::load(db, o)?;
     let steps = f.steps()?;
+    if print_items(&f.items).len() > 1 {
+        for n in 0..f.prints.len() {
+            let part = f.part_of(&f.prints[n])?;
+            let p = &mut f.prints[n];
+            p.choose = !p.position && part != Part::Article;
+            p.item_id = match part {
+                Part::Item(id) => Some(id),
+                Part::Together => Some(0),
+                _ => None,
+            };
+        }
+    }
     let current = steps.iter().find(|s| s.state != State::Done).map_or("", |s| s.key);
     let due = f.due(current).map(|d| d.to_string());
     let printing = steps.iter().any(|s| s.key == "drucken" && matches!(s.state, State::Open | State::Problem));
@@ -1234,6 +1359,9 @@ pub(crate) fn news(db: &Db, o: &Order) -> DbResult<News> {
 /// Ticks a step off (or takes the tick away) and moves the status of the order along.
 pub fn tick(db: &Db, order_id: i64, step: &str, done: bool) -> DbResult<()> {
     set_step(db, order_id, step, done)?;
+    if step == "drucken" && done {
+        take_costs(db, order_id, false);
+    }
     crate::customer_mails::update(db, order_id, When::Soon);
     Ok(())
 }
@@ -1521,12 +1649,37 @@ pub fn free_prints(db: &Db, job_ids: &[i64]) -> DbResult<Vec<crate::db::Job>> {
     Ok(jobs)
 }
 
-/// Whether the position of the order carries the real cost of its prints, failed ones included
-/// (see `print_ended`).
-pub fn prints_in_cost(db: &Db, order_id: i64) -> DbResult<bool> {
-    let Some(o) = db.order(order_id)? else { return Ok(false) };
+/// The prints whose real cost is in the positions of the order, failed ones included (see
+/// `take_costs`).
+pub fn prints_in_cost(db: &Db, order_id: i64) -> DbResult<Vec<i64>> {
+    let Some(o) = db.order(order_id)? else { return Ok(Vec::new()) };
     let f = Facts::load(db, &o)?;
-    Ok(print_items(&f.items).len() == 1 && f.print()?.state == State::Done)
+    // before 2.107.0 only orders with one part had them, without the mark
+    let taken = f.tick(IN_COST).is_some() || print_items(&f.items).len() == 1;
+    if !taken || f.print()?.state != State::Done {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for p in f.prints.iter().filter(|p| !p.position) {
+        if f.part_of(p)? != Part::Article {
+            out.push(p.job_id);
+        }
+    }
+    Ok(out)
+}
+
+/// The owner says which part a print is for: a position, 0 = several together, None = by its name.
+pub fn choose_part(db: &Db, job_id: i64, item_id: Option<i64>) -> DbResult<()> {
+    let order = db.job_order(job_id)?.ok_or("Der Druck gehört zu keinem Auftrag")?;
+    if let Some(id) = item_id.filter(|i| *i != 0) {
+        if !print_items(&db.items(order)?).iter().any(|i| i.id == id) {
+            return Err("Position nicht gefunden".into());
+        }
+    }
+    db.set_print_part(job_id, item_id)?;
+    take_costs(db, order, true);
+    crate::customer_mails::update(db, order, When::Soon);
+    Ok(())
 }
 
 /// Links a print to an order by hand (or takes the link away).
@@ -1535,6 +1688,7 @@ pub fn link_print(db: &Db, job_id: i64, order_id: Option<i64>) -> DbResult<()> {
     db.set_job_order(job_id, order_id)?;
     crate::article_prints::rebook(db, job_id)?;
     if let Some(o) = before.filter(|b| Some(*b) != order_id) {
+        take_costs(db, o, true);
         crate::customer_mails::update(db, o, When::Soon);
     }
     let Some(o) = order_id.and_then(|o| db.order(o).ok().flatten()) else { return Ok(()) };
@@ -1845,52 +1999,90 @@ fn order_for_print(db: &Db, job_id: i64, filename: &str) -> DbResult<Option<i64>
     Ok(if hits.len() == 1 { Some(hits[0].order) } else { None })
 }
 
-/// A print of an order ended. Once everything is printed, the real cost of its prints (also of
-/// those that failed) replaces the estimate of the position.
+/// A print of an order ended: its real cost goes into the order.
 pub fn print_ended(db: &Db, job_id: i64) {
-    let take = || -> DbResult<Option<(i64, f64)>> {
-        let Some(order) = db.job_order(job_id)?.and_then(|o| db.order(o).ok().flatten()) else { return Ok(None) };
+    let Ok(Some(order)) = db.job_order(job_id) else { return };
+    take_costs(db, order, false);
+    crate::customer_mails::update(db, order, When::Daytime);
+}
+
+/// Once everything is printed, the real cost of the prints (also of those that failed) replaces
+/// the estimate of the parts they are for. The price stays as it is, the customer knows it.
+/// `moved`: a print went to another part or order, so one without a print gets its estimate back.
+fn take_costs(db: &Db, order_id: i64, moved: bool) {
+    let take = || -> DbResult<f64> {
+        let Some(order) = db.order(order_id)? else { return Ok(0.0) };
         let f = Facts::load(db, &order)?;
-        let [item] = print_items(&f.items)[..] else { return Ok(None) };
-        if f.print()?.state != State::Done || item.quantity <= 0.0 {
-            return Ok(None);
+        let items = print_items(&f.items);
+        let done = f.print()?.state == State::Done;
+        if items.is_empty() || !(done || moved) {
+            return Ok(0.0);
         }
-        let calc = db.item_calc(item.id)?;
-        // prints without a spool have no filament cost: use the price of the calculation
-        let per_g = calc.as_ref().map(|c| c.filaments.iter().fold((0.0, 0.0), |a, x| (a.0 + x.grams, a.1 + x.grams * x.price_per_kg / 1000.0)));
-        let per_g = per_g.filter(|a| a.0 > 0.0).map_or(0.02, |a| a.1 / a.0);
-        let settings = db.settings();
-        let mut cost = 0.0;
-        for p in f.prints.iter().filter(|p| !p.position && p.status != "running") {
-            let Some(job) = db.job(p.job_id)? else { continue };
-            let filament: f64 = db.usages(job.id)?.iter().map(|u| if u.spool_id.is_none() && u.cost <= 0.0 { u.grams * per_g } else { u.cost }).sum();
-            cost += crate::web::cost_of(db, &job, filament, &settings).total * (1.0 - db.split_off(job.id)?);
+        let calcs: Vec<Option<ItemCalc>> = items.iter().map(|i| db.item_calc(i.id)).collect::<DbResult<_>>()?;
+        let costs = if done { real_costs(&f, &items, &calcs)? } else { vec![0.0; items.len()] };
+        for ((item, calc), cost) in items.iter().zip(calcs).zip(&costs).filter(|((i, _), _)| i.quantity > 0.0) {
+            let per_piece = if *cost > 0.0 {
+                cost / item.quantity
+            } else {
+                match calc.as_ref().filter(|c| c.printed.is_some()).and_then(|c| c.result.as_ref()) {
+                    Some(r) => r.cost_per_piece,
+                    None => continue,
+                }
+            };
+            db.set_item_cost(item.id, crate::orders::round2(per_piece))?;
+            if let Some(mut c) = calc {
+                c.printed = (*cost > 0.0).then(|| crate::orders::round2(*cost));
+                db.set_item_calc(item.id, &c)?;
+            }
         }
-        if cost <= 0.0 {
-            return Ok(None);
-        }
-        let input = crate::orders::ItemInput {
-            job_id: None,
-            description: item.description.clone(),
-            quantity: Some(item.quantity),
-            unit_price: item.unit_price,
-            cost: crate::orders::round2(cost / item.quantity),
-        };
-        db.update_item(item.id, &input)?;
-        if let Some(mut c) = calc {
-            c.printed = Some(crate::orders::round2(cost));
-            db.set_item_calc(item.id, &c)?;
-        }
-        Ok(Some((order.id, cost)))
+        let total = costs.iter().sum();
+        // the failed ones are no cost of their own any more, see `prints_in_cost`
+        db.set_tick(order_id, IN_COST, total > 0.0)?;
+        Ok(total)
     };
     match db.atomic(take) {
-        Ok(Some((o, cost))) => tracing::info!("Auftrag {}: gedruckt für {cost:.2} €", crate::orders::order_number(o)),
-        Ok(None) => {}
-        Err(e) => tracing::warn!("Kosten von Druck #{job_id} nicht übernommen: {e}"),
+        Ok(cost) if cost > 0.0 => tracing::info!("Auftrag {}: gedruckt für {cost:.2} €", crate::orders::order_number(order_id)),
+        Ok(_) => {}
+        Err(e) => tracing::warn!("Druckkosten von Auftrag {} nicht übernommen: {e}", crate::orders::order_number(order_id)),
     }
-    if let Ok(Some(o)) = db.job_order(job_id) {
-        crate::customer_mails::update(db, o, When::Daytime);
+}
+
+/// What the linked prints cost, for each of the parts.
+fn real_costs(f: &Facts, items: &[&Item], calcs: &[Option<ItemCalc>]) -> DbResult<Vec<f64>> {
+    let db = f.db;
+    let settings = db.settings();
+    // prints without a spool have no filament cost: use the price of the calculation
+    let per_g = |list: &[Option<ItemCalc>]| {
+        let (g, eur) = list.iter().flatten().flat_map(|c| &c.filaments).fold((0.0, 0.0), |a, x| (a.0 + x.grams, a.1 + x.grams * x.price_per_kg / 1000.0));
+        if g > 0.0 { eur / g } else { 0.02 }
+    };
+    let (mut costs, mut own, mut shared) = (vec![0.0; items.len()], vec![false; items.len()], 0.0);
+    for p in f.prints.iter().filter(|p| !p.position && p.status != "running") {
+        let part = f.part_of(p)?;
+        let Some(job) = db.job(p.job_id)?.filter(|_| part != Part::Article) else { continue };
+        let at = if let Part::Item(id) = part { items.iter().position(|i| i.id == id) } else { None };
+        let per_g = per_g(at.map_or(calcs, |n| &calcs[n..=n]));
+        let filament: f64 = db.usages(job.id)?.iter().map(|u| if u.spool_id.is_none() && u.cost <= 0.0 { u.grams * per_g } else { u.cost }).sum();
+        let cost = crate::web::cost_of(db, &job, filament, &settings).total * (1.0 - db.split_off(job.id)?);
+        match at {
+            Some(n) => {
+                costs[n] += cost;
+                own[n] |= p.status == "finished";
+            }
+            None => shared += cost,
+        }
     }
+    // several parts on one plate: those without a print of their own share it, in proportion to
+    // what each was calculated with
+    let all = own.iter().all(|o| *o);
+    let mut weight: Vec<f64> = calcs.iter().map(|c| c.as_ref().and_then(|c| c.result.as_ref()).map_or(0.0, |r| r.total_cost.max(0.0))).collect();
+    if weight.iter().any(|w| *w <= 0.0) {
+        weight.fill(1.0);
+    }
+    weight.iter_mut().zip(&own).filter(|(_, own)| **own && !all).for_each(|(w, _)| *w = 0.0);
+    let sum: f64 = weight.iter().sum();
+    costs.iter_mut().zip(&weight).for_each(|(c, w)| *c += shared * w / sum);
+    Ok(costs)
 }
 
 /// A print started: links it to its order and sets the order to "in Arbeit".
@@ -2432,6 +2624,57 @@ mod tests {
         assert!(state(&db, id).warn.is_some());
         finish(&db, start(&db, "Halter_2.gcode"), "finished");
         assert_eq!(step(&db, id, "drucken").state, State::Done);
+    }
+
+    #[test]
+    fn every_part_gets_the_cost_of_its_prints() {
+        let db = Db::open_memory();
+        let id = request(&db, "Halter");
+        for name in ["Halter lang", "Deckel"] {
+            db.add_item(id, &ItemInput { description: format!("3D-Druck: {name}\nPLA"), quantity: Some(2.0), unit_price: 9.0, cost: 3.0, ..Default::default() }).unwrap();
+        }
+        db.set_order_status(id, "offen").unwrap();
+        let items = db.items(id).unwrap();
+        let ids: Vec<i64> = items.iter().map(|i| i.id).collect();
+        for i in &ids {
+            db.save_item_calc(*i, ItemCalc { hours: 1.0, quantity: 2, ..Default::default() }).unwrap();
+        }
+        let costs = || db.items(id).unwrap().iter().map(|i| i.cost).collect::<Vec<_>>();
+        let print = |file: &str, status: &str| {
+            let job = start(&db, &format!("{}_{file}", file_tag(id)));
+            finish(&db, job, status);
+            job
+        };
+        // the longer name wins, and a second print of one part does not stand for another
+        print("Halter.gcode", "finished");
+        print("Halter_lang_PLA_1h.gcode", "failed");
+        print("Halter_lang_PLA_1h.gcode", "finished");
+        print("Halter_lang_PLA_1h.gcode", "finished");
+        let s = step(&db, id, "drucken");
+        assert_eq!((s.state, s.hint.as_str()), (State::Open, "2 von 3 Drucken fertig. Es fehlt noch: Deckel."));
+        assert_eq!(costs(), [4.0, 3.0, 3.0], "not done yet: the estimate stays");
+        assert!(prints_in_cost(&db, id).unwrap().is_empty());
+        let last = print("Platte.gcode", "finished");
+        assert_eq!(step(&db, id, "drucken").state, State::Done);
+        let c = costs();
+        let one = c[0];
+        assert!(one > 0.0 && (c[1] - one * 1.5).abs() < 0.02, "three prints for two pieces: {c:?}");
+        assert!((c[2] - one / 2.0).abs() < 0.02, "the print without a name is for the part that has none: {c:?}");
+        assert!(db.items(id).unwrap().iter().zip(&items).all(|(a, b)| (a.unit_price, a.quantity) == (b.unit_price, b.quantity)), "the price is fixed");
+        assert_eq!(prints_in_cost(&db, id).unwrap().len(), 5, "the failed one is in there");
+        // the owner knows better: it was the first part, the last one has its estimate again
+        assert_eq!(state(&db, id).prints.iter().map(|p| (p.choose, p.item_id)).next_back(), Some((true, None)));
+        choose_part(&db, last, Some(ids[0])).unwrap();
+        assert_eq!(state(&db, id).prints.iter().map(|p| p.item_id).next_back(), Some(Some(ids[0])));
+        assert_eq!(step(&db, id, "drucken").state, State::Open);
+        let estimate = db.item_calc(ids[2]).unwrap().unwrap();
+        assert_eq!((costs()[2], estimate.printed), (crate::orders::round2(estimate.result.unwrap().cost_per_piece), None));
+        // several on one plate
+        choose_part(&db, last, Some(0)).unwrap();
+        assert_eq!(step(&db, id, "drucken").state, State::Done);
+        assert_eq!(costs(), c);
+        assert!(choose_part(&db, last, Some(999)).is_err());
+        assert!(db.items(id).unwrap().iter().zip(&items).all(|(a, b)| a.unit_price == b.unit_price));
     }
 
     #[test]
