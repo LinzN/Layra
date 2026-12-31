@@ -183,7 +183,7 @@ Die Startseite zeigt **Umsatz**, **Kosten** und **Gewinn**. Oben schaltest du zw
 - **eBay-Verkaufsgebühren**: Provision und Fixgebühr, einmal je Verkauf.
 - **eBay-Angebotsgebühren**: Jedes Festpreisangebot kostet beim Einstellen und danach jeden Monat noch einmal, auch wenn nichts verkauft wird. Layra merkt sich, wann ein Angebot online ging, und zieht die Gebühr an jedem dieser Tage ab, bis du es beendest. Entwürfe kosten nichts. Den Betrag änderst du unter Einstellungen → eBay. Angebote, die beim Update schon online waren, zählen ab dem Update.
 - **Porto**: was dich der Versand laut Versandart kostet.
-- **Versandmaterial**: womit du das Paket verpackt hast, mit dem Einkaufspreis aus **Lager → Verpackung**. Hast du einem Paket nichts zugeordnet, nimmt Layra den Betrag, den du unten bei **Verpackung je Paket ohne Zuordnung** einträgst. Beides zusammen zählt nie. Trag den Einkauf von Kartons deshalb nicht noch einmal bei den eigenen Kosten ein.
+- **Verpackung**: womit du das Paket und die Teile selbst verpackt hast, mit dem Einkaufspreis aus **Lager → Verpackung**. Hast du einem Paket nichts zugeordnet, nimmt Layra für das Paket den Betrag, den du unten bei **Verpackung je Paket ohne Zuordnung** einträgst. Beides zusammen zählt nie, nur die Eigenverpackung der Teile kommt immer dazu. Trag den Einkauf von Kartons deshalb nicht noch einmal bei den eigenen Kosten ein.
 
 **Eigene Kosten**: Alles andere trägst du mit **+ Kosten eintragen** selbst ein, zum Beispiel Verpackungslizenz, Domain oder Werkzeug. Kosten können einmalig sein, jeden Monat oder jedes Jahr kommen. Layra zieht den ganzen Betrag an dem Tag ab, an dem er fällig ist. Endet ein Vertrag, trag bei **Letzter Tag** das Ende ein, dann bleiben die vergangenen Monate richtig.
 
@@ -192,7 +192,7 @@ Die Startseite zeigt **Umsatz**, **Kosten** und **Gewinn**. Oben schaltest du zw
 **Lagerwert** zeigt, was gerade auf Lager liegt, immer mit dem Stand von jetzt, egal welchen Monat du ansiehst. Unter **Jetzt auf Lager** steht, woraus er besteht. Ein Klick auf eine Zeile öffnet die Seite dazu.
 
 - **Filament**: was auf den Spulen noch übrig ist, zum Kaufpreis der Spule. Archivierte Spulen zählen nicht mit.
-- **Fertige Teile**: der Bestand im Inventar zu Herstellungskosten. Darunter steht, was sie zum Verkaufspreis bringen.
+- **Fertige Teile**: der Bestand im Inventar zu Herstellungskosten mit Eigenverpackung. Darunter steht, was sie zum Verkaufspreis bringen.
 - **Verpackung**: Kartons und Material zum durchschnittlichen Einkaufspreis.
 
 Steht dort „ohne Preis“, fehlt bei einer Spule, einem Artikel oder einem Material der Preis, und der Lagerwert ist in Wirklichkeit höher. Der Lagerwert ist nicht vom Gewinn abgezogen.
@@ -291,11 +291,11 @@ Leere Spulen setzt du über **Bearbeiten → Status** auf **archiviert (aufgebra
 
 ### Verpackung
 
-Über den Knopf **Verpackung** im Lager verwaltest du Kartons, Versandtaschen, Polster und Klebeband.
+Über den Knopf **Verpackung** im Lager verwaltest du Kartons, Versandtaschen, Beutel und Schachteln für fertige Teile, Polster und Klebeband.
 
 **+ Material** nimmt etwas neu auf:
 
-- **Art** und **Bezeichnung**, zum Beispiel „Karton M“
+- **Art** und **Bezeichnung**, zum Beispiel „Karton M“. Beutel und Schachteln, in denen du fertige Teile aufbewahrst, nimmst du als **Produktverpackung** auf.
 - **Innenmaß** in cm: Danach sucht Layra beim Verpacken den passenden Karton aus.
 - **Anzahl** und Preis: Trag ein, was du zusammen bezahlt hast, oder den Preis je Stück. Das andere rechnet Layra aus.
 - **Einheit**: Stück, bei Klebeband Meter. Eine Rolle mit 66 m trägst du mit der Anzahl 66 ein.
@@ -307,6 +307,17 @@ Hast du Nachschub gekauft, klick auf **Nachgekauft** und trag Menge und Preis ei
 **Beim Verpacken** wählst du im Auftrag beim Schritt **Kontrollieren und verpacken** den Karton. Kennt Layra die Größe der Teile, ist der kleinste passende Karton schon ausgewählt. Mit **+ Material** kommt weiteres dazu, auch ein zweiter Karton. Ein Klick auf **Verpackt** zieht alles vom Bestand ab und rechnet es beim Auftrag als Kosten mit. Hast du dich vertan, öffne den Schritt noch einmal, ändere die Auswahl und klick auf **Material speichern**. Der Bestand wird dann richtiggestellt. Ein Auftrag behält den Preis vom Tag des Verpackens.
 
 Schickst du zwei Aufträge in einem Karton, ordne ihn nur einem davon zu.
+
+### Eigenverpackung fertiger Teile
+
+Bewahrst du fertige Teile schon verpackt auf, zum Beispiel im Plastikbeutel, teilst du das dem Artikel zu:
+
+- **Im Inventar**: Klick beim Artikel auf **Verpackung** und wähl Material und Menge je Stück. Liegen schon Teile auf Lager, kannst du die gleich mitnehmen. Hat der Artikel Varianten, gilt es für alle oder nur für eine.
+- **Beim Einlagern**: Bei **Ins Inventar** und **+** steht die Verpackung des Artikels schon da. Du kannst sie ändern oder zum ersten Mal wählen. Mit **Für diesen Artikel merken** gilt sie auch für die nächsten Teile.
+
+Ab dann nimmt Layra die Verpackung bei jedem Einlagern vom Verpackungsbestand, auch wenn es einen Druck selbst einlagert. Ihr Preis zählt zu den Kosten je Stück, zum Lagerwert und zum Gewinn beim Artikel. Geht ein Teil in einen Auftrag, zählt sie dort bei **Verpackung**, zusätzlich zum Karton. Beim Schritt **Kontrollieren und verpacken** steht, was schon verpackt ist, du trägst es nicht noch einmal ein. Druckst du ein Teil erst für den Auftrag, ist seine Eigenverpackung beim Verpacken schon mit ausgewählt.
+
+Kommt Ware zurück ins Lager, kommt sie mit ihrer Verpackung zurück. Nimmst du eine Buchung aus einem Druck zurück oder korrigierst du den Bestand beim Artikel nach unten, geht das Material wieder ins Verpackungslager. Beim Ausbuchen mit **−** entscheidest du das mit einem Haken.
 
 ### Filamenttrockner
 
@@ -431,6 +442,7 @@ Unter **Inventar** siehst du alle fertig gedruckten Teile, die gerade auf Lager 
 - **+** und **−** öffnen ein Fenster, in dem du Stück und eine Notiz eingibst (z. B. „Messe“, „Ausschuss“).
 - **Verlauf** zeigt jede Änderung des Artikels: wann, wie viel, Bestand danach und warum (Druck eingelagert, von Hand, für Auftrag, eBay-Verkauf, Bestand geändert). Die letzten Bewegungen aller Artikel stehen unten auf der Seite.
 - **Löschen** fragt nach: **Nur Bestand löschen** setzt den Bestand auf 0, der Artikel bleibt. **Artikel löschen** entfernt den ganzen Artikel und beendet sein Angebot bei eBay und Etsy. Drucke, Aufträge und Rechnungen bleiben in beiden Fällen erhalten.
+- **Verpackung** legt fest, worin fertige Teile verpackt sind (siehe „Eigenverpackung fertiger Teile“).
 - **auch ohne Bestand** zeigt auch Artikel, von denen gerade nichts da ist.
 
 Bei eBay eingestellte Artikel bieten den Inventarbestand an. Bei 0 Stück steht der Artikel auf „ausverkauft“, sobald du wieder etwas einbuchst, ist er wieder kaufbar. Damit eBay das Angebot bei 0 Stück nicht beendet, schaltest du einmal bei eBay in den Verkaufseinstellungen **Angebote bleiben aktiv, wenn der Artikel nicht mehr vorrätig ist** ein. Mit **Auch ohne Vorrat anbieten** bleibt ein Artikel auch bei 0 Stück kaufbar (siehe „Artikel bei eBay anbieten“).

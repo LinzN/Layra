@@ -745,6 +745,7 @@ impl Db {
         conn.execute_batch(crate::workflow::SCHEMA).map_err(err)?;
         conn.execute_batch(crate::finance::SCHEMA).map_err(err)?;
         conn.execute_batch(crate::packaging::SCHEMA).map_err(err)?;
+        conn.execute_batch(crate::piece_packaging::SCHEMA).map_err(err)?;
         conn.execute_batch(crate::shop_colors::SCHEMA).map_err(err)?;
         // Migrations for databases created by older versions.
         for (table, column, def) in [
@@ -1910,6 +1911,7 @@ impl Db {
             "UPDATE order_items SET job_id = NULL WHERE job_id = ?1",
             "UPDATE stock_moves SET job_id = NULL WHERE job_id = ?1",
             "DELETE FROM stock_move_jobs WHERE job_id = ?1",
+            "UPDATE piece_packaging SET job_id = NULL WHERE job_id = ?1",
         ] {
             tx.execute(sql, params![id]).map_err(err)?;
         }

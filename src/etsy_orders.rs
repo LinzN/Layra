@@ -294,7 +294,7 @@ fn take(db: &Db, r: &Value, touched: &mut Vec<i64>) -> DbResult<Option<i64>> {
         if let Some(p) = product {
             shipping_id = shipping_id.or(p.shipping_id);
             let note = format!("Etsy-Bestellung {id}");
-            let m = crate::inventory::Move { reason: "etsy", note: &note, job_id: None, order_id: Some(oid), more_jobs: &[] };
+            let m = crate::inventory::Move { note: &note, order_id: Some(oid), ..crate::inventory::Move::new("etsy") };
             let r = db.atomic(|| match &variant {
                 Some(v) => db.adjust_variant_stock(v.id, -qty, &m),
                 None if db.has_variants(p.id) => Ok(0),

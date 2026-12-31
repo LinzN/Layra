@@ -61,7 +61,7 @@ pub const AREAS: &[Area] = &[
         hint: "Kartons, Polster und Klebeband im Lager. Aufträge behalten, womit sie verpackt wurden.",
         on: true,
         main: "packaging",
-        tables: &["packaging"],
+        tables: &["product_packaging", "packaging"],
     },
     Area {
         key: "dryer_runs",
@@ -78,7 +78,7 @@ pub const AREAS: &[Area] = &[
         on: true,
         main: "products",
         tables: &[
-            "stock_move_jobs", "stock_moves", "product_images", "product_models", "product_variants", "ebay_products", "etsy_products", "products",
+            "stock_move_jobs", "stock_moves", "product_packaging", "piece_packaging", "product_images", "product_models", "product_variants", "ebay_products", "etsy_products", "products",
         ],
     },
     Area { key: "models", label: "Modell-Bibliothek", hint: "gespeicherte STL- und 3MF-Dateien", on: true, main: "models", tables: &["models"] },
@@ -200,12 +200,19 @@ impl Db {
                     ("jobs", "jobs") => run("DELETE FROM jobs WHERE status != 'running'")?,
                     ("dryer_runs", "dryer_run_spools") => run("DELETE FROM dryer_run_spools WHERE run_id NOT IN (SELECT id FROM dryer_runs WHERE ended IS NULL)")?,
                     ("dryer_runs", "dryer_runs") => run("DELETE FROM dryer_runs WHERE ended IS NOT NULL")?,
+                    // orders keep what it cost
+                    ("products", "piece_packaging") if !has("orders") => {
+                        run("DELETE FROM piece_packaging WHERE order_id IS NULL")?;
+                        run("UPDATE piece_packaging SET product_id = 0, variant_id = 0")?;
+                    }
                     _ => run(&format!("DELETE FROM {t}"))?,
                 }
             }
         }
         if has("orders") {
             run("UPDATE stock_moves SET order_id = NULL")?;
+            run("DELETE FROM piece_packaging WHERE product_id = 0")?;
+            run("UPDATE piece_packaging SET order_id = NULL")?;
             // old orders must not come back with the next sync
             let now = chrono::Utc::now();
             for (k, v) in [("ebay_orders_since", now.format("%Y-%m-%dT%H:%M:%S.000Z").to_string()), ("etsy_orders_since", now.timestamp().to_string())] {
@@ -217,12 +224,14 @@ impl Db {
             run("DELETE FROM order_jobs WHERE job_id NOT IN (SELECT id FROM jobs)")?;
             run("UPDATE stock_moves SET job_id = NULL WHERE job_id NOT IN (SELECT id FROM jobs)")?;
             run("DELETE FROM stock_move_jobs WHERE job_id NOT IN (SELECT id FROM jobs)")?;
+            run("UPDATE piece_packaging SET job_id = NULL WHERE job_id NOT IN (SELECT id FROM jobs)")?;
         }
         if has("spools") {
             run("UPDATE job_usage SET spool_id = NULL")?;
         }
         if has("packaging") {
             run("UPDATE order_packaging SET packaging_id = NULL")?;
+            run("UPDATE piece_packaging SET packaging_id = NULL")?;
         }
         if has("models") {
             run("UPDATE jobs SET model_id = NULL")?;

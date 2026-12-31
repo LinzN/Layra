@@ -47,6 +47,7 @@ mod model_estimate;
 mod order_notice;
 mod orders;
 mod packaging;
+mod piece_packaging;
 mod parcel;
 mod pictures;
 mod preview;

@@ -220,6 +220,10 @@ impl Db {
             if self.c().query_row("SELECT COUNT(*) FROM products WHERE id = ?1", params![product_id], |r| r.get::<_, i64>(0)).map_err(err)? == 0 {
                 return Err("Artikel nicht gefunden".into());
             }
+            if old.is_empty() && !input.variants.is_empty() {
+                // the variants take new packaging with their pieces
+                self.repack((product_id, None), 0, &[])?;
+            }
             // from now on the variants carry the stock (a removed variant takes its stock along)
             self.c()
                 .execute("UPDATE products SET variant_attrs = ?2 WHERE id = ?1", params![product_id, attrs.join(", ")])
@@ -263,6 +267,7 @@ impl Db {
                     self.set_variant_stock(o.id, 0, &Move { note: "Variante entfernt", ..Move::new("korrektur") })?;
                 }
                 self.c().execute("DELETE FROM product_variants WHERE id = ?1", params![o.id]).map_err(err)?;
+                self.c().execute("DELETE FROM product_packaging WHERE product_id = ?1 AND variant_id = ?2", params![product_id, o.id]).map_err(err)?;
             }
             if !input.variants.is_empty() || !old.is_empty() {
                 self.sync_variant_total(product_id)?;
@@ -293,7 +298,7 @@ impl Db {
             if stock < 0 {
                 return Err("Der Bestand kann nicht negativ sein".into());
             }
-            let product_id = {
+            let (product_id, before) = {
                 let mut c = self.c();
                 let tx = c.transaction().map_err(err)?;
                 let (product_id, before): (i64, i64) = tx
@@ -316,8 +321,9 @@ impl Db {
                     }
                 }
                 tx.commit().map_err(err)?;
-                product_id
+                (product_id, before)
             };
+            self.pack_moved((product_id, Some(id)), before, stock, m)?;
             self.sync_variant_total(product_id)?;
             Ok(stock)
         })

@@ -41,9 +41,9 @@ CREATE TABLE IF NOT EXISTS order_packaging (
 );
 "#;
 
-const KINDS: [&str; 5] = ["karton", "tasche", "polster", "klebeband", "sonstiges"];
+const KINDS: [&str; 6] = ["karton", "tasche", "produkt", "polster", "klebeband", "sonstiges"];
 /// Against mistyped numbers.
-const MAX: f64 = 1_000_000.0;
+pub(crate) const MAX: f64 = 1_000_000.0;
 
 /// Something to pack with.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -136,7 +136,7 @@ pub struct Used {
     pub price: f64,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UsedInput {
     pub id: i64,
     pub amount: f64,
@@ -226,11 +226,13 @@ impl Db {
         if n == 0 { Err("Dieses Material gibt es nicht mehr".into()) } else { Ok(()) }
     }
 
-    /// Orders keep what they were packed with.
+    /// Orders and finished pieces keep what they were packed with.
     pub fn delete_packaging(&self, id: i64) -> DbResult<()> {
         let mut c = self.c();
         let tx = c.transaction().map_err(err)?;
         tx.execute("UPDATE order_packaging SET packaging_id = NULL WHERE packaging_id = ?1", params![id]).map_err(err)?;
+        tx.execute("UPDATE piece_packaging SET packaging_id = NULL WHERE packaging_id = ?1", params![id]).map_err(err)?;
+        tx.execute("DELETE FROM product_packaging WHERE packaging_id = ?1", params![id]).map_err(err)?;
         tx.execute("DELETE FROM packaging WHERE id = ?1", params![id]).map_err(err)?;
         tx.commit().map_err(err)
     }
@@ -293,6 +295,10 @@ impl Db {
 pub struct Packing {
     pub materials: Vec<Material>,
     pub used: Vec<Used>,
+    /// Packaging the pieces from the stock already have.
+    pub pieces: Vec<Used>,
+    /// What the other pieces go into.
+    pub add: Vec<UsedInput>,
     /// The smallest carton on stock that takes the goods, if their size is known.
     pub suggested: Option<i64>,
     /// Cartons the goods probably do not fit into.
@@ -303,7 +309,7 @@ pub fn packing(db: &Db, order_id: i64) -> DbResult<Packing> {
     let used = db.order_packaging(order_id)?;
     let mut materials = db.packaging()?;
     materials.retain(|m| !m.archived || used.iter().any(|u| u.id == Some(m.id)));
-    let mut p = Packing { used, ..Default::default() };
+    let mut p = Packing { used, pieces: db.order_piece_packaging(order_id)?, add: db.pieces_to_pack(order_id)?, ..Default::default() };
     let cartons: Vec<&Material> = materials.iter().filter(|m| m.kind == "karton" && !m.archived && m.size.iter().all(|v| *v > 0.0)).collect();
     if !cartons.is_empty() {
         let load = db.order_load(order_id)?;

@@ -39,7 +39,7 @@ A token has one of two scopes:
 |---|---|
 | `GET /api/finance?period=2027-01` | revenue, costs and profit of a month or a year (`2027`), with the entries behind every amount; `stock` is the value of filament, finished pieces and packaging right now |
 | `PUT /api/finance-settings` | `{"packaging": 0.8}`: packaging per parcel without material from the stock |
-| `GET/POST /api/packaging`, `PUT/DELETE /api/packaging/{id}` | packaging material `{name, kind: "karton"\|"tasche"\|"polster"\|"klebeband"\|"sonstiges", size:[l,w,h], unit, stock, price, per_parcel, min_stock, location, note, archived}`, `price` is for one unit |
+| `GET/POST /api/packaging`, `PUT/DELETE /api/packaging/{id}` | packaging material `{name, kind: "karton"\|"tasche"\|"produkt"\|"polster"\|"klebeband"\|"sonstiges", size:[l,w,h], unit, stock, price, per_parcel, min_stock, location, note, archived}`, `price` is for one unit |
 | `POST /api/packaging/{id}/restock` | `{"amount": 25, "total": 14.9}`: more was bought, the price becomes the average |
 | `POST /api/expenses`, `PUT/DELETE /api/expenses/{id}` | own costs `{name, amount, every: "einmalig"\|"monatlich"\|"jaehrlich", start, until, note}`; the list is in `GET /api/finance` |
 | `GET /api/overview` | printers, live state, toolheads with spools; `month: {prints, cost}` since the first of the month without private prints |
@@ -116,7 +116,7 @@ A token has one of two scopes:
 | `GET/POST /api/orders/{id}/message` | suggested mail `?kind=angebot\|rueckfrage\|absage` / send a question or refusal `{kind, mail, to, subject, body}` |
 | `POST /api/orders/{id}/direct-sale` | the customer does not buy on eBay: `{payment:"ueberweisung"\|"paypal"\|"bar", paid, invoice, mail, address, email, shipping_id?}` ends the listing and writes the invoice (`shipping_id` 0 = picked up) |
 | `PUT /api/orders/{id}/parcel` | `{"carrier":"DHL","tracking":"…"}` of a parcel that was not sold on eBay or Etsy |
-| `PUT /api/orders/{id}/packaging` | `[{"id": 3, "amount": 1}]`: everything the order was packed with; the stock follows the difference. `GET /api/orders/{id}` has it in `packing`, with the carton that fits |
+| `PUT /api/orders/{id}/packaging` | `[{"id": 3, "amount": 1}]`: everything the order was packed with; the stock follows the difference. `GET /api/orders/{id}` has it in `packing`, with the carton that fits; `pieces` is the packaging the pieces from the stock already have, `add` what the others need |
 | `PUT /api/orders/{id}/customer-mail` | send a waiting mail about the progress now or not at all: `{kind, send}`, `kind` from `flow.mail` of the order |
 | `PUT /api/orders/{id}/discount` | `{"code":"DENNIS10"}` uses a discount code (empty removes it) |
 | `GET/POST /api/discount-codes`, `PUT/DELETE /api/discount-codes/{id}` | discount codes `{code, kind:"prozent"\|"betrag", value, min_total, valid_from, valid_until, max_uses, active, note, ebay}`; list adds `uses`, `given`, `revenue`, `ebay_promotion_id`, `ebay_status`, `ebay_error`. `ebay:true` keeps an eBay coded coupon (Marketing API, private, all listings) in line |
@@ -145,7 +145,8 @@ A token has one of two scopes:
 | Method and path | Description |
 |---|---|
 | `GET /api/inventory` | articles with stock/location/value, totals and the latest stock changes (`?product=` one article) |
-| `POST /api/products/{id}/stock` | change the stock: `{delta, reason: druck/auftrag/manuell, note, job_id or job_ids, order_id}`; eBay follows |
+| `POST /api/products/{id}/stock` | change the stock: `{delta, reason: druck/auftrag/manuell, note, job_id or job_ids, order_id, packaging: [{id, amount}], remember, packaging_back}`; eBay follows. `packaging` is what one piece is packed in (default: as set for the article), `remember` sets it for the article, `packaging_back` returns the material of pieces taken out |
+| `PUT /api/products/{id}/packaging` | `{"items": [{"id": 3, "amount": 1}], "variant_id": null, "stock": true}`: what one piece is packed in, `stock` also packs the pieces that are there. Articles have it in `pack` |
 | `GET/POST /api/jobs/{id}/split` | divide a print among several articles: `{parts:[{product_id, variant_id?, pieces, share?}], preview?}`, `share` in percent, left out it is worked out; without `product_id` a new article `{name, price, location}`. The pieces replace what was on stock from the print, no parts take it back. `preview` only returns share, grams, time and cost of each part. GET is the split so far or a proposal |
 | `POST /api/products/{id}/images`, `GET/DELETE /api/product-images/{id}` | article pictures for eBay |
 | `PUT /api/products/{id}/images/order` | picture order `{ids: [...]}` (first = title picture), pushed to eBay |

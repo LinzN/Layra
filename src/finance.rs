@@ -295,7 +295,7 @@ struct Notes {
 /// Sales with their costs.
 fn sales(db: &Db, ebay: &EbaySettings, notes: &mut Notes) -> DbResult<Vec<Entry>> {
     let packaging = db.finance_settings().packaging;
-    let packed = db.packaging_costs()?;
+    let (packed, pieces) = (db.packaging_costs()?, db.piece_packaging_costs()?);
     let mut invoices: HashMap<i64, Vec<crate::orders::Invoice>> = HashMap::new();
     let mut out = Vec::new();
     let orders = db.orders()?;
@@ -353,11 +353,17 @@ fn sales(db: &Db, ebay: &EbaySettings, notes: &mut Notes) -> DbResult<Vec<Entry>
             }
             // a position for the shipping, or it went through a marketplace: a parcel
             let parcel = !shipping.is_empty() || bought.is_some() || etsy.is_some();
+            // the packaging of the pieces themselves says nothing about the parcel
+            let own = pieces.get(&o.id).copied().unwrap_or(0.0);
             match packed.get(&o.id) {
-                Some(cost) => add("verpackung", *cost, false),
-                None if parcel && packaging > 0.0 => add("verpackung", packaging, true),
-                None if parcel => notes.no_packaging.push(date),
-                None => {}
+                Some(cost) => add("verpackung", own + cost, false),
+                None if parcel && packaging > 0.0 => add("verpackung", own + packaging, true),
+                None => {
+                    add("verpackung", own, false);
+                    if parcel {
+                        notes.no_packaging.push(date);
+                    }
+                }
             }
             if parcel && cost(&shipping) <= 0.0 {
                 notes.no_postage.push(date);
@@ -379,7 +385,7 @@ const COSTS: &[(&str, &str, &str)] = &[
     ("angebot", "eBay-Angebotsgebühren", "je Angebot beim Einstellen und danach jeden Monat neu"),
     ("etsy", "Etsy-Gebühren", "je Verkauf"),
     ("porto", "Porto", "aus den Versandarten"),
-    ("verpackung", "Versandmaterial", "Karton, Polster und Klebeband, womit du verpackt hast"),
+    ("verpackung", "Verpackung", "womit du das Paket und die Teile selbst verpackt hast"),
 ];
 
 const NOT_A_COST: [&str; 2] = ["umsatz", "erstattung"];
@@ -631,6 +637,15 @@ mod tests {
         assert_eq!((cost(&month(), "verpackung"), &month()["missing"]["packaging"]), (0.6, &json!(1)));
         db.save_finance_settings(&FinanceSettings { packaging: 0.8 }).unwrap();
         assert_eq!((cost(&month(), "verpackung"), &month()["missing"]["packaging"]), (1.4, &json!(0)));
+        // the bag of a piece comes on top, for the packed parcel and for the other one
+        let bag = db.create_packaging(&MaterialInput { name: "Beutel".into(), stock: 5.0, price: 0.1, ..Default::default() }).unwrap();
+        let vase = db.create_product(&crate::orders::ProductInput { name: "Vase".into(), ..Default::default() }).unwrap();
+        db.set_ware_packaging(vase, &crate::piece_packaging::PackInput { variant_id: None, items: vec![UsedInput { id: bag, amount: 1.0 }], stock: false }).unwrap();
+        db.adjust_product_stock(vase, 3, &crate::inventory::Move::new("manuell")).unwrap();
+        for o in db.orders().unwrap() {
+            db.adjust_product_stock(vase, -1, &crate::inventory::Move { order_id: Some(o.id), ..crate::inventory::Move::new("auftrag") }).unwrap();
+        }
+        assert_eq!((db.orders().unwrap().len(), cost(&month(), "verpackung")), (2, 1.6));
     }
 
     #[test]

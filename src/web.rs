@@ -161,6 +161,7 @@ pub fn router(state: AppState) -> Router {
         .route("/products/{id}", put(update_product).delete(delete_product))
         .route("/products/{id}/stock", post(adjust_stock))
         .route("/products/{id}/favorite", put(put_product_favorite))
+        .route("/products/{id}/packaging", put(put_product_packaging))
         .route("/products/{id}/variants", put(put_product_variants))
         .route("/shipping-methods", get(list_shipping).post(create_shipping))
         .route("/shipping-methods/services", get(shipping_services))
@@ -1471,12 +1472,13 @@ async fn power_stats(State(st): State<AppState>) -> ApiResult<Value> {
 use crate::orders::{Company, InvoiceInput, ItemInput, OrderInput, ProductInput};
 
 /// `cost` is the production cost of the positions, `fees` the eBay fees, `packaging` the material
-/// it was packed with (internal only, never on an invoice); the profit is what is left.
+/// it and its pieces were packed with (internal only, never on an invoice); the profit is what is left.
 fn order_summary(db: &Db, ebay: &crate::ebay::EbaySettings, o: &crate::orders::Order) -> Value {
     let items = db.items(o.id).unwrap_or_default();
     let total: f64 = items.iter().map(|i| i.total()).sum();
     let cost: f64 = items.iter().map(|i| i.cost * i.quantity).sum();
-    let packaging: f64 = db.order_packaging(o.id).unwrap_or_default().iter().map(|u| u.amount * u.price).sum();
+    let used = [db.order_packaging(o.id), db.order_piece_packaging(o.id)];
+    let packaging: f64 = used.into_iter().flat_map(Result::unwrap_or_default).map(|u| u.amount * u.price).sum();
     let fees = db.order_fees(o.id, ebay);
     let fee = fees.as_ref().map(|f| f.amount).unwrap_or(0.0);
     json!({
@@ -2282,6 +2284,7 @@ async fn list_products(State(st): State<AppState>) -> ApiResult<Value> {
     let etsy = st.db.etsy_products()?;
     let settings = st.db.ebay_settings();
     let list = st.db.products()?;
+    let materials = st.db.packaging()?;
     let ids: Vec<i64> = list.iter().map(|p| p.id).collect();
     let one = |p: crate::orders::Product| -> Result<Value, String> {
         let mut v = json!(p);
@@ -2302,6 +2305,7 @@ async fn list_products(State(st): State<AppState>) -> ApiResult<Value> {
         v["model"] = json!(st.db.product_model(p.id)?);
         v["variant_attrs"] = json!(st.db.variant_attrs(p.id));
         v["variants"] = variants;
+        add_pack(&st.db, &mut v, &p, &materials)?;
         v["calc"] = json!(st.db.product_calc(p.id)?);
         Ok(v)
     };
@@ -2913,6 +2917,14 @@ struct StockChange {
     order_id: Option<i64>,
     /// Required for an article with variants.
     variant_id: Option<i64>,
+    /// What each piece is packed in, None: as set for the article.
+    packaging: Option<Vec<crate::packaging::UsedInput>>,
+    /// Set it for the article as well.
+    #[serde(default)]
+    remember: bool,
+    /// The packaging of pieces taken out stays here.
+    #[serde(default)]
+    packaging_back: bool,
 }
 
 #[derive(Deserialize)]
@@ -2925,11 +2937,13 @@ async fn inventory(State(st): State<AppState>, Query(q): Query<InventoryQuery>) 
     let ebay = st.db.ebay_products()?;
     let etsy = st.db.etsy_products()?;
     let products = st.db.products()?;
+    let materials = st.db.packaging()?;
     let ids: Vec<i64> = products.iter().map(|p| p.id).collect();
     let one = |p: &crate::orders::Product| -> Result<Value, String> {
         let mut v = json!(p);
         v["variant_attrs"] = json!(st.db.variant_attrs(p.id));
         v["variants"] = json!(st.db.variants(p.id)?);
+        add_pack(&st.db, &mut v, p, &materials)?;
         v["ebay"] = json!(ebay.iter().find(|e| e.product_id == p.id));
         v["etsy"] = json!(etsy.iter().find(|e| e.product_id == p.id));
         v["images"] = json!(st.db.product_images(p.id)?);
@@ -2960,11 +2974,14 @@ async fn adjust_stock(State(st): State<AppState>, Path(id): Path<i64>, Json(c): 
             return Err(crate::workflow::PRIVATE.to_string().into());
         }
     }
-    let m = crate::inventory::Move { reason, note: &c.note, job_id, order_id: c.order_id, more_jobs: &c.job_ids };
+    let m = crate::inventory::Move { reason, note: &c.note, job_id, order_id: c.order_id, more_jobs: &c.job_ids, packaging: c.packaging.as_deref(), packaging_back: c.packaging_back };
     let (stock, orders) = st.db.atomic(|| {
         // a print of the article shows what it takes
         if let Some(job) = job_id.filter(|_| reason == "druck" && c.job_ids.len() < 2).map(|j| st.db.job(j)).transpose()?.flatten() {
             crate::article_prints::learn(&st.db, (id, c.variant_id), &job)?;
+        }
+        if let Some(items) = c.packaging.clone().filter(|_| c.remember) {
+            st.db.set_ware_packaging(id, &crate::piece_packaging::PackInput { variant_id: c.variant_id, items, stock: false })?;
         }
         let stock = match c.variant_id {
             Some(vid) => {
@@ -2989,6 +3006,20 @@ async fn adjust_stock(State(st): State<AppState>, Path(id): Path<i64>, Json(c): 
     let error = sync_if_listed(&st.db, id).await;
     let orders: Vec<String> = orders.into_iter().map(crate::orders::order_number).collect();
     Ok(Json(json!({ "stock": stock, "orders": orders, "ebay": st.db.ebay_product(id)?, "ebay_error": error })))
+}
+
+async fn put_product_packaging(State(st): State<AppState>, Path(id): Path<i64>, Json(p): Json<crate::piece_packaging::PackInput>) -> ApiResult<Value> {
+    st.db.set_ware_packaging(id, &p)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// Adds to an article and its variants what a piece is packed in.
+fn add_pack(db: &Db, v: &mut Value, p: &crate::orders::Product, materials: &[crate::packaging::Material]) -> Result<(), String> {
+    v["pack"] = json!(db.pack_info((p.id, None), p.stock, materials)?);
+    for x in v["variants"].as_array_mut().into_iter().flatten() {
+        x["pack"] = json!(db.pack_info((p.id, x["id"].as_i64()), x["stock"].as_i64().unwrap_or(0), materials)?);
+    }
+    Ok(())
 }
 
 /// Saves the variants of an article. eBay follows when the article itself is saved.

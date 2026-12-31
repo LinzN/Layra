@@ -43,6 +43,10 @@ pub struct Move<'a> {
     pub order_id: Option<i64>,
     /// Further prints that belong to the same object.
     pub more_jobs: &'a [i64],
+    /// What each piece coming in is packed in, None: as set for the article.
+    pub packaging: Option<&'a [crate::packaging::UsedInput]>,
+    /// The packaging of pieces going out stays here.
+    pub packaging_back: bool,
 }
 
 impl<'a> Move<'a> {
@@ -73,6 +77,15 @@ pub struct StockMove {
 impl Db {
     /// Sets the stock of an article (and the eBay quantity) and logs the change.
     pub fn set_product_stock(&self, id: i64, stock: i64, m: &Move) -> DbResult<i64> {
+        self.atomic(|| {
+            let before = self.save_product_stock(id, stock, m)?;
+            self.pack_moved((id, None), before, stock, m)?;
+            Ok(stock)
+        })
+    }
+
+    /// Returns the stock before.
+    fn save_product_stock(&self, id: i64, stock: i64, m: &Move) -> DbResult<i64> {
         if stock < 0 {
             return Err("Der Bestand kann nicht negativ sein".into());
         }
@@ -106,7 +119,7 @@ impl Db {
             }
         }
         tx.commit().map_err(err)?;
-        Ok(stock)
+        Ok(before)
     }
 
     /// Changes the stock by `delta` pieces (never below 0). Returns the new stock.
@@ -122,7 +135,7 @@ impl Db {
         })
     }
 
-    /// All finished pieces on stock: count, production cost and selling price (€).
+    /// All finished pieces on stock: count, production cost with packaging and selling price (€).
     pub fn parts_on_stock(&self) -> DbResult<(i64, f64, f64)> {
         let (mut pieces, mut cost, mut value) = (0, 0.0, 0.0);
         let products: Vec<_> = self.products()?.into_iter().filter(|p| p.stock > 0).collect();
@@ -131,11 +144,11 @@ impl Db {
         for (p, variants) in products.iter().zip(variants) {
             pieces += p.stock;
             if variants.is_empty() {
-                cost += p.cost * p.stock as f64;
+                cost += p.cost * p.stock as f64 + self.packed_value((p.id, None))?;
                 value += p.price * p.stock as f64;
             }
             for v in &variants {
-                cost += v.cost_or(p.cost) * v.stock as f64;
+                cost += v.cost_or(p.cost) * v.stock as f64 + self.packed_value((p.id, Some(v.id)))?;
                 value += v.price_or(p.price) * v.stock as f64;
             }
         }
