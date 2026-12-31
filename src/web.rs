@@ -2743,9 +2743,9 @@ async fn shop_preview(mut mp: Multipart) -> Result<Response, ApiError> {
     Ok(png(render_async(name, data).await.map_err(bad)?))
 }
 
-async fn order_product_images(State(st): State<AppState>, Path(id): Path<i64>, Json(o): Json<ImageOrder>) -> ApiResult<Value> {
+async fn order_product_images(State(st): State<AppState>, Path(id): Path<i64>, Query(push): Query<Push>, Json(o): Json<ImageOrder>) -> ApiResult<Value> {
     st.db.set_image_order(id, &o.ids)?;
-    let error = sync_if_listed(&st.db, id).await;
+    let error = push.send(&st.db, id).await;
     Ok(Json(json!({ "ok": true, "ebay_error": error })))
 }
 

@@ -227,6 +227,8 @@ header.slim .logo .sub, header.slim .sysbtn .t, header.slim .sysbtn .minis { dis
 .md pre { max-width: 100%; }
 .pimg { position: relative; display: inline-flex; flex-direction: column; align-items: center; gap: 4px; }
 .pimg img { width: 96px; height: 96px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); background: var(--panel2); }
+.pimg.wait img { opacity: .45; }
+.pimg.wait::after { content: ""; position: absolute; left: 50%; top: 48px; width: 22px; height: 22px; margin: -13px 0 0 -13px; border: 2px solid var(--accent); border-right-color: transparent; border-radius: 50%; animation: spin .7s linear infinite; }
 .pimg-title { position: absolute; top: 4px; left: 4px; font-size: 10px; }
 button:disabled { opacity: .35; cursor: default; }
 button.busy, button.busy:disabled { position: relative; color: transparent !important; opacity: .8; cursor: progress; }
@@ -4304,7 +4306,10 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
   const shipSel = ships.filter((m) => !m.archived || m.id === v.shipping_id);
   const e = (pr && pr.ebay) || (preset && preset.ebay) || { enabled: false, quantity: 1, title: "", description: "", category_id: "", aspects: "", on_demand: 0 };
   const et = (pr && pr.etsy) || { enabled: false, title: "", description: "", tags: "", taxonomy_id: "", shipping_profile_id: "" };
-  const imgs = (pr && pr.images) || [];
+  // Pictures of the article. An article that is there gets new ones at once, a new article with the
+  // first save: until then they have a `file` and a `key` instead of an `id`.
+  const imgs = ((pr && pr.images) || []).map((im) => ({ id: im.id }));
+  const picRef = (im) => String(im.id || im.key);
   const md = pr && pr.model;
   const etsyBox = etsyOn || et.enabled || et.status ? `
       <div class="wide" style="border-top:1px solid var(--line);margin-top:6px;padding-top:12px"><label class="small"><input type="checkbox" name="etc" ${et.enabled ? "checked" : ""}> <strong>Bei Etsy anbieten</strong> – Layra stellt den Artikel in deinen Etsy-Shop und hält Preis, Texte, Bilder, Varianten und Bestand aktuell</label></div>
@@ -4331,7 +4336,6 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
           <div class="small muted" id="eodhint"></div></div>
         ${e.status ? `<div class="wide small">${ebayBadge(e)} ${e.url ? `<a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(e.url)}</a>` : ""}${e.sold ? ` · ${e.sold} verkauft` : ""}${e.error ? `<div style="color:var(--bad)">${esc(e.error)}</div>` : ""}</div>` : ""}
       </div>` : "";
-  const made = []; // pictures with a new background, uploaded with the article
   let created = null; // id of a new article after the first try to save it
   const p = dialog(pr ? "Artikel bearbeiten" : total > 1 ? `Neuer Artikel (${total - later.length} von ${total})` : "Neuer Artikel", `<div class="form">
       <div class="wide">${dropZone("pdrop", pr ? "Fotos, 3D-Modell oder neue Druckdatei ablegen" : "Druckdatei, 3D-Modell und Fotos ablegen", pr ? "Layra ordnet sie selbst zu" : "Alles auf einmal: Layra füllt Name, Druckzeit, Filament, Kosten und Preis aus", ".gcode,.gco,.3mf,.stl,.obj,.amf,image/jpeg,image/png,image/webp", true)}</div>
@@ -4356,17 +4360,13 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
         <div class="row" style="gap:8px;margin-top:6px"><button type="button" class="ghost" id="varadd">+ Variante</button><label class="btn ghost" style="cursor:pointer" title="Jede Datei wird eine Variante mit eigenem 3D-Modell, geschätztem Preis und Vorschaubild">+ Modelle als Varianten …<input type="file" id="varfiles" multiple accept=".stl,.3mf,.obj,.amf" style="display:none"></label><span class="small muted" id="varhint"></span></div></div>
       ${pr ? `<label class="small wide"><input type="checkbox" name="a" ${v.archived ? "checked" : ""}> archiviert (nicht mehr auswählbar${e.enabled ? ", eBay-Angebot wird beendet" : ""})</label>` : ""}
       <div class="f wide">Bilder <span class="small muted">(höchstens 12, das erste ist das Titelbild${ebayOn ? ", gehen automatisch zu eBay" : ""}; eBay verlangt mindestens 500 px)</span>
-        <div class="row" id="imgbox" style="gap:10px;flex-wrap:wrap;margin-top:6px">${imgs.map((im, i) => `<span class="pimg" data-img="${im.id}">
-            <img src="/api/product-images/${im.id}" alt="">${i === 0 ? `<span class="badge b-run pimg-title">Titelbild</span>` : ""}
-            <span class="pimg-tools"><button type="button" class="ghost icon" data-imgmove="-1" title="nach vorne" ${i ? "" : "disabled"}>←</button>${i ? `<button type="button" class="ghost icon" data-imgfirst title="Als Titelbild">★</button>` : ""}<button type="button" class="ghost icon" data-imgmove="1" title="nach hinten" ${i < imgs.length - 1 ? "" : "disabled"}>→</button><button type="button" class="ghost danger icon" data-imgdel="${im.id}" title="Bild löschen">×</button></span></span>`).join("")}
-          <label class="btn" style="cursor:pointer;align-self:center">Bilder wählen …<input type="file" name="imgs" multiple accept="image/jpeg,image/png,image/webp" style="display:none"></label><button type="button" id="picnew" style="align-self:center" title="Foto oder 3D-Modell vor einen anderen Hintergrund stellen, das Objekt selbst bleibt wie es ist">✨ Bild mit neuem Hintergrund</button><span class="small muted" id="imgsel" style="align-self:center"></span></div>
-        <div class="row" id="imgmade" style="gap:10px"></div>
-        ${imgs.length || md || !ebayOn ? "" : `<span class="small muted">Ohne Bild nimmt eBay die Vorschau des 3D-Modells oder dein Logo.</span>`}</div>
+        <div class="row" id="imgbox" style="gap:10px;flex-wrap:wrap;margin-top:6px"><label class="btn" style="cursor:pointer;align-self:center">Bilder wählen …<input type="file" name="imgs" multiple accept="image/jpeg,image/png,image/webp" style="display:none"></label><button type="button" id="picnew" style="align-self:center" title="Foto oder 3D-Modell vor einen anderen Hintergrund stellen, das Objekt selbst bleibt wie es ist">✨ Bild mit neuem Hintergrund</button><span class="small muted" id="imgsel" style="align-self:center"></span></div>
+        ${md || !ebayOn ? "" : `<span class="small muted" id="imgnone">Ohne Bild nimmt eBay die Vorschau des 3D-Modells oder dein Logo.</span>`}</div>
       <div class="f wide">3D-Modell <span class="small muted">(STL, 3MF, OBJ oder AMF. Layra zeichnet daraus ein Vorschaubild in den Farben der Datei. Es dient als Bild, solange du keine eigenen Bilder hochlädst, mit dem Haken „Auch neben Fotos zeigen“ zusätzlich hinter deinen Fotos.)</span>
         <div class="row" id="mdlbox" style="gap:10px;flex-wrap:wrap;margin-top:6px">${md ? `<span class="pimg" id="mdlcur">
             <a href="/api/products/${pr.id}/model/preview" target="_blank" rel="noopener"><img src="/api/products/${pr.id}/model/preview?v=${encodeURIComponent(md.created)}" alt="Vorschau"></a>
             <span class="pimg-tools"><button type="button" class="ghost danger icon" data-mdldel title="Modell entfernen">×</button></span></span>
-          <span class="small" id="mdlinfo" style="align-self:center;max-width:220px"><a href="/api/products/${pr.id}/model">${esc(md.name)}</a><br><span class="muted">${!imgs.length ? "Wird als Bild genutzt" : md.with_photos ? "Kommt nach deinen Fotos als weiteres Bild" : "Nicht als Bild genutzt, weil eigene Bilder da sind"}</span>
+          <span class="small" id="mdlinfo" style="align-self:center;max-width:220px"><a href="/api/products/${pr.id}/model">${esc(md.name)}</a><br><span class="muted" id="mdluse"></span>
             <br><label class="small" title="Bei eBay und Etsy steht die Vorschau dann hinter deinen Fotos. Ohne Fotos ist sie ohnehin das Bild."><input type="checkbox" name="mdlwp" ${md.with_photos ? "checked" : ""}> Auch neben Fotos zeigen</label>${md.library_id ? `<br><a href="#models" class="muted">aus der Modell-Bibliothek</a>` : `<br><button type="button" class="ghost" id="mdltolib" style="padding:2px 8px;font-size:12px">In Bibliothek übernehmen</button>`}</span>` : ""}
           <label class="btn" style="cursor:pointer;align-self:center">${md ? "Anderes Modell …" : "Modell wählen …"}<input type="file" name="mdl" accept=".stl,.3mf,.obj,.amf" style="display:none"></label>
           ${libModels.some((m) => m.has_preview) ? `<select name="mlib" style="align-self:center;max-width:220px" title="Modell aus der Bibliothek nehmen">${modelOptions(libModels.filter((m) => m.has_preview), null, "oder aus Bibliothek …")}</select>` : ""}<span class="small muted" id="mdlsel" style="align-self:center"></span></div></div>
@@ -4376,6 +4376,7 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
       ${etsyBox}
     </div>`, [{ label: "Abbrechen" }, { label: "Speichern", cls: "primary", submit: true, value: true, action: async () => {
       const f = $("#dlgForm").elements;
+      if (pr && imgs.some((im) => !im.id) && !(await uploads)) return false; // a picture did not arrive, the message says which
       readVars();
       // Stock that nobody touched is not sent: a sale or a print may have changed it since the dialog opened.
       const pieces = (x) => Math.max(0, Math.round(+x || 0));
@@ -4384,8 +4385,8 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
         print_pieces: Math.max(0, Math.round(+f.pp.value || 0)), min_stock: Math.max(0, Math.round(+f.ms.value || 0)), on_request: f.oreq.checked, calc: calc || undefined };
       if (f.oreq.checked && !body.shipping_id) { toast("Wähl eine Versandart. Der Shop zeigt sie beim Artikel, und eBay braucht sie für das Angebot.", true); return false; }
       const vbody = () => ({ attrs: vrows.length ? f.vattrs.value : "", variants: vrows.map((x) => ({ id: x.id || null, values: vattrs().map((_, i) => x.values[i] || ""), price: +x.price || 0, stock: x.id && +x.stock === x.was ? null : pieces(x.stock), image_id: +x.image_id || null, model_id: x.model ? x.model.id || null : null, cost: x.model ? x.cost || 0 : 0, calc: x.model ? x.calc || null : null })) });
-      const newPics = new Set(vrows.filter(ownPic).map((x) => (x.image_id === "new" ? x.pic : x.model.id || x.model.file))).size;
-      const allPics = $("#dlgForm").querySelectorAll("[data-img]").length + f.imgs.files.length + made.length + newPics;
+      const newPics = new Set(vrows.filter(ownPic).map((x) => x.model.id || x.model.file)).size;
+      const allPics = imgs.length + newPics;
       if (newPics && allPics > 12) { toast(`Ein Artikel hat höchstens 12 Bilder, mit denen der Varianten wären es ${allPics}. Nimm bei einigen Varianten „wie Artikel“.`, true); return false; }
       // A new eBay listing may cost a fee: nothing ends or starts one without asking first.
       const asked = f.oreq.checked; // on eBay only for a time, Layra starts and ends that
@@ -4422,27 +4423,32 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
         r.variants.forEach((x, i) => { vrows[i].id = x.id; vrows[i].was = x.stock; });
       }
       if (pr || again) await step("", "PUT", body);
-      if (f.imgs.files.length || made.length) {
-        await upload("/images", "image", [...f.imgs.files, ...made.map((m) => m.file)]);
-        f.imgs.value = ""; f.imgs.onchange(); made.length = 0; drawMade(); imgChanged = true;
+      let picked = false; // variants show a picture that has its number only now
+      if (imgs.some((im) => !im.id)) {
+        for (const im of imgs.filter((y) => !y.id)) {
+          const key = im.key;
+          im.id = (await upload("/images", "image", [im.file])).ids[0];
+          for (const x of vrows) if (x.image_id === key) { x.image_id = String(im.id); picked = true; }
+          drawPics();
+        }
+        // after a failed try they may have been sorted among those already there
+        await step("/images/order", "PUT", { ids: imgs.map((im) => im.id) });
+        imgChanged = true;
       }
       // pictures of single variants: the preview of their model or one made from it
       const pics = new Map();
       for (const x of vrows.filter(ownPic)) {
-        const key = x.image_id === "new" ? x.pic : x.model.id;
+        const key = x.model.id;
         if (!pics.has(key)) {
-          let file = x.pic;
-          if (x.image_id !== "new") {
-            const r = await fetch(`/api/models/${x.model.id}/preview`);
-            if (!r.ok) throw new Error(`Von ${x.model.name} gibt es kein Vorschaubild. Wähl bei der Variante ein anderes Bild.`);
-            file = new File([await r.blob()], `${x.model.name}.png`, { type: "image/png" });
-          }
+          const r = await fetch(`/api/models/${x.model.id}/preview`);
+          if (!r.ok) throw new Error(`Von ${x.model.name} gibt es kein Vorschaubild. Wähl bei der Variante ein anderes Bild.`);
+          const file = new File([await r.blob()], `${x.model.name}.png`, { type: "image/png" });
           pics.set(key, (await upload("/images", "image", [file])).ids[0]);
           imgs.push({ id: pics.get(key) }); imgChanged = true;
         }
-        x.image_id = pics.get(key);
+        x.image_id = String(pics.get(key)); drawPics();
       }
-      if (pics.size) { await step("/variants", "PUT", vbody()); renderVars(); }
+      if (picked || pics.size) { await step("/variants", "PUT", vbody()); renderVars(); }
       if (!f.mdl.files.length && f.mlib && f.mlib.value) await step("/model/library", "POST", { model_id: +f.mlib.value });
       if (f.mdlwp && f.mdlwp.checked !== !!md.with_photos) await step("/model", "PUT", { with_photos: f.mdlwp.checked });
       if (f.mdl.files.length) await upload("/model", "model", [f.mdl.files[0]]);
@@ -4652,7 +4658,7 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
     if (rest.length) toast(`Zu keinem Artikel passt der Name von ${rest.map((y) => y.name).join(", ")}. Füg die Dateien selbst beim richtigen Artikel hinzu.`, true);
     return own;
   };
-  const fill = (l) => { const x = f.elements; put(x.imgs, l.filter((y) => isPhoto(y.name))); put(x.mdl, modelsOf(l).slice(0, 1)); };
+  const fill = (l) => { const x = f.elements; imgs.length = 0; addPics(l.filter((y) => isPhoto(y.name))); put(x.mdl, modelsOf(l).slice(0, 1)); };
   // Values of the sliced files.
   const readSliced = async () => {
     const x = f.elements, models = modelsOf(dropped).filter((y) => !sliced.includes(y));
@@ -4689,9 +4695,9 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
   // Every file finds its place: photos, model and what the slicer says about the print.
   const takeFiles = async (list) => {
     const x = f.elements, photos = list.filter((y) => isPhoto(y.name)), sl = list.filter((y) => isSliced(y.name)), models = modelsOf(list);
-    const other = list.filter((y) => !photos.includes(y) && !sl.includes(y) && !models.includes(y)), before = [...x.imgs.files];
+    const other = list.filter((y) => !photos.includes(y) && !sl.includes(y) && !models.includes(y)), before = imgs.filter((y) => !y.id).map((y) => y.file);
     if (other.length) toast(`${other.map((y) => y.name).join(", ")}: Das ist weder Druckdatei noch 3D-Modell oder Foto (JPG, PNG, WebP)`, true);
-    if (photos.length) put(x.imgs, [...before, ...photos]);
+    if (photos.length) addPics(photos);
     if (models.length) put(x.mdl, [models[0]]);
     if (sl.length || models.length) {
       dropped = [...before, ...list]; sliced = sl.length ? sl : models; sliceMode = ""; batch = null;
@@ -4743,7 +4749,7 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
   // variants table: one column per name ("Farbe, Größe"), price (empty = article price), stock, picture
   let vrows = ((pr && pr.variants) || []).map((x) => ({ id: x.id, values: [...x.values], price: x.price || "", stock: x.stock, was: x.stock, image_id: x.image_id || "", cost: x.cost, calc: x.calc, model: x.model_id ? libModels.find((m) => m.id === x.model_id) || { id: x.model_id, name: "3D-Modell" } : null }));
   // a variant can be another part: its own model with cost, price and picture
-  const ownPic = (x) => !!x.model && (x.image_id === "model" || (x.image_id === "new" && !!x.pic));
+  const ownPic = (x) => !!x.model && x.image_id === "model";
   const varSrc = (x) => x.model && (x.model.file || `/models/${x.model.id}`);
   // a variant that says its material ("PETG") is estimated with it
   const varMaterial = (x) => estCh.materials.find((m) => x.values.some((y) => sameText(y || "", m))) || (calc && estCh.materials.includes(calc.material) ? calc.material : "");
@@ -4768,7 +4774,7 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
     if (S("[data-vpic]")) S("[data-vpic]").onclick = () => {
       readVars();
       const s = m.file ? { name: m.file.name, file: m.file } : { name: m.name, model: `/models/${m.id}/cutout`, thumb: `/api/models/${m.id}/preview` };
-      pictureDialog(`Bild für ${varLabel(x)}`, [s], { label: "Für diese Variante nehmen", run: (file) => { readVars(); x.pic = file; x.image_id = "new"; renderVars(); toast("Bild erstellt, zum Hochladen den Artikel speichern"); } });
+      pictureDialog(`Bild für ${varLabel(x)}`, [s], { label: "Für diese Variante nehmen", run: (file) => { const [im] = addPics([file]); if (im) { x.pic = im; x.image_id = picRef(im); drawVarPics(); } } });
     };
   };
   // `fill`: the model is new, so the price follows unless the owner has set one
@@ -4794,11 +4800,12 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
   };
   let varTimer = 0;
   const recalcVars = () => { clearTimeout(varTimer); varTimer = setTimeout(() => vrows.forEach((x) => { if (x.model && x.calc) calcVar(x); }), 300); };
-  const picCount = () => f.querySelectorAll("[data-img]").length + f.elements.imgs.files.length + made.length + vrows.filter(ownPic).length;
+  const picCount = () => imgs.length + vrows.filter(ownPic).length;
   const setVarModel = async (x, m) => {
     readVars();
-    x.model = m; x.calc = null; x.cost = 0; x.fits = true; x.pic = null; x.run = (x.run || 0) + 1;
-    if (ownPic(x) || x.image_id === "new" || x.image_id === "model") x.image_id = "";
+    x.model = m; x.calc = null; x.cost = 0; x.fits = true; x.run = (x.run || 0) + 1;
+    if (x.image_id === "model" || (x.pic && x.image_id === picRef(x.pic))) x.image_id = "";
+    x.pic = null;
     if (m && !x.image_id && picCount() < 12) x.image_id = "model";
     if (!m && x.auto !== undefined && cents(x.price, x.auto)) x.price = "";
     x.busy = !!m;
@@ -4835,18 +4842,24 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
       x.price = tr.querySelector("[data-vprice]").value; x.stock = tr.querySelector("[data-vstock]").value; x.image_id = tr.querySelector("[data-vimg]").value;
     });
   };
+  const picOptions = (x) => `<option value="">${imgs.length ? "– wie Artikel –" : "– keine Bilder –"}</option>${imgs.map((im, k) => `<option value="${picRef(im)}" ${String(x.image_id) === picRef(im) ? "selected" : ""}>Bild ${k + 1}${k ? "" : " (Titelbild)"}</option>`).join("")}${x.model ? `<option value="model" ${x.image_id === "model" ? "selected" : ""}>Vorschau des 3D-Modells</option>` : ""}`;
+  // The pictures changed. Only the choices are drawn again, somebody may be typing in the table.
+  const drawVarPics = () => $("#varwrap").querySelectorAll("tr[data-vrow]").forEach((tr) => {
+    const x = vrows[+tr.dataset.vrow], el = tr.querySelector("[data-vimg]");
+    el.innerHTML = picOptions(x); x.image_id = el.value;
+  });
   const renderVars = () => {
     const at = vattrs().length ? vattrs() : ["Variante"];
     $("#varwrap").innerHTML = vrows.length ? `<table class="nostack"><thead><tr>${at.map((a) => `<th>${esc(a)}</th>`).join("")}<th>Preis (€)</th><th>Auf Lager</th><th>Bild</th><th></th></tr></thead><tbody>
       ${vrows.map((x, i) => `<tr data-vrow="${i}" class="vtop">${at.map((a, k) => `<td><input data-vval="${k}" value="${esc(x.values[k] || "")}" placeholder="z. B. ${k ? "M" : "Rot"}" style="min-width:90px" required></td>`).join("")}
         <td><input type="number" data-vprice step="0.01" min="0" value="${x.price === "" ? "" : +(+x.price).toFixed(2)}" placeholder="${+(+f.elements.p.value || 0).toFixed(2)}" style="width:90px"></td>
         <td><input type="number" data-vstock step="1" min="0" value="${x.stock || 0}" style="width:70px"></td>
-        <td><select data-vimg style="max-width:150px"><option value="">${imgs.length ? "– wie Artikel –" : "– keine Bilder –"}</option>${imgs.map((im, k) => `<option value="${im.id}" ${+x.image_id === im.id ? "selected" : ""}>Bild ${k + 1}${k ? "" : " (Titelbild)"}</option>`).join("")}${x.model ? `<option value="model" ${x.image_id === "model" ? "selected" : ""}>Vorschau des 3D-Modells</option>` : ""}${x.pic ? `<option value="new" ${x.image_id === "new" ? "selected" : ""}>Neues Bild</option>` : ""}</select></td>
+        <td><select data-vimg style="max-width:150px">${picOptions(x)}</select></td>
         <td><button type="button" class="ghost danger icon" data-vdel="${i}" title="Variante entfernen">×</button></td></tr><tr><td colspan="${at.length + 4}" data-vprint="${i}" style="border-top:0;padding-top:0"></td></tr>`).join("")}</tbody></table>` : "";
     vrows.forEach(drawVarPrint);
     $("#varwrap").querySelectorAll("[data-vprice],[data-vval]").forEach((el) => el.addEventListener("input", () => { readVars(); feePreview(); }));
     feePreview();
-    $("#varhint").textContent = vrows.length ? `Zusammen ${vrows.reduce((a, x) => a + Math.max(0, Math.round(+x.stock || 0)), 0)} auf Lager. Preis leer = Verkaufspreis des Artikels.${pr ? "" : " Eigene Fotos zuordnen kannst du nach dem ersten Speichern."}` : "";
+    $("#varhint").textContent = vrows.length ? `Zusammen ${vrows.reduce((a, x) => a + Math.max(0, Math.round(+x.stock || 0)), 0)} auf Lager. Preis leer = Verkaufspreis des Artikels.` : "";
     f.elements.s.disabled = !!vrows.length;
     f.elements.s.title = vrows.length ? "Der Bestand steht bei den Varianten" : "Fertig gedruckte Teile. Bei eBay wird genau diese Menge angeboten, Verkäufe ziehen sie ab.";
     $("#varwrap").querySelectorAll("[data-vdel]").forEach((b) => (b.onclick = () => { readVars(); vrows.splice(+b.dataset.vdel, 1); renderVars(); if (!vrows.length) ebayFacts(); }));
@@ -4908,7 +4921,7 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
   // Pictures that are not saved yet, in the size the AI needs. Without photos the model shows the shape.
   const newPictures = async () => {
     const x = f.elements, fd = new FormData();
-    let list = [...x.imgs.files].slice(0, 4);
+    let list = imgs.filter((y) => !y.id).map((y) => y.file).slice(0, 4);
     try {
       if (!list.length && !imgs.length && x.mdl.files.length) {
         fd.append("file", x.mdl.files[0], x.mdl.files[0].name);
@@ -4957,56 +4970,76 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
     $("#mdlcur").remove(); $("#mdlinfo").remove(); imgChanged = true;
     toast(r.ebay_error ? "Modell entfernt, aber eBay: " + r.ebay_error : "Modell entfernt", !!r.ebay_error);
   };
-  f.elements.imgs.onchange = async () => {
-    const l = [...f.elements.imgs.files], el = $("#imgsel");
-    el.textContent = l.length ? `${l.length} neue${pr ? "" : " (werden beim Speichern hochgeladen)"}` : "";
-    const size = await Promise.all(l.map((x) => createImageBitmap(x).then((b) => [x.name, b.width, b.height]).catch(() => null)));
-    const small = size.filter((x) => x && Math.max(x[1], x[2]) < 500);
-    if (small.length && ebayOn) el.innerHTML += ` <span style="color:var(--bad)">${small.map(([n, w, h]) => `${esc(n)} ist nur ${w} × ${h} px groß`).join(", ")}, eBay verlangt mindestens 500 px.</span>`;
-  };
-  const drawMade = () => {
-    $("#imgmade").innerHTML = made.length ? made.map((m, i) => `<span class="pimg"><img src="${m.url}" alt=""><span class="pimg-tools"><button type="button" class="ghost danger icon" data-made="${i}" title="Verwerfen">×</button></span></span>`).join("") + `<span class="small muted">Neu, wird beim Speichern hochgeladen</span>` : "";
-    f.querySelectorAll("[data-made]").forEach((b) => (b.onclick = () => { URL.revokeObjectURL(made.splice(+b.dataset.made, 1)[0].url); drawMade(); }));
-  };
   $("#picnew").onclick = () => {
-    const x = f.elements, saved = pr ? [...f.querySelectorAll("[data-img]")].map((el, i) => ({ name: `Bild ${i + 1}`, img: `/api/product-images/${el.dataset.img}` })) : [];
-    const list = [...saved, ...[...x.imgs.files].map((file) => ({ name: file.name, file, thumb: URL.createObjectURL(file) }))];
+    const x = f.elements, list = imgs.map((im, i) => (im.id ? { name: `Bild ${i + 1}`, img: `/api/product-images/${im.id}` } : { name: im.file.name, file: im.file, thumb: im.url }));
     const lib = x.mlib && libModels.find((m) => m.id === +x.mlib.value);
     if (x.mdl.files.length) list.push({ name: x.mdl.files[0].name, file: x.mdl.files[0] });
     else if (lib) list.push({ name: lib.name, model: `/models/${lib.id}/cutout`, thumb: `/api/models/${lib.id}/preview` });
     else if (md && $("#mdlcur")) list.push({ name: md.name, model: `/products/${pr.id}/model/cutout`, thumb: `/api/products/${pr.id}/model/preview?v=${encodeURIComponent(md.created)}` });
-    pictureDialog("Bild mit neuem Hintergrund", list, { label: "Zum Artikel hinzufügen", run: (file) => { made.push({ file, url: URL.createObjectURL(file) }); drawMade(); toast("Bild erstellt, zum Hochladen den Artikel speichern"); } });
+    pictureDialog("Bild mit neuem Hintergrund", list, { label: "Zum Artikel hinzufügen", run: (file) => { addPics([file]); } });
   };
-  // order and delete act right away (and go to eBay); the dialog stays open
-  const imgIds = () => [...f.querySelectorAll("[data-img]")].map((x) => +x.dataset.img);
-  const refreshImgs = (msg, r) => {
-    const box = $("#imgbox"), items = [...box.querySelectorAll("[data-img]")];
-    items.forEach((el, i) => {
-      el.querySelector(".pimg-title")?.remove();
-      if (i === 0) el.querySelector("img").insertAdjacentHTML("afterend", `<span class="badge b-run pimg-title">Titelbild</span>`);
-      el.querySelector('[data-imgmove="-1"]').disabled = i === 0;
-      el.querySelector('[data-imgmove="1"]').disabled = i === items.length - 1;
-      const first = el.querySelector("[data-imgfirst]"); if (first) first.style.display = i ? "" : "none";
-    });
-    imgChanged = true;
-    toast(r && r.ebay_error ? msg + ", aber eBay: " + r.ebay_error : msg, !!(r && r.ebay_error));
+  // Choosing, order and delete act right away, the dialog stays open. eBay gets new pictures with the
+  // next save, or soon after without one.
+  const imgBox = $("#imgbox");
+  let imgChanged = false, uploads = Promise.resolve(true), picNr = 0;
+  const drawImgs = () => {
+    if (!imgBox.isConnected) return; // another dialog is open by now
+    const busy = !!pr && imgs.some((im) => !im.id);
+    imgBox.querySelectorAll("[data-img]").forEach((el) => el.remove());
+    imgBox.insertAdjacentHTML("afterbegin", imgs.map((im, i) => `<span class="pimg ${busy && !im.id ? "wait" : ""}" data-img="${i}">
+      <img src="${im.url || `/api/product-images/${im.id}`}" alt="Bild ${i + 1}">${i ? "" : `<span class="badge b-run pimg-title">Titelbild</span>`}
+      <span class="pimg-tools"><button type="button" class="ghost icon" data-imgto="${i - 1}" title="nach vorne" ${i && !busy ? "" : "disabled"}>←</button>${i ? `<button type="button" class="ghost icon" data-imgto="0" title="Als Titelbild" ${busy ? "disabled" : ""}>★</button>` : ""}<button type="button" class="ghost icon" data-imgto="${i + 1}" title="nach hinten" ${i < imgs.length - 1 && !busy ? "" : "disabled"}>→</button><button type="button" class="ghost danger icon" data-imgdel title="Bild löschen" ${busy && !im.id ? "disabled" : ""}>×</button></span></span>`).join(""));
+    const small = ebayOn ? imgs.filter((im) => im.small) : [];
+    $("#imgsel").innerHTML = (small.length ? `<span style="color:var(--bad)">${small.map((im) => `${esc(im.file.name)} ist nur ${im.small} px groß`).join(", ")}, eBay verlangt mindestens 500 px.</span> ` : "")
+      + (busy ? "Wird hochgeladen …" : !pr && imgs.length ? "Gehen mit dem ersten Speichern in den Artikel." : "");
+    if ($("#imgnone")) $("#imgnone").hidden = !!imgs.length;
+    if ($("#mdluse")) $("#mdluse").textContent = !imgs.length ? "Wird als Bild genutzt" : md.with_photos ? "Kommt nach deinen Fotos als weiteres Bild" : "Nicht als Bild genutzt, weil eigene Bilder da sind";
   };
-  let imgChanged = false;
-  p.then(() => { if (imgChanged) route(); });
-  const saveOrder = async (msg) => refreshImgs(msg, await api(`/products/${pr.id}/images/order`, { method: "PUT", body: { ids: imgIds() } }));
-  f.querySelectorAll("[data-imgmove]").forEach((b) => (b.onclick = () => {
-    const el = b.closest("[data-img]"), d = +b.dataset.imgmove;
-    if (d < 0 && el.previousElementSibling) el.parentElement.insertBefore(el, el.previousElementSibling);
-    else if (d > 0 && el.nextElementSibling && el.nextElementSibling.dataset.img) el.parentElement.insertBefore(el.nextElementSibling, el);
-    saveOrder("Reihenfolge gespeichert");
-  }));
-  f.querySelectorAll("[data-imgfirst]").forEach((b) => (b.onclick = () => {
-    const el = b.closest("[data-img]"); el.parentElement.prepend(el); saveOrder("Titelbild gesetzt");
-  }));
-  f.querySelectorAll("[data-imgdel]").forEach((b) => (b.onclick = async () => {
-    const r = await api(`/product-images/${b.dataset.imgdel}`, { method: "DELETE" });
-    b.closest("[data-img]").remove(); refreshImgs("Bild gelöscht", r);
-  }));
+  const drawPics = () => { if (imgBox.isConnected) { drawImgs(); drawVarPics(); } };
+  const dropPic = (im) => { if (imgs.includes(im)) imgs.splice(imgs.indexOf(im), 1); if (im.url) URL.revokeObjectURL(im.url); };
+  const sendPics = async (list) => {
+    let ok = true;
+    for (const im of list) {
+      const fd = new FormData(); fd.append("image", im.file, im.file.name);
+      const r = await fetch(`/api/products/${pr.id}/images?later=true`, { method: "POST", body: fd }).catch(() => null), j = r ? await r.json().catch(() => ({})) : {};
+      if (r && r.ok) {
+        im.id = j.ids[0]; imgChanged = true;
+        if (imgBox.isConnected) readVars();
+        for (const x of vrows) if (x.image_id === im.key) x.image_id = String(im.id);
+      } else { ok = false; dropPic(im); toast(j.error || `${im.file.name}: Upload fehlgeschlagen`, true); }
+      drawPics();
+    }
+    return ok;
+  };
+  // Returns what was added, there is room for 12.
+  const addPics = (list) => {
+    const room = Math.max(0, 12 - imgs.length), fresh = list.slice(0, room).map((file) => ({ key: `n${++picNr}`, file, url: URL.createObjectURL(file) }));
+    if (list.length > room) toast(`Ein Artikel hat höchstens 12 Bilder. Nicht übernommen: ${list.slice(room).map((y) => y.name).join(", ")}`, true);
+    if (!fresh.length) return fresh;
+    imgs.push(...fresh); readVars(); drawPics();
+    for (const im of fresh) createImageBitmap(im.file).then((b) => { if (Math.max(b.width, b.height) < 500) { im.small = `${b.width} × ${b.height}`; drawImgs(); } }).catch(() => {});
+    if (pr) { const before = uploads; uploads = (async () => { await before; return sendPics(fresh); })(); }
+    return fresh;
+  };
+  f.elements.imgs.onchange = () => { const l = [...f.elements.imgs.files]; f.elements.imgs.value = ""; addPics(l); };
+  const picsDone = (msg, r) => { imgChanged = true; toast(r && r.ebay_error ? msg + ", aber eBay: " + r.ebay_error : msg, !!(r && r.ebay_error)); };
+  imgBox.addEventListener("click", async (ev) => {
+    const b = ev.target.closest("button"), tile = b && b.closest("[data-img]");
+    if (!tile) return;
+    const im = imgs[+tile.dataset.img];
+    if (b.dataset.imgto !== undefined) {
+      const to = +b.dataset.imgto;
+      imgs.splice(imgs.indexOf(im), 1); imgs.splice(to, 0, im); readVars(); drawPics();
+      if (pr) picsDone(to ? "Reihenfolge gespeichert" : "Titelbild gesetzt", await api(`/products/${pr.id}/images/order`, { method: "PUT", body: { ids: imgs.map((y) => y.id) } }));
+    } else if (b.dataset.imgdel !== undefined) {
+      const r = im.id ? await api(`/product-images/${im.id}`, { method: "DELETE" }) : null;
+      readVars(); dropPic(im); drawPics();
+      if (r) picsDone("Bild gelöscht", r);
+    }
+  });
+  drawImgs();
+  const at = page;
+  p.then(async () => { await uploads; if (imgChanged && page === at) route(); });
   if (files.length) takeFiles(files);
   const saved = await p;
   if (!later.length) return;

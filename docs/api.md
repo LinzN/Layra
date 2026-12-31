@@ -149,7 +149,7 @@ A token has one of two scopes:
 | `PUT /api/products/{id}/packaging` | `{"items": [{"id": 3, "amount": 1}], "variant_id": null, "stock": true}`: what one piece is packed in, `stock` also packs the pieces that are there. Articles have it in `pack` |
 | `GET/POST /api/jobs/{id}/split` | divide a print among several articles: `{parts:[{product_id, variant_id?, pieces, share?}], preview?}`, `share` in percent, left out it is worked out; without `product_id` a new article `{name, price, location}`. The pieces replace what was on stock from the print, no parts take it back. `preview` only returns share, grams, time and cost of each part. GET is the split so far or a proposal |
 | `POST /api/products/{id}/images`, `GET/DELETE /api/product-images/{id}` | article pictures for eBay |
-| `PUT /api/products/{id}/images/order` | picture order `{ids: [...]}` (first = title picture), pushed to eBay |
+| `PUT /api/products/{id}/images/order` | picture order `{ids: [...]}` (first = title picture), pushed to eBay. With `?later=true` eBay gets it with the next change |
 | `GET/POST/DELETE /api/products/{id}/model`, `GET /api/products/{id}/model/preview` | 3D model of an article (multipart, STL/3MF/OBJ/AMF); its rendered PNG preview is the article picture while it has no own pictures |
 | `GET /api/products/{id}/model/cutout`, `GET /api/models/{id}/cutout`, `POST /api/pictures/model` (multipart) | 3D model without background, `?turn=30&down=25&side=0&colors=0:2f7f6d,1:ffffff` → `{png, size_mm, parts:[{name, filament, color, known}]}`: base64 PNG with the model on top and its shadow in the lower half; `colors` by index in `parts` |
 | `POST /api/pictures/mask` | finds the object in a photo: raw PNG, 320 × 320 px → grey PNG, white on the object |
