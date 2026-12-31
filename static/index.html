@@ -3362,10 +3362,11 @@ async function itemCalcDialog(itemId) {
   const buttons = [{ label: "Schließen" }];
   buttons.push({ label: "Nur Kosten übernehmen", action: () => apply("cost") });
   if (!r.locked) buttons.push({ label: r.warn ? "Preis trotzdem übernehmen" : "Preis und Kosten übernehmen", cls: "primary", action: () => apply("price") });
-  const p = dialog(`Kalkulation: ${it.description.split("\n")[0]}`, body, buttons);
+  // the listeners go with the box: the next dialog uses the same form
+  const p = dialog(`Kalkulation: ${it.description.split("\n")[0]}`, `<div id="icbox">${body}</div>`, buttons);
   [...$("#dlgFoot").querySelectorAll("button")].slice(1).forEach((b) => { b.dataset.apply = "1"; b.disabled = true; });
-  $("#dlgForm").addEventListener("input", (e) => { if (e.target.name) calc(); });
-  $("#dlgForm").addEventListener("change", (e) => { if (e.target.name === "ch") calc(); });
+  $("#icbox").addEventListener("input", (e) => { if (e.target.name) calc(); });
+  $("#icbox").addEventListener("change", (e) => { if (e.target.name === "ch") calc(); });
   $("#icaddf").onclick = () => { c.filaments.push({ label: "", grams: 0, price_per_kg: c.filaments[0] ? c.filaments[0].price_per_kg : 20 }); filRows(); };
   filRows(); calc();
   return p;
@@ -3377,6 +3378,7 @@ const flowSel = { order: 0, step: "" };
 // the same words as in discounts.rs
 const isShipping = (it) => !it.discount && /^versand(kosten(anteil|pauschale)?|pauschale|anteil|gebühr(en)?|art)?(?!\p{L})/iu.test(it.description.trim());
 const firstLine = (t) => t.split("\n")[0];
+const partName = (it) => firstLine(it.description).replace(/^3D-Druck:\s*/, "");
 const okColor = (c) => (/^#[0-9a-f]{6}$/i.test(c || "") ? c : "");
 const shortDay = (iso) => new Date(iso).toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" });
 const dropZone = (id, title, hint, accept, many = false) => `<label class="drop" id="${id}"><strong>${title}</strong><span class="small muted">${hint}</span><input class="vh" type="file" accept="${accept}"${many ? " multiple" : ""}></label>`;
@@ -3426,7 +3428,21 @@ async function uploadOrderFiles(id, files, wantSliced = false) {
   const j = await uploadTo(`/orders/${id}/files`, files);
   if (!j) return;
   let r = j.sliced;
-  if (r && r.choose) {
+  if (r && r.parts) {
+    // several files, and not every one says by its name which part it is for
+    const ids = j.ids.map((x, i) => [files[i].name, x]);
+    const list = r.parts.map((p) => ({ ...p, id: ids.splice(ids.findIndex((x) => x[0] === p.file), 1)[0][1] }));
+    const choose = r.choose;
+    r = null;
+    await dialog("Welche Datei gehört zu welchem Teil?", `<p class="muted" style="margin-top:0">Gehören mehrere Dateien zum selben Teil, rechnet Layra sie zusammen.</p>
+      <div class="form" style="grid-template-columns:1fr">${list.map((p) => `<label class="f">${esc(p.file)}<select name="part${p.id}"><option value="">Nur speichern</option>${choose.map((c) => `<option value="${c.id}" ${c.id === p.item_id ? "selected" : ""}>${esc(c.name.replace(/^3D-Druck:\s*/, ""))}</option>`).join("")}</select></label>`).join("")}</div>`,
+      [{ label: "Nur speichern" }, { label: "Übernehmen", cls: "primary", action: async () => {
+        const f = $("#dlgForm").elements, groups = new Map();
+        for (const p of list) { const v = +f[`part${p.id}`].value; if (v) groups.set(v, [...(groups.get(v) || []), p.id]); }
+        for (const [item_id, x] of groups) r = await api(`/orders/${id}/slice`, { method: "POST", body: { files: x, item_id } });
+        if (groups.size > 1) r.positions = groups.size;
+      } }]);
+  } else if (r && r.choose) {
     if (r.choose.length) await dialog("Für welche Position?", `<p class="muted" style="margin-top:0">${esc(r.files.join(", "))}</p>
       <div style="display:grid;gap:8px">${r.choose.map((c, i) => `<label><input type="radio" name="item" value="${c.id}" ${i ? "" : "checked"}> ${esc(c.name)}</label>`).join("")}</div>`,
       [{ label: "Nur speichern" }, { label: "Übernehmen", cls: "primary", action: async () => {
@@ -3451,14 +3467,17 @@ function dotLabel(f) {
   return `<span class="usage"><span class="sw" style="width:12px;height:12px;background:${c || "transparent"}${c ? "" : ";border-style:dashed"}"></span><span>${esc(f.label || f.material || "Filament")} ${grams(f.grams)}</span></span>`;
 }
 // What Layra calculates with: time, filament and cost of each printed position.
-function calcLines(o, pieces = false) {
-  return o.positions.map((p) => [p, o.calcs.find((c) => c.item_id === p.item.id)]).filter(([, c]) => c && (c.hours > 0 || c.filaments.some((f) => f.grams > 0))).map(([p, c]) => {
+// `made`: the parts made for the order, each with its calculation to open.
+function calcLines(o, pieces = false, made = []) {
+  const name = (p) => `<strong>${esc(partName(p.item))}</strong>`, open = (p) => (made.includes(p) ? `<button type="button" class="ghost" data-fcalc="${p.item.id}" aria-label="Kalkulation öffnen: ${esc(partName(p.item))}">Kalkulation öffnen</button>` : "");
+  return o.positions.map((p) => [p, o.calcs.find((c) => c.item_id === p.item.id)]).map(([p, c]) => {
+    if (!c || !(c.hours > 0 || c.filaments.some((f) => f.grams > 0))) return made.includes(p) ? `<div class="fcalc">${name(p)}<span class="small muted">noch ohne Druckzeit und Filament</span>${open(p)}</div>` : "";
     const from = c.files.length ? `aus ${c.files.join(", ")}` : c.edited ? "von dir eingetragen" : c.source === "druck" ? "aus dem Druck" : "geschätzt";
     const plates = c.files.reduce((a, n) => a + ((o.files.find((f) => f.name === n) || {}).sliced?.plates || 1), 0);
     const inFile = c.prints && plates ? Math.max(1, Math.round((c.quantity * plates) / c.prints)) : c.quantity;
-    return `<div class="fcalc"><strong>${esc(firstLine(p.item.description).replace(/^3D-Druck:\s*/, ""))}</strong><span>${dur(c.hours * 3600)}</span>${c.filaments.filter((f) => f.grams > 0).map(dotLabel).join("")}
+    return `<div class="fcalc">${name(p)}<span>${dur(c.hours * 3600)}</span>${c.filaments.filter((f) => f.grams > 0).map(dotLabel).join("")}
       ${c.prints > 1 ? `<span>${c.prints} Drucke</span>` : ""}${c.cost != null ? `<span class="muted">Selbstkosten ${eur(c.printed ?? c.cost)}</span>` : ""}<span class="small muted">${esc(from)}</span>
-      ${pieces && c.files.length && c.quantity > 1 ? `<label class="small muted">Stück in der Datei <input type="number" min="1" max="${c.quantity}" value="${inFile}" data-fpieces="${p.item.id}" style="width:70px;padding:3px 8px"></label>` : ""}</div>`;
+      ${pieces && c.files.length && c.quantity > 1 ? `<label class="small muted">Stück in der Datei <input type="number" min="1" max="${c.quantity}" value="${inFile}" data-fpieces="${p.item.id}" style="width:70px;padding:3px 8px"></label>` : ""}${open(p)}</div>`;
   }).join("");
 }
 function modelLinks(o, sliced = false) {
@@ -3618,11 +3637,11 @@ function flowPanel(c, s) {
       b = done ? "" : act("ok", "Antwort ist da", "primary") + act("ask", "Noch einmal fragen") + act("decline", "Absagen", no);
       break;
     case "slicen":
-      main = `${modelLinks(o)}${calcLines(o, true)}${dropZone("fslice", done ? "Andere Druckdatei hierher ziehen" : "Druckdatei hierher ziehen oder auswählen", "G-Code oder geslictes Projekt (.gcode, .3mf). Bei mehreren Platten alle Dateien auf einmal.", ".gcode,.gco,.3mf", true)}`;
-      b = (c.calcItem ? act("calc", "Kalkulation öffnen") : "") + (done ? "" : ord.source === "shop" ? act("ok", "Ohne Druckdatei weiter", "ghost", "Es bleibt bei der Schätzung") : act("item", "Position von Hand anlegen"));
+      main = `${modelLinks(o)}${calcLines(o, true, c.made.length > 1 ? c.made : [])}${dropZone("fslice", done ? "Andere Druckdatei hierher ziehen" : "Druckdatei hierher ziehen oder auswählen", "G-Code oder geslictes Projekt (.gcode, .3mf). Bei mehreren Platten alle Dateien auf einmal.", ".gcode,.gco,.3mf", true)}`;
+      b = (c.made.length === 1 ? act("calc", "Kalkulation öffnen") : "") + (done ? "" : ord.source === "shop" ? act("ok", "Ohne Druckdatei weiter", "ghost", "Es bleibt bei der Schätzung") : act("item", "Position von Hand anlegen"));
       break;
     case "angebot": {
-      const goods = o.positions.filter((p) => !isShipping(p.item)), sum = goods.reduce((a, p) => a + p.total, 0), one = goods.length === 1 ? goods[0].item : null;
+      const goods = o.positions.filter((p) => !isShipping(p.item)), sum = goods.reduce((a, p) => a + p.total, 0), parts = goods.filter((p) => !p.item.discount).map((p) => p.item);
       const ship = o.positions.find((p) => isShipping(p.item)), had = ship ? o.shipping_id || "" : 0;
       // another one if the parcel turned out bigger or heavier than thought
       const cur = o.parcel.suggested && (o.parcel.unfit[had] || (!ship && ord.source === "shop")) ? o.parcel.suggested : ship || ord.source !== "shop" ? had : (ships.filter((m) => !m.archived).sort((x, y) => x.price - y.price)[0] || { id: 0 }).id;
@@ -3631,7 +3650,7 @@ function flowPanel(c, s) {
       if (done) { main = calcLines(o); b = (sale ? "" : act("text", "Noch einmal senden")) + act("pdf", "PDF ansehen"); break; }
       main = `${calcLines(o)}
         <div class="form" style="max-width:640px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr))">
-          ${one ? `<label class="f">${one.quantity > 1 ? `Preis je Stück (${num(one.quantity, 0)} Stück)` : "Preis"} (€)<input type="number" id="fqprice" min="0" step="0.01" value="${one.unit_price}"></label>` : `<div class="fcol">Preis<span style="font-size:14px;color:var(--text);padding:7px 0">${eur(sum)}, änderst du unten bei den Positionen</span></div>`}
+          ${parts.map((i) => `<label class="f"${parts.length > 1 ? ' style="grid-column:1/-1"' : ""}>${parts.length > 1 ? `${esc(partName(i))}, ` : ""}${i.quantity > 1 ? `Preis je Stück (${num(i.quantity, 0)} Stück)` : "Preis"} (€)<input type="number" id="fqp${i.id}" data-fqprice="${i.id}" min="0" step="0.01" value="${i.unit_price}"></label>`).join("")}
           <label class="f">Versand<select id="fqship">${ship && !o.shipping_id ? `<option value="" selected>${esc(firstLine(ship.item.description.replace(/^versand\n/i, "")))} · ${eur(ship.total)}</option>` : ""}${ships.filter((m) => !m.archived || m.id === cur).map((m) => `<option value="${m.id}" data-price="${m.price}" ${m.id === cur ? "selected" : ""}>${esc(m.name)} · ${m.price > 0 ? eur(m.price) : "kostenlos"}${o.parcel.unfit[m.id] ? " · passt nicht" : ""}</option>`).join("")}<option value="0" data-price="0" ${cur === 0 ? "selected" : ""}>Kunde holt ab</option></select></label>
           <div class="fcol">Zusammen<span id="fqsum" style="font-size:17px;font-weight:700;color:var(--text);padding:4px 0"></span></div>
         </div>
@@ -3747,7 +3766,7 @@ function bindFlow(c) {
     book: () => go(() => api(`/orders/${id}/steps`, { method: "POST", body: { step: "bestand", book: true } }), "Zurück in den Bestand gebucht"),
     ask: async () => { await c.flush(); customerDialog(o, "rueckfrage"); },
     decline: async () => { await c.flush(); customerDialog(o, "absage"); },
-    calc: () => itemCalcDialog(c.calcItem), item: () => itemDialog(id, null), invoice: () => invoiceDialog(o, c.flush), mailinv: async () => { await c.flush(); mailInvoice(lastInvoice(o).id); }, pdf: () => $("#oquote").click(), slip: async () => { await c.flush(); if (o.letter) openFile(`/api/orders/${id}/papers`); else letterDialog(o); }, letter: async () => { await c.flush(); letterDialog(o); }, plabels: async () => { await c.flush(); await productLabelDialog(`order=${id}`); },
+    calc: () => itemCalcDialog(c.made[0].item.id), item: () => itemDialog(id, null), invoice: () => invoiceDialog(o, c.flush), mailinv: async () => { await c.flush(); mailInvoice(lastInvoice(o).id); }, pdf: () => $("#oquote").click(), slip: async () => { await c.flush(); if (o.letter) openFile(`/api/orders/${id}/papers`); else letterDialog(o); }, letter: async () => { await c.flush(); letterDialog(o); }, plabels: async () => { await c.flush(); await productLabelDialog(`order=${id}`); },
     direct: () => directSaleDialog(o, shipping(), c.flush), later: () => tick("spaeter"),
     parcel: () => go(sentWith, "Sendungsnummer gespeichert"),
     handed: () => go(async () => { await sentWith(); await api(`/orders/${id}/steps`, { method: "POST", body: { step } }); }),
@@ -3780,6 +3799,7 @@ function bindFlow(c) {
     const files = calc.files.map((n) => o.files.find((f) => f.name === n)).filter(Boolean).map((f) => f.id);
     if (+i.value > 0 && files.length) { flowSel.order = id; flowSel.step = step; await api(`/orders/${id}/slice`, { method: "POST", body: { files, item_id: calc.item_id, pieces: +i.value } }); route(); }
   }));
+  card.querySelectorAll("[data-fcalc]").forEach((b) => (b.onclick = () => itemCalcDialog(+b.dataset.fcalc)));
   card.querySelectorAll("[data-freprint]").forEach((b) => (b.onclick = () => reprint(+b.dataset.freprint)));
   card.querySelectorAll("[data-funlink]").forEach((b) => (b.onclick = () => go(() => api(`/jobs/${b.dataset.funlink}/order`, { method: "PUT", body: { order_id: null } }), "Druck gelöst")));
   if ($("#fjobs")) $("#fjobs").onclick = () => $("#addprints").click();
@@ -3795,12 +3815,15 @@ function bindFlow(c) {
     };
     $("#fqship").onchange = total; total();
   }
-  if ($("#fqprice")) $("#fqprice").onchange = async (e) => {
-    const it = o.positions.find((p) => !isShipping(p.item)).item;
+  card.querySelectorAll("[data-fqprice]").forEach((el) => (el.onchange = async (e) => {
+    const it = o.positions.find((p) => p.item.id === +el.dataset.fqprice).item;
     await c.flush();
     await api(`/items/${it.id}`, { method: "PUT", body: { description: it.description, quantity: it.quantity, unit_price: +e.target.value || 0, cost: it.cost } });
-    route();
-  };
+    // on to the next price
+    const at = document.activeElement && document.activeElement.id;
+    await route();
+    if (at && $(`#${at}`)) $(`#${at}`).focus();
+  }));
 }
 // The letter in the parcel: the AI writes it when it is opened for the first time, here it can be changed.
 async function letterDialog(o) {
@@ -3857,15 +3880,15 @@ views.order = async (id) => {
   const ord = o.order;
   const canLink = jobs.jobs, free = canLink.filter((j) => j.status !== "running");
   const inFlow = (key) => o.flow.steps.some((s) => s.key === key);
-  // a part that is made for this order: the slicer's values belong to it
-  const made = o.positions.find((p) => !isShipping(p.item) && !p.item.discount && !p.item.product_id);
+  // parts that are made for this order: the slicer's values belong to them
+  const made = o.positions.filter((p) => !isShipping(p.item) && !p.item.discount && !p.item.product_id);
   const dirty = () => typedIn($("#of")).length > 0;
   const save = () => saving($("#of"), () => {
     const f = $("#of").elements;
     const body = { title: f.title.value, customer_name: f.customer_name.value, customer_address: f.customer_address.value, customer_email: f.customer_email.value, status: f.status.value, note: f.note.value };
     return api(`/orders/${id}`, { method: "PUT", body });
   });
-  const flow = { o, ships, jobs: canLink, calcItem: made && made.item.id, flush: async () => { if (dirty()) await save(); } };
+  const flow = { o, ships, jobs: canLink, made, flush: async () => { if (dirty()) await save(); } };
   typed = { page, save: flow.flush };
   view.innerHTML = `
     <div class="head"><div class="row"><a href="#orders" class="small" style="text-decoration:none">← Aufträge</a><h2 style="margin-left:8px">Auftrag ${o.number}</h2>${badge(orderStatus, ord.status)}</div>

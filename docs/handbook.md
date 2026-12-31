@@ -763,13 +763,13 @@ Zieh die fertige Druckdatei in den Schritt **Druckdatei einlesen**. Layra liest 
 
 - Verteilt sich der Auftrag auf mehrere Platten, zieh alle Dateien auf einmal hinein.
 - Liegen weniger Teile auf der Platte, als bestellt sind, rechnet Layra mit mehreren Drucken. Stimmt die erkannte Anzahl nicht, ändere sie im Feld **Stück in der Datei**.
-- Hat der Auftrag mehrere Positionen, ordnet Layra die Datei nach dem Namen zu. Ist das nicht eindeutig, fragt es nach.
+- Hat der Auftrag mehrere Positionen, ordnet Layra die Datei nach dem Namen zu. Ist das nicht eindeutig, fragt es nach, bei mehreren Dateien für jede einzeln.
 - Kennt der Kunde schon einen Preis, weil das Angebot raus oder der Auftrag gekauft ist, ändert Layra nur noch die Kosten.
 - Reicht eine Spule nicht, steht es als Warnung im Ablauf und unter **Zu tun**.
 
 Von G-Code speichert Layra nur die Werte, weil die Dateien schnell über 100 MB groß sind. Geslicte Projekte bleiben ganz erhalten.
 
-Ohne Druckdatei geht es mit **Ohne Druckdatei weiter** und dem geschätzten Preis weiter. Die Werte lassen sich über **Kalkulation öffnen** auch von Hand ändern.
+Ohne Druckdatei geht es mit **Ohne Druckdatei weiter** und dem geschätzten Preis weiter. Die Werte lassen sich über **Kalkulation öffnen** auch von Hand ändern. Hat der Auftrag mehrere Teile, steht der Knopf hinter jedem Teil, und im Schritt **Angebot senden** hat jedes Teil sein eigenes Preisfeld.
 
 ### Drucke und Aufträge
 

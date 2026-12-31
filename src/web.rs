@@ -1788,13 +1788,23 @@ async fn sliced_files(db: &Arc<Db>, order_id: i64, ids: &[i64]) -> Result<Vec<(S
     Ok(out)
 }
 
-/// Files dropped on an order in one go: each goes to the position with its name if there are several
-/// and every file has one, else all of them are for the same position.
+fn choices(items: &[&crate::orders::Item]) -> Vec<Value> {
+    items.iter().map(|i| json!({ "id": i.id, "name": i.description.lines().next().unwrap_or("") })).collect()
+}
+
+/// Files dropped on an order in one go: each goes to the position with its name if there are several.
+/// If one of them fits none, nothing is taken over and `parts` says what is known of each file.
 async fn take_slices(db: &Arc<Db>, order_id: i64, files: &[(String, crate::slicer::Sliced)]) -> Result<Value, ApiError> {
     let items = db.items(order_id)?;
     let mut groups: Vec<(i64, Vec<(String, crate::slicer::Sliced)>)> = Vec::new();
-    for f in files {
-        let Some(id) = crate::workflow::item_for_file(&items, &f.0) else { return take_slice(db, order_id, files, None, None).await };
+    let of: Vec<Option<i64>> = files.iter().map(|f| crate::workflow::item_for_file(&items, &f.0)).collect();
+    let list = crate::workflow::print_items(&items);
+    if files.len() > 1 && list.len() > 1 && of.contains(&None) {
+        let parts: Vec<Value> = files.iter().zip(&of).map(|(f, id)| json!({ "file": f.0, "item_id": id })).collect();
+        return Ok(json!({ "files": files.iter().map(|f| &f.0).collect::<Vec<_>>(), "parts": parts, "choose": choices(&list) }));
+    }
+    for (f, id) in files.iter().zip(of) {
+        let Some(id) = id else { return take_slice(db, order_id, files, None, None).await };
         match groups.iter_mut().find(|g| g.0 == id) {
             Some(g) => g.1.push(f.clone()),
             None => groups.push((id, vec![f.clone()])),
@@ -1839,8 +1849,7 @@ async fn take_slice(
     };
     let list = print_items(&items);
     if item.is_none() && !list.is_empty() {
-        let list: Vec<Value> = list.iter().map(|i| json!({ "id": i.id, "name": i.description.lines().next().unwrap_or("") })).collect();
-        return Ok(json!({ "files": names, "choose": list }));
+        return Ok(json!({ "files": names, "choose": choices(&list) }));
     }
     if item.is_none() && !price_open {
         return Ok(json!({ "files": names, "choose": [] }));
@@ -5029,6 +5038,10 @@ mod slice_tests {
         // files of both in one go
         db.save_item_calc(lid, Default::default()).unwrap();
         assert_eq!(upload(&db, id, &["Halter V2.gcode", "Deckel.gcode"]).await["positions"], json!(2));
+        assert_eq!(db.item_calc(lid).unwrap().unwrap().files, ["Deckel.gcode"]);
+        // one name says nothing: the owner chooses for each file, nothing is taken over yet
+        let v = upload(&db, id, &["Deckel neu.gcode", "Platte 1.gcode"]).await;
+        assert_eq!((v["choose"].as_array().unwrap().len(), v["parts"][1]["item_id"].clone(), v["parts"][1]["file"].clone()), (2, Value::Null, json!("Platte 1.gcode")));
         assert_eq!(db.item_calc(lid).unwrap().unwrap().files, ["Deckel.gcode"]);
         // a project that was not sliced says nothing
         let raw = db.add_file(id, "Halter.stl", "model/stl", b"solid x").unwrap();
