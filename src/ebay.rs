@@ -347,7 +347,11 @@ fn row_listing(r: &crate::sql::Row) -> crate::sql::Result<Listing> {
 
 impl Db {
     pub fn ebay_settings(&self) -> EbaySettings {
-        self.setting_json("ebay").unwrap_or_default()
+        let mut s: EbaySettings = self.setting_json("ebay").unwrap_or_default();
+        if s.about.replace('\r', "").trim() == crate::description::OLD_ABOUT {
+            s.about = crate::description::DEFAULT_ABOUT.into();
+        }
+        s
     }
 
     /// Saves the settings from the browser: empty secrets keep the stored ones; changed keys

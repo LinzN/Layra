@@ -32,7 +32,9 @@ CREATE TABLE IF NOT EXISTS text_images (
 "#;
 
 pub const DEFAULT_COLOR: &str = "#ea7a45";
-pub const DEFAULT_ABOUT: &str = "Wir sind ein kleines 3D-Druck-Gewerbe aus {ort}. Unsere Artikel drucken wir selbst in der eigenen Werkstatt.\n\nHast du eine Frage zum Artikel oder einen besonderen Wunsch? Schreib uns einfach eine Nachricht über eBay.";
+pub const DEFAULT_ABOUT: &str = "Wir sind ein kleines 3D-Druck-Gewerbe aus {ort}. Unsere Artikel entwerfen wir in der Regel selbst, nur in seltenen Fällen nutzen wir Modelle von anderen Designern, natürlich erst nach Klärung der Lizenz. Gedruckt wird alles in unserer eigenen Werkstatt.\n\nHast du eine Frage zum Artikel oder einen besonderen Wunsch? Schreib uns einfach eine Nachricht über eBay.";
+/// Default text of 2.114.0, which may be saved in the settings.
+pub const OLD_ABOUT: &str = "Wir sind ein kleines 3D-Druck-Gewerbe aus {ort}. Unsere Artikel drucken wir selbst in der eigenen Werkstatt.\n\nHast du eine Frage zum Artikel oder einen besonderen Wunsch? Schreib uns einfach eine Nachricht über eBay.";
 const ABOUT_TITLE: &str = "Über uns";
 /// Begins what Layra adds below the text, to find it again in what eBay got.
 const ABOUT_START: &str = "<div style=\"margin-top:32px\">";
