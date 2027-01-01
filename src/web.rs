@@ -36,8 +36,10 @@ const ICON_192: &[u8] = include_bytes!("../static/app/icon-192.png");
 const ICON_512: &[u8] = include_bytes!("../static/app/icon-512.png");
 const ICON_MASKABLE: &[u8] = include_bytes!("../static/app/icon-maskable-512.png");
 const HANDBOOK: &str = include_str!("../docs/handbook.md");
-/// Largest upload (3D files).
-const UPLOAD_LIMIT: usize = 64 * 1024 * 1024;
+/// Largest upload (3D files), the page checks it before it sends anything (`UPLOAD_MB`).
+const UPLOAD_LIMIT: usize = 256 * 1024 * 1024;
+/// Largest file the shop can have drawn.
+const SHOP_PREVIEW_LIMIT: usize = 64 * 1024 * 1024;
 /// All files of a shop request together.
 const REQUEST_LIMIT: usize = 128 * 1024 * 1024;
 /// Largest backup ZIP that can be uploaded for a restore.
@@ -225,7 +227,7 @@ pub fn router(state: AppState) -> Router {
         .route("/shop/ebay-deletion", get(ebay_deletion_check).post(ebay_deletion_notice).layer(DefaultBodyLimit::max(64 * 1024)))
         .route("/shop/requests", post(shop_request).layer(DefaultBodyLimit::max(REQUEST_LIMIT)))
         .route("/shop/requests/{number}", get(shop_request_status))
-        .route("/shop/preview", post(shop_preview).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
+        .route("/shop/preview", post(shop_preview).layer(DefaultBodyLimit::max(SHOP_PREVIEW_LIMIT)))
         .route("/shop-settings", get(get_shop_settings).put(put_shop_settings))
         .route("/throughput", get(get_throughput))
         .route("/mail-settings", get(get_mail_settings).put(put_mail_settings))
@@ -1715,9 +1717,9 @@ struct SliceMode {
 /// the sizes of its parts from the models. Nothing is stored.
 async fn read_slices(State(st): State<AppState>, Query(q): Query<SliceMode>, mut mp: Multipart) -> ApiResult<Value> {
     let (mut files, mut models) = (Vec::new(), Vec::new());
-    while let Some(field) = mp.next_field().await.map_err(|e| bad(format!("Upload: {e}")))? {
+    while let Some(field) = mp.next_field().await.map_err(upload_error)? {
         let name = field.file_name().unwrap_or("datei").to_string();
-        let bytes = field.bytes().await.map_err(|e| bad(format!("Upload: {e}")))?;
+        let bytes = field.bytes().await.map_err(upload_error)?;
         let (data, sliced) = read_slice(name.clone(), bytes.to_vec()).await?;
         // the same part may be there as project and as STL
         let part = crate::workflow::part_name(&name).to_lowercase();
@@ -2401,10 +2403,10 @@ async fn refresh_product_ebay(State(st): State<AppState>) -> ApiResult<Value> {
 
 async fn upload_product_images(State(st): State<AppState>, Path(id): Path<i64>, Query(push): Query<Push>, mut mp: Multipart) -> ApiResult<Value> {
     let mut ids = Vec::new();
-    while let Some(field) = mp.next_field().await.map_err(|e| bad(format!("Upload: {e}")))? {
+    while let Some(field) = mp.next_field().await.map_err(upload_error)? {
         let name = field.file_name().unwrap_or("bild.jpg").to_string();
         let ct = field.content_type().unwrap_or("").to_string();
-        let bytes = field.bytes().await.map_err(|e| bad(format!("Upload: {e}")))?;
+        let bytes = field.bytes().await.map_err(upload_error)?;
         ids.push(st.db.add_product_image(id, &name, &ct, &bytes)?);
     }
     let error = push.send(&st.db, id).await;
@@ -2422,11 +2424,11 @@ fn png(data: Vec<u8>) -> Response {
 
 /// First file of a multipart upload: (name, content type, bytes).
 async fn first_file(mp: &mut Multipart) -> Result<(String, String, Vec<u8>), ApiError> {
-    while let Some(field) = mp.next_field().await.map_err(|e| bad(format!("Upload: {e}")))? {
+    while let Some(field) = mp.next_field().await.map_err(upload_error)? {
         if let Some(name) = field.file_name().map(str::to_string) {
             let ct = field.content_type().unwrap_or("application/octet-stream").to_string();
-            let bytes = field.bytes().await.map_err(|e| bad(format!("Upload: {e}")))?;
-            return Ok((name, ct, bytes.to_vec()));
+            let bytes = field.bytes().await.map_err(upload_error)?;
+            return Ok((name, ct, bytes.into()));
         }
     }
     Err(bad("Keine Datei hochgeladen"))
@@ -2623,17 +2625,17 @@ async fn list_models(State(st): State<AppState>) -> ApiResult<Value> {
 async fn upload_models(State(st): State<AppState>, mut mp: Multipart) -> ApiResult<Value> {
     let mut input = crate::library::ModelInput::default();
     let mut files: Vec<(String, String, Vec<u8>)> = Vec::new();
-    while let Some(field) = mp.next_field().await.map_err(|e| bad(format!("Upload: {e}")))? {
+    while let Some(field) = mp.next_field().await.map_err(upload_error)? {
         match field.file_name().map(str::to_string) {
             Some(name) => {
                 let ct = field.content_type().unwrap_or("application/octet-stream").to_string();
-                let bytes = field.bytes().await.map_err(|e| bad(format!("Upload: {e}")))?;
+                let bytes = field.bytes().await.map_err(upload_error)?;
                 crate::library::check_file(&name).map_err(bad)?;
-                files.push((name, ct, bytes.to_vec()));
+                files.push((name, ct, bytes.into()));
             }
             None => {
                 let key = field.name().unwrap_or("").to_string();
-                let text = field.text().await.map_err(|e| bad(format!("Upload: {e}")))?;
+                let text = field.text().await.map_err(upload_error)?;
                 match key.as_str() {
                     "name" => input.name = text,
                     "category" => input.category = text,
@@ -3623,9 +3625,9 @@ async fn product_label_pdf(State(st): State<AppState>, Query(q): Query<LabelQuer
 
 async fn upload_ship_label(State(st): State<AppState>, Path(id): Path<i64>, mut mp: Multipart) -> ApiResult<Value> {
     let mut ids = Vec::new();
-    while let Some(field) = mp.next_field().await.map_err(|e| bad(format!("Upload: {e}")))? {
+    while let Some(field) = mp.next_field().await.map_err(upload_error)? {
         let name = field.file_name().unwrap_or("").to_string();
-        let data = field.bytes().await.map_err(|e| bad(format!("Upload: {e}")))?;
+        let data = field.bytes().await.map_err(upload_error)?;
         let copy = data.clone();
         crate::ship_labels::run(move || crate::ship_labels::check(&copy)).await?;
         ids.push(st.db.add_ship_label(id, &name, &data)?);
@@ -3841,6 +3843,13 @@ fn bad(msg: impl Into<String>) -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, msg.into())
 }
 
+fn upload_error(e: axum::extract::multipart::MultipartError) -> ApiError {
+    match e.status() {
+        StatusCode::PAYLOAD_TOO_LARGE => ApiError(StatusCode::PAYLOAD_TOO_LARGE, "Die Datei ist zu groß".into()),
+        status => ApiError(status, format!("Upload: {e}")),
+    }
+}
+
 /// Chosen colors of the list for the shop that have to be bought first.
 fn missing_colors(db: &Db, r: &crate::shop::EstimateRequest) -> Result<Vec<String>, String> {
     let chosen = |c: &str| std::iter::once(&r.color).filter(|_| r.colors.is_empty()).chain(&r.colors).any(|x| x.trim().eq_ignore_ascii_case(c));
@@ -3888,7 +3897,7 @@ async fn shop_request(State(st): State<AppState>, mut mp: Multipart) -> ApiResul
                 let name = field.file_name().unwrap_or("modell.stl").to_string();
                 let ct = field.content_type().unwrap_or("application/octet-stream").to_string();
                 let bytes = field.bytes().await.map_err(|e| bad(format!("Datei: {e}")))?;
-                files.push((name, ct, bytes.to_vec()));
+                files.push((name, ct, bytes.into()));
             }
             _ => {}
         }
@@ -4340,10 +4349,10 @@ async fn send_reminder(State(st): State<AppState>) -> ApiResult<Value> {
 
 async fn upload_file(State(st): State<AppState>, Path(id): Path<i64>, mut mp: Multipart) -> ApiResult<Value> {
     let mut ids = Vec::new();
-    while let Some(field) = mp.next_field().await.map_err(|e| bad(format!("Upload: {e}")))? {
+    while let Some(field) = mp.next_field().await.map_err(upload_error)? {
         let name = field.file_name().unwrap_or("datei").to_string();
         let ct = field.content_type().unwrap_or("application/octet-stream").to_string();
-        let bytes = field.bytes().await.map_err(|e| bad(format!("Upload: {e}")))?;
+        let bytes = field.bytes().await.map_err(upload_error)?;
         if crate::slicer::is_gcode(&name) {
             // only the values are kept
             if let (_, Some(s)) = read_slice(name.clone(), bytes.to_vec()).await? {

@@ -383,7 +383,7 @@ Strom und Verschleiß rechnet Layra wie bei erfassten Drucken: mit der Leistung 
 
 Unter **Modelle** liegt deine Modell-Bibliothek: alle STL-, 3MF-, OBJ- und AMF-Dateien, die du druckst oder verkaufst, an einem Ort. Die Dateien liegen in der Layra-Datenbank und sind damit in jedem Backup enthalten.
 
-- **+ Modelle hochladen**: eine oder mehrere Dateien wählen. Bei einer Datei gibst du gleich den Namen an (vorgeschlagen wird der Dateiname), dazu optional eine **Kategorie** (z. B. Halterungen, Deko, Kundenteile) und eine **Notiz** (Einstellungen, Quelle, Lizenz). Layra zeichnet für jedes Modell ein Vorschaubild in den Farben der Datei, wie bei Artikeln.
+- **+ Modelle hochladen**: eine oder mehrere Dateien wählen, zusammen bis 256 MB. Bei einer Datei gibst du gleich den Namen an (vorgeschlagen wird der Dateiname), dazu optional eine **Kategorie** (z. B. Halterungen, Deko, Kundenteile) und eine **Notiz** (Einstellungen, Quelle, Lizenz). Layra zeichnet für jedes Modell ein Vorschaubild in den Farben der Datei, wie bei Artikeln.
 - **Preis schätzen** steht schon beim Hochladen im Fenster und später bei jedem Modell: Wähle Material, Qualität und Stück je Druck, dann siehst du Preisvorschlag, Selbstkosten, Gewicht und Druckzeit. Layra schätzt sie aus Größe und Volumen und rechnet Arbeitszeit, eBay-Gebühren und deine Marge ein. Die Schätzung geht von einem Material und einer Farbe aus. Genau wird es mit der Druckdatei.
 - **Suchen** und **Kategorie** filtern die Liste. Jede Karte zeigt, wie oft das Modell gedruckt wurde und was ein Druck im Schnitt an Filament und Kosten gebraucht hat. Das hilft beim Preis.
 - Ein Klick auf ein Modell öffnet es: Name, Kategorie und Notiz ändern, Datei herunterladen, die letzten Drucke sehen und

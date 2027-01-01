@@ -18,8 +18,10 @@ const MAX_TRIANGLES: usize = 8_000_000;
 const MAX_VERTICES: usize = 3 * MAX_TRIANGLES;
 /// Objects, components, build items, materials (each, and again when the model is put together).
 const MAX_PARTS: usize = 100_000;
-/// Everything unpacked from one file together, and one settings file or thumbnail in it.
-const MAX_UNPACKED: usize = 400 * 1024 * 1024;
+/// Everything unpacked from one file together, one model in it (only one is held at a time), and one
+/// settings file or thumbnail.
+const MAX_UNPACKED: usize = 1024 * 1024 * 1024;
+const MAX_MODEL: usize = 512 * 1024 * 1024;
 const MAX_SETTINGS: usize = 16 * 1024 * 1024;
 /// Rows and pixels visited while drawing (500 times the whole picture).
 const MAX_PIXELS: u64 = 2_000_000_000;
@@ -344,7 +346,7 @@ fn amf(d: &[u8]) -> Result<Vec<Tri>, String> {
             .find(|n| !n.ends_with('/'))
             .ok_or("Leere AMF-Datei")?;
         unzipped = crate::zip::Reader::new(d, MAX_UNPACKED)?
-            .read(&name, MAX_UNPACKED)?
+            .read(&name, MAX_MODEL)?
             .unwrap_or_default();
         &unzipped[..]
     } else {
@@ -924,7 +926,7 @@ fn threemf_objects(zip: &[u8]) -> Result<Objects, String> {
         if files.contains_key(&path) {
             continue;
         }
-        let data = zip.read(&path, MAX_UNPACKED)?.unwrap_or_default();
+        let data = zip.read(&path, MAX_MODEL)?.unwrap_or_default();
         let file = parse_model(&String::from_utf8_lossy(&data), &mut budget)?;
         let parts = file.objects.values().flat_map(|o| &o.components);
         todo.extend(parts.filter_map(|c| c.0.as_ref().map(|p| p.to_lowercase())));

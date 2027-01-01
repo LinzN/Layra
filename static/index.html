@@ -558,8 +558,20 @@ const askPassword = () => (asking ??= new Promise((done) => {
 }).finally(() => (asking = null)));
 const noAnswer = "Layra antwortet gerade nicht. Versuch es gleich noch einmal.";
 const reach = (url, opts) => rawFetch(url, opts).catch((e) => { throw e.name === "AbortError" ? e : new Error(noAnswer); });
+// Largest upload in MB, as UPLOAD_LIMIT in web.rs. Said here, because the server in front of Layra often
+// cuts the connection before the answer arrives.
+const UPLOAD_MB = 256;
+const refused = (status, error) => new Response(JSON.stringify({ error }), { status, headers: { "Content-Type": "application/json" } });
 const send = async (url, opts) => {
+  const files = opts && opts.body instanceof FormData ? [...opts.body.values()].filter((x) => x instanceof File) : null;
+  if (files && files.reduce((a, f) => a + f.size, 0) > (UPLOAD_MB - 1) * 1048576) {
+    return refused(413, files.length > 1 ? `Die Dateien sind zusammen zu groß, es gehen höchstens ${UPLOAD_MB} MB auf einmal` : `${files[0].name} ist zu groß, es gehen höchstens ${UPLOAD_MB} MB`);
+  }
   const r = await reach(url, opts);
+  // not from Layra but from the server in front of it
+  if (files && !r.ok && !(r.headers.get("Content-Type") || "").includes("json")) {
+    return refused(r.status, r.status === 413 ? "Der Webserver vor Layra nimmt so große Dateien nicht an (Fehler 413)" : `Der Upload wurde unterwegs abgebrochen (Fehler ${r.status})`);
+  }
   return r.status === 428 && (await askPassword()) ? reach(url, opts) : r;
 };
 window.fetch = (url, opts) => {
@@ -2328,6 +2340,7 @@ async function estimateBox(box, models) {
     const mine = ++run;
     const rows = await Promise.all(models.map((m) => estimateModel(m.src, pick).then((e) => ({ m, e }), (x) => ({ m, x }))));
     if (mine !== run || !out.isConnected) return;
+    const known = rows.find((x) => x.e);
     out.className = "";
     out.innerHTML = rows.map(({ m, e, x }) => {
       const head = models.length > 1 ? `<div><strong>${esc(m.name)}</strong></div>` : "";
@@ -2335,7 +2348,7 @@ async function estimateBox(box, models) {
       const c = e.calc, r = c.result;
       return `<div style="margin-bottom:8px">${head}<div class="fcalc"><span>Preisvorschlag <strong>${eur(r.price_per_piece)}</strong></span><span>Selbstkosten ${eur(r.cost_per_piece)}</span><span>${grams(r.filament_grams / c.quantity)}</span><span>${dur(c.hours * 3600)}${c.quantity > 1 ? ` für ${c.quantity} Stück` : ""}</span><span class="small muted">${c.size_mm.map((s) => num(s, 0)).join(" × ")} mm</span></div>
         ${e.fits ? "" : `<div class="small" style="color:var(--warn, #b45309)">Das Modell ist größer als dein Druckraum.</div>`}</div>`;
-    }).join("") + `<div class="small muted">Je Stück, geschätzt aus dem 3D-Modell mit ${num((rows.find((x) => x.e) || { e: { calc: { labor_minutes: 0 } } }).e.calc.labor_minutes, 0)} min Arbeit je Druck, eBay-Gebühren und deiner Marge. Genau wird es mit der Druckdatei oder nach dem ersten Druck.</div>`;
+    }).join("") + (known ? `<div class="small muted">Je Stück, geschätzt aus dem 3D-Modell mit ${num(known.e.calc.labor_minutes, 0)} min Arbeit je Druck, eBay-Gebühren und deiner Marge. Genau wird es mit der Druckdatei oder nach dem ersten Druck.</div>` : "");
   };
   S("[data-em]").onchange = (e) => { pick.material = estPick.material = e.target.value; calc(); };
   S("[data-eq]").onchange = (e) => { pick.quality = estPick.quality = e.target.value; calc(); };
@@ -2362,7 +2375,7 @@ async function uploadModels(files, extra = {}) {
   for (const f of files) fd.append("file", f, f.name);
   const r = await fetch("/api/models", { method: "POST", body: fd });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) { toast(j.error || "Upload fehlgeschlagen", true); throw new Error(j.error); }
+  if (!r.ok) throw new Error(j.error || "Upload fehlgeschlagen");
   if (j.no_preview && j.no_preview.length) toast(`Gespeichert, aber ohne Vorschau: ${j.no_preview.join(", ")}`, true);
   else toast(j.ids.length === 1 ? "Modell gespeichert" : `${j.ids.length} Modelle gespeichert`);
   return j.ids;
@@ -5338,7 +5351,7 @@ function textEditor(box, field, title) {
         try {
           const fd = new FormData(); fd.append("image", await tedShrink(x), "bild.jpg");
           const r = await fetch("/api/text-images", { method: "POST", body: fd }), j = await r.json().catch(() => ({}));
-          if (!r.ok) throw new Error(j.error);
+          if (!r.ok) throw new Error(j.error || "Upload fehlgeschlagen");
           its().forEach((im) => { im.dataset.id = j.id; im.src = `/api/text-images/${j.id}`; im.classList.remove("wait"); });
         } catch (err) { ok = false; its().forEach((im) => im.remove()); toast(`${x.name || "Bild"}: ${err.message || "ließ sich nicht hochladen"}`, true); }
       }
