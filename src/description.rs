@@ -32,6 +32,10 @@ CREATE TABLE IF NOT EXISTS text_images (
 "#;
 
 pub const DEFAULT_COLOR: &str = "#ea7a45";
+pub const DEFAULT_ABOUT: &str = "Wir sind ein kleines 3D-Druck-Gewerbe aus {ort}. Unsere Artikel drucken wir selbst in der eigenen Werkstatt.\n\nHast du eine Frage zum Artikel oder einen besonderen Wunsch? Schreib uns einfach eine Nachricht über eBay.";
+const ABOUT_TITLE: &str = "Über uns";
+/// Begins what Layra adds below the text, to find it again in what eBay got.
+const ABOUT_START: &str = "<div style=\"margin-top:32px\">";
 /// A picture that no description uses is kept that long: the article may not be saved yet.
 const UNUSED_DAYS: i64 = 2;
 /// Pictures are sent again that long before eBay deletes them.
@@ -147,6 +151,8 @@ pub struct Look {
     pub logo: String,
     /// Stands next to the logo.
     pub name: String,
+    /// Text about the seller below the description, empty for none.
+    pub about: String,
 }
 
 fn color(c: &str) -> &str {
@@ -255,6 +261,19 @@ pub fn framed(look: &Look, inner: &str) -> String {
     )
 }
 
+fn about(text: &str, c: &crate::orders::Company) -> String {
+    // "12345 Ort (Ortsteil)"
+    let place = c.zip_city.split('(').next().unwrap_or_default();
+    let place = place.trim_start_matches(|x: char| x.is_ascii_digit() || x.is_whitespace()).trim();
+    let text = if place.is_empty() { text.replace(" aus {ort}", "") } else { text.to_string() };
+    text.replace("{firma}", c.name.trim()).replace("{ort}", place).trim().to_string()
+}
+
+/// The text about the seller as it is in `sent`, what eBay got, with everything after it.
+pub fn sent_about(sent: &str) -> Option<String> {
+    sent.split_once(ABOUT_START).map(|(_, x)| from_html(x, &|_| None))
+}
+
 /// Whole description of an article with the lines Layra adds at the end. `title` stands in for an
 /// empty text.
 pub fn page(db: &Db, text: &str, title: &str, look: &Look, url: &dyn Fn(i64) -> Option<String>) -> String {
@@ -263,6 +282,10 @@ pub fn page(db: &Db, text: &str, title: &str, look: &Look, url: &dyn Fn(i64) -> 
         d = format!("<p>{}</p>", html(title));
     }
     let c = db.company();
+    let about = about(&look.about, &c);
+    if !about.is_empty() {
+        d += &format!("{ABOUT_START}{}</div>", body(&format!("## {ABOUT_TITLE}\n{about}"), color(&look.color), &|_| None));
+    }
     let small = "margin:0 0 6px;font-size:13px;color:#66666e";
     let mut foot = String::new();
     if c.small_business {
@@ -501,7 +524,7 @@ pub fn ebay_html(db: &Db, s: &EbaySettings, text: &str, title: &str) -> String {
     let logo = if s.look_logo && l.sandbox == s.sandbox && db.logo().is_some() { l.url } else { String::new() };
     let urls = if pictures(text).is_empty() { Vec::new() } else { db.text_image_urls().unwrap_or_default() };
     let url = |id: i64| urls.iter().find(|x| x.0 == id && !x.1.is_empty()).map(|x| x.1.clone());
-    page(db, text, title, &Look { color: s.look_color.clone(), logo, name: db.company().name }, &url)
+    page(db, text, title, &Look { color: s.look_color.clone(), logo, name: db.company().name, about: s.about.clone() }, &url)
 }
 
 /// The logo as eBay takes it: at least 500 pixels, and white where it is transparent, because eBay

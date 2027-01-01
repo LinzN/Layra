@@ -1766,7 +1766,7 @@ async fn pull_group(db: &Db, api: &Api, e: &mut EbayProduct) -> DbResult<Pulled>
         }
         if let Some(h) = g.get("description").and_then(Value::as_str) {
             if pushed.get("description").and_then(Value::as_str).is_some_and(|was| crate::description::differs(was, h)) {
-                description = strip_footer(db, &crate::description::from_html(h, &crate::description::find(db)));
+                description = own_text(db, pushed["description"].as_str().unwrap_or(""), h);
                 pushed["description"] = json!(h);
                 r.changed = true;
             }
@@ -1980,7 +1980,7 @@ async fn pull_changes(db: &Db, api: &Api, e: &mut EbayProduct) -> DbResult<Pulle
         if let Some(h) = html {
             if pushed.get("description").and_then(Value::as_str).is_some_and(|was| crate::description::differs(was, h)) {
                 tracing::info!("eBay: Beschreibung von Artikel {} auf eBay geändert", e.product_id);
-                description = strip_footer(db, &crate::description::from_html(h, &crate::description::find(db)));
+                description = own_text(db, pushed["description"].as_str().unwrap_or(""), h);
                 pushed["description"] = json!(h);
                 r.changed = true;
             }
@@ -2006,6 +2006,17 @@ async fn pull_changes(db: &Db, api: &Api, e: &mut EbayProduct) -> DbResult<Pulle
 
     pulled(db, e, &pushed, before)?;
     Ok(r)
+}
+
+/// The text of an article in `h`, which eBay has now, without what Layra added to `was`, which it
+/// sent. The text about the seller may have changed in the settings since.
+fn own_text(db: &Db, was: &str, h: &str) -> String {
+    let text = strip_footer(db, &crate::description::from_html(h, &crate::description::find(db)));
+    let about = crate::description::sent_about(was).map(|a| strip_footer(db, &a)).unwrap_or_default();
+    match text.rfind(&about).filter(|_| !about.is_empty()) {
+        Some(at) => format!("{}\n\n{}", text[..at].trim(), text[at + about.len()..].trim()).trim().to_string(),
+        None => text,
+    }
 }
 
 /// Drops the paragraphs Layra adds to every description (§ 19 note, company name).
@@ -2195,6 +2206,31 @@ mod tests {
         assert_eq!(html_to_text("<div><b>Neu</b></div><ul><li>a</li><li>b</li></ul>"), "**Neu**\n- a\n- b");
         let db = Db::open_memory();
         assert_eq!(strip_footer(&db, "Text\n\nGemäß § 19 UStG wird keine Umsatzsteuer berechnet."), "Text");
+    }
+
+    #[test]
+    fn the_text_about_the_seller_is_not_part_of_the_article() {
+        let db = Db::open_memory();
+        let c = crate::orders::Company { name: "Mirra's PrintLab".into(), zip_city: "12345 Bad Ort (Dorf)".into(), small_business: true, ..db.company() };
+        db.save_company(&c).unwrap();
+        let mut s = db.ebay_settings();
+        let text = "Ein Halter.\n\n## Montage\n1. Bohren\n2. Schrauben";
+        let sent = crate::description::ebay_html(&db, &s, text, "Titel");
+        assert!(sent.contains("Über uns</h3><p") && sent.contains("Gewerbe aus Bad Ort."), "{sent}");
+        // changed on eBay, and the settings have another text by now
+        s.about = "Wir sind {firma}.".into();
+        db.save_ebay_settings(s.clone()).unwrap();
+        assert_eq!(own_text(&db, &sent, &sent.replace("Bohren", "Kleben")), text.replace("Bohren", "Kleben"));
+        assert_eq!(own_text(&db, &sent, &sent.replace("Ein Halter.</p>", "Ein Halter.</p><p>Neu &amp; gut</p>")), text.replace("Halter.", "Halter.\n\nNeu & gut"));
+        // sent before there was such a text, or without one
+        s.about = String::new();
+        let plain = crate::description::ebay_html(&db, &s, text, "Titel");
+        assert!(!plain.contains("Über uns"));
+        assert_eq!(own_text(&db, &plain, &plain), text);
+        // no place in the company data
+        db.save_company(&crate::orders::Company { zip_city: String::new(), ..c }).unwrap();
+        s.about = crate::description::DEFAULT_ABOUT.into();
+        assert!(crate::description::ebay_html(&db, &s, text, "Titel").contains("3D-Druck-Gewerbe. Unsere"));
     }
 
     /// Against a mock eBay that keeps the quantity: purchases, prints, an empty shelf and a change

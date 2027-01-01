@@ -110,6 +110,9 @@ pub struct EbaySettings {
     /// Look of the descriptions: color of headings and lines (#rrggbb), logo on top.
     pub look_color: String,
     pub look_logo: bool,
+    /// "Über uns" below every description of an article, `{firma}` and `{ort}` come from the company
+    /// data. Empty for none.
+    pub about: String,
 }
 
 /// eBay.de fees for business sellers since 1 July 2026, without VAT: 14 % for most categories (Verschiedenes, Bastel- &
@@ -131,6 +134,7 @@ impl Default for EbaySettings {
             marketplace: "EBAY_DE".into(),
             look_color: crate::description::DEFAULT_COLOR.into(),
             look_logo: true,
+            about: crate::description::DEFAULT_ABOUT.into(),
             category_id: String::new(),
             payment_policy: String::new(),
             return_policy: String::new(),
