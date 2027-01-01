@@ -1051,7 +1051,9 @@ mod tests {
         db.start_dryer_run_at(id, &RunInput { spool_ids: vec![sp[3]], minutes: Some(60), started: Some(iso(t0 - 7200.0)), ..Default::default() }, unix_now()).unwrap();
         assert!(db.spool(sp[3]).unwrap().unwrap().dry_cost_g > 0.0);
         let s = db.dryer_summary().unwrap();
-        assert!(s.year_kwh >= 0.12 - 1e-9);
+        // on New Year's Day the run may have started last year
+        let this_year = iso(t0 - 7200.0)[..4] == iso(unix_now())[..4];
+        assert!((s.year_kwh - if this_year { 0.12 } else { 0.0 }).abs() < 1e-9, "{}", s.year_kwh);
         db.delete_dryer(id).unwrap();
         assert!(db.dryer_runs(None, 10).unwrap().is_empty());
     }
