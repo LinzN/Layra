@@ -6,7 +6,7 @@
 
 use crate::db::{now, Db, DbResult};
 use crate::many::{Of, IN_LIST};
-use crate::ebay::{aspects_from, html, Api, LOCATION_KEY};
+use crate::ebay::{aspects_from, Api, LOCATION_KEY};
 use crate::orders::Product;
 use crate::sql::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
@@ -533,23 +533,18 @@ fn product(db: &Db, id: i64) -> DbResult<Product> {
     db.product(id)?.ok_or_else(|| "Artikel nicht gefunden".to_string())
 }
 
+/// What the description is made of: the one for eBay, else the details.
+fn source_text<'a>(p: &'a Product, e: &'a EbayProduct) -> &'a str {
+    if e.description.trim().is_empty() { p.description.trim() } else { e.description.trim() }
+}
+
 /// Title, HTML description and item specifics of an article.
 pub fn texts(db: &Db, p: &Product, e: &EbayProduct) -> (String, String, Value) {
     let s = db.ebay_settings();
     let title: String = if e.title.trim().is_empty() { p.name.trim().to_string() } else { e.title.trim().to_string() };
     let title: String = title.chars().take(80).collect();
-    let text = if e.description.trim().is_empty() { p.description.trim() } else { e.description.trim() };
-    let mut d = paragraphs_html(text);
-    if d.is_empty() {
-        d = format!("<p>{}</p>", html(&title));
-    }
-    let c = db.company();
-    if c.small_business {
-        d += "<p>Gemäß § 19 UStG wird keine Umsatzsteuer berechnet.</p>";
-    }
-    if !c.name.is_empty() {
-        d += &format!("<p>{}</p>", html(&c.name));
-    }
+    let text = source_text(p, e);
+    let d = crate::description::ebay_html(db, &s, text, &title);
     let mut aspects = aspects_from(&s.aspects);
     if let (Some(a), Value::Object(extra)) = (aspects.as_object_mut(), aspects_from(&e.aspects)) {
         a.extend(extra);
@@ -597,43 +592,6 @@ pub async fn category_check(db: &Db) -> DbResult<Vec<Value>> {
         out.push(row);
     }
     Ok(out)
-}
-
-/// Description text → HTML: blank line = new paragraph, "## " = heading, "- " = list item.
-pub fn paragraphs_html(text: &str) -> String {
-    let mut d = String::new();
-    for para in text.replace('\r', "").split("\n\n").filter(|x| !x.trim().is_empty()) {
-        let mut lines: Vec<String> = Vec::new();
-        let mut items: Vec<String> = Vec::new();
-        let flush_p = |d: &mut String, lines: &mut Vec<String>| {
-            if !lines.is_empty() {
-                *d += &format!("<p>{}</p>", lines.join("<br>"));
-                lines.clear();
-            }
-        };
-        let flush_ul = |d: &mut String, items: &mut Vec<String>| {
-            if !items.is_empty() {
-                *d += &format!("<ul>{}</ul>", items.iter().map(|i| format!("<li>{i}</li>")).collect::<String>());
-                items.clear();
-            }
-        };
-        for line in para.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            if let Some(h) = line.strip_prefix("## ") {
-                flush_p(&mut d, &mut lines);
-                flush_ul(&mut d, &mut items);
-                d += &format!("<h3>{}</h3>", html(h.trim()));
-            } else if let Some(i) = line.strip_prefix("- ").or_else(|| line.strip_prefix("• ")) {
-                flush_p(&mut d, &mut lines);
-                items.push(html(i.trim()));
-            } else {
-                flush_ul(&mut d, &mut items);
-                lines.push(html(line));
-            }
-        }
-        flush_p(&mut d, &mut lines);
-        flush_ul(&mut d, &mut items);
-    }
-    d
 }
 
 /// Pointer to the quantity in what was last sent to eBay.
@@ -864,6 +822,7 @@ async fn sync_inner(db: &Db, product_id: i64, e: &mut EbayProduct) -> DbResult<(
         images.push(api.upload_image("logo.png", "image/png", logo).await?);
     }
 
+    crate::description::upload(db, &api, source_text(&p, e)).await?;
     let (title, description, mut aspects) = texts(db, &p, e);
     let category = if e.category_id.trim().is_empty() { s.category_id.trim() } else { e.category_id.trim() }.to_string();
     // what the category asks for; if eBay does not tell, its own check has to do
@@ -1651,8 +1610,8 @@ async fn pull_group(db: &Db, api: &Api, e: &mut EbayProduct) -> DbResult<Pulled>
             }
         }
         if let Some(h) = g.get("description").and_then(Value::as_str) {
-            if pushed.get("description").and_then(Value::as_str).is_some_and(|was| was != h) {
-                description = strip_footer(db, &html_to_text(h));
+            if pushed.get("description").and_then(Value::as_str).is_some_and(|was| crate::description::differs(was, h)) {
+                description = strip_footer(db, &crate::description::from_html(h, &crate::description::find(db)));
                 pushed["description"] = json!(h);
                 r.changed = true;
             }
@@ -1700,27 +1659,6 @@ fn pulled(db: &Db, e: &mut EbayProduct, pushed: &Value, before: (Value, i64, Str
     Ok(())
 }
 
-/// eBay HTML description → plain text as Layra keeps it (blank line = new paragraph).
-fn html_to_text(h: &str) -> String {
-    let mut t = h.replace("\r", "");
-    for (a, b) in [("<br>", "\n"), ("<br/>", "\n"), ("<br />", "\n"), ("</p>", "\n\n"), ("</div>", "\n"), ("<li>", "- "), ("</li>", "\n"), ("</ul>", "\n"), ("<h3>", "\n\n## "), ("</h3>", "\n")] {
-        t = t.replace(a, b).replace(&a.to_uppercase(), b);
-    }
-    let mut out = String::new();
-    let mut tag = false;
-    for ch in t.chars() {
-        match ch {
-            '<' => tag = true,
-            '>' if tag => tag = false,
-            _ if !tag => out.push(ch),
-            _ => {}
-        }
-    }
-    let out = out.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&nbsp;", " ");
-    let lines: Vec<&str> = out.lines().map(str::trim).collect();
-    lines.join("\n").split("\n\n").map(str::trim).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n")
-}
-
 /// Keeps Layra and eBay in step: pushes articles whose last update failed again or that have new
 /// stock, then reads every listing back. Price, title, text, pictures and quantity are taken over
 /// when they were changed on eBay since Layra last sent them.
@@ -1745,6 +1683,8 @@ pub async fn refresh_all(db: &Db) -> DbResult<usize> {
     for e in db.ebay_products()? {
         // a change in Layra that did not reach eBay (eBay down, token expired …), or sold out so far
         let due = !e.error.is_empty() || waiting.contains_key(&e.product_id) || (matches!(e.status.as_str(), "" | "ausverkauft") && has_pieces(&e));
+        // pictures of the description that eBay is about to delete
+        let due = due || (matches!(e.status.as_str(), "aktiv" | "entwurf") && crate::description::due(db, db.pushed(e.product_id)["description"].as_str().unwrap_or(""))?);
         // not wanted any more, but it could not be ended
         let over = !e.enabled && matches!(e.status.as_str(), "aktiv" | "entwurf");
         if over || (e.enabled && due) {
@@ -1882,9 +1822,9 @@ async fn pull_changes(db: &Db, api: &Api, e: &mut EbayProduct) -> DbResult<Pulle
         }
         let html = v.get("listingDescription").and_then(Value::as_str).or(item.pointer("/product/description").and_then(Value::as_str));
         if let Some(h) = html {
-            if pushed.get("description").and_then(Value::as_str).is_some_and(|was| was != h) {
+            if pushed.get("description").and_then(Value::as_str).is_some_and(|was| crate::description::differs(was, h)) {
                 tracing::info!("eBay: Beschreibung von Artikel {} auf eBay geändert", e.product_id);
-                description = strip_footer(db, &html_to_text(h));
+                description = strip_footer(db, &crate::description::from_html(h, &crate::description::find(db)));
                 pushed["description"] = json!(h);
                 r.changed = true;
             }
@@ -1953,14 +1893,6 @@ mod tests {
     use crate::orders::ProductInput;
 
     #[test]
-    fn headings_and_lists() {
-        let t = "Ein Halter für <Kabel>.\nZweite Zeile\n\n## Eckdaten\n- Material: PLA\n- Farbe: Schwarz\n\n## Hinweise\nIm 3D-Druck gefertigt.";
-        let h = paragraphs_html(t);
-        assert_eq!(h, "<p>Ein Halter für &lt;Kabel&gt;.<br>Zweite Zeile</p><h3>Eckdaten</h3><ul><li>Material: PLA</li><li>Farbe: Schwarz</li></ul><h3>Hinweise</h3><p>Im 3D-Druck gefertigt.</p>");
-        assert_eq!(html_to_text(&h), t);
-    }
-
-    #[test]
     fn product_texts_and_images() {
         let db = Db::open_memory();
         let id = db.create_product(&ProductInput { name: "Schlüsselanhänger".into(), description: "PLA\nWunschname".into(), price: 4.5, ..Default::default() }).unwrap();
@@ -1968,7 +1900,7 @@ mod tests {
         let e = db.ebay_product(id).unwrap().unwrap();
         let (title, desc, aspects) = texts(&db, &product(&db, id).unwrap(), &e);
         assert_eq!(title, "Schlüsselanhänger");
-        assert!(desc.starts_with("<p>PLA<br>Wunschname</p>"));
+        assert!(desc.contains(">PLA<br>Wunschname</p>"));
         assert_eq!(aspects["Marke"], json!(["Markenlos"]));
         assert_eq!(aspects["Farbe"], json!(["Rot"]));
         assert!(db.set_ebay_product(id, &EbayProductInput { quantity: Some(-1), ..Default::default() }).is_err());
@@ -2102,8 +2034,9 @@ mod tests {
 
     #[test]
     fn ebay_html_back_to_text() {
-        assert_eq!(html_to_text("<p>PLA<br>Wunschname</p><p>Gr&ouml;&szlig;e &amp; Farbe</p>"), "PLA\nWunschname\n\nGr&ouml;&szlig;e & Farbe");
-        assert_eq!(html_to_text("<div><b>Neu</b></div><ul><li>a</li><li>b</li></ul>"), "Neu\n- a\n- b");
+        let html_to_text = |h| crate::description::from_html(h, &|_| None);
+        assert_eq!(html_to_text("<p>PLA<br>Wunschname</p><p>Gr&ouml;&szlig;e &amp; Farbe</p>"), "PLA\nWunschname\n\nGröße & Farbe");
+        assert_eq!(html_to_text("<div><b>Neu</b></div><ul><li>a</li><li>b</li></ul>"), "**Neu**\n- a\n- b");
         let db = Db::open_memory();
         assert_eq!(strip_footer(&db, "Text\n\nGemäß § 19 UStG wird keine Umsatzsteuer berechnet."), "Text");
     }
@@ -2248,7 +2181,7 @@ mod tests {
         }
         let shop: Arc<Mutex<Shop>> = Arc::default();
         let on_ebay = shop.clone();
-        let app = axum::Router::new().fallback(move |m: Method, u: Uri, _: String| {
+        let app = axum::Router::new().fallback(move |m: Method, u: Uri, _: axum::body::Bytes| {
             let mut s = on_ebay.lock().unwrap();
             let path = u.path().to_string();
             let offer = path.strip_prefix("/sell/inventory/v1/offer/").map(|p| p.split('/').next().unwrap_or_default().to_string()).filter(|p| p.starts_with('O'));
@@ -2394,6 +2327,24 @@ mod tests {
         db.allow_ebay_restart(id, true).unwrap();
         sync(&db, id).await.unwrap();
         assert_eq!((offers(), state(id).0.as_str()), (vec!["O8".into(), "O9".into()], "aktiv"));
+        // pictures in the description go along once. eBay deletes them after a month, also online, so
+        // they are sent again before that, in the same listing
+        let text = db.add_text_image(b"\x89PNG\r\n\x1a\nx").unwrap();
+        let guide = EbayProductInput { enabled: true, quantity: Some(2), description: format!("1. Los\n  ![](bild:{text})"), ..Default::default() };
+        db.set_ebay_product(id, &guide).unwrap();
+        let (before, listing) = (count(), state(id).2);
+        sync(&db, id).await.unwrap();
+        sync(&db, id).await.unwrap();
+        let sent = || db.pushed(id)["description"].as_str().unwrap().to_string();
+        let first = format!("https://i.ebayimg.com/{}", before.2 + 1);
+        assert!(count().2 == before.2 + 1 && sent().contains(&first), "{}", sent());
+        refresh_all(&db).await.unwrap();
+        assert!(sent().contains(&first));
+        db.c().execute("UPDATE text_images SET eps_until = ?1", params![day(2)]).unwrap();
+        refresh_all(&db).await.unwrap();
+        refresh_all(&db).await.unwrap();
+        assert!(!sent().contains(&first) && sent().contains("<img"));
+        assert_eq!((count(), state(id).2), ((before.0, before.1, before.2 + 2), listing));
         std::env::remove_var("LAYRA_EBAY_API");
     }
 

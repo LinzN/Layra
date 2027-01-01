@@ -78,7 +78,7 @@ pub const AREAS: &[Area] = &[
         on: true,
         main: "products",
         tables: &[
-            "stock_move_jobs", "stock_moves", "product_packaging", "piece_packaging", "product_images", "product_models", "product_variants", "ebay_products", "etsy_products", "products",
+            "stock_move_jobs", "stock_moves", "product_packaging", "piece_packaging", "product_images", "text_images", "product_models", "product_variants", "ebay_products", "etsy_products", "products",
         ],
     },
     Area { key: "models", label: "Modell-Bibliothek", hint: "gespeicherte STL- und 3MF-Dateien", on: true, main: "models", tables: &["models"] },

@@ -107,6 +107,9 @@ pub struct EbaySettings {
     /// Every sale runs through eBay: estimate the fee for every order, also before it is listed
     /// (Niklas, 2026-12-25). Off: only eBay orders and running custom listings.
     pub fee_all_orders: bool,
+    /// Look of the descriptions: color of headings and lines (#rrggbb), logo on top.
+    pub look_color: String,
+    pub look_logo: bool,
 }
 
 /// eBay.de fees for business sellers since 1 July 2026, without VAT: 14 % for most categories (Verschiedenes, Bastel- &
@@ -126,6 +129,8 @@ impl Default for EbaySettings {
             refresh_token: String::new(),
             refresh_expires: String::new(),
             marketplace: "EBAY_DE".into(),
+            look_color: crate::description::DEFAULT_COLOR.into(),
+            look_logo: true,
             category_id: String::new(),
             payment_policy: String::new(),
             return_policy: String::new(),
@@ -1099,6 +1104,8 @@ async fn publish(db: &Db, s: &EbaySettings, o: &Order, l: &mut Listing, title: &
     crate::taxonomy::complete(&wanted, &mut aspects, &facts, &[]);
     let missing = crate::taxonomy::missing(&wanted, &aspects, &[]);
     let ean = crate::taxonomy::take_ean(&mut aspects);
+    // without the logo: eBay deletes pictures that are only in the description after a month
+    let description = &crate::description::framed(&Default::default(), description);
     let product = item_product(title, description, aspects, &images, &ean);
     api.send(
         reqwest::Method::PUT,

@@ -14,6 +14,7 @@ mod colors;
 mod config;
 mod customer_mails;
 mod db;
+mod description;
 mod discounts;
 mod dryers;
 mod ebay;

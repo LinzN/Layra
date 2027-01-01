@@ -58,6 +58,9 @@ pub async fn run(db: Arc<Db>) {
         if let Err(e) = crate::ebay_deletion::clean_up(&db, Utc::now()) {
             tracing::warn!("Daten gelöschter eBay-Konten: {e}");
         }
+        if let Err(e) = crate::description::clean_up(&db, Utc::now()) {
+            tracing::warn!("Alte Bilder aus Beschreibungen: {e}");
+        }
         tokio::time::sleep(std::time::Duration::from_secs(24 * 3600)).await;
     }
 }

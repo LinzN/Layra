@@ -729,6 +729,7 @@ impl Db {
         conn.execute_batch(crate::filament_types::SCHEMA).map_err(err)?;
         conn.execute_batch(crate::ebay::SCHEMA).map_err(err)?;
         conn.execute_batch(crate::ebay_products::SCHEMA).map_err(err)?;
+        conn.execute_batch(crate::description::SCHEMA).map_err(err)?;
         conn.execute_batch(crate::ebay_orders::SCHEMA).map_err(err)?;
         conn.execute_batch(crate::auth::SCHEMA).map_err(err)?;
         conn.execute_batch(crate::two_factor::SCHEMA).map_err(err)?;

@@ -76,7 +76,7 @@ Regeln:
 /// Fixed part after the editable prompt: what Layra expects back.
 const FORMAT: &str = "Antwortformat (immer einhalten):
 - titel: eBay-Titel, höchstens 80 Zeichen.
-- beschreibung: reiner Text ohne HTML und ohne Markdown außer diesen Zeichen: Eine Zeile „## Überschrift“ ist eine Zwischenüberschrift, Zeilen mit „- “ am Anfang sind Listenpunkte, eine Leerzeile beginnt einen neuen Absatz.
+- beschreibung: reiner Text ohne HTML und ohne Markdown außer diesen Zeichen: Eine Zeile „## Überschrift“ ist eine Zwischenüberschrift, Zeilen mit „- “ am Anfang sind Listenpunkte, Zeilen mit „1. “, „2. “ am Anfang sind Schritte einer Anleitung, eine Zeile mit „> “ am Anfang ist ein hervorgehobener Hinweis, eine Leerzeile beginnt einen neuen Absatz. Hat die bisherige Beschreibung eine Anleitung, übernimm ihre Schritte vollständig. Zeilen wie „  ![](bild:123)“ sind Bilder: Übernimm jede davon unverändert und lass sie bei dem Schritt oder Absatz, zu dem sie gehört. Denk dir keine aus.
 - details: eine kurze Zeile (höchstens 60 Zeichen) für die Artikelliste, z. B. Material und Farbe.
 - merkmale: eBay-Artikelmerkmale, eins pro Zeile als „Name: Wert“ (z. B. Material: PLA, Farbe: Schwarz, Herstellungsverfahren: 3D-Druck). Nur sichere Angaben, keine Marke.";
 

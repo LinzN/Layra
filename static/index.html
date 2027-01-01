@@ -234,6 +234,19 @@ header.slim .logo .sub, header.slim .sysbtn .t, header.slim .sysbtn .minis { dis
 .md { min-width: 0; overflow-wrap: break-word; }
 .md table { display: block; overflow-x: auto; max-width: 100%; }
 .md pre { max-width: 100%; }
+.ted { border: 1px solid var(--line); border-radius: var(--radius-ctl); background: #fff; }
+.ted:focus-within { border-color: var(--accent); }
+.ted-bar { display: flex; flex-wrap: wrap; gap: 2px; align-items: center; padding: 5px 6px; border-bottom: 1px solid var(--line); background: var(--panel2); border-radius: var(--radius-ctl) var(--radius-ctl) 0 0; position: sticky; top: 0; z-index: 2; }
+.ted-bar button { padding: 4px 7px; font-size: 13px; color: var(--text); } .ted-bar button.active { color: var(--accent); background: var(--accent-soft); border-color: transparent; }
+.ted-bar i { width: 1px; height: 18px; background: var(--line); margin: 0 4px; }
+.ted-in { min-height: 180px; max-height: 60vh; overflow-y: auto; padding: 14px 16px; outline: 0; line-height: 1.55; font-weight: 400; font-size: 15px; color: var(--text); overflow-wrap: anywhere; }
+.ted-in > :first-child { margin-top: 0; } .ted-in p { margin: 0 0 10px; } .ted-in h3 { font-size: 17px; margin: 18px 0 8px; }
+.ted-in ul, .ted-in ol { margin: 0 0 12px; padding-left: 26px; } .ted-in li { margin: 0 0 6px; } .ted-in ol > li::marker { font-weight: 700; color: var(--accent); }
+.ted-in blockquote { margin: 0 0 12px; padding: 8px 14px; border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 0 6px 6px 0; }
+.ted-in img { display: block; width: 320px; max-width: 100%; margin: 6px 0; border-radius: 8px; cursor: pointer; } .ted-in img.small { display: inline-block; width: 150px; max-width: 46%; margin-right: 6px; vertical-align: top; }
+.ted-in img.sel { outline: 3px solid var(--accent); outline-offset: 2px; } .ted-in img.wait { opacity: .45; }
+.ted-in.none::before { content: attr(data-hint); color: var(--muted); float: left; height: 0; pointer-events: none; }
+.ted iframe { display: block; width: 100%; height: 60vh; border: 0; margin: 0 auto; background: #fff; border-radius: 0 0 var(--radius-ctl) var(--radius-ctl); } .ted iframe.phone { width: 375px; max-width: 100%; border-left: 1px solid var(--line); border-right: 1px solid var(--line); }
 .pimg { position: relative; display: inline-flex; flex-direction: column; align-items: center; gap: 4px; }
 .pimg img { width: 96px; height: 96px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); background: var(--panel2); }
 .pimg.wait img { opacity: .45; }
@@ -4366,12 +4379,14 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
           <input name="aihint" placeholder="Wünsche (optional), z. B. kürzer, für Modellbauer" style="flex:1;min-width:180px"><button type="button" class="ghost" id="aiundo" style="display:none">Rückgängig</button></div>
         <div class="fcol wide" id="ebcat"></div>
         <label class="f wide"><span>eBay-Titel <span id="etcount"></span></span><input name="et" maxlength="80" value="${esc(e.title)}" placeholder="leer = Name (max. 80 Zeichen)"></label>
-        <label class="f wide">eBay-Beschreibung<textarea name="ed" rows="4" placeholder="leer = Details. Leerzeile = neuer Absatz, „## “ = Zwischenüberschrift, „- “ = Liste">${esc(e.description)}</textarea></label>
+        <div class="f fcol wide"><span>eBay-Beschreibung</span><textarea name="ed" hidden>${esc(e.description)}</textarea><div class="ted" id="edbox"></div>
+          <span class="small muted">Ein Bild kommt dorthin, wo der Cursor steht. Klick es an, um es kleiner zu machen oder zu entfernen. Logo, Farben und die Hinweise am Ende setzt Layra selbst dazu.</span></div>
         <div class="wide" id="ebspecs"></div>
         <div class="f wide" data-perm><label class="small"><input type="checkbox" name="eod" ${e.on_demand ? "checked" : ""}> Auch ohne Vorrat anbieten und nach dem Kauf drucken, immer mindestens <input type="number" name="eodn" min="1" max="50" step="1" value="${e.on_demand || 1}" style="width:64px;padding:3px 8px"> Stück</label>
           <div class="small muted" id="eodhint"></div></div>
         ${e.status ? `<div class="wide small">${ebayBadge(e)} ${e.url ? `<a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(e.url)}</a>` : ""}${e.sold ? ` · ${e.sold} verkauft` : ""}${e.error ? `<div style="color:var(--bad)">${esc(e.error)}</div>` : ""}</div>` : ""}
       </div>` : "";
+  let descr = null; // editor of the eBay description
   let created = null; // id of a new article after the first try to save it
   const p = dialog(pr ? "Artikel bearbeiten" : total > 1 ? `Neuer Artikel (${total - later.length} von ${total})` : "Neuer Artikel", `<div class="form">
       <div class="wide">${dropZone("pdrop", pr ? "Fotos, 3D-Modell oder neue Druckdatei ablegen" : "Druckdatei, 3D-Modell und Fotos ablegen", pr ? "Layra ordnet sie selbst zu" : "Alles auf einmal: Layra füllt Name, Druckzeit, Filament, Kosten und Preis aus", ".gcode,.gco,.3mf,.stl,.obj,.amf,image/jpeg,image/png,image/webp", true)}</div>
@@ -4412,6 +4427,7 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
       ${etsyBox}
     </div>`, [{ label: "Abbrechen" }, { label: "Speichern", cls: "primary", submit: true, value: true, action: async () => {
       const f = $("#dlgForm").elements;
+      if (descr && !(await descr.done())) { descr = Object.assign(descr, { done: async () => true }); return false; } // a picture of the description is missing, the message says which
       if (pr && imgs.some((im) => !im.id) && !(await uploads)) return false; // a picture did not arrive, the message says which
       readVars();
       // Stock that nobody touched is not sent: a sale or a print may have changed it since the dialog opened.
@@ -4973,6 +4989,7 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
       }));
     } catch { return []; }
   };
+  if (f.elements.ed) descr = textEditor($("#edbox"), f.elements.ed, () => f.elements.et.value || f.elements.n.value);
   // The AI fills the fields from the current form, saving stays with the user
   const aiReq = async () => { const x = f.elements; return { product_id: pr ? pr.id : null, name: x.n.value, details: x.d.value, title: x.et ? x.et.value : "", description: x.ed ? x.ed.value : "", aspects: specs ? specs.text() : "", hint: x.aihint ? x.aihint.value : "", category_id: cat ? cat.own() : "", varies: varies(), pictures: await newPictures() }; };
   $("#aidet").onclick = async () => { const g = await api("/ai/generate", { method: "POST", body: await aiReq() }); if (g.details) f.elements.d.value = g.details; toast("Details erstellt, prüfen und speichern"); };
@@ -4980,15 +4997,18 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
     const x = f.elements, g = await api("/ai/generate", { method: "POST", body: { ...(await aiReq()), find_category: true } });
     const texts = ["et", "ed", "d"].map((k) => [k, x[k].value]), before = [cat.state(), specs.state()], u = $("#aiundo");
     if (g.title) x.et.value = g.title;
-    if (g.description) x.ed.value = g.description;
+    if (g.description) {
+      // no picture gets lost
+      const lost = x.ed.value.split("\n").map((l) => l.trim()).filter((l) => TED_PIC.test(l) && !g.description.includes(l));
+      x.ed.value = [g.description.trim(), lost.join("\n")].filter((y) => y).join("\n\n"); descr.load();
+    }
     if (g.details && !x.d.value.trim()) x.d.value = g.details;
-    x.ed.rows = Math.min(18, Math.max(6, x.ed.value.split("\n").length + 1));
     if (g.category) cat.set(g.category, "ki");
     await ebayFacts(false);
     specs.merge(g.aspects); titleCount();
     u.style.display = "";
     u.onclick = async () => {
-      texts.forEach(([k, val]) => (x[k].value = val));
+      texts.forEach(([k, val]) => (x[k].value = val)); descr.load();
       cat.set(...before[0]); await ebayFacts(false); specs.restore(before[1]);
       u.style.display = "none"; titleCount(); toast("Wieder wie vorher");
     };
@@ -5081,6 +5101,214 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
   if (!later.length) return;
   if (saved) return productDialog(null, null, ebayOn, etsyOn, later[0], later.slice(1), total);
   toast(later.length === 1 ? "Ein weiterer Artikel wurde nicht angelegt." : `${later.length} weitere Artikel wurden nicht angelegt.`, true);
+}
+
+// ---------- editor for descriptions ----------
+// The text is kept with a few marks, see src/description.rs. The editor shows it formatted.
+const TED_PIC = /^!\[[^\]]*\]\(bild:(\d+)( klein)?\)$/;
+function tedHtml(text) {
+  const inline = (t) => { const p = esc(t).split("**"); return p.length % 2 ? p.map((x, i) => (i % 2 ? `<b>${x}</b>` : x)).join("") : esc(t); };
+  const out = []; // [tag, [lines of html]], for lists the lines are items
+  let gap = true;
+  for (const raw of (text || "").replace(/\r/g, "").split("\n")) {
+    const t = raw.trim(), last = out[out.length - 1], is = (...k) => last && k.includes(last[0]);
+    if (!t) { gap = true; continue; }
+    const near = !gap, more = /^( {2}|\t)/.test(raw), pic = t.match(TED_PIC), step = t.match(/^(\d{1,2})\. (.*)$/); gap = false;
+    const add = (kind, x, join) => { if (join) last[1].push(x); else out.push([kind, [x]]); };
+    const item = (x, br) => { last[1][last[1].length - 1] += (br ? "<br>" : "") + x; };
+    if (pic) {
+      const im = `<img src="/api/text-images/${pic[1]}" data-id="${pic[1]}" class="${pic[2] ? "small" : ""}" alt="Bild">`;
+      if (is("ul", "ol") && (near || more)) item(im); else if (is("p") && near) item(im); else add("p", im);
+    } else if (t.startsWith("## ")) out.push(["h3", [esc(t.slice(3).replaceAll("**", ""))]]);
+    else if (/^[-•] /.test(t)) add("ul", inline(t.slice(2)), is("ul") && near);
+    else if (t[0] === ">") add("blockquote", inline(t.slice(1).trim()), is("blockquote") && near);
+    else if (step && is("ol")) last[1].push(inline(step[2]));
+    else if (step && +step[1] === 1) add("ol", inline(step[2]));
+    else if (is("ul", "ol") && near && more) item(inline(t), !last[1][last[1].length - 1].endsWith(">"));
+    else if (is("p") && near) { if (last[1][last[1].length - 1].endsWith('alt="Bild">')) item(inline(t)); else last[1].push(inline(t)); } else add("p", inline(t));
+  }
+  return out.map(([k, l]) => (k === "ul" || k === "ol" ? `<${k}>${l.map((x) => `<li>${x}</li>`).join("")}</${k}>` : `<${k}>${l.join("<br>")}</${k}>`)).join("");
+}
+// What a browser made of the formatted text → text with marks.
+function tedText(root) {
+  const blocks = [], BLOCK = /^(P|DIV|H[1-6]|UL|OL|LI|BLOCKQUOTE|SECTION|ARTICLE|TABLE|TR)$/;
+  let lines = [""], kind = "p", list = null;
+  const put = (t) => { lines[lines.length - 1] += t; };
+  const clean = () => lines.map((l) => l.replace(/[\u00a0\s]+/g, " ").replace(/\*\*(\s*)\*\*/g, "$1").trim()).filter((l) => l);
+  const flush = () => {
+    const l = clean(); lines = [""];
+    if (!l.length) return;
+    if (list) { list.items.push(l); return; }
+    const texts = l.filter((x) => !TED_PIC.test(x));
+    if (kind === "h3") { if (texts.length) blocks.push("## " + texts.join(" ").replaceAll("**", "")); l.filter((x) => TED_PIC.test(x)).forEach((x) => blocks.push(x)); }
+    else if (kind === "q") { if (texts.length) blocks.push(texts.map((x) => "> " + x).join("\n")); l.filter((x) => TED_PIC.test(x)).forEach((x) => blocks.push(x)); }
+    else blocks.push(l.join("\n"));
+  };
+  const walk = (n, bold) => {
+    if (n.nodeType === 3) { const t = n.data.replace(/\n/g, " "); if (!t) return; const m = t.match(/^(\s*)([\s\S]*?)(\s*)$/); put(bold && m[2] ? `${m[1]}**${m[2]}**${m[3]}` : t); return; }
+    if (n.nodeType !== 1) return;
+    const tag = n.tagName, kids = (b = bold) => n.childNodes.forEach((c) => walk(c, b));
+    if (tag === "BR") { lines.push(""); return; }
+    if (tag === "IMG") { if (n.dataset.id) lines.push(`![](bild:${n.dataset.id}${n.classList.contains("small") ? " klein" : ""})`, ""); return; }
+    if (!BLOCK.test(tag)) { kids(bold || tag === "B" || tag === "STRONG"); return; }
+    if (tag === "UL" || tag === "OL") {
+      flush();
+      if (list) { kids(); return; } // a list in a list becomes one
+      list = { items: [] }; kids(); flush();
+      const mark = (i) => (tag === "OL" ? `${i + 1}. ` : "- "), at = list.items.filter((l) => l.length);
+      list = null;
+      if (at.length) blocks.push(at.map((l, i) => l.map((x, j) => (j ? "  " + x : TED_PIC.test(x) ? `${mark(i)}\u200b\n  ${x}` : mark(i) + x)).join("\n")).join("\n"));
+      return;
+    }
+    // within a list item a paragraph is only a new line
+    if (list && tag !== "LI") { if (clean().length) lines.push(""); kids(); lines.push(""); return; }
+    flush();
+    const was = kind;
+    kind = /^H/.test(tag) ? "h3" : tag === "BLOCKQUOTE" ? "q" : was;
+    kids(); flush(); kind = was;
+  };
+  root.childNodes.forEach((c) => walk(c, false)); flush();
+  return blocks.map((b, i) => (i ? (blocks[i - 1].startsWith("## ") ? "\n" : "\n\n") : "") + b).join("").replace(/\*\*\*\*/g, "");
+}
+// Pictures get a size that eBay takes (at least 500 px) and that loads fast.
+async function tedShrink(file) {
+  const im = await createImageBitmap(file), side = Math.max(im.width, im.height), k = side > 1600 ? 1600 / side : side < 500 ? 500 / side : 1;
+  const c = document.createElement("canvas"); c.width = Math.round(im.width * k); c.height = Math.round(im.height * k);
+  const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.imageSmoothingQuality = "high"; g.drawImage(im, 0, 0, c.width, c.height);
+  return new Promise((done, fail) => c.toBlob((b) => (b ? done(b) : fail(new Error("leer"))), "image/jpeg", 0.88));
+}
+const TED_PARTS = {
+  Montageanleitung: "## Montage\n1. Erster Schritt\n2. Zweiter Schritt\n3. Dritter Schritt",
+  Eckdaten: "## Eckdaten\n- Material: PLA\n- Farbe: Schwarz\n- Maße: 00 × 00 × 00 mm",
+  Lieferumfang: "## Lieferumfang\n- 1x Artikel",
+  "Hinweis": "> Gut zu wissen: …",
+};
+// `box`: empty element, `field`: hidden textarea that holds the text. Returns {load, done}.
+function textEditor(box, field, title) {
+  const B = (cmd, label, tip) => `<button type="button" class="ghost" data-cmd="${cmd}" title="${tip}">${label}</button>`;
+  box.innerHTML = `<div class="ted-bar"><span class="ted-edit" style="display:contents">${B("p", "Text", "Normaler Absatz")}${B("h3", "Überschrift", "Zwischenüberschrift")}${B("bold", "<b>Fett</b>", "Fett (Strg+B)")}<i></i>${B("ul", "• Liste", "Aufzählung. Steht in jeder Zeile „Name: Wert“, wird daraus bei eBay eine Tabelle")}${B("ol", "1. Schritte", "Nummerierte Schritte, z. B. für eine Montageanleitung")}${B("blockquote", "Hinweis", "Farbig hervorgehobener Hinweis")}<i></i>
+      <button type="button" class="ghost" data-pic title="Bild an der Stelle des Cursors einfügen">🖼 Bild</button><input type="file" accept="image/jpeg,image/png,image/webp" multiple hidden>
+      <select aria-label="Baustein einfügen" style="padding:4px 8px;font-size:13px;width:112px"><option value="">+ Baustein</option>${Object.keys(TED_PARTS).map((k) => `<option>${k}</option>`).join("")}</select>
+      <span class="ted-pic" hidden><i></i><button type="button" class="ghost" data-size>Kleiner</button><button type="button" class="ghost danger" data-drop>Bild entfernen</button></span></span>
+      <span class="spacer"></span><button type="button" class="ghost" data-phone hidden>Handy</button><button type="button" class="ghost" data-view>Vorschau</button></div>
+    <div class="ted-in" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Beschreibung" data-hint="Leer lassen = Details von oben. Oder hier schreiben, mit „+ Baustein“ oder der KI anfangen."></div>`;
+  const ed = $(".ted-in", box), file = $("input[type=file]", box), parts = $("select", box), view = $("[data-view]", box), phone = $("[data-phone]", box), picBar = $(".ted-pic", box);
+  const run = (cmd, arg) => document.execCommand(cmd, false, arg);
+  let at = null, sel = null, frame = null, sending = Promise.resolve(true);
+  const empty = () => ed.classList.toggle("none", !ed.textContent.trim() && !$("img, li, h3, blockquote", ed));
+  const save = () => { field.value = tedText(ed); empty(); };
+  const pick = (im) => { if (sel) sel.classList.remove("sel"); sel = im; if (im) im.classList.add("sel"); picBar.hidden = !im; if (im) $("[data-size]", box).textContent = im.classList.contains("small") ? "Größer" : "Kleiner"; };
+  // small pictures stand below the text, not at the end of its line
+  const below = (im) => { const p = im.previousSibling; if (im.classList.contains("small") && p && p.nodeName !== "IMG" && p.nodeName !== "BR") im.before(document.createElement("br")); };
+  const load = () => { pick(null); ed.innerHTML = tedHtml(field.value) || "<p><br></p>"; ed.querySelectorAll("img").forEach(below); at = null; empty(); if (frame) show(); };
+  // the cursor is lost when a menu or the file dialog opens
+  const inside = () => { const s = getSelection(); return s.rangeCount && ed.contains(s.getRangeAt(0).commonAncestorContainer) ? s.getRangeAt(0) : null; };
+  const block = () => { const r = inside(); let n = r && r.startContainer; if (n && n.nodeType === 3) n = n.parentNode; return n && ed.contains(n) ? n.closest("h3, blockquote, li") : null; };
+  const note = () => {
+    if (!box.isConnected) { document.removeEventListener("selectionchange", note); return; }
+    const r = inside(); if (!r) return;
+    at = r.cloneRange();
+    const b = block(), k = b && ed.contains(b) ? (b.tagName === "LI" ? b.parentNode.tagName : b.tagName).toLowerCase() : "";
+    box.querySelectorAll("[data-cmd]").forEach((x) => x.classList.toggle("active", x.dataset.cmd === k || (x.dataset.cmd === "bold" && k !== "h3" && document.queryCommandState("bold"))));
+  };
+  document.addEventListener("selectionchange", note);
+  const back = (to) => {
+    at = to || (inside() ? inside().cloneRange() : at);
+    ed.focus({ preventScroll: true });
+    const s = getSelection(); s.removeAllRanges();
+    if (at && ed.contains(at.startContainer)) s.addRange(at); else { const r = document.createRange(); r.selectNodeContents(ed); r.collapse(false); s.addRange(r); }
+  };
+  const format = (k) => {
+    back(); run("defaultParagraphSeparator", "p"); run("styleWithCSS", false);
+    if (k === "bold") return run("bold");
+    const b = block(), list = b && b.tagName === "LI" ? b.parentNode.tagName.toLowerCase() : "";
+    if (k === "ul" || k === "ol") {
+      if (b && !list) run("formatBlock", "p");
+      return run(k === "ul" ? "insertUnorderedList" : "insertOrderedList");
+    }
+    if (list) run(list === "ul" ? "insertUnorderedList" : "insertOrderedList");
+    // pressed again it is plain text
+    run("formatBlock", b && b.tagName.toLowerCase() === k ? "p" : k);
+  };
+  const insertPics = (files, to) => {
+    const list = files.filter((x) => x.type.startsWith("image/"));
+    if (!list.length) return;
+    back(to); getSelection().collapseToEnd();
+    const keys = list.map((x, i) => [x, `p${Date.now()}-${i}`]);
+    run("insertHTML", keys.map(([x, k]) => `<img src="${URL.createObjectURL(x)}" class="wait" data-key="${k}" alt="Bild">`).join(""));
+    const before = sending;
+    sending = (async () => {
+      let ok = await before;
+      for (const [x, k] of keys) {
+        // found again each time: undo and redo make new elements
+        const its = () => ed.querySelectorAll(`[data-key="${k}"]`);
+        try {
+          const fd = new FormData(); fd.append("image", await tedShrink(x), "bild.jpg");
+          const r = await fetch("/api/text-images", { method: "POST", body: fd }), j = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(j.error);
+          its().forEach((im) => { im.dataset.id = j.id; im.src = `/api/text-images/${j.id}`; im.classList.remove("wait"); });
+        } catch (err) { ok = false; its().forEach((im) => im.remove()); toast(`${x.name || "Bild"}: ${err.message || "ließ sich nicht hochladen"}`, true); }
+      }
+      save(); return ok;
+    })();
+    save();
+  };
+  const show = async () => {
+    const r = await api("/description/preview", { method: "POST", body: { text: field.value.trim() || $("#dlgForm").elements.d.value, title: title() } });
+    if (!frame) { frame = document.createElement("iframe"); frame.title = "Vorschau"; frame.setAttribute("sandbox", "allow-same-origin"); box.append(frame); }
+    frame.srcdoc = `<!DOCTYPE html><html lang="de"><body style="margin:16px">${r.html}</body></html>`;
+    ed.hidden = true; $(".ted-edit", box).style.display = "none"; phone.hidden = false; view.textContent = "Bearbeiten"; view.classList.add("active");
+  };
+  const edit = () => { frame.remove(); frame = null; ed.hidden = false; $(".ted-edit", box).style.display = "contents"; phone.hidden = true; phone.classList.remove("active"); view.textContent = "Vorschau"; view.classList.remove("active"); };
+  // a click on the bar keeps the cursor in the text
+  $(".ted-bar", box).addEventListener("mousedown", (e) => { if (e.target.closest("button")) e.preventDefault(); });
+  $(".ted-bar", box).addEventListener("click", async (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    if (b === view) return frame ? edit() : (await sending, show());
+    if (b === phone) { b.classList.toggle("active", frame.classList.toggle("phone")); return; }
+    if (b.dataset.pic !== undefined) return file.click();
+    if (b.dataset.size !== undefined) { sel.classList.toggle("small"); below(sel); pick(sel); return save(); }
+    if (b.dataset.drop !== undefined) { const im = sel; pick(null); im.remove(); return save(); }
+    format(b.dataset.cmd); save(); note();
+  });
+  file.onchange = () => { const l = [...file.files]; file.value = ""; insertPics(l); };
+  parts.onchange = () => {
+    const k = parts.value; parts.value = ""; if (!k) return;
+    // after the block with the cursor, never in the middle of a sentence
+    let n = at && ed.contains(at.startContainer) ? at.startContainer : ed.lastChild;
+    while (n && n !== ed && n.parentNode !== ed) n = n.parentNode;
+    if (!n || n === ed) n = ed.lastChild;
+    const html = tedHtml(TED_PARTS[k]), blank = n && n.nodeType === 1 && !n.textContent.trim() && !$("img", n);
+    if (n && n.nodeType === 1) n.insertAdjacentHTML("afterend", html + "<p><br></p>"); else ed.insertAdjacentHTML("beforeend", html + "<p><br></p>");
+    const first = blank ? n.nextSibling : n ? n.nextSibling : ed.firstChild;
+    if (blank) n.remove();
+    const r = document.createRange(), to = first && first.nextSibling && first.tagName === "H3" ? $("li", first.nextSibling) : first;
+    if (to) { r.selectNodeContents(to); back(r); to.scrollIntoView({ block: "nearest" }); }
+    save();
+  };
+  ed.addEventListener("input", () => { if (sel && !ed.contains(sel)) pick(null); if (!ed.firstChild) { ed.innerHTML = "<p><br></p>"; } save(); });
+  ed.addEventListener("click", (e) => pick(e.target.tagName === "IMG" ? e.target : null));
+  ed.addEventListener("keydown", (e) => {
+    if (sel && (e.key === "Delete" || e.key === "Backspace")) { e.preventDefault(); const im = sel; pick(null); im.remove(); save(); }
+    else if (sel) pick(null);
+  });
+  // text from other pages comes without its look
+  ed.addEventListener("paste", (e) => {
+    const d = e.clipboardData, pics = [...d.files], text = d.getData("text/plain");
+    e.preventDefault();
+    if (pics.length && !text) return insertPics(pics);
+    run("insertHTML", text.trim().includes("\n") && !(block() && block().tagName === "LI") ? tedHtml(text) : esc(text).replace(/\r?\n/g, "<br>"));
+  });
+  ed.addEventListener("drop", (e) => {
+    const l = [...e.dataTransfer.files]; if (!l.length) return;
+    e.preventDefault(); e.stopPropagation();
+    const p = document.caretPositionFromPoint ? document.caretPositionFromPoint(e.clientX, e.clientY) : null;
+    let r = document.caretRangeFromPoint ? document.caretRangeFromPoint(e.clientX, e.clientY) : null;
+    if (p) { r = document.createRange(); r.setStart(p.offsetNode, p.offset); }
+    insertPics(l, r && ed.contains(r.startContainer) ? r : null);
+  });
+  load();
+  return { load, done: () => sending };
 }
 
 /// First picture of an article, else the preview of its 3D model.
@@ -6426,6 +6654,8 @@ views.settings = async () => {
           <label class="f">Ort<input name="city" value="${esc(eb.city)}"></label>
           <label class="f">Land<input name="country" value="${esc(eb.country)}" maxlength="2" style="text-transform:uppercase"></label>
           <label class="f wide">Titel<input name="title" value="${esc(eb.title)}" maxlength="120" title="{kunde}, {titel} und {nr} werden ersetzt; eBay erlaubt 80 Zeichen"></label>
+          <label class="f">Farbe der Beschreibungen<input type="color" name="look_color" value="${esc(eb.look_color)}" style="padding:3px;height:38px" title="Für Überschriften, Nummern und Linien in den Artikelbeschreibungen"></label>
+          <label class="small wide"><input type="checkbox" name="look_logo" ${eb.look_logo ? "checked" : ""}> Dein Logo über jede Artikelbeschreibung setzen (das aus „Firma & Rechnung“)</label>
           <div class="wide" id="ebsspecs"></div>
           <label class="f wide">Automatisch einstellen<select name="auto">${[["aus", "nie, nur mit dem Knopf im Auftrag"], ["angebot", "beim Senden des Angebots per Mail (Link in der Mail)"], ["anfrage", "sofort bei neuer Shop-Anfrage zum Richtpreis (Link in der Eingangsbestätigung)"]].map(([k, t]) => `<option value="${k}" ${eb.auto === k ? "selected" : ""}>${t}</option>`).join("")}</select></label>
         </div>

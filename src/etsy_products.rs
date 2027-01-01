@@ -171,7 +171,7 @@ pub fn tags(own: &str, general: &str) -> Vec<String> {
 
 /// Description text (with "## " headings and "- " lists, as for eBay) → Etsy's plain text.
 pub fn plain_text(text: &str) -> String {
-    text.replace('\r', "")
+    crate::description::without_pictures(text)
         .lines()
         .map(|l| {
             let t = l.trim_end();
@@ -179,6 +179,8 @@ pub fn plain_text(text: &str) -> String {
                 h.trim().to_string()
             } else if let Some(i) = t.trim_start().strip_prefix("- ") {
                 format!("• {}", i.trim())
+            } else if let Some(n) = t.strip_prefix("> ") {
+                n.trim().to_string()
             } else {
                 t.to_string()
             }
@@ -260,7 +262,8 @@ pub async fn shop_image(db: &Db, product_id: i64, key: &str) -> DbResult<Option<
     if e.status != "aktiv" || e.listing_id.is_empty() {
         return Ok(None);
     }
-    if !wanted_images(db, product_id)?.iter().any(|x| x.0 == key) {
+    let in_text = || product(db, product_id).is_ok_and(|p| in_text(&source_texts(db, &p, &e).1, key));
+    if !wanted_images(db, product_id)?.iter().any(|x| x.0 == key) && !in_text() {
         return Ok(None);
     }
     let data = image_data(db, product_id, key).await?;
@@ -290,9 +293,17 @@ pub(crate) fn wanted_images(db: &Db, product_id: i64) -> DbResult<Vec<(String, S
     Ok(Vec::new())
 }
 
+/// `t{id}` is a picture of the description, the shop takes the key from the text.
+pub(crate) fn in_text(text: &str, key: &str) -> bool {
+    key.strip_prefix('t').and_then(|x| x.parse().ok()).is_some_and(|id| crate::description::pictures(text).contains(&id))
+}
+
 pub(crate) async fn image_data(db: &Db, product_id: i64, key: &str) -> DbResult<Vec<u8>> {
     if let Some(id) = key.strip_prefix('i').and_then(|x| x.parse::<i64>().ok()) {
         return db.product_image(id)?.map(|x| x.1).ok_or_else(|| "Bild nicht gefunden".into());
+    }
+    if let Some(id) = key.strip_prefix('t').and_then(|x| x.parse::<i64>().ok()) {
+        return db.text_image(id)?.ok_or_else(|| "Bild nicht gefunden".into());
     }
     if key.starts_with('m') {
         return db.product_model_preview(product_id)?.map(|x| x.0).ok_or_else(|| "Vorschau nicht gefunden".into());

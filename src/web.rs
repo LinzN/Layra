@@ -173,6 +173,9 @@ pub fn router(state: AppState) -> Router {
         .route("/inventory", get(inventory))
         .route("/products/{id}/ebay", put(put_product_ebay).post(sync_product_ebay))
         .route("/products/{id}/ebay/activate", post(activate_product_ebay))
+        .route("/text-images", post(upload_text_image).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
+        .route("/text-images/{id}", get(get_text_image))
+        .route("/description/preview", post(preview_description))
         .route("/products/{id}/images/order", put(order_product_images))
         .route("/products/{id}/images", post(upload_product_images).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
         .route("/product-images/{id}", get(get_product_image).delete(delete_product_image))
@@ -2778,6 +2781,33 @@ async fn get_product_image(State(st): State<AppState>, Path(id): Path<i64>) -> R
     let ct = crate::ebay::picture_type(&data).unwrap_or("application/octet-stream");
     // another picture gets another number
     Ok(([(header::CONTENT_TYPE, ct), (header::CACHE_CONTROL, "private, max-age=31536000, immutable")], data).into_response())
+}
+
+/// A picture for the description of an article, which refers to it as `![](bild:{id})`.
+async fn upload_text_image(State(st): State<AppState>, mut mp: Multipart) -> ApiResult<Value> {
+    let (_, _, data) = first_file(&mut mp).await?;
+    Ok(Json(json!({ "id": st.db.add_text_image(&data)? })))
+}
+
+async fn get_text_image(State(st): State<AppState>, Path(id): Path<i64>) -> Result<Response, ApiError> {
+    let data = st.db.text_image(id)?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Bild nicht gefunden".into()))?;
+    let ct = crate::ebay::picture_type(&data).unwrap_or("application/octet-stream");
+    Ok(([(header::CONTENT_TYPE, ct), (header::CACHE_CONTROL, "private, max-age=31536000, immutable")], data).into_response())
+}
+
+#[derive(Deserialize)]
+struct DescriptionPreview {
+    text: String,
+    #[serde(default)]
+    title: String,
+}
+
+/// The description as eBay shows it, with pictures and logo from Layra.
+async fn preview_description(State(st): State<AppState>, Json(d): Json<DescriptionPreview>) -> ApiResult<Value> {
+    let s = st.db.ebay_settings();
+    let logo = if s.look_logo && st.db.logo().is_some() { "/api/company/logo".into() } else { String::new() };
+    let look = crate::description::Look { color: s.look_color, logo };
+    Ok(Json(json!({ "html": crate::description::page(&st.db, &d.text, &d.title, &look, &|id| Some(format!("/api/text-images/{id}"))) })))
 }
 
 async fn delete_product_image(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {

@@ -158,7 +158,9 @@ pub fn catalog(db: &Db) -> DbResult<Value> {
 
 /// A picture of an article on request: (data, content type). None if the shop may not show it.
 pub async fn image(db: &Db, product_id: i64, key: &str) -> DbResult<Option<(Vec<u8>, String)>> {
-    if !db.product(product_id)?.is_some_and(|p| p.on_request && !p.archived) || !crate::etsy_products::wanted_images(db, product_id)?.iter().any(|x| x.0 == key) {
+    let Some(p) = db.product(product_id)?.filter(|p| p.on_request && !p.archived) else { return Ok(None) };
+    let text = texts(&p, db.ebay_product(product_id)?.as_ref()).1;
+    if !crate::etsy_products::wanted_images(db, product_id)?.iter().any(|x| x.0 == key) && !crate::etsy_products::in_text(&text, key) {
         return Ok(None);
     }
     let data = crate::etsy_products::image_data(db, product_id, key).await?;
