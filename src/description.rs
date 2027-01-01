@@ -145,6 +145,8 @@ pub struct Look {
     pub color: String,
     /// Address of the logo, empty for none.
     pub logo: String,
+    /// Stands next to the logo.
+    pub name: String,
 }
 
 fn color(c: &str) -> &str {
@@ -238,7 +240,14 @@ pub fn framed(look: &Look, inner: &str) -> String {
     let head = if look.logo.is_empty() {
         String::new()
     } else {
-        format!("<div style=\"text-align:center;margin:0 0 22px;padding:4px 0 16px;border-bottom:3px solid {c}\"><img src=\"{}\" alt=\"{LOGO_ALT}\" style=\"max-width:220px;max-height:110px;width:auto;height:auto\"></div>", html(&look.logo))
+        // the name as in the head of the shop: the last word has the color
+        let name = look.name.trim();
+        let name = match name.rsplit_once(' ') {
+            Some((a, b)) => format!("{} <span style=\"color:{c}\">{}</span>", html(a), html(b)),
+            None => html(name),
+        };
+        let name = if name.is_empty() { name } else { format!("<p style=\"display:inline-block;margin:0;vertical-align:middle;font-size:28px;line-height:1.2;font-weight:bold\">{name}</p>") };
+        format!("<div style=\"text-align:center;margin:0 0 22px;padding:4px 0 16px;border-bottom:3px solid {c}\"><img src=\"{}\" alt=\"{LOGO_ALT}\" style=\"max-width:160px;max-height:84px;width:auto;height:auto;vertical-align:middle;margin:4px 14px\">{name}</div>", html(&look.logo))
     };
     format!(
         "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
@@ -492,7 +501,7 @@ pub fn ebay_html(db: &Db, s: &EbaySettings, text: &str, title: &str) -> String {
     let logo = if s.look_logo && l.sandbox == s.sandbox && db.logo().is_some() { l.url } else { String::new() };
     let urls = if pictures(text).is_empty() { Vec::new() } else { db.text_image_urls().unwrap_or_default() };
     let url = |id: i64| urls.iter().find(|x| x.0 == id && !x.1.is_empty()).map(|x| x.1.clone());
-    page(db, text, title, &Look { color: s.look_color.clone(), logo }, &url)
+    page(db, text, title, &Look { color: s.look_color.clone(), logo, name: db.company().name }, &url)
 }
 
 /// The logo as eBay takes it: at least 500 pixels, and white where it is transparent, because eBay
@@ -625,6 +634,16 @@ mod tests {
         assert!(!body(GUIDE, DEFAULT_COLOR, &|_| None).contains("<img"));
         // what eBay got from older versions
         assert_eq!(back("<p>A<br>B</p><h3>Eckdaten</h3><ul><li>PLA</li><li>Rot</li></ul><p>Ende &amp; aus</p>"), "A\nB\n\n## Eckdaten\n- PLA\n- Rot\n\nEnde & aus");
+    }
+
+    #[test]
+    fn the_name_stands_next_to_the_logo() {
+        let look = |logo: &str| Look { logo: logo.into(), name: "Mirra's <Print> Lab".into(), ..Default::default() };
+        let h = framed(&look("https://i/l"), "<p>Text</p>");
+        assert!(h.contains(&format!("{} <span style=\"color:{DEFAULT_COLOR}\">Lab</span></p>", html("Mirra's <Print>"))), "{h}");
+        // a paragraph of its own, which is dropped like the one at the end
+        assert_eq!(back(&h), "Mirra's <Print> Lab\n\nText");
+        assert!(!framed(&look(""), "").contains("Lab"));
     }
 
     #[test]

@@ -648,7 +648,7 @@ Der Editor steht im Artikel unter **eBay-Beschreibung**. Du schreibst wie in ein
 - **+ Baustein** fügt eine Montageanleitung, Eckdaten, den Lieferumfang oder einen Hinweis zum Ausfüllen ein.
 - **Vorschau** zeigt die Beschreibung so, wie Layra sie an eBay schickt, mit **Handy** in der Breite eines Telefons.
 
-Das Aussehen ist bei allen Artikeln gleich: oben dein Logo, dann der Text, am Ende der Hinweis zu § 19 UStG und dein Firmenname. Steht in jeder Zeile einer Liste „Name: Wert“, zum Beispiel `Material: PETG`, macht Layra daraus eine Tabelle. Farbe und Logo änderst du unter Einstellungen → eBay. Laufende Angebote bekommen das neue Aussehen, wenn du den Artikel das nächste Mal speicherst.
+Das Aussehen ist bei allen Artikeln gleich: oben dein Logo mit dem Firmennamen, dann der Text, am Ende der Hinweis zu § 19 UStG und dein Firmenname. Steht in jeder Zeile einer Liste „Name: Wert“, zum Beispiel `Material: PETG`, macht Layra daraus eine Tabelle. Farbe und Logo änderst du unter Einstellungen → eBay. Laufende Angebote bekommen das neue Aussehen, wenn du den Artikel das nächste Mal speicherst.
 
 Der Shop zeigt dieselbe Beschreibung mit Bildern in seinem eigenen Aussehen. Etsy kennt nur Text, dort fehlen die Bilder.
 
@@ -1380,7 +1380,7 @@ In Layra unter **Einstellungen → eBay**:
 - **Artikelstandort**: PLZ, Ort und Land, von wo du versendest.
 - **Titel**: Vorlage mit `{kunde}` (Vorname und erster Buchstabe des Nachnamens), `{titel}` (Auftragstitel ohne „Anfrage:“) und `{nr}` (Auftragsnummer, z. B. A-20261225-48213). eBay erlaubt 80 Zeichen, Layra kürzt.
 - **Artikelmerkmale**: gelten für alle Angebote, zum Beispiel `Marke: Markenlos`. Für die Pflichtmerkmale der gewählten Kategorie zeigt Layra eigene Felder. Material und Farbe trägt Layra bei Sonderanfertigungen selbst aus dem Auftrag ein. Weitere Merkmale schreibst du eins pro Zeile dazu, mehrere Werte trennst du mit `|`.
-- **Farbe der Beschreibungen** und **Dein Logo über jede Artikelbeschreibung setzen**: das Aussehen der Artikelbeschreibungen bei eBay (siehe Beschreibung gestalten).
+- **Farbe der Beschreibungen** und **Dein Logo mit Firmennamen über jede Artikelbeschreibung setzen**: das Aussehen der Artikelbeschreibungen bei eBay (siehe Beschreibung gestalten).
 - **Herstellerangaben in jedes Angebot schreiben** (Standard an): Die EU-Produktsicherheitsverordnung verlangt, dass im Angebot steht, wer den Artikel herstellt und wie man ihn erreicht. Bei selbst gedruckten Teilen bist das du. Layra nimmt Firmenname, Inhaber, Anschrift und E-Mail aus **Firma & Rechnung** und zeigt unter dem Haken, was im Angebot steht. Fehlt dort etwas, schickt Layra keine Herstellerangaben mit. Laufende Angebote bekommen sie beim nächsten Speichern des Artikels.
 - **Automatisch einstellen**:
   - *nie*: nur mit dem Knopf im Auftrag.

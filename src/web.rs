@@ -2808,7 +2808,7 @@ struct DescriptionPreview {
 async fn preview_description(State(st): State<AppState>, Json(d): Json<DescriptionPreview>) -> ApiResult<Value> {
     let s = st.db.ebay_settings();
     let logo = if s.look_logo && st.db.logo().is_some() { "/api/company/logo".into() } else { String::new() };
-    let look = crate::description::Look { color: s.look_color, logo };
+    let look = crate::description::Look { color: s.look_color, logo, name: st.db.company().name };
     Ok(Json(json!({ "html": crate::description::page(&st.db, &d.text, &d.title, &look, &|id| Some(format!("/api/text-images/{id}"))) })))
 }
 

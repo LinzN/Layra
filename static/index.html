@@ -6747,7 +6747,7 @@ views.settings = async () => {
           <label class="f">Land<input name="country" value="${esc(eb.country)}" maxlength="2" style="text-transform:uppercase"></label>
           <label class="f wide">Titel<input name="title" value="${esc(eb.title)}" maxlength="120" title="{kunde}, {titel} und {nr} werden ersetzt; eBay erlaubt 80 Zeichen"></label>
           <label class="f">Farbe der Beschreibungen<input type="color" name="look_color" value="${esc(eb.look_color)}" style="padding:3px;height:38px" title="Für Überschriften, Nummern und Linien in den Artikelbeschreibungen"></label>
-          <label class="small wide"><input type="checkbox" name="look_logo" ${eb.look_logo ? "checked" : ""}> Dein Logo über jede Artikelbeschreibung setzen (das aus „Firma & Rechnung“)</label>
+          <label class="small wide"><input type="checkbox" name="look_logo" ${eb.look_logo ? "checked" : ""}> Dein Logo mit Firmennamen über jede Artikelbeschreibung setzen (beides aus „Firma & Rechnung“)</label>
           <div class="wide" id="ebsspecs"></div>
           <label class="f wide">Automatisch einstellen<select name="auto">${[["aus", "nie, nur mit dem Knopf im Auftrag"], ["angebot", "beim Senden des Angebots per Mail (Link in der Mail)"], ["anfrage", "sofort bei neuer Shop-Anfrage zum Richtpreis (Link in der Eingangsbestätigung)"]].map(([k, t]) => `<option value="${k}" ${eb.auto === k ? "selected" : ""}>${t}</option>`).join("")}</select></label>
         </div>
