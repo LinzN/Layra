@@ -316,7 +316,7 @@ impl Db {
     /// printed it is the one of its print, also if only this variant is made from another model.
     pub fn order_calcs(&self, order_id: i64) -> DbResult<Vec<(i64, ItemCalc)>> {
         let sql = format!(
-            "SELECT i.id, i.calc, COALESCE(v.calc, p.calc, ''), i.quantity, i.order_id FROM order_items i LEFT JOIN products p ON p.id = i.product_id AND i.to_print = 1
+            "SELECT i.id, i.calc, COALESCE(v.calc, p.calc, ''), i.quantity * i.pieces, i.order_id FROM order_items i LEFT JOIN products p ON p.id = i.product_id AND i.to_print = 1
              LEFT JOIN product_variants v ON v.id = i.variant_id AND v.model_id IS NOT NULL AND i.to_print = 1
              WHERE i.order_id {IN_LIST} AND (i.calc <> '' OR COALESCE(v.calc, p.calc, '') <> '') ORDER BY i.id"
         );
@@ -549,7 +549,7 @@ impl<'a> Facts<'a> {
                 Some((_, c)) => c.prints.max(1),
                 None => {
                     let pieces = i.product_id.map(|p| self.db.product(p)).transpose()?.flatten().map_or(1, |p| p.print_pieces.max(1));
-                    if is_article(i) { (i.quantity / pieces as f64).ceil().max(1.0) as u32 } else { 1 }
+                    if is_article(i) { (i.count() / pieces as f64).ceil().max(1.0) as u32 } else { 1 }
                 }
             };
             out.push((i.id, n as usize));
@@ -799,7 +799,7 @@ impl<'a> Facts<'a> {
             let name = i.description.lines().next().unwrap_or("").to_string();
             let variant = i.variant_id.and_then(|v| self.db.variant(v).ok().flatten()).map(|v| format!(" ({})", v.values.join(", ")));
             let place = i.product_id.and_then(|p| self.db.product(p).ok().flatten()).map(|p| p.location.trim().to_string()).filter(|l| !l.is_empty());
-            let qty = if i.quantity > 1.0 { format!("{} × ", i.quantity) } else { String::new() };
+            let qty = if i.count() > 1.0 { format!("{} × ", i.count()) } else { String::new() };
             format!("{qty}{name}{}{}", variant.unwrap_or_default(), place.map(|p| format!(", Lagerort {p}")).unwrap_or_default())
         });
         Ok(Some(self.step("holen", "Ware aus dem Lager holen", list.collect::<Vec<_>>().join("; "))))
@@ -1438,8 +1438,8 @@ fn from_shelf(f: &Facts) -> Vec<(Ware, i64)> {
     for i in f.shelved() {
         let Some(p) = i.product_id else { continue };
         match list.iter_mut().find(|x| x.0 == (p, i.variant_id)) {
-            Some(x) => x.1 += i.quantity as i64,
-            None => list.push(((p, i.variant_id), i.quantity as i64)),
+            Some(x) => x.1 += i.count() as i64,
+            None => list.push(((p, i.variant_id), i.count() as i64)),
         }
     }
     list
@@ -1519,7 +1519,7 @@ pub fn back_on_stock(db: &Db, order_id: i64) -> DbResult<Vec<i64>> {
         let mut articles = Vec::new();
         for i in f.returnable()? {
             let Some(p) = i.product_id else { continue };
-            db.book_pieces((p, i.variant_id), i.quantity as i64, &Move { order_id: Some(order_id), ..Move::new("retoure") })?;
+            db.book_pieces((p, i.variant_id), i.count() as i64, &Move { order_id: Some(order_id), ..Move::new("retoure") })?;
             if !articles.contains(&p) {
                 articles.push(p);
             }
@@ -1578,7 +1578,7 @@ pub(crate) struct Printed {
 pub(crate) fn printed_for(db: &Db, order_id: i64) -> DbResult<Printed> {
     let o = db.order(order_id)?.ok_or("Auftrag nicht gefunden")?;
     let f = Facts::load(db, &o)?;
-    let needed = f.items.iter().filter(|i| i.to_print).filter_map(|i| Some(((i.product_id?, i.variant_id), i.quantity as i64))).collect();
+    let needed = f.items.iter().filter(|i| i.to_print).filter_map(|i| Some(((i.product_id?, i.variant_id), i.count() as i64))).collect();
     let prints = f.prints().filter(|p| p.status == "finished" && !p.position).cloned().collect();
     Ok(Printed { needed, prints })
 }
@@ -1596,7 +1596,7 @@ pub(crate) fn serve_waiting(db: &Db, product_id: i64, variant_id: Option<i64>) -
             .items
             .iter()
             .filter(|i| i.to_print && i.product_id == Some(product_id) && i.variant_id == variant_id)
-            .map(|i| (i.id, i.quantity as i64))
+            .map(|i| (i.id, i.count() as i64))
             .collect();
         // has its own print, or is not paid yet
         let own = f.prints().any(|p| matches!(p.status.as_str(), "finished" | "running"));
@@ -1842,7 +1842,7 @@ fn article_todo(db: &Db) -> DbResult<Vec<Todo>> {
     let products = db.products()?;
     let kept: Vec<&Product> = products.iter().filter(|p| !p.archived && p.min_stock > 0).collect();
     let ids: Vec<i64> = kept.iter().map(|p| p.id).collect();
-    let stock = db.many(&[(Of::Product, &ids)], || ids.iter().map(|p| Ok((db.variants(*p)?, db.product_calc(*p)?))).collect::<DbResult<Vec<_>>>())?;
+    let stock = db.many(&[(Of::Product, &ids)], || ids.iter().map(|p| Ok((db.singles(*p)?, db.product_calc(*p)?))).collect::<DbResult<Vec<_>>>())?;
     for (p, (variants, calc)) in kept.into_iter().zip(stock) {
         let low: Vec<String> = if variants.is_empty() {
             (p.stock < p.min_stock).then(|| format!("{} auf Lager", p.stock)).into_iter().collect()
@@ -2046,10 +2046,10 @@ fn take_costs(db: &Db, order_id: i64, moved: bool) {
         let costs = if done { real_costs(&f, &items, &calcs)? } else { vec![0.0; items.len()] };
         for ((item, calc), cost) in items.iter().zip(calcs).zip(&costs).filter(|((i, _), _)| i.quantity > 0.0) {
             let per_piece = if *cost > 0.0 {
-                cost / item.quantity + calc.as_ref().map_or(0.0, |c| c.work_per_piece())
+                cost / item.quantity + calc.as_ref().map_or(0.0, |c| c.work_per_piece()) * item.pieces.max(1) as f64
             } else {
                 match calc.as_ref().filter(|c| c.printed.is_some()).and_then(|c| c.result.as_ref()) {
-                    Some(r) => r.cost_per_piece,
+                    Some(r) => r.cost_per_piece * item.pieces.max(1) as f64,
                     None => continue,
                 }
             };

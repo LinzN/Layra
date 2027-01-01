@@ -341,8 +341,9 @@ impl Db {
     /// Remembers how much of the cost of a position is working time, as its article has it now.
     pub fn set_item_labor(&self, item_id: i64, a: crate::article_prints::Ware) -> DbResult<()> {
         let Some(c) = self.ware_calc(a)? else { return Ok(()) };
-        let cost: f64 = self.c().query_row("SELECT cost FROM order_items WHERE id = ?1", params![item_id], |r| r.get(0)).map_err(err)?;
-        self.c().execute("UPDATE order_items SET labor = ?2 WHERE id = ?1", params![item_id, c.labor_in(cost)]).map_err(err)?;
+        let (cost, pieces): (f64, i64) = self.c().query_row("SELECT cost, pieces FROM order_items WHERE id = ?1", params![item_id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
+        let n = pieces.max(1) as f64;
+        self.c().execute("UPDATE order_items SET labor = ?2 WHERE id = ?1", params![item_id, c.labor_in(cost / n) * n]).map_err(err)?;
         Ok(())
     }
 

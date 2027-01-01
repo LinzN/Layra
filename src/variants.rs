@@ -4,6 +4,8 @@
 //! article with variants becomes one listing with a choice (inventory item group): one
 //! inventory item and offer per variant, SKU LAYRA-P{article}-V{variant}. A variant can be another
 //! part: with a model of the library of its own it also has its own print, cost and calculation.
+//! A set ("Rot, 4 Stück") is a variant that is several pieces of another one: the single keeps the
+//! stock, the print and the cost, the set only has its own name, price and picture.
 
 use crate::db::{Db, DbResult};
 use crate::many::{Of, IN_LIST};
@@ -40,11 +42,15 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("product_variants", "model_id", "INTEGER"),
     ("product_variants", "cost", "REAL NOT NULL DEFAULT 0"),
     ("product_variants", "calc", "TEXT NOT NULL DEFAULT ''"),
+    ("product_variants", "base_id", "INTEGER"),
+    ("product_variants", "pieces", "INTEGER NOT NULL DEFAULT 1"),
 ];
 
 /// eBay allows 5 variation names and 250 variants per listing.
 pub const MAX_ATTRS: usize = 5;
 pub const MAX_VARIANTS: usize = 250;
+/// Pieces in a set.
+pub const MAX_PIECES: i64 = 100;
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Variant {
@@ -54,6 +60,7 @@ pub struct Variant {
     pub values: Vec<String>,
     /// 0: the price of the article.
     pub price: f64,
+    /// Of a set: how many the pieces of its single are enough for.
     pub stock: i64,
     /// One of the article's pictures.
     pub image_id: Option<i64>,
@@ -62,10 +69,17 @@ pub struct Variant {
     pub sold: i64,
     /// Model of the library this variant is printed from. None: that of the article.
     pub model_id: Option<i64>,
-    /// Cost of a piece, 0: that of the article. Only with an own model, like `calc`.
+    /// Cost of a single piece, 0: that of the article. Only with an own model, like `calc`.
     pub cost: f64,
     /// Calculation of one print of this variant.
     pub calc: Option<ItemCalc>,
+    /// A set: the variant it is made of.
+    pub base_id: Option<i64>,
+    /// How many of them, 1 without a set.
+    pub pieces: i64,
+    /// Price of the single, 0: that of the article.
+    #[serde(skip)]
+    base_price: f64,
 }
 
 impl Variant {
@@ -74,11 +88,18 @@ impl Variant {
     }
     /// The price the buyer pays.
     pub fn price_or(&self, article: f64) -> f64 {
-        if self.price > 0.0 { self.price } else { article }
+        if self.price > 0.0 {
+            return self.price;
+        }
+        let single = if self.base_price > 0.0 { self.base_price } else { article };
+        crate::orders::round2(single * self.pieces as f64)
     }
-    /// What a piece costs to make.
+    /// What it costs to make, a set all of its pieces.
     pub fn cost_or(&self, article: f64) -> f64 {
-        if self.cost > 0.0 { self.cost } else { article }
+        (if self.cost > 0.0 { self.cost } else { article }) * self.pieces as f64
+    }
+    pub fn is_set(&self) -> bool {
+        self.base_id.is_some()
     }
     /// "Rot / M"
     pub fn name(&self) -> String {
@@ -103,6 +124,10 @@ pub struct VariantInput {
     pub model_id: Option<i64>,
     pub cost: f64,
     pub calc: Option<ItemCalc>,
+    /// A set of another variant: its place in the list.
+    pub base: Option<usize>,
+    /// How many of it.
+    pub pieces: i64,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -113,7 +138,8 @@ pub struct VariantsInput {
     pub variants: Vec<VariantInput>,
 }
 
-const COLS: &str = "id, product_id, vals, price, stock, image_id, offer_id, sold, model_id, cost, calc";
+const COLS: &str = "v.id, v.product_id, v.vals, v.price, v.stock, v.image_id, v.offer_id, v.sold, v.model_id, COALESCE(b.cost, v.cost), v.calc, v.base_id, v.pieces, COALESCE(b.price, 0)";
+const FROM: &str = "product_variants v LEFT JOIN product_variants b ON b.id = v.base_id";
 
 fn row(r: &Row) -> crate::sql::Result<Variant> {
     let (vals, calc): (String, String) = (r.get(2)?, r.get(10)?);
@@ -129,6 +155,9 @@ fn row(r: &Row) -> crate::sql::Result<Variant> {
         model_id: r.get(8)?,
         cost: r.get(9)?,
         calc: serde_json::from_str(&calc).ok(),
+        base_id: r.get(11)?,
+        pieces: r.get::<_, i64>(12)?.max(1),
+        base_price: r.get(13)?,
     })
 }
 
@@ -139,13 +168,32 @@ pub fn split_attrs(s: &str) -> Vec<String> {
 
 impl Db {
     pub fn variants(&self, product_id: i64) -> DbResult<Vec<Variant>> {
-        self.select_of(Of::Product, "variants", product_id, &format!("SELECT {COLS}, product_id FROM product_variants WHERE product_id {IN_LIST} ORDER BY position, id"), row)
+        self.select_of(Of::Product, "variants", product_id, &format!("SELECT {COLS}, v.product_id FROM {FROM} WHERE v.product_id {IN_LIST} ORDER BY v.position, v.id"), row)
     }
 
     pub fn variant(&self, id: i64) -> DbResult<Option<Variant>> {
         self.once("variant", &id.to_string(), || {
-            self.c().query_row(&format!("SELECT {COLS} FROM product_variants WHERE id = ?1"), params![id], row).optional().map_err(err)
+            self.c().query_row(&format!("SELECT {COLS} FROM {FROM} WHERE v.id = ?1"), params![id], row).optional().map_err(err)
         })
+    }
+
+    /// Whose stock and print it is, and how many pieces: a set is some of its single.
+    pub fn single(&self, a: Ware) -> DbResult<(Ware, i64)> {
+        let set = a.1.map(|v| self.variant(v)).transpose()?.flatten().and_then(|v| Some((v.base_id?, v.pieces)));
+        Ok(set.map_or((a, 1), |(base, n)| ((a.0, Some(base)), n)))
+    }
+
+    /// The variants that are pieces of their own, without the sets.
+    pub fn singles(&self, product_id: i64) -> DbResult<Vec<Variant>> {
+        Ok(self.variants(product_id)?.into_iter().filter(|v| !v.is_set()).collect())
+    }
+
+    /// Pieces are counted and printed one by one: a set has none of its own.
+    pub(crate) fn no_set(&self, variant_id: Option<i64>) -> DbResult<()> {
+        match variant_id.map(|v| self.variant(v)).transpose()?.flatten() {
+            Some(v) if v.is_set() => Err(format!("„{}“ ist ein Set und hat keinen eigenen Bestand, nimm die einzelne Variante", v.name())),
+            _ => Ok(()),
+        }
     }
 
     pub fn has_variants(&self, product_id: i64) -> bool {
@@ -233,6 +281,14 @@ impl Db {
                         o.name()
                     ));
                 }
+                if let Some(b) = v.base {
+                    let Some(single) = list.get(b).filter(|x| x.base.is_none()) else {
+                        return Err(format!("Das Set {} braucht eine einzelne Variante, aus der es besteht", vals.join(" / ")));
+                    };
+                    if !(2..=MAX_PIECES).contains(&v.pieces) {
+                        return Err(format!("Ein Set aus {} hat 2 bis {MAX_PIECES} Stück", single.values.join(" / ")));
+                    }
+                }
                 if v.image_id.is_some_and(|i| !images.contains(&i)) {
                     return Err("Das Bild einer Variante gehört nicht zum Artikel".into());
                 }
@@ -248,6 +304,9 @@ impl Db {
             self.c()
                 .execute("UPDATE products SET variant_attrs = ?2 WHERE id = ?1", params![product_id, attrs.join(", ")])
                 .map_err(err)?;
+            let mut ids = Vec::new();
+            // pieces that were counted as a variant of their own which is a set now
+            let mut moved: Vec<(usize, i64)> = Vec::new();
             for (pos, v) in list.iter().enumerate() {
                 let vals = serde_json::to_string(&v.values).map_err(err)?;
                 let price = (v.price * 100.0).round() / 100.0;
@@ -255,22 +314,46 @@ impl Db {
                     Some(id) => id,
                     None => self.add_variant(product_id, sent.iter().find(|s| s.values.as_ref() == Some(&v.values)))?,
                 };
-                // without an own model it is the print of the article
-                let own = v.model_id.is_some();
+                ids.push(id);
+                let before = old.iter().find(|o| o.id == id);
+                match v.base {
+                    Some(b) => {
+                        if let Some(o) = before.filter(|o| !o.is_set() && o.stock > 0) {
+                            self.set_variant_stock(id, 0, &Move { note: "Jetzt ein Set", ..Move::new("korrektur") })?;
+                            moved.push((b, o.stock * v.pieces));
+                        }
+                    }
+                    // what a set had was only worked out
+                    None if before.is_some_and(Variant::is_set) => {
+                        self.c().execute("UPDATE product_variants SET base_id = NULL, pieces = 1, stock = 0 WHERE id = ?1", params![id]).map_err(err)?;
+                    }
+                    None => {}
+                }
+                // without an own model it is the print of the article, a set is that of its single
+                let own = v.model_id.is_some() && v.base.is_none();
                 self.c()
                     .execute(
                         "UPDATE product_variants SET vals = ?2, price = ?3, image_id = ?4, position = ?5, model_id = ?6 WHERE id = ?1",
-                        params![id, vals, price, v.image_id, pos as i64, v.model_id],
+                        params![id, vals, price, v.image_id, pos as i64, v.model_id.filter(|_| own)],
                     )
                     .map_err(err)?;
                 self.set_variant_print(id, if own { v.cost } else { 0.0 }, v.calc.as_ref().filter(|_| own))?;
-                if let Some(n) = v.stock {
+                if let Some(n) = v.stock.filter(|_| v.base.is_none()) {
                     self.set_variant_stock(id, n, &Move::new("korrektur"))?;
+                }
+            }
+            for (b, n) in moved {
+                self.adjust_variant_stock(ids[b], n, &Move { note: "Aus einer Variante, die jetzt ein Set ist", ..Move::new("korrektur") })?;
+            }
+            for (v, id) in list.iter().zip(&ids) {
+                if let Some(b) = v.base {
+                    self.c().execute("UPDATE product_variants SET base_id = ?2, pieces = ?3 WHERE id = ?1", params![id, ids[b], v.pieces]).map_err(err)?;
+                    self.c().execute("DELETE FROM product_packaging WHERE product_id = ?1 AND variant_id = ?2", params![product_id, id]).map_err(err)?;
                 }
             }
             // after the new ones are there: SQLite would give their ids, and so their eBay SKU, to new ones
             for o in old.iter().filter(|o| !list.iter().any(|v| v.id == Some(o.id))) {
-                if o.stock > 0 {
+                if o.stock > 0 && !o.is_set() {
                     self.set_variant_stock(o.id, 0, &Move { note: "Variante entfernt", ..Move::new("korrektur") })?;
                 }
                 self.c().execute("DELETE FROM product_variants WHERE id = ?1", params![o.id]).map_err(err)?;
@@ -312,16 +395,23 @@ impl Db {
         }
     }
 
-    /// The stock of an article with variants is their sum (also the eBay quantity).
+    /// The stock of an article with variants is their sum (also the eBay quantity). Sets follow
+    /// their single.
     fn sync_variant_total(&self, product_id: i64) -> DbResult<i64> {
         let c = self.c();
         let sum: i64 = c
-            .query_row("SELECT COALESCE(SUM(stock), 0) FROM product_variants WHERE product_id = ?1", params![product_id], |r| r.get(0))
+            .query_row("SELECT COALESCE(SUM(stock), 0) FROM product_variants WHERE product_id = ?1 AND base_id IS NULL", params![product_id], |r| r.get(0))
             .map_err(err)?;
         let n: i64 = c
             .query_row("SELECT COUNT(*) FROM product_variants WHERE product_id = ?1", params![product_id], |r| r.get(0))
             .map_err(err)?;
         if n > 0 {
+            c.execute(
+                "UPDATE product_variants SET stock = (SELECT b.stock / product_variants.pieces FROM product_variants b WHERE b.id = product_variants.base_id)
+                 WHERE product_id = ?1 AND base_id IS NOT NULL",
+                params![product_id],
+            )
+            .map_err(err)?;
             c.execute("UPDATE products SET stock = ?2 WHERE id = ?1", params![product_id, sum]).map_err(err)?;
             c.execute("UPDATE ebay_products SET quantity = ?2 WHERE product_id = ?1", params![product_id, sum]).map_err(err)?;
         }
@@ -334,6 +424,7 @@ impl Db {
             if stock < 0 {
                 return Err("Der Bestand kann nicht negativ sein".into());
             }
+            self.no_set(Some(id))?;
             let (product_id, before) = {
                 let mut c = self.c();
                 let tx = c.transaction().map_err(err)?;
@@ -365,11 +456,15 @@ impl Db {
         })
     }
 
-    /// Changes the stock of a variant by `delta` (never below 0). Returns the new stock.
+    /// Changes the stock of a variant by `delta` (never below 0), for a set that of its single by
+    /// all of its pieces. Returns the new stock.
     pub fn adjust_variant_stock(&self, id: i64, delta: i64, m: &Move) -> DbResult<i64> {
         self.atomic(|| {
             let v = self.variant(id)?.ok_or("Variante nicht gefunden")?;
-            self.set_variant_stock(id, (v.stock + delta).max(0), m)
+            let Some(base) = v.base_id else { return self.set_variant_stock(id, (v.stock + delta).max(0), m) };
+            let note = [m.note, &format!("{} × {}", delta.abs(), v.name())].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ");
+            self.adjust_variant_stock(base, delta * v.pieces, &Move { note: &note, ..m.clone() })?;
+            Ok(self.variant(id)?.map_or(0, |v| v.stock))
         })
     }
 
@@ -384,6 +479,7 @@ impl Db {
 
     /// Whose print a piece is: the variant if it has a model of its own, else the article.
     pub(crate) fn printed_ware(&self, a: Ware) -> DbResult<Ware> {
+        let a = self.single(a)?.0;
         let own = a.1.map(|v| self.variant(v)).transpose()?.flatten().is_some_and(|v| v.model_id.is_some());
         Ok((a.0, a.1.filter(|_| own)))
     }
@@ -493,5 +589,56 @@ mod tests {
         assert!(!db.has_variants(id));
         assert_eq!(db.products().unwrap()[0].stock, 0);
         db.set_product_stock(id, 2, &Move::new("manuell")).unwrap();
+    }
+
+    #[test]
+    fn a_set_takes_its_pieces_from_the_single() {
+        let db = Db::open_memory();
+        let id = db.create_product(&ProductInput { name: "Adapter".into(), price: 6.99, cost: 1.5, ..Default::default() }).unwrap();
+        let row = |id: Option<i64>, name: &str, price: f64, stock: Option<i64>, set: Option<(usize, i64)>| VariantInput {
+            id,
+            values: vec![name.into()],
+            price,
+            stock,
+            base: set.map(|s| s.0),
+            pieces: set.map_or(0, |s| s.1),
+            ..Default::default()
+        };
+        let save = |variants: Vec<VariantInput>| db.set_variants(id, &VariantsInput { attrs: "Ventiltyp".into(), variants });
+        // the owner first had a set as a variant with pieces of its own
+        let old = save(vec![row(None, "RA-N", 0.0, Some(5), None), row(None, "RA-N, 2 Stück", 12.99, Some(1), None)]).unwrap();
+        assert_eq!(db.products().unwrap()[0].stock, 6);
+        let (one, two) = (Some(old[0].id), Some(old[1].id));
+        for bad in [row(two, "x", 0.0, None, Some((0, 1))), row(two, "x", 0.0, None, Some((1, 2))), row(two, "x", 0.0, None, Some((7, 2)))] {
+            assert!(save(vec![row(one, "RA-N", 0.0, None, None), bad]).is_err());
+        }
+        let v = save(vec![row(one, "RA-N", 0.0, None, None), row(two, "RA-N, 2 Stück", 12.99, None, Some((0, 2))), row(None, "RA-N, 4 Stück", 0.0, Some(9), Some((0, 4)))]).unwrap();
+        let stock = || (db.products().unwrap()[0].stock, db.variants(id).unwrap().iter().map(|v| v.stock).collect::<Vec<_>>());
+        assert_eq!(stock(), (7, vec![7, 3, 1]), "the set that was there is two single pieces now");
+        assert_eq!((v[1].id, v[1].price_or(6.99), v[1].cost_or(1.5)), (old[1].id, 12.99, 3.0));
+        assert_eq!((v[2].price_or(6.99), v[2].cost_or(1.5)), (27.96, 6.0));
+        assert_eq!(db.parts_on_stock().unwrap(), (7, 10.5, 48.93));
+
+        assert_eq!(db.adjust_variant_stock(v[1].id, -1, &Move::new("ebay")).unwrap(), 2);
+        assert_eq!(stock(), (5, vec![5, 2, 1]));
+        let m = &db.stock_moves(Some(id), 1).unwrap()[0];
+        assert_eq!((m.delta, m.stock_after, m.variant.as_str(), m.note.as_str()), (-2, 5, "RA-N", "1 × RA-N, 2 Stück"));
+        assert!(db.set_variant_stock(v[1].id, 9, &Move::new("korrektur")).is_err());
+
+        // in an order it is two pieces of the single
+        let o = db.create_order(&crate::orders::OrderInput { title: "Test".into(), ..Default::default() }).unwrap();
+        db.add_product_item(o, id, 2.0, Some(v[1].id)).unwrap();
+        let copy = db.copy_order(o).unwrap();
+        for order in [o, copy] {
+            let i = &db.items(order).unwrap()[0];
+            assert_eq!((i.quantity, i.unit_price, i.cost, i.variant_id, i.count(), i.to_print), (2.0, 12.99, 3.0, one, 4.0, false));
+            assert!(i.description.contains("RA-N, 2 Stück"), "{}", i.description);
+        }
+        db.set_tick(o, "holen", true).unwrap();
+        crate::workflow::take_from_stock(&db, o).unwrap();
+        assert_eq!(stock(), (1, vec![1, 0, 0]));
+        // the single without its sets, and a set that is one of its own again
+        let v = save(vec![row(one, "RA-N", 0.0, None, None), row(two, "RA-N, 2 Stück", 12.99, None, None)]).unwrap();
+        assert_eq!(v.iter().map(|v| (v.stock, v.pieces, v.base_id)).collect::<Vec<_>>(), vec![(1, 1, None), (0, 1, None)]);
     }
 }

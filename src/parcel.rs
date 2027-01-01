@@ -383,7 +383,7 @@ impl Db {
         let calcs = self.order_calcs(order_id)?;
         let mut l = Load::nothing();
         for i in self.items(order_id)?.iter().filter(|i| !i.discount && !crate::discounts::is_shipping(&i.description)) {
-            let quantity = i.quantity.ceil().clamp(1.0, 10_000.0) as u32;
+            let quantity = i.count().ceil().clamp(1.0, 10_000.0) as u32;
             let of = match i.product_id {
                 Some(p) => article_load(self.ware_calc((p, i.variant_id))?.as_ref(), &self.ware_parts((p, i.variant_id))?, quantity),
                 None => {

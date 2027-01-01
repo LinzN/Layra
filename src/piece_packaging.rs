@@ -112,14 +112,15 @@ fn tidy_list(list: &[UsedInput], known: &[Material]) -> DbResult<Vec<UsedInput>>
 }
 
 impl Db {
-    /// What one piece goes into.
+    /// What one piece goes into, of a set what all of its pieces do.
     pub fn ware_packaging(&self, a: Ware) -> DbResult<Vec<UsedInput>> {
+        let (a, n) = self.single(a)?;
         let sql = format!("SELECT variant_id, packaging_id, amount, product_id FROM product_packaging WHERE product_id {IN_LIST} ORDER BY packaging_id");
         let rows: Vec<(i64, UsedInput)> =
             self.select_of(Of::Product, "product_packaging", a.0, &sql, |r| Ok((r.get(0)?, UsedInput { id: r.get(1)?, amount: r.get(2)? })))?;
         let own = a.1.unwrap_or(0);
         let of = if rows.iter().any(|r| r.0 == own) { own } else { 0 };
-        Ok(rows.into_iter().filter(|r| r.0 == of && r.1.id != 0).map(|r| r.1).collect())
+        Ok(rows.into_iter().filter(|r| r.0 == of && r.1.id != 0).map(|r| UsedInput { amount: r.1.amount * n as f64, ..r.1 }).collect())
     }
 
     /// What the pieces on stock are packed in, all together.
@@ -165,8 +166,8 @@ impl Db {
         for i in self.items(order_id)? {
             let Some(p) = i.product_id else { continue };
             match wares.iter_mut().find(|w| w.0 == (p, i.variant_id)) {
-                Some(w) => w.1 += i.quantity as i64,
-                None => wares.push(((p, i.variant_id), i.quantity as i64)),
+                Some(w) => w.1 += i.count() as i64,
+                None => wares.push(((p, i.variant_id), i.count() as i64)),
             }
         }
         let mut out: Vec<UsedInput> = Vec::new();
@@ -198,7 +199,8 @@ impl Db {
     pub fn set_ware_packaging(&self, product_id: i64, p: &PackInput) -> DbResult<()> {
         self.atomic(|| {
             let product = self.product(product_id)?.ok_or("Artikel nicht gefunden")?;
-            let variants = self.variants(product_id)?;
+            self.no_set(p.variant_id)?;
+            let variants = self.singles(product_id)?;
             let list = tidy_list(&p.items, &self.packaging()?)?;
             if p.variant_id.is_some_and(|v| !variants.iter().any(|x| x.id == v)) {
                 return Err("Variante nicht gefunden".into());

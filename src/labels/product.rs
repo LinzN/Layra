@@ -291,7 +291,7 @@ impl Db {
         let mut rows: Vec<Row> = Vec::new();
         for id in &w.products {
             let Some(p) = self.product(*id)? else { continue };
-            let variants = self.variants(*id)?;
+            let variants = self.singles(*id)?;
             if variants.is_empty() {
                 rows.push(self.product_row(&p, None, 1)?);
             }
@@ -408,7 +408,7 @@ impl Db {
         let printed = self.label_ids("SELECT job_id FROM order_jobs WHERE order_id = ?1", id)?;
         let mut rows = Vec::new();
         for i in &goods {
-            let count = i.quantity.ceil().clamp(1.0, 1000.0) as usize;
+            let count = i.count().ceil().clamp(1.0, 1000.0) as usize;
             let variant = i.variant_id.map(|v| self.variant(v)).transpose()?.flatten();
             let product = i.product_id.map(|p| self.product(p)).transpose()?.flatten();
             let mut row = match &product {

@@ -501,7 +501,10 @@ pub fn wishes(db: &Db, o: &Order) -> DbResult<Vec<ArticleRequest>> {
         return Ok(list);
     }
     let bought: Vec<_> = db.items(o.id)?.iter().map(|i| (i.product_id, i.variant_id)).collect();
-    list.retain(|r| bought.contains(&(Some(r.product_id), Some(r.variant_id))));
+    list.retain(|r| {
+        let ware = db.single((r.product_id, Some(r.variant_id))).map_or((r.product_id, Some(r.variant_id)), |s| s.0);
+        bought.contains(&(Some(ware.0), ware.1))
+    });
     Ok(list)
 }
 

@@ -154,13 +154,13 @@ fn article_names(db: &Db) -> DbResult<Vec<(i64, Vec<String>)>> {
 }
 
 fn variant_words(db: &Db, product_id: i64) -> DbResult<Vec<String>> {
-    Ok(db.variants(product_id)?.iter().flat_map(|v| &v.values).flat_map(|v| words(v)).collect())
+    Ok(db.singles(product_id)?.iter().flat_map(|v| &v.values).flat_map(|v| words(v)).collect())
 }
 
 /// The variant a print is of: by its model, the words in its file name, else with the color of the
 /// filament it used most of.
 fn variant_of(db: &Db, product_id: i64, job: &Job) -> DbResult<Option<i64>> {
-    let mut variants = db.variants(product_id)?;
+    let mut variants = db.singles(product_id)?;
     // printed from the model of some of them, the others are out
     if let Some(m) = db.job_model(job.id)? {
         let article = db.product_model_library(product_id)? == Some(m);

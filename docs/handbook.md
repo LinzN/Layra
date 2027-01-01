@@ -531,6 +531,16 @@ Gibt es einen Artikel in mehreren Farben oder Größen, legst du ihn einmal an u
 - **+ Modelle als Varianten …** macht aus mehreren Dateien auf einmal Varianten: Aus `Halter_Klein.stl` und `Halter_Gross.stl` werden Klein und Gross.
 - Im Auftrag stehen Preis, Kosten und Modell der Variante. Nach ihrem ersten Druck ersetzt Layra die Schätzung durch die echten Werte.
 
+**Sets**: Willst du mehrere Stück zusammen günstiger verkaufen, klick bei der Variante auf **+ Set**. Hat der Artikel noch keine Varianten, nimm **+ Set** unter der Tabelle, dann wählt der Käufer zwischen `1 Stück` und `2 Stück`.
+
+- Trag ein, aus wie vielen Stück das Set besteht, und was es kostet. Ohne Preis kostet es so viel wie die Stück einzeln.
+- Ein Set hat **keinen eigenen Bestand**. Bei 5 Stück auf Lager gibt es zwei 2er-Sets. Wird eines verkauft, zieht Layra 2 Stück bei der einzelnen Variante ab, und die Mengen bei eBay folgen.
+- Kosten, Eigenverpackung, Gewicht und die Stückzahl zum Drucken rechnet Layra aus dem Einzelstück.
+- Im Auftrag steht das Set mit seinem Namen und Preis. Unter **Ware aus dem Lager holen** steht, wie viele Stück ins Paket gehören.
+- Hast du ein Set bisher als normale Variante geführt, wähl dort bei **Bestand** „Set aus …“. Was davon auf Lager ist, zählt danach als einzelne Stück.
+- Entfernst du die einzelne Variante, gehen ihre Sets mit.
+- Bei eBay kommt das Set als weitere Auswahl in das laufende Angebot. Nur wenn das Angebot bisher gar keine Auswahl hatte, braucht es ein neues, Layra fragt dann vorher.
+
 Hat ein Artikel Varianten, gilt:
 
 - Der Bestand des Artikels ist die Summe seiner Varianten. Das Feld **Auf Lager** oben ist dann gesperrt. In der Artikelliste und im Inventar steht unter dem Namen, wie viele von jeder Variante da sind.

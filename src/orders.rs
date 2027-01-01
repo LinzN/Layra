@@ -146,6 +146,7 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("order_items", "discount", "INTEGER NOT NULL DEFAULT 0"),
     ("order_items", "product_id", "INTEGER"),
     ("order_items", "variant_id", "INTEGER"),
+    ("order_items", "pieces", "INTEGER NOT NULL DEFAULT 1"),
     ("order_items", "to_print", "INTEGER NOT NULL DEFAULT 0"),
     ("order_files", "sliced", "TEXT NOT NULL DEFAULT ''"),
     ("orders", "carrier", "TEXT NOT NULL DEFAULT ''"),
@@ -326,12 +327,19 @@ pub struct Item {
     pub product_id: Option<i64>,
     #[serde(default)]
     pub variant_id: Option<i64>,
+    /// How many pieces of it one is, more than 1 for a set.
+    #[serde(default)]
+    pub pieces: i64,
     /// The article was not on stock and has to be printed for this order.
     #[serde(default)]
     pub to_print: bool,
 }
 
 impl Item {
+    /// Pieces to fetch, print and pack: the quantity, of a set all that is in it.
+    pub fn count(&self) -> f64 {
+        self.quantity * self.pieces.max(1) as f64
+    }
     pub fn total(&self) -> f64 {
         round2(self.quantity * self.unit_price)
     }
@@ -500,9 +508,10 @@ fn row_item(r: &crate::sql::Row) -> crate::sql::Result<Item> {
         product_id: r.get(9)?,
         variant_id: r.get(10)?,
         to_print: r.get::<_, i64>(11)? != 0,
+        pieces: r.get(12)?,
     })
 }
-const ITEM_COLS: &str = "id, order_id, job_id, description, quantity, unit_price, cost, position, discount, product_id, variant_id, to_print";
+const ITEM_COLS: &str = "id, order_id, job_id, description, quantity, unit_price, cost, position, discount, product_id, variant_id, to_print, pieces";
 
 fn row_product(r: &crate::sql::Row) -> crate::sql::Result<Product> {
     Ok(Product {
@@ -968,7 +977,7 @@ impl Db {
                     &ItemInput { job_id: None, description: i.description, quantity: Some(i.quantity), unit_price: i.unit_price, cost: i.cost },
                 )?;
                 if let Some(p) = i.product_id {
-                    self.set_item_product(item, p, i.variant_id, i.to_print)?;
+                    self.set_item_ware(item, (p, i.variant_id), i.pieces, i.to_print)?;
                 }
             }
             self.set_order_shipping(new, self.order_shipping(id))?;
@@ -1152,15 +1161,21 @@ impl Db {
         })
     }
 
-    /// Remembers which catalog article a position is and whether it has to be printed first.
+    /// Remembers which catalog article a position is and whether it has to be printed first. A set
+    /// is that many pieces of its single.
     pub fn set_item_product(&self, item_id: i64, product_id: i64, variant_id: Option<i64>, to_print: bool) -> DbResult<()> {
+        let (ware, pieces) = self.single((product_id, variant_id))?;
+        self.set_item_ware(item_id, ware, pieces, to_print)
+    }
+
+    fn set_item_ware(&self, item_id: i64, a: crate::article_prints::Ware, pieces: i64, to_print: bool) -> DbResult<()> {
         self.c()
             .execute(
-                "UPDATE order_items SET product_id = ?2, variant_id = ?3, to_print = ?4 WHERE id = ?1",
-                params![item_id, product_id, variant_id, to_print as i64],
+                "UPDATE order_items SET product_id = ?2, variant_id = ?3, pieces = ?4, to_print = ?5 WHERE id = ?1",
+                params![item_id, a.0, a.1, pieces, to_print as i64],
             )
             .map_err(err)?;
-        self.set_item_labor(item_id, (product_id, variant_id))
+        self.set_item_labor(item_id, a)
     }
 
     /// The position is not on the shelf and has to be printed, or it is there after all.

@@ -140,7 +140,7 @@ impl Db {
         let (mut pieces, mut cost, mut value) = (0, 0.0, 0.0);
         let products: Vec<_> = self.products()?.into_iter().filter(|p| p.stock > 0).collect();
         let ids: Vec<i64> = products.iter().map(|p| p.id).collect();
-        let variants = self.many(&[(Of::Product, &ids)], || ids.iter().map(|p| self.variants(*p)).collect::<DbResult<Vec<_>>>())?;
+        let variants = self.many(&[(Of::Product, &ids)], || ids.iter().map(|p| self.singles(*p)).collect::<DbResult<Vec<_>>>())?;
         for (p, variants) in products.iter().zip(variants) {
             pieces += p.stock;
             if variants.is_empty() {
@@ -159,7 +159,7 @@ impl Db {
     pub fn labor_on_stock(&self) -> DbResult<f64> {
         let products: Vec<_> = self.products()?.into_iter().filter(|p| p.stock > 0).collect();
         let ids: Vec<i64> = products.iter().map(|p| p.id).collect();
-        let list = self.many(&[(Of::Product, &ids)], || ids.iter().map(|p| Ok((self.variants(*p)?, self.product_calc(*p)?))).collect::<DbResult<Vec<_>>>())?;
+        let list = self.many(&[(Of::Product, &ids)], || ids.iter().map(|p| Ok((self.singles(*p)?, self.product_calc(*p)?))).collect::<DbResult<Vec<_>>>())?;
         let labor = |calc: &Option<crate::item_calc::ItemCalc>, cost: f64, n: i64| calc.as_ref().map_or(0.0, |c| c.labor_in(cost)) * n as f64;
         let of = |(p, (variants, calc)): (&crate::orders::Product, &(Vec<crate::variants::Variant>, _))| -> f64 {
             if variants.is_empty() {

@@ -1556,6 +1556,8 @@ async fn pull_group(db: &Db, api: &Api, e: &mut EbayProduct) -> DbResult<Pulled>
             match compare(e, stock, a, pushed.pointer(&key).and_then(Value::as_i64)) {
                 Quantity::Same => {}
                 Quantity::Push => r.push = true,
+                // what there is of a set depends on its single, a purchase lowers that
+                Quantity::Take(_) if v.is_set() => r.push = true,
                 Quantity::Take(n) => {
                     db.set_variant_stock(v.id, n, &crate::inventory::Move::new("ebay"))?;
                     r.changed = true;
@@ -2822,6 +2824,50 @@ mod tests {
         let s = shop.lock().unwrap();
         assert_eq!((&s.offers.values().last().unwrap().price, s.listings), (&json!("9.00"), 1));
         drop(s);
+        std::env::remove_var("LAYRA_EBAY_API");
+    }
+
+    /// A set joins the running listing, and its purchase takes the pieces from the single.
+    #[tokio::test]
+    async fn a_set_joins_the_listing_and_shares_the_stock() {
+        let _guard = crate::ebay::TEST_LOCK.lock().await;
+        let (shop, db) = mock_shop().await;
+        let id = db.create_product(&ProductInput { name: "Adapter".into(), price: 6.99, ..Default::default() }).unwrap();
+        db.add_product_image(id, "a.jpg", "", b"GIF89a a").unwrap();
+        db.set_ebay_product(id, &EbayProductInput { enabled: true, ..Default::default() }).unwrap();
+        let one = |id, name: &str, price, stock, base| crate::variants::VariantInput { id, values: vec![name.into()], price, stock, base, pieces: 2, ..Default::default() };
+        let set = |variants| db.set_variants(id, &crate::variants::VariantsInput { attrs: "Ventiltyp".into(), variants }).unwrap();
+        let v = set(vec![one(None, "RA-N", 0.0, Some(5), None), one(None, "M30", 0.0, Some(3), None)]);
+        sync(&db, id).await.unwrap();
+        let online = || shop.lock().unwrap().online();
+        assert_eq!(online(), [5, 3]);
+        let v = set(vec![one(Some(v[0].id), "RA-N", 0.0, None, None), one(Some(v[1].id), "M30", 0.0, None, None), one(None, "RA-N, 2 Stück", 12.99, None, Some(0))]);
+        sync(&db, id).await.unwrap();
+        assert_eq!((online(), shop.lock().unwrap().listings), (vec![5, 3, 2], 1), "the same listing");
+
+        let buy = |offer: usize, variant: i64| {
+            {
+                let mut s = shop.lock().unwrap();
+                let o = s.offers.values_mut().nth(offer).unwrap();
+                (o.sold, o.quantity) = (o.sold + 1, o.quantity - 1);
+            }
+            sold(&db, id, Some(variant), 1, 1).unwrap();
+        };
+        buy(2, v[2].id);
+        refresh_all(&db).await.unwrap();
+        assert_eq!((online(), product(&db, id).unwrap().stock), (vec![3, 3, 1], 6));
+        buy(0, v[0].id);
+        buy(0, v[0].id);
+        refresh_all(&db).await.unwrap();
+        assert_eq!((online(), product(&db, id).unwrap().stock), (vec![1, 3, 0], 4));
+        // Layra hears of the purchase only after eBay has lowered the set: nothing is taken twice
+        db.set_variant_stock(v[0].id, 4, &crate::inventory::Move::new("manuell")).unwrap();
+        refresh_all(&db).await.unwrap();
+        assert_eq!(online(), [4, 3, 2]);
+        shop.lock().unwrap().offers.values_mut().nth(2).unwrap().quantity = 1;
+        refresh_all(&db).await.unwrap();
+        assert_eq!(db.variant(v[0].id).unwrap().unwrap().stock, 4);
+        assert_eq!(shop.lock().unwrap().listings, 1);
         std::env::remove_var("LAYRA_EBAY_API");
     }
 

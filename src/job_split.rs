@@ -100,7 +100,7 @@ fn check_ware(db: &Db, a: Ware) -> DbResult<()> {
     match a.1 {
         Some(v) if db.variant(v)?.map(|v| v.product_id) != Some(a.0) => Err("Variante nicht gefunden".into()),
         None if db.has_variants(a.0) => Err(format!("Wähle die Variante von „{}“", p.name)),
-        _ => Ok(()),
+        v => db.no_set(v),
     }
 }
 

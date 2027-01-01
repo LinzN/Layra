@@ -1878,20 +1878,20 @@ async fn take_slice(
         None => blank(),
     };
     let on_plate = pieces.or_else(|| files.iter().map(|(_, s)| s.pieces).sum());
-    calc.quantity = item.as_ref().map(|i| i.quantity.round().max(1.0) as u32).unwrap_or(on_plate.unwrap_or(1) as u32).clamp(1, 10_000);
+    calc.quantity = item.as_ref().map(|i| i.count().round().max(1.0) as u32).unwrap_or(on_plate.unwrap_or(1) as u32).clamp(1, 10_000);
     crate::slicer::apply(&mut calc, files, pieces, &spools);
     calc.note = format!("Druckzeit und Filament aus {}, eingelesen am {}.", names.join(", "), chrono::Local::now().format("%d.%m.%Y"));
     let result = crate::item_calc::compute(db, &calc);
     let old = item.as_ref().map(|i| i.unit_price);
     let (id, price) = match &item {
         Some(i) => {
-            let price = if price_open && result.price > 0.0 { result.price_per_piece } else { i.unit_price };
+            let price = if price_open && result.price > 0.0 { result.price_per_piece * i.pieces.max(1) as f64 } else { i.unit_price };
             let input = ItemInput {
                 job_id: i.job_id,
                 description: i.description.clone(),
                 quantity: Some(i.quantity),
                 unit_price: price,
-                cost: crate::orders::round2(result.cost_per_piece),
+                cost: crate::orders::round2(result.cost_per_piece * i.pieces.max(1) as f64),
             };
             db.update_item(i.id, &input)?;
             (i.id, price)
@@ -2010,7 +2010,7 @@ async fn get_item_calc(State(st): State<AppState>, Path(id): Path<i64>) -> ApiRe
 async fn rebuild_calc(db: &Db, order_id: i64, item: &crate::orders::Item) -> Option<crate::item_calc::ItemCalc> {
     let today = chrono::Local::now().format("%d.%m.%Y").to_string();
     if let Some(job) = item.job_id.and_then(|j| db.job(j).ok().flatten()) {
-        let mut c = crate::item_calc::from_job(db, &job, item.quantity.round().max(1.0) as u32).ok()?;
+        let mut c = crate::item_calc::from_job(db, &job, item.count().round().max(1.0) as u32).ok()?;
         c.per_piece_sale = false;
         c.note = format!("Nachgerechnet am {today} aus dem erfassten Druck „{}“ mit deinen heutigen Einstellungen.", job.filename);
         return Some(c);
@@ -2084,15 +2084,17 @@ async fn put_item_calc(State(st): State<AppState>, Path(id): Path<i64>, Json(r):
     if r.apply == "price" && price_lock(&st.db, order_id).0.is_some() {
         return Err(bad("Das eBay-Angebot läuft noch: übernimm nur die Kosten oder beende es zuerst"));
     }
+    // the calculation counts single pieces, the position sets
+    let pieces = item.pieces.max(1) as f64;
     let mut input = ItemInput {
         job_id: item.job_id,
         description: item.description.clone(),
-        quantity: Some(calc.quantity as f64),
+        quantity: Some((calc.quantity as f64 / pieces).ceil()),
         unit_price: item.unit_price,
-        cost: crate::orders::round2(result.cost_per_piece),
+        cost: crate::orders::round2(result.cost_per_piece * pieces),
     };
     if r.apply == "price" {
-        input.unit_price = result.price_per_piece;
+        input.unit_price = crate::orders::round2(result.price_per_piece * pieces);
     } else {
         // only the cost: the quantity stays as well
         input.quantity = Some(item.quantity);
@@ -2318,13 +2320,13 @@ async fn list_products(State(st): State<AppState>) -> ApiResult<Value> {
         v["ebay"] = json!(listing);
         v["etsy"] = json!(etsy.iter().find(|e| e.product_id == p.id));
         // estimated eBay fees per piece (on price + shipping), for the profit column
-        let mut variants = json!(st.db.variants(p.id)?);
+        let list = st.db.variants(p.id)?;
+        let mut variants = json!(list);
         if settings.fee_all_orders || listing.is_some_and(|e| e.enabled || e.status == "aktiv") {
             let shipping = p.shipping_id.and_then(|id| st.db.shipping_method(id).ok().flatten()).map(|m| m.price).unwrap_or(0.0);
             v["ebay_fee"] = json!(settings.estimate_fee(p.price + shipping));
-            for x in variants.as_array_mut().into_iter().flatten() {
-                let price = x["price"].as_f64().filter(|n| *n > 0.0).unwrap_or(p.price);
-                x["ebay_fee"] = json!(settings.estimate_fee(price + shipping));
+            for (x, v) in variants.as_array_mut().into_iter().flatten().zip(&list) {
+                x["ebay_fee"] = json!(settings.estimate_fee(v.price_or(p.price) + shipping));
             }
         }
         v["images"] = json!(st.db.product_images(p.id)?);
@@ -3027,6 +3029,7 @@ async fn adjust_stock(State(st): State<AppState>, Path(id): Path<i64>, Json(c): 
             return Err(crate::workflow::PRIVATE.to_string().into());
         }
     }
+    st.db.no_set(c.variant_id)?;
     let m = crate::inventory::Move { reason, note: &c.note, job_id, order_id: c.order_id, more_jobs: &c.job_ids, packaging: c.packaging.as_deref(), packaging_back: c.packaging_back };
     let (stock, orders) = st.db.atomic(|| {
         // a print of the article shows what it takes
