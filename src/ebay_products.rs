@@ -3251,6 +3251,15 @@ mod tests {
         refresh_all(&db).await.unwrap();
         assert_eq!(db.variant(v[0].id).unwrap().unwrap().stock, 8);
 
+        // another order: eBay gets it, and the variants stay the same there
+        let offers = || shop.lock().unwrap().offers.keys().cloned().collect::<Vec<_>>();
+        let before = offers();
+        save("Ventiltyp", &[(a, &["RAVL"], 1), (c, &["RAVL SET, 4 Stück"], 4), (b, &["RAV"], 1)]);
+        sync(&db, id).await.unwrap();
+        assert_eq!(offers(), before);
+        let order = ["RAVL", "RAVL SET, 4 Stück", "RAV"];
+        assert_eq!(shop.lock().unwrap().group["variesBy"]["specifications"][0]["values"], json!(order));
+        assert_eq!(db.variant_choices(id), [order]);
         // one does not fit the listing and blocks it: it comes in anew, whatever Layra changes
         shop.lock().unwrap().broken = Some(v[2].sku());
         sync(&db, id).await.unwrap();

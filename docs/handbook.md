@@ -522,7 +522,8 @@ Gibt es einen Artikel in mehreren Farben oder Größen, legst du ihn einmal an u
    - **Auf Lager**: der Bestand dieser Variante.
    - **Bild**: eines der Bilder des Artikels, das diese Variante zeigt. Eigene Fotos stehen hier zur Auswahl, sobald du sie unten bei **Bilder** gewählt hast.
    - **3D-Modell**: wenn die Variante eine andere Druckdatei hat als der Artikel, zum Beispiel eine andere Größe (siehe unten).
-4. **Speichern**.
+4. Mit **↑** änderst du die Reihenfolge. Sie gilt auch für die Auswahl bei eBay und im Shop, das laufende Angebot bleibt dabei online.
+5. **Speichern**.
 
 **Varianten mit eigenem 3D-Modell**: Wähle in der Zeile der Variante ein Modell aus der Bibliothek oder mit **Datei …** eine neue Datei, sie kommt beim Speichern in die Bibliothek.
 

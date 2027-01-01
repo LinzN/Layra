@@ -4981,7 +4981,7 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
         <td><input type="number" data-vprice step="0.01" min="0" value="${x.price === "" ? "" : +(+x.price).toFixed(2)}" placeholder="${(x.base ? varRowPrice({ ...x, price: "" }) : +f.elements.p.value || 0).toFixed(2)}" style="width:90px"></td>
         <td><input type="number" data-vstock step="1" min="0" value="${x.base ? setStock(x) : x.stock || 0}" ${x.base ? `disabled title="So viele Sets ergibt der Bestand von ${esc(varLabel(x.base))}"` : ""} style="width:70px"></td>
         <td><select data-vimg style="max-width:150px">${picOptions(x)}</select></td>
-        <td><button type="button" class="ghost danger icon" data-vdel="${i}" title="Variante entfernen">×</button></td></tr><tr><td colspan="${at.length + 4}" data-vprint="${i}" style="border-top:0;padding-top:0"></td></tr>`).join("")}</tbody></table>` : "";
+        <td style="white-space:nowrap">${i ? `<button type="button" class="ghost icon" data-vup="${i}" title="Nach oben">↑</button>` : ""}<button type="button" class="ghost danger icon" data-vdel="${i}" title="Variante entfernen">×</button></td></tr><tr><td colspan="${at.length + 4}" data-vprint="${i}" style="border-top:0;padding-top:0"></td></tr>`).join("")}</tbody></table>` : "";
     const k = countAttr();
     $("#setapartbox").hidden = !vrows.some((x) => x.base) || (k >= 0 && vattrs().length < 2) || (k < 0 && vattrs().length > 4);
     $("#setapart").checked = k >= 0;
@@ -4991,6 +4991,7 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
     varHint();
     f.elements.s.disabled = !!vrows.length;
     f.elements.s.title = vrows.length ? "Der Bestand steht bei den Varianten" : "Fertig gedruckte Teile. Bei eBay wird genau diese Menge angeboten, Verkäufe ziehen sie ab.";
+    $("#varwrap").querySelectorAll("[data-vup]").forEach((b) => (b.onclick = () => { readVars(); const i = +b.dataset.vup; vrows.splice(i - 1, 0, ...vrows.splice(i, 1)); renderVars(); }));
     $("#varwrap").querySelectorAll("[data-vdel]").forEach((b) => (b.onclick = () => { readVars(); const gone = vrows[+b.dataset.vdel]; vrows = vrows.filter((x) => x !== gone && x.base !== gone); renderVars(); if (!vrows.length) ebayFacts(); }));
     demandHint();
     $("#varwrap").querySelectorAll("[data-vstock]").forEach((el) => (el.oninput = () => {

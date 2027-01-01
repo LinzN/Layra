@@ -536,6 +536,21 @@ impl Db {
         Ok(())
     }
 
+    /// What can be chosen for each name, in the order of the variants.
+    pub fn variant_choices(&self, product_id: i64) -> Vec<Vec<String>> {
+        let variants = self.variants(product_id).unwrap_or_default();
+        let one = |i: usize| {
+            let mut values: Vec<String> = Vec::new();
+            for x in variants.iter().filter_map(|v| v.values.get(i)) {
+                if !values.contains(x) {
+                    values.push(x.clone());
+                }
+            }
+            values
+        };
+        (0..self.variant_attrs(product_id).len()).map(one).collect()
+    }
+
     /// The variant is another one on eBay from now on.
     pub(crate) fn set_variant_ebay_rev(&self, id: i64, rev: i64, offer_id: &str) -> DbResult<()> {
         self.c().execute("UPDATE product_variants SET ebay_rev = ?2, offer_id = ?3 WHERE id = ?1", params![id, rev, offer_id]).map_err(err)?;
