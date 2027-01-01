@@ -492,6 +492,13 @@ fn product_id(sku: &str) -> Option<i64> {
     crate::variants::parse_sku(sku).map(|(p, _)| p)
 }
 
+/// What the buyer chose in a listing with variants, in eBay's words: "Farbe: Rot, Größe: M"
+fn variation(item: &Value) -> Option<String> {
+    let chosen = item.get("variationAspects")?.as_array()?;
+    let chosen: Vec<String> = chosen.iter().map(|a| format!("{}: {}", s(a, "/name"), s(a, "/value"))).collect();
+    Some(chosen.join(", ")).filter(|c| !c.is_empty())
+}
+
 /// The money arrived. Paid orders stay paid when a part of it goes back.
 fn is_paid(payment: &str) -> bool {
     matches!(payment, "PAID" | "PARTIALLY_REFUNDED")
@@ -679,14 +686,15 @@ fn take(db: &Db, o: &Value) -> DbResult<Option<i64>> {
                 .and_then(|(_, v)| v)
                 .and_then(|vid| db.variant(vid).ok().flatten());
             let cost = product.as_ref().map_or(0.0, |p| variant.as_ref().map_or(p.cost, |v| v.cost_or(p.cost)));
-            let variant = variant.map(|v| v.label(&db.variant_attrs(v.product_id)));
+            // one that is not in Layra any more still has the name eBay gives it
+            let variant = variant.map(|v| v.label(&db.variant_attrs(v.product_id))).or_else(|| variation(l));
             let description = match &product {
                 Some(p) => [Some(p.name.clone()), variant, Some(p.description.trim().to_string()).filter(|d| !d.is_empty())]
                     .into_iter()
                     .flatten()
                     .collect::<Vec<_>>()
                     .join("\n"),
-                None => s(l, "/title").to_string(),
+                None => [Some(s(l, "/title").to_string()), variant].into_iter().flatten().collect::<Vec<_>>().join("\n"),
             };
             let item = db.add_item(
                 oid,

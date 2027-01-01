@@ -157,6 +157,13 @@ impl EbayProduct {
     }
 }
 
+/// A variant as eBay got it last.
+pub(crate) struct SentVariant {
+    pub id: i64,
+    pub values: Option<Vec<String>>,
+    pub offer: String,
+}
+
 /// The 3D model (STL, 3MF …) of an article: its rendered preview is the picture as long as the
 /// article has no pictures of its own, and after its photos when `with_photos` is set.
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -442,6 +449,27 @@ impl Db {
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or(Value::Null)
+    }
+
+    /// Variants that eBay got of an article, also those that were removed since then. The values
+    /// are missing if the variants differed in something else than `attrs` at that time.
+    pub(crate) fn variants_on_ebay(&self, product_id: i64, attrs: &[String]) -> Vec<SentVariant> {
+        let sent = self.pushed(product_id);
+        let same = sent["attrs"] == json!(attrs);
+        let one = |(sku, v): (&String, &Value)| {
+            Some(SentVariant {
+                id: crate::variants::parse_sku(sku)?.1?,
+                values: serde_json::from_value(v["values"].clone()).ok().filter(|_| same),
+                offer: v["offer"].as_str()?.to_string(),
+            })
+        };
+        sent["variants"].as_object().into_iter().flatten().filter_map(one).collect()
+    }
+
+    /// Whether eBay got a variant with this id, of any article.
+    pub(crate) fn variant_id_on_ebay(&self, id: i64) -> DbResult<bool> {
+        let n: i64 = self.c().query_row("SELECT COUNT(*) FROM ebay_products WHERE pushed LIKE ?1", params![format!("%-V{id}\":%")], |r| r.get(0)).map_err(err)?;
+        Ok(n > 0)
     }
 
     fn set_pushed(&self, product_id: i64, v: &Value) -> DbResult<()> {
@@ -951,35 +979,64 @@ struct Online {
     kept: Vec<String>,
     /// Offers of variants that were removed in Layra.
     removed: Vec<String>,
+    /// Removed variants that were bought: eBay keeps them in the listing, so they stay without pieces.
+    bought: Vec<Choice>,
     /// Pieces that offers have left which are not online: none means sold out, not ended.
     left: i64,
 }
 
 impl Online {
     fn none(&self) -> bool {
-        self.kept.is_empty() && self.removed.is_empty()
+        self.kept.is_empty() && self.removed.is_empty() && self.bought.is_empty()
     }
 }
 
 async fn online_offers(db: &Db, api: &Api, e: &EbayProduct, variants: &[crate::variants::Variant]) -> DbResult<Online> {
     let mut on = Online::default();
+    let attrs = db.variant_attrs(e.product_id);
     let ours: Vec<String> = if e.group_key.is_empty() { vec![e.offer_id.clone()] } else { variants.iter().map(|v| v.offer_id.clone()).collect() };
-    let ours: Vec<String> = ours.into_iter().filter(|o| !o.is_empty()).collect();
     let sent = db.pushed(e.product_id);
     let sent = sent.get("variants").and_then(Value::as_object);
-    let old = sent.into_iter().flat_map(|v| v.values()).filter_map(|v| v.get("offer").and_then(Value::as_str)).filter(|o| !ours.iter().any(|x| x == o));
-    let old: Vec<String> = old.map(str::to_string).collect();
+    let old = sent.into_iter().flatten().filter_map(|(sku, v)| Some((v.get("offer")?.as_str()?, sku.as_str()))).filter(|(o, _)| !ours.iter().any(|x| x == o));
     let mut unknown = 0;
-    for (id, mine) in ours.iter().map(|o| (o, true)).chain(old.iter().map(|o| (o, false))) {
-        match api.find(&format!("/sell/inventory/v1/offer/{id}")).await? {
-            Some(o) if is_online(&o) => if mine { &mut on.kept } else { &mut on.removed }.push(id.clone()),
-            Some(o) => on.left += o.get("availableQuantity").and_then(Value::as_i64).unwrap_or(1).max(0),
-            None => unknown += 1,
+    for (id, sku) in ours.iter().filter(|o| !o.is_empty()).map(|o| (o.as_str(), "")).chain(old) {
+        let Some(o) = api.find(&format!("/sell/inventory/v1/offer/{id}")).await? else {
+            unknown += 1;
+            continue;
+        };
+        if !is_online(&o) {
+            on.left += o.get("availableQuantity").and_then(Value::as_i64).unwrap_or(1).max(0);
+        } else if sku.is_empty() || variants.iter().any(|v| v.sku() == sku) {
+            on.kept.push(id.to_string());
+        } else {
+            match bought_variant(api, sku, id, &o, &attrs).await? {
+                Some(c) => on.bought.push(c),
+                None => on.removed.push(id.to_string()),
+            }
         }
     }
     // deleted there: ended, not sold out
     on.left += unknown;
     Ok(on)
+}
+
+/// A removed variant as eBay has it, if somebody bought it in this listing.
+async fn bought_variant(api: &Api, sku: &str, id: &str, offer: &Value, attrs: &[String]) -> DbResult<Option<Choice>> {
+    if offer.pointer("/listing/soldQuantity").and_then(Value::as_i64).unwrap_or(0) == 0 {
+        return Ok(None);
+    }
+    let Some(item) = api.find(&format!("/sell/inventory/v1/inventory_item/{sku}")).await? else { return Ok(None) };
+    let aspects = item.pointer("/product/aspects").and_then(Value::as_object);
+    let value = |a: &String| aspects?.iter().find(|(k, _)| k.eq_ignore_ascii_case(a))?.1.get(0)?.as_str().map(str::to_string);
+    let Some(values) = attrs.iter().map(value).collect::<Option<Vec<_>>>().filter(|v| !v.is_empty()) else { return Ok(None) };
+    Ok(Some(Choice {
+        sku: sku.into(),
+        offer: id.into(),
+        values,
+        price: offer_price(offer).unwrap_or(0.0),
+        quantity: 0,
+        picture: item.pointer("/product/imageUrls/0").and_then(Value::as_str).unwrap_or_default().into(),
+    }))
 }
 
 /// The names in which the variants of a listing differ, as eBay has them.
@@ -1060,6 +1117,10 @@ fn existing_offer(v: &Value, marketplace: &str) -> Option<FoundOffer> {
 /// Whether an offer, as eBay tells it, is part of a running listing.
 fn is_online(offer: &Value) -> bool {
     offer["status"] != "UNPUBLISHED" && offer.pointer("/listing/listingStatus").is_none_or(|s| s != "ENDED")
+}
+
+fn offer_price(offer: &Value) -> Option<f64> {
+    offer.pointer("/pricingSummary/price/value").and_then(|x| x.as_str().and_then(|t| t.parse().ok()).or(x.as_f64()))
 }
 
 /// Takes over the item number of a running listing. True if it is another one than before.
@@ -1158,15 +1219,27 @@ struct Listing {
     regulatory: Option<Value>,
 }
 
+/// A variant as eBay gets it.
+#[derive(Clone)]
+struct Choice {
+    sku: String,
+    /// Empty: none yet.
+    offer: String,
+    values: Vec<String>,
+    price: f64,
+    quantity: i64,
+    picture: String,
+}
+
 /// The values of every variation name, in the order of the variants.
-fn specifications(attrs: &[String], variants: &[crate::variants::Variant]) -> Value {
+fn specifications<'a>(attrs: &[String], variants: impl Iterator<Item = &'a Vec<String>> + Clone) -> Value {
     let specs: Vec<Value> = attrs
         .iter()
         .enumerate()
         .map(|(i, a)| {
             let mut values: Vec<&str> = Vec::new();
-            for v in variants {
-                if let Some(x) = v.values.get(i) {
+            for v in variants.clone() {
+                if let Some(x) = v.get(i) {
                     if !values.contains(&x.as_str()) {
                         values.push(x);
                     }
@@ -1262,8 +1335,9 @@ async fn sync_group(db: &Db, api: &Api, p: &Product, e: &mut EbayProduct, varian
     if kept.is_empty() || !group.is_object() || !same_attrs(&group, &attrs) {
         return r;
     }
-    group["variantSKUs"] = json!(kept.iter().map(|v| v.sku()).collect::<Vec<_>>());
-    group["variesBy"] = json!({ "specifications": specifications(&attrs, &kept), "aspectsImageVariesBy": [attrs[0]] });
+    group["variantSKUs"] = json!(kept.iter().map(|v| v.sku()).chain(there.bought.iter().map(|c| c.sku.clone())).collect::<Vec<_>>());
+    let values = kept.iter().map(|v| &v.values).chain(there.bought.iter().map(|c| &c.values));
+    group["variesBy"] = json!({ "specifications": specifications(&attrs, values), "aspectsImageVariesBy": [attrs[0]] });
     let gone: &[String] = if kept.iter().any(|v| e.offered(v.stock) > 0) { &there.removed } else { &[] };
     if let Err(m) = put_group(api, &path, &group, &attrs[0], gone).await {
         tracing::warn!("eBay: Bilder der Varianten von Artikel {} ließen sich nicht ordnen: {m}", p.name);
@@ -1272,10 +1346,80 @@ async fn sync_group(db: &Db, api: &Api, p: &Product, e: &mut EbayProduct, varian
     send_group(db, api, p, e, variants, &l, there).await
 }
 
+/// Sends the inventory item and the offer of a variant. Returns the id of the offer.
+async fn send_variant(api: &Api, e: &EbayProduct, l: &Listing, attrs: &[String], base: &Value, c: &Choice) -> DbResult<String> {
+    let s = &api.s;
+    let sku = &c.sku;
+    let mut aspects = base.clone();
+    for (a, val) in attrs.iter().zip(&c.values) {
+        aspects[a.as_str()] = json!([val]);
+    }
+    api.send(
+        reqwest::Method::PUT,
+        &format!("/sell/inventory/v1/inventory_item/{sku}"),
+        &json!({
+            "availability": { "shipToLocationAvailability": { "quantity": c.quantity } },
+            "condition": "NEW",
+            "product": crate::ebay::item_product(&l.title, &l.description, aspects, std::slice::from_ref(&c.picture), &l.ean),
+        }),
+    )
+    .await?;
+    let mut offer = json!({
+        "sku": sku,
+        "marketplaceId": s.marketplace,
+        "format": "FIXED_PRICE",
+        "availableQuantity": c.quantity,
+        "categoryId": l.category,
+        "listingDescription": l.description,
+        "listingDuration": "GTC",
+        "listingPolicies": {
+            "paymentPolicyId": s.payment_policy,
+            "returnPolicyId": s.return_policy,
+            "fulfillmentPolicyId": l.fulfillment,
+        },
+        "merchantLocationKey": LOCATION_KEY,
+        "pricingSummary": { "price": { "value": format!("{:.2}", c.price), "currency": "EUR" } },
+    });
+    if let Some(r) = &l.regulatory {
+        offer["regulatory"] = r.clone();
+    }
+    if e.draft {
+        trim_draft(&mut offer);
+    }
+    let offer_path = |id: &str| format!("/sell/inventory/v1/offer/{id}");
+    if !c.offer.is_empty() && api.change(reqwest::Method::PUT, &offer_path(&c.offer), &offer).await?.is_some() {
+        return Ok(c.offer.clone());
+    }
+    // none yet, or gone on eBay
+    if let Ok(found) = api.get(&format!("/sell/inventory/v1/offer?sku={sku}&marketplace_id={}", s.marketplace)).await {
+        if let Some(f) = existing_offer(&found, &s.marketplace) {
+            api.send(reqwest::Method::PUT, &offer_path(&f.offer_id), &offer).await?;
+            return Ok(f.offer_id);
+        }
+    }
+    let r = api.send(reqwest::Method::POST, "/sell/inventory/v1/offer", &offer).await?;
+    Ok(r.get("offerId").and_then(Value::as_str).ok_or("eBay hat keine Angebots-ID geliefert")?.to_string())
+}
+
+/// Puts a group of variants online, or the ones of a running listing that are not online yet.
+async fn publish_group(api: &Api, path: &str, group: &Value, attr: &str) -> DbResult<Value> {
+    let body = json!({ "inventoryItemGroupKey": group["inventoryItemGroupKey"], "marketplaceId": api.s.marketplace });
+    let publish = || api.send(reqwest::Method::POST, "/sell/inventory/v1/offer/publish_by_inventory_item_group", &body);
+    match publish().await {
+        // eBay may insist on the name by which the pictures vary, also if they are all the same
+        Err(m) if m.contains("25013") && group.pointer("/variesBy/aspectsImageVariesBy").is_none() => {
+            let mut named = group.clone();
+            named["variesBy"]["aspectsImageVariesBy"] = json!([attr]);
+            api.send(reqwest::Method::PUT, path, &named).await.map_err(|_| m.clone())?;
+            publish().await.map_err(|_| m)
+        }
+        r => r,
+    }
+}
+
 /// One inventory item and offer per variant, held together by an inventory item group, published
 /// as one listing with a choice.
 async fn send_group(db: &Db, api: &Api, p: &Product, e: &mut EbayProduct, variants: &[crate::variants::Variant], l: &Listing, there: &Online) -> DbResult<()> {
-    let s = &api.s;
     let attrs = db.variant_attrs(p.id);
     let mut base = l.aspects.clone();
     if let Some(b) = base.as_object_mut() {
@@ -1283,79 +1427,38 @@ async fn send_group(db: &Db, api: &Api, p: &Product, e: &mut EbayProduct, varian
         b.retain(|k, _| !attrs.iter().any(|a| a.eq_ignore_ascii_case(k)));
     }
     let old = db.pushed(p.id);
-    let mut skus = Vec::new();
-    let mut first_offer = String::new();
-    let mut pushed_variants = serde_json::Map::new();
-    // a variant that is not in the listing yet
-    let mut missing = false;
     let own: Vec<Option<String>> = variants.iter().map(|v| v.image_id.and_then(|i| l.image_urls.get(&i).cloned())).collect();
     let pictures = split_pictures(&l.images, &own);
+    let online = |offer: &String| there.kept.contains(offer);
+    let mut choices = Vec::new();
     for (v, picture) in variants.iter().zip(&pictures.variants) {
-        let sku = v.sku();
-        let quantity = e.offered(v.stock);
-        let mut aspects = base.clone();
-        for (a, val) in attrs.iter().zip(&v.values) {
-            aspects[a.as_str()] = json!([val]);
-        }
-        api.send(
-            reqwest::Method::PUT,
-            &format!("/sell/inventory/v1/inventory_item/{sku}"),
-            &json!({
-                "availability": { "shipToLocationAvailability": { "quantity": quantity } },
-                "condition": "NEW",
-                "product": crate::ebay::item_product(&l.title, &l.description, aspects, std::slice::from_ref(picture), &l.ean),
-            }),
-        )
-        .await?;
-        let price = v.price_or(p.price);
-        let mut offer = json!({
-            "sku": sku,
-            "marketplaceId": s.marketplace,
-            "format": "FIXED_PRICE",
-            "availableQuantity": quantity,
-            "categoryId": l.category,
-            "listingDescription": l.description,
-            "listingDuration": "GTC",
-            "listingPolicies": {
-                "paymentPolicyId": s.payment_policy,
-                "returnPolicyId": s.return_policy,
-                "fulfillmentPolicyId": l.fulfillment,
-            },
-            "merchantLocationKey": LOCATION_KEY,
-            "pricingSummary": { "price": { "value": format!("{price:.2}"), "currency": "EUR" } },
-        });
-        if let Some(r) = &l.regulatory {
-            offer["regulatory"] = r.clone();
-        }
-        if e.draft {
-            trim_draft(&mut offer);
-        }
-        let offer_path = |id: &str| format!("/sell/inventory/v1/offer/{id}");
-        let mut offer_id = v.offer_id.clone();
-        if offer_id.is_empty() || api.change(reqwest::Method::PUT, &offer_path(&offer_id), &offer).await?.is_none() {
-            // none yet, or gone on eBay
-            offer_id.clear();
-            if let Ok(found) = api.get(&format!("/sell/inventory/v1/offer?sku={sku}&marketplace_id={}", s.marketplace)).await {
-                if let Some(f) = existing_offer(&found, &s.marketplace) {
-                    offer_id = f.offer_id;
-                }
-            }
-            if offer_id.is_empty() {
-                let r = api.send(reqwest::Method::POST, "/sell/inventory/v1/offer", &offer).await?;
-                offer_id = r.get("offerId").and_then(Value::as_str).ok_or("eBay hat keine Angebots-ID geliefert")?.to_string();
-            } else {
-                api.send(reqwest::Method::PUT, &offer_path(&offer_id), &offer).await?;
-            }
-        }
-        db.save_variant_ebay(v.id, &offer_id, v.sold)?;
-        missing |= !there.kept.contains(&offer_id);
-        if first_offer.is_empty() {
-            first_offer = offer_id.clone();
-        }
-        pushed_variants.insert(sku.clone(), json!({ "offer": offer_id, "price": price, "quantity": quantity }));
-        skus.push(sku);
+        let (sku, quantity) = (v.sku(), e.offered(v.stock));
+        // eBay takes a new price only for a variant that has pieces
+        let was = old.pointer(&format!("/variants/{sku}/price")).and_then(Value::as_f64).filter(|_| quantity == 0 && online(&v.offer_id));
+        let price = was.unwrap_or_else(|| v.price_or(p.price));
+        let mut c = Choice { sku, offer: v.offer_id.clone(), values: v.values.clone(), price, quantity, picture: picture.clone() };
+        c.offer = send_variant(api, e, l, &attrs, &base, &c).await?;
+        db.save_variant_ebay(v.id, &c.offer, v.sold)?;
+        choices.push(c);
     }
-    let mut varies = json!({ "specifications": specifications(&attrs, variants) });
+    // the others have to have pieces before the bought ones lose theirs: eBay may end an empty listing
+    let others = choices.iter().any(|c| c.quantity > 0 && online(&c.offer));
+    if others {
+        for c in &there.bought {
+            send_variant(api, e, l, &attrs, &base, c).await?;
+        }
+    }
+    let pushed_variants: serde_json::Map<String, Value> =
+        choices.iter().chain(&there.bought).map(|c| (c.sku.clone(), json!({ "offer": c.offer, "price": c.price, "quantity": c.quantity, "values": c.values }))).collect();
+    // a variant comes into the listing with its first piece, one that is in it stays
+    let ready = |c: &Choice| e.draft || c.quantity > 0 || online(&c.offer);
+    if choices.iter().any(ready) {
+        choices.retain(ready);
+    }
+    let mut missing = choices.iter().any(|c| !online(&c.offer));
+    let first_path = format!("/sell/inventory/v1/offer/{}", choices.first().map_or("", |c| &c.offer));
+    choices.extend(there.bought.iter().cloned());
+    let mut varies = json!({ "specifications": specifications(&attrs, choices.iter().map(|c| &c.values)) });
     // pictures per value of the first name
     if pictures.by_variant {
         varies["aspectsImageVariesBy"] = json!([attrs[0]]);
@@ -1367,12 +1470,9 @@ async fn send_group(db: &Db, api: &Api, p: &Product, e: &mut EbayProduct, varian
         "description": l.description,
         "imageUrls": pictures.listing,
         "aspects": base,
-        "variantSKUs": skus,
+        "variantSKUs": choices.iter().map(|c| &c.sku).collect::<Vec<_>>(),
         "variesBy": varies,
     });
-    let publish = json!({ "inventoryItemGroupKey": e.group_key, "marketplaceId": s.marketplace });
-    let publish_path = "/sell/inventory/v1/offer/publish_by_inventory_item_group";
-    let first_path = format!("/sell/inventory/v1/offer/{first_offer}");
     // eBay ends a listing with its last variant. So the new ones go in before the old ones go out.
     if e.status == "aktiv" && missing && !there.removed.is_empty() {
         let was = api.get(&group_path).await?;
@@ -1380,17 +1480,17 @@ async fn send_group(db: &Db, api: &Api, p: &Product, e: &mut EbayProduct, varian
             let mut both = group.clone();
             join_group(&mut both, &was);
             api.send(reqwest::Method::PUT, &group_path, &both).await?;
-            let r = api.send(reqwest::Method::POST, publish_path, &publish).await?;
+            let r = publish_group(api, &group_path, &both, &attrs[0]).await?;
             published(api, e, &r, &first_path).await;
             missing = false;
         }
     }
-    let still_sold = e.status == "aktiv" && variants.iter().any(|v| e.offered(v.stock) > 0);
+    let still_sold = e.status == "aktiv" && choices.iter().any(|c| c.quantity > 0);
     let gone: &[String] = if still_sold { &there.removed } else { &[] };
     put_group(api, &group_path, &group, &attrs[0], gone).await?;
     // variants removed in Layra: their offer and item go
     if let Some(was) = old.get("variants").and_then(Value::as_object) {
-        for (sku, info) in was.iter().filter(|(k, _)| !skus.contains(k)) {
+        for (sku, info) in was.iter().filter(|(k, _)| !pushed_variants.contains_key(*k)) {
             if let Some(o) = info.get("offer").and_then(Value::as_str) {
                 delete_quiet(api, &format!("/sell/inventory/v1/offer/{o}")).await;
             }
@@ -1398,16 +1498,21 @@ async fn send_group(db: &Db, api: &Api, p: &Product, e: &mut EbayProduct, varian
         }
     }
     if !e.draft && (e.status != "aktiv" || missing) {
-        let r = api.send(reqwest::Method::POST, publish_path, &publish).await?;
+        let r = publish_group(api, &group_path, &group, &attrs[0]).await?;
         published(api, e, &r, &first_path).await;
-        tracing::info!("eBay: Artikel {} mit {} Varianten eingestellt als {}", p.name, variants.len(), e.listing_id);
+        tracing::info!("eBay: Artikel {} mit {} Varianten eingestellt als {}", p.name, choices.len(), e.listing_id);
+    }
+    if !others {
+        for c in &there.bought {
+            send_variant(api, e, l, &attrs, &base, c).await?;
+        }
     }
     e.offer_id.clear();
     uploaded(e);
     e.price = p.price;
     db.set_pushed(
         p.id,
-        &json!({ "title": l.title, "description": l.description, "images": l.images, "group": e.group_key, "variants": pushed_variants }),
+        &json!({ "title": l.title, "description": l.description, "images": l.images, "group": e.group_key, "attrs": attrs, "variants": pushed_variants }),
     )?;
     Ok(())
 }
@@ -1464,7 +1569,7 @@ fn listing_state(e: &mut EbayProduct, r: &mut Pulled, offered: i64, available: i
 async fn pull_group(db: &Db, api: &Api, e: &mut EbayProduct) -> DbResult<Pulled> {
     let mut pushed = db.pushed(e.product_id);
     let mut r = Pulled::default();
-    let (mut online, mut over) = (0, 0);
+    let (mut online, mut over) = (0, Vec::new());
     let mut left = 0;
     let before = (pushed.clone(), e.sold, e.status.clone());
     let offers: Vec<_> = db.variants(e.product_id)?.into_iter().filter(|v| !v.offer_id.is_empty()).collect();
@@ -1501,9 +1606,9 @@ async fn pull_group(db: &Db, api: &Api, e: &mut EbayProduct) -> DbResult<Pulled>
             online += 1;
             relisted |= take_listing(e, &api.s, &o);
         } else {
-            over += 1;
+            over.push(v.id);
         }
-        let price = o.pointer("/pricingSummary/price/value").and_then(|x| x.as_str().and_then(|t| t.parse::<f64>().ok()).or(x.as_f64()));
+        let price = offer_price(&o);
         let key = format!("/variants/{}/price", v.sku());
         if let (Some(price), Some(was)) = (price, pushed.pointer(&key).and_then(Value::as_f64)) {
             if (price - was).abs() > 0.005 {
@@ -1553,9 +1658,9 @@ async fn pull_group(db: &Db, api: &Api, e: &mut EbayProduct) -> DbResult<Pulled>
     let vs = db.variants(e.product_id)?;
     e.sold = vs.iter().map(|v| v.sold).sum();
     let offered = vs.iter().map(|v| e.offered(v.stock)).sum();
-    // a single variant that is not online is published again
-    r.push |= online > 0 && over > 0;
-    listing_state(e, &mut r, offered, left, online == 0 && over > 0);
+    // a single variant with pieces that is not online is published again
+    r.push |= online > 0 && vs.iter().any(|v| over.contains(&v.id) && e.offered(v.stock) > 0);
+    listing_state(e, &mut r, offered, left, online == 0 && !over.is_empty());
     r.changed |= relisted;
     if relisted {
         db.save_ebay_state(e)?;
@@ -1742,7 +1847,7 @@ async fn pull_changes(db: &Db, api: &Api, e: &mut EbayProduct) -> DbResult<Pulle
     listing_state(e, &mut r, offered, left, ended);
 
     // price changed on eBay
-    let price = v.pointer("/pricingSummary/price/value").and_then(|x| x.as_str().and_then(|t| t.parse::<f64>().ok()).or(x.as_f64()));
+    let price = offer_price(&v);
     if let (Some(price), Some(was)) = (price, pushed.get("price").and_then(Value::as_f64)) {
         if (price - was).abs() > 0.005 {
             db.c().execute("UPDATE products SET price = ?2 WHERE id = ?1", params![e.product_id, price]).map_err(|x| x.to_string())?;
@@ -2479,134 +2584,197 @@ mod tests {
         std::env::remove_var("LAYRA_EBAY_API");
     }
 
-    /// Against a mock eBay: an article gets variants → its single listing ends and one
-    /// listing with a choice is published; sales come back per variant; removing all
-    /// variants makes it a single listing again.
-    /// Editing an article never ends its listing: eBay charges for a new one. The mock ends a listing
-    /// with its last variant, as eBay does, and tells no listing for an offer that is not online.
-    #[tokio::test]
-    async fn editing_keeps_the_listing() {
-        use axum::http::{Method, StatusCode, Uri};
-        use std::collections::BTreeMap;
-        use std::sync::{Arc, Mutex};
-        #[derive(Default)]
-        struct Offer {
-            sku: String,
-            quantity: i64,
-            /// Item number while it is online.
-            listing: Option<String>,
+    #[derive(Default)]
+    struct MockOffer {
+        sku: String,
+        price: Value,
+        quantity: i64,
+        /// Item number while it is online.
+        listing: Option<String>,
+        /// Bought in this listing.
+        sold: i64,
+    }
+
+    /// Listings on eBay. As there, a listing ends with its last variant, an offer that is not online
+    /// tells no listing, and a variant that was bought stays in the listing.
+    #[derive(Default)]
+    struct MockShop {
+        made: usize,
+        offers: std::collections::BTreeMap<String, MockOffer>,
+        items: HashMap<String, Value>,
+        group: Value,
+        /// Listings that were started: each may cost a fee.
+        listings: usize,
+        /// Requests that changed something: eBay allows 250 a day for a listing.
+        changes: usize,
+        uploads: usize,
+        /// Values that have pictures. They stay when a group does not name them, or always.
+        pictured: Vec<String>,
+        stubborn: bool,
+        /// Takes such a group all the same, and then refuses changes of its variants.
+        late: bool,
+        /// Wants to know by which name the pictures vary before it puts a group online.
+        wants_pictures: bool,
+        /// A variant that nobody bought leaves the listing with its last piece.
+        drops_empty: bool,
+    }
+
+    impl MockShop {
+        fn publish(&mut self, which: impl Fn(&MockOffer) -> bool) -> Value {
+            let id = self.offers.values().find_map(|o| o.listing.clone()).unwrap_or_else(|| {
+                self.listings += 1;
+                format!("22{}", self.listings)
+            });
+            self.offers.values_mut().filter(|o| which(o)).for_each(|o| o.listing = Some(id.clone()));
+            json!({ "listingId": id })
         }
-        #[derive(Default)]
-        struct Shop {
-            made: usize,
-            offers: BTreeMap<String, Offer>,
-            group: Value,
-            /// Listings that were started: each may cost a fee.
-            listings: usize,
-            uploads: usize,
-            /// Values that have pictures. They stay when a group does not name them, or always.
-            pictured: Vec<String>,
-            stubborn: bool,
-            /// Takes such a group all the same, and then refuses changes of its variants.
-            late: bool,
+
+        /// Quantities that are online.
+        fn online(&self) -> Vec<i64> {
+            self.offers.values().filter(|o| o.listing.is_some()).map(|o| o.quantity).collect()
         }
-        impl Shop {
-            fn publish(&mut self, which: impl Fn(&Offer) -> bool) -> Value {
-                let id = self.offers.values().find_map(|o| o.listing.clone()).unwrap_or_else(|| {
-                    self.listings += 1;
-                    format!("22{}", self.listings)
-                });
-                self.offers.values_mut().filter(|o| which(o)).for_each(|o| o.listing = Some(id.clone()));
-                json!({ "listingId": id })
+
+        /// Why eBay does not take this group.
+        fn refuses(&self, group: &Value) -> Option<&'static str> {
+            let skus: Vec<&str> = group["variantSKUs"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            let values: Vec<String> = serde_json::from_value(group["variesBy"]["specifications"][0]["values"].clone()).unwrap_or_default();
+            let name = group["variesBy"]["specifications"][0]["name"].as_str().unwrap_or_default();
+            let has: Vec<&Value> = skus.iter().filter_map(|s| self.items.get(*s)).map(|i| &i["product"]["aspects"][name][0]).collect();
+            let named = group["variesBy"]["aspectsImageVariesBy"].is_array();
+            let bought = |o: &MockOffer| o.sold > 0 && o.listing.is_some();
+            let in_it = |o: &MockOffer| skus.contains(&o.sku.as_str());
+            let empty = self.offers.values().any(|o| o.quantity == 0 && o.listing.is_none() && in_it(o));
+            if self.offers.values().any(|o| bought(o) && (empty || !in_it(o))) {
+                return Some("Variation cannot be deleted during restricted revise");
             }
+            if has.iter().enumerate().any(|(i, x)| has[..i].contains(x)) {
+                return Some("Duplicate variation specifics");
+            }
+            if (self.stubborn || !named && !self.late) && self.pictured.iter().any(|x| !values.contains(x)) {
+                return Some("Ungültige Daten in der Warenbestandsartikel-Gruppe");
+            }
+            None
         }
-        let shop: Arc<Mutex<Shop>> = Arc::default();
-        let on_ebay = shop.clone();
-        let app = axum::Router::new().fallback(move |m: Method, u: Uri, body: String| {
-            let mut s = on_ebay.lock().unwrap();
-            let body: Value = serde_json::from_str(&body).unwrap_or_default();
-            let mut status = StatusCode::OK;
+
+        fn answer(&mut self, m: &axum::http::Method, u: &axum::http::Uri, body: Value) -> (axum::http::StatusCode, Value) {
+            use axum::http::{Method, StatusCode};
+            self.changes += usize::from(*m != Method::GET && u.path().starts_with("/sell/inventory/"));
+            let refuse = |code: i64, why: &str| (StatusCode::BAD_REQUEST, json!({ "errors": [{ "errorId": code, "message": why }] }));
             let path = u.path().to_string();
             let id = path.strip_prefix("/sell/inventory/v1/offer/").map(|p| p.split('/').next().unwrap_or_default().to_string()).filter(|x| x.starts_with('O'));
             let skus = |g: &Value| -> Vec<String> { serde_json::from_value(g["variantSKUs"].clone()).unwrap_or_default() };
-            let set: Vec<String> = serde_json::from_value(s.group["variesBy"]["specifications"][0]["values"].clone()).unwrap_or_default();
-            let v = match (&m, path.as_str(), id) {
-                (&Method::PUT, p, _) if s.late && (p.contains("/inventory_item/") || p.contains("/offer/")) && s.pictured.iter().any(|x| !set.contains(x)) => {
-                    status = StatusCode::BAD_REQUEST;
-                    json!({ "errors": [{ "errorId": 25013, "message": "Ungültige Daten in der Warenbestandsartikel-Gruppe." }] })
+            let set: Vec<String> = serde_json::from_value(self.group["variesBy"]["specifications"][0]["values"].clone()).unwrap_or_default();
+            let v = match (m, path.as_str(), id) {
+                (&Method::PUT, p, _) if self.late && (p.contains("/inventory_item/") || p.contains("/offer/")) && self.pictured.iter().any(|x| !set.contains(x)) => {
+                    return refuse(25013, "Ungültige Daten in der Warenbestandsartikel-Gruppe.");
                 }
                 (_, "/identity/v1/oauth2/token", _) => json!({ "access_token": "tok", "expires_in": 7200 }),
                 (_, "/sell/fulfillment/v1/order", _) => json!({ "orders": [], "total": 0 }),
                 (_, p, _) if p.ends_with("create_image_from_file") => {
-                    s.uploads += 1;
-                    json!({ "imageUrl": format!("https://i.ebayimg.com/{}", s.uploads) })
+                    self.uploads += 1;
+                    json!({ "imageUrl": format!("https://i.ebayimg.com/{}", self.uploads) })
                 }
                 (_, p, _) if p.ends_with("/publish_by_inventory_item_group") => {
-                    let g = skus(&s.group);
-                    s.publish(|o| g.contains(&o.sku))
+                    if self.wants_pictures && !self.group["variesBy"]["aspectsImageVariesBy"].is_array() {
+                        return refuse(25013, "Required Picture Variation Specific missing");
+                    }
+                    let g = skus(&self.group);
+                    self.publish(|o| g.contains(&o.sku))
                 }
                 (_, p, _) if p.contains("/withdraw") => {
-                    s.offers.values_mut().for_each(|o| o.listing = None);
+                    self.offers.values_mut().for_each(|o| (o.listing, o.sold) = (None, 0));
                     json!({})
                 }
-                (_, p, _) if p.contains("/inventory_item_group/") => {
-                    let values: Vec<String> = serde_json::from_value(body["variesBy"]["specifications"][0]["values"].clone()).unwrap_or_default();
-                    let named = body["variesBy"]["aspectsImageVariesBy"].is_array();
-                    if m == Method::PUT && (s.stubborn || !named && !s.late) && s.pictured.iter().any(|x| !values.contains(x)) {
-                        status = StatusCode::BAD_REQUEST;
-                        json!({ "errors": [{ "errorId": 25013, "message": "Ungültige Daten in der Warenbestandsartikel-Gruppe." }] })
-                    } else if m == Method::PUT {
-                        if named {
-                            s.pictured = values;
-                        }
-                        // what is not in the group any more leaves the listing
-                        let g = skus(&body);
-                        s.offers.values_mut().filter(|o| !g.contains(&o.sku)).for_each(|o| o.listing = None);
-                        s.group = body;
-                        json!({})
-                    } else {
-                        s.group.clone()
+                (&Method::PUT, p, _) if p.contains("/inventory_item_group/") => {
+                    if let Some(why) = self.refuses(&body) {
+                        return refuse(25013, why);
                     }
+                    if body["variesBy"]["aspectsImageVariesBy"].is_array() {
+                        self.pictured = serde_json::from_value(body["variesBy"]["specifications"][0]["values"].clone()).unwrap_or_default();
+                    }
+                    // what is not in the group any more leaves the listing
+                    let g = skus(&body);
+                    self.offers.values_mut().filter(|o| !g.contains(&o.sku)).for_each(|o| o.listing = None);
+                    self.group = body;
+                    json!({})
+                }
+                (_, p, _) if p.contains("/inventory_item_group/") => self.group.clone(),
+                (_, p, _) if p.contains("/inventory_item/") => {
+                    let sku = p.rsplit('/').next().unwrap_or_default().to_string();
+                    match *m {
+                        Method::PUT => _ = self.items.insert(sku, body),
+                        Method::DELETE => _ = self.items.remove(&sku),
+                        _ => return (StatusCode::OK, self.items.get(&sku).cloned().unwrap_or_default()),
+                    }
+                    json!({})
                 }
                 (&Method::GET, "/sell/inventory/v1/offer", _) => {
                     let q = u.query().unwrap_or_default();
-                    let found = s.offers.iter().find(|(_, o)| q.contains(&format!("sku={}&", o.sku)));
+                    let found = self.offers.iter().find(|(_, o)| q.contains(&format!("sku={}&", o.sku)));
                     json!({ "offers": found.map(|(id, _)| json!({ "offerId": id })).into_iter().collect::<Vec<_>>() })
                 }
                 (&Method::POST, "/sell/inventory/v1/offer", _) => {
-                    s.made += 1;
-                    let n = format!("O{}", s.made);
-                    s.offers.insert(n.clone(), Offer { sku: body["sku"].as_str().unwrap().into(), quantity: body["availableQuantity"].as_i64().unwrap(), listing: None });
+                    self.made += 1;
+                    let n = format!("O{}", self.made);
+                    let offer = MockOffer {
+                        sku: body["sku"].as_str().unwrap().into(),
+                        price: body["pricingSummary"]["price"]["value"].clone(),
+                        quantity: body["availableQuantity"].as_i64().unwrap(),
+                        ..Default::default()
+                    };
+                    self.offers.insert(n.clone(), offer);
                     json!({ "offerId": n })
                 }
-                (_, _, Some(id)) if !s.offers.contains_key(&id) => {
-                    status = StatusCode::NOT_FOUND;
-                    json!({ "errors": [{ "errorId": 25713, "message": "This Offer is not available" }] })
+                (_, _, Some(id)) if !self.offers.contains_key(&id) => {
+                    return (StatusCode::NOT_FOUND, json!({ "errors": [{ "errorId": 25713, "message": "This Offer is not available" }] }));
                 }
                 (&Method::DELETE, _, Some(id)) => {
-                    s.offers.remove(&id);
+                    let gone = self.offers.remove(&id).unwrap();
+                    assert!(gone.sold == 0 || gone.listing.is_none(), "stays online without an offer: {}", gone.sku);
                     json!({})
                 }
                 (&Method::PUT, _, Some(id)) => {
-                    s.offers.get_mut(&id).unwrap().quantity = body["availableQuantity"].as_i64().unwrap();
+                    let (price, drops) = (&body["pricingSummary"]["price"]["value"], self.drops_empty);
+                    let o = self.offers.get_mut(&id).unwrap();
+                    o.quantity = body["availableQuantity"].as_i64().unwrap();
+                    if o.listing.is_some() && o.quantity == 0 && o.price != *price {
+                        return refuse(25002, "You can revise the price of a variation as long as the quantity is greater than zero");
+                    }
+                    o.price = price.clone();
+                    if drops && o.quantity == 0 && o.sold == 0 {
+                        o.listing = None;
+                    }
                     json!({})
                 }
                 (_, p, Some(id)) if p.ends_with("/publish") => {
-                    let sku = s.offers[&id].sku.clone();
-                    s.publish(|o| o.sku == sku)
+                    let sku = self.offers[&id].sku.clone();
+                    self.publish(|o| o.sku == sku)
                 }
                 (&Method::GET, _, Some(id)) => {
-                    let o = &s.offers[&id];
+                    let o = &self.offers[&id];
+                    let price = json!({ "price": { "value": o.price, "currency": "EUR" } });
                     match &o.listing {
-                        Some(n) => json!({ "status": "PUBLISHED", "availableQuantity": o.quantity, "listing": { "listingId": n, "listingStatus": if o.quantity > 0 { "ACTIVE" } else { "OUT_OF_STOCK" } } }),
-                        None => json!({ "status": "UNPUBLISHED", "availableQuantity": o.quantity }),
+                        Some(n) => json!({
+                            "status": "PUBLISHED", "availableQuantity": o.quantity, "pricingSummary": price,
+                            "listing": { "listingId": n, "listingStatus": if o.quantity > 0 { "ACTIVE" } else { "OUT_OF_STOCK" }, "soldQuantity": o.sold },
+                        }),
+                        None => json!({ "status": "UNPUBLISHED", "availableQuantity": o.quantity, "pricingSummary": price }),
                     }
                 }
                 _ => json!({}),
             };
+            (StatusCode::OK, v)
+        }
+    }
+
+    /// A mock eBay and a Layra that is connected to it. Needs [`crate::ebay::TEST_LOCK`].
+    async fn mock_shop() -> (std::sync::Arc<std::sync::Mutex<MockShop>>, Db) {
+        let shop: std::sync::Arc<std::sync::Mutex<MockShop>> = Default::default();
+        let on_ebay = shop.clone();
+        let app = axum::Router::new().fallback(move |m: axum::http::Method, u: axum::http::Uri, body: String| {
+            let (status, v) = on_ebay.lock().unwrap().answer(&m, &u, serde_json::from_str(&body).unwrap_or_default());
             async move { (status, axum::Json(v)) }
         });
-        let _guard = crate::ebay::TEST_LOCK.lock().await;
         let lis = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         std::env::set_var("LAYRA_EBAY_API", format!("http://{}", lis.local_addr().unwrap()));
         tokio::spawn(async move { axum::serve(lis, app).await.unwrap() });
@@ -2618,6 +2786,90 @@ mod tests {
             postal_code: "10115".into(), country: "DE".into(), marketplace: "EBAY_DE".into(), ..Default::default()
         })
         .unwrap();
+        (shop, db)
+    }
+
+    /// A variant that somebody bought can't leave the listing any more: it stays there without
+    /// pieces, and entered again it is the same one.
+    #[tokio::test]
+    async fn a_bought_variant_stays_in_the_listing() {
+        let _guard = crate::ebay::TEST_LOCK.lock().await;
+        let (shop, db) = mock_shop().await;
+        let id = db.create_product(&ProductInput { name: "Halter".into(), price: 5.0, ..Default::default() }).unwrap();
+        db.add_product_image(id, "a.jpg", "", b"GIF89a a").unwrap();
+        db.set_ebay_product(id, &EbayProductInput { enabled: true, ..Default::default() }).unwrap();
+        let set = |list: &[(Option<i64>, &str, f64, i64)]| {
+            let one = |v: &(Option<i64>, &str, f64, i64)| crate::variants::VariantInput { id: v.0, values: vec![v.1.into()], price: v.2, stock: Some(v.3), ..Default::default() };
+            db.set_variants(id, &crate::variants::VariantsInput { attrs: "Farbe".into(), variants: list.iter().map(one).collect() })
+        };
+        let online = || shop.lock().unwrap().online();
+        let values = || shop.lock().unwrap().group["variesBy"]["specifications"][0]["values"].clone();
+
+        // one without pieces waits for its first one. eBay wants a name for the pictures here
+        shop.lock().unwrap().wants_pictures = true;
+        let v = set(&[(None, "Rot", 7.0, 2), (None, "Blau", 7.0, 3), (None, "Grün", 7.0, 0)]).unwrap();
+        let (red, blue, green) = (v[0].id, v[1].id, v[2].id);
+        sync(&db, id).await.unwrap();
+        assert_eq!((online(), values()), (vec![2, 3], json!(["Rot", "Blau"])));
+        // the same when eBay drops a variant with its last piece
+        let pieces = |n| db.set_variant_stock(green, n, &crate::inventory::Move::new("manuell")).unwrap();
+        for drops in [true, false] {
+            shop.lock().unwrap().drops_empty = drops;
+            pieces(1);
+            refresh_all(&db).await.unwrap();
+            assert_eq!(online(), [2, 3, 1]);
+            pieces(0);
+            refresh_all(&db).await.unwrap();
+            let n = shop.lock().unwrap().changes;
+            refresh_all(&db).await.unwrap();
+            assert_eq!((online(), shop.lock().unwrap().changes), (if drops { vec![2, 3] } else { vec![2, 3, 0] }, n));
+        }
+
+        // somebody bought a blue one
+        {
+            let mut s = shop.lock().unwrap();
+            let o = s.offers.values_mut().nth(1).unwrap();
+            (o.sold, o.quantity) = (1, 2);
+        }
+        refresh_all(&db).await.unwrap();
+        assert!(set(&[(Some(red), "Rot", 7.0, 2), (Some(blue), "Hellblau", 7.0, 3)]).unwrap_err().contains("nicht umbenennen"));
+        set(&[(Some(red), "Rot", 8.0, 2), (None, "Hellblau", 8.0, 4)]).unwrap();
+        for _ in 0..2 {
+            sync(&db, id).await.unwrap();
+            assert_eq!((online(), values()), (vec![2, 0, 4], json!(["Rot", "Hellblau", "Blau"])), "blue without pieces, green is gone");
+        }
+        assert_eq!(db.variants(id).unwrap().len(), 2);
+
+        // its id does not go to another one, and it gets its id back
+        let v = set(&[(Some(red), "Rot", 8.0, 2), (None, "Gelb", 8.0, 1), (None, "Blau", 8.0, 5)]).unwrap();
+        assert_eq!((v[1].id == blue, v[2].id), (false, blue));
+        sync(&db, id).await.unwrap();
+        assert_eq!((online(), values()), (vec![2, 5, 1], json!(["Rot", "Gelb", "Blau"])));
+        assert_eq!(shop.lock().unwrap().offers["O2"].price, "8.00");
+
+        // all the others go: the new ones are online before the bought one has no pieces
+        set(&[(None, "Lila", 8.0, 1)]).unwrap();
+        sync(&db, id).await.unwrap();
+        assert_eq!((online(), values()), (vec![0, 1], json!(["Lila", "Blau"])));
+
+        // sold out with a new price: that goes along with the next pieces
+        let v = db.variants(id).unwrap();
+        for (price, stock) in [(8.0, 0), (9.0, 0), (9.0, 6)] {
+            set(&[(Some(v[0].id), "Lila", price, stock)]).unwrap();
+            sync(&db, id).await.unwrap();
+            assert_eq!(online(), [0, stock]);
+        }
+        let s = shop.lock().unwrap();
+        assert_eq!((&s.offers.values().last().unwrap().price, s.listings), (&json!("9.00"), 1));
+        drop(s);
+        std::env::remove_var("LAYRA_EBAY_API");
+    }
+
+    /// Editing an article never ends its listing: eBay charges for a new one.
+    #[tokio::test]
+    async fn editing_keeps_the_listing() {
+        let _guard = crate::ebay::TEST_LOCK.lock().await;
+        let (shop, db) = mock_shop().await;
         let id = db.create_product(&ProductInput { name: "Adapter".into(), price: 5.0, stock: Some(1), ..Default::default() }).unwrap();
         db.add_product_image(id, "a.jpg", "", b"GIF89a a").unwrap();
         let save = |enabled, restart| db.set_ebay_product(id, &EbayProductInput { enabled, restart, ..Default::default() }).unwrap();
@@ -2628,7 +2880,7 @@ mod tests {
         let state = || { let e = db.ebay_product(id).unwrap().unwrap(); (e.status, e.listing_id) };
         let is = |a: &str, b: &str| (a.to_string(), b.to_string());
         // quantities that are online, listings so far
-        let online = || { let s = shop.lock().unwrap(); (s.offers.values().filter(|o| o.listing.is_some()).map(|o| o.quantity).collect::<Vec<_>>(), s.listings) };
+        let online = || { let s = shop.lock().unwrap(); (s.online(), s.listings) };
         save(true, false);
         sync(&db, id).await.unwrap();
         assert_eq!((state(), online()), (is("aktiv", "221"), (vec![1], 1)));
@@ -2750,6 +3002,9 @@ mod tests {
         std::env::remove_var("LAYRA_EBAY_API");
     }
 
+    /// Against a mock eBay: an article gets variants → its single listing ends and one
+    /// listing with a choice is published; sales come back per variant; removing all
+    /// variants makes it a single listing again.
     #[tokio::test]
     async fn variants_become_one_listing_with_a_choice() {
         use axum::http::{Method, Uri};

@@ -162,7 +162,8 @@ impl Db {
     }
 
     /// Replaces the variants of an article with the given list: known ids are updated, new
-    /// ones added, missing ones removed. Stock changes are logged as corrections.
+    /// ones added, missing ones removed. Stock changes are logged as corrections. One that is
+    /// entered again after it was removed is the same as before, eBay may still have it.
     pub fn set_variants(&self, product_id: i64, input: &VariantsInput) -> DbResult<Vec<Variant>> {
         self.atomic(|| {
             let attrs = split_attrs(&input.attrs);
@@ -182,9 +183,19 @@ impl Db {
             }
             let images: Vec<i64> = self.product_images(product_id)?.iter().map(|i| i.id).collect();
             let old = self.variants(product_id)?;
+            let same_attrs = self.variant_attrs(product_id) == attrs;
+            let mut list = input.variants.clone();
+            for v in &mut list {
+                v.values.iter_mut().for_each(|x| *x = x.trim().to_string());
+                if v.id.is_none() && same_attrs {
+                    v.id = old.iter().find(|o| o.values == v.values && !input.variants.iter().any(|x| x.id == Some(o.id))).map(|o| o.id);
+                }
+            }
+            let sent = self.variants_on_ebay(product_id, &attrs);
+            let online = self.ebay_product(product_id)?.is_some_and(|e| e.status == "aktiv");
             let mut seen: Vec<Vec<String>> = Vec::new();
-            for v in &input.variants {
-                let vals: Vec<String> = v.values.iter().map(|x| x.trim().to_string()).collect();
+            for v in &list {
+                let vals = &v.values;
                 if vals.len() != attrs.len() || vals.iter().any(|x| x.is_empty()) {
                     return Err(format!("Jede Variante braucht einen Wert für {}", attrs.join(" und ")));
                 }
@@ -213,6 +224,15 @@ impl Db {
                 if v.id.is_some_and(|id| !old.iter().any(|o| o.id == id)) {
                     return Err("Unbekannte Variante".into());
                 }
+                let bought = old.iter().find(|o| Some(o.id) == v.id && o.sold > 0 && !o.offer_id.is_empty() && o.values != *vals);
+                if let Some(o) = bought.filter(|_| online && same_attrs) {
+                    return Err(format!(
+                        "„{}“ wurde bei eBay schon verkauft und lässt sich dort nicht umbenennen. Lege „{}“ als neue Variante an und entferne „{}“.",
+                        o.name(),
+                        vals.join(" / "),
+                        o.name()
+                    ));
+                }
                 if v.image_id.is_some_and(|i| !images.contains(&i)) {
                     return Err("Das Bild einer Variante gehört nicht zum Artikel".into());
                 }
@@ -228,33 +248,20 @@ impl Db {
             self.c()
                 .execute("UPDATE products SET variant_attrs = ?2 WHERE id = ?1", params![product_id, attrs.join(", ")])
                 .map_err(err)?;
-            for (pos, v) in input.variants.iter().enumerate() {
-                let vals = serde_json::to_string(&v.values.iter().map(|x| x.trim()).collect::<Vec<_>>()).map_err(err)?;
+            for (pos, v) in list.iter().enumerate() {
+                let vals = serde_json::to_string(&v.values).map_err(err)?;
                 let price = (v.price * 100.0).round() / 100.0;
                 let id = match v.id {
-                    Some(id) => {
-                        self.c()
-                            .execute(
-                                "UPDATE product_variants SET vals = ?2, price = ?3, image_id = ?4, position = ?5 WHERE id = ?1",
-                                params![id, vals, price, v.image_id, pos as i64],
-                            )
-                            .map_err(err)?;
-                        id
-                    }
-                    None => {
-                        let c = self.c();
-                        c.execute(
-                            "INSERT INTO product_variants (product_id, vals, price, stock, image_id, position) VALUES (?1, ?2, ?3, 0, ?4, ?5)",
-                            params![product_id, vals, price, v.image_id, pos as i64],
-                        )
-                        .map_err(err)?;
-                        c.last_insert_rowid()
-                    }
+                    Some(id) => id,
+                    None => self.add_variant(product_id, sent.iter().find(|s| s.values.as_ref() == Some(&v.values)))?,
                 };
                 // without an own model it is the print of the article
                 let own = v.model_id.is_some();
                 self.c()
-                    .execute("UPDATE product_variants SET model_id = ?2 WHERE id = ?1", params![id, v.model_id])
+                    .execute(
+                        "UPDATE product_variants SET vals = ?2, price = ?3, image_id = ?4, position = ?5, model_id = ?6 WHERE id = ?1",
+                        params![id, vals, price, v.image_id, pos as i64, v.model_id],
+                    )
                     .map_err(err)?;
                 self.set_variant_print(id, if own { v.cost } else { 0.0 }, v.calc.as_ref().filter(|_| own))?;
                 if let Some(n) = v.stock {
@@ -262,7 +269,7 @@ impl Db {
                 }
             }
             // after the new ones are there: SQLite would give their ids, and so their eBay SKU, to new ones
-            for o in old.iter().filter(|o| !input.variants.iter().any(|v| v.id == Some(o.id))) {
+            for o in old.iter().filter(|o| !list.iter().any(|v| v.id == Some(o.id))) {
                 if o.stock > 0 {
                     self.set_variant_stock(o.id, 0, &Move { note: "Variante entfernt", ..Move::new("korrektur") })?;
                 }
@@ -274,6 +281,35 @@ impl Db {
             }
             self.variants(product_id)
         })
+    }
+
+    /// A new variant without values. `sent`: eBay has the same one from before, so it gets its id back.
+    fn add_variant(&self, product_id: i64, sent: Option<&crate::ebay_products::SentVariant>) -> DbResult<i64> {
+        let taken = |id: i64| self.c().query_row("SELECT COUNT(*) FROM product_variants WHERE id = ?1", params![id], |r| r.get::<_, i64>(0)).map_err(err);
+        if let Some(s) = sent {
+            if taken(s.id)? == 0 {
+                self.c()
+                    .execute("INSERT INTO product_variants (id, product_id, offer_id) VALUES (?1, ?2, ?3)", params![s.id, product_id, s.offer])
+                    .map_err(err)?;
+                return Ok(s.id);
+            }
+        }
+        // SQLite gives the last id once more after its row is gone, but on eBay it stands for another variant
+        let mut spare = Vec::new();
+        loop {
+            let id = {
+                let c = self.c();
+                c.execute("INSERT INTO product_variants (product_id) VALUES (?1)", params![product_id]).map_err(err)?;
+                c.last_insert_rowid()
+            };
+            if !self.variant_id_on_ebay(id)? {
+                for x in spare {
+                    self.c().execute("DELETE FROM product_variants WHERE id = ?1", params![x]).map_err(err)?;
+                }
+                return Ok(id);
+            }
+            spare.push(id);
+        }
     }
 
     /// The stock of an article with variants is their sum (also the eBay quantity).
