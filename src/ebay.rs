@@ -926,11 +926,16 @@ pub fn texts(s: &EbaySettings, db: &Db, o: &Order) -> DbResult<(String, String, 
     let mut d = format!(
         "<p><b>Individuelles Angebot {} für {}.</b> Bitte nur kaufen, wenn es mit uns so abgesprochen ist.</p><ul>",
         crate::orders::order_number(o.id),
-        html(&customer)
+        html(customer.trim_end_matches('.'))
     );
     for i in &items {
         let mut lines = i.description.lines();
         let head = lines.next().unwrap_or("");
+        // everybody can read the listing, the code is not for them
+        let head = &match head.strip_prefix("Rabattcode ") {
+            Some(code) => format!("Rabatt{}", code.find(' ').map_or("", |at| &code[at..])),
+            None => head.to_string(),
+        };
         let rest: Vec<&str> = lines.collect();
         let qty = if (i.quantity - 1.0).abs() > 1e-9 { format!("{} × ", crate::mail::number(i.quantity, if i.quantity.fract() == 0.0 { 0 } else { 2 })) } else { String::new() };
         d += &format!("<li>{qty}{}{}</li>", html(head), if rest.is_empty() { String::new() } else { format!("<br>{}", html(&rest.join(", "))) });
@@ -1267,6 +1272,11 @@ mod tests {
         assert_eq!(public("Max Peter Mustermann"), "Max M.");
         assert_eq!(public("Gratis auf boese.example"), format!("Auftrag {}", crate::orders::order_number(id)));
         assert!(desc.contains("2 × 3D-Druck: Halter") && !desc.contains("DHL"));
+        // nor the discount code, and one full stop after "Max M."
+        db.add_item(id, &ItemInput { description: "Rabattcode GEHEIM10 (10 %)".into(), quantity: Some(1.0), unit_price: -1.5, ..Default::default() }).unwrap();
+        let (_, desc, price) = texts(&s, &db, &Order { customer_name: "Max Mustermann".into(), ..db.order(id).unwrap().unwrap() }).unwrap();
+        assert!(desc.contains(" für Max M.</b>") && desc.contains("<li>Rabatt (10 %)</li>"), "{desc}");
+        assert_eq!(price, 13.5);
         assert_eq!(aspects_from("Marke: Markenlos\nFarbe: Rot | Blau\nkaputt")["Farbe"], json!(["Rot", "Blau"]));
     }
 

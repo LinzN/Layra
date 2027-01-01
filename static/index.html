@@ -101,6 +101,8 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-sp
 /* Row buttons side by side while there is room, else in two rows */
 .acts { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 2px; min-width: 178px; }
 .acts > * { white-space: nowrap; }
+/* The text of an article in a list: its beginning is enough to recognize it */
+.descr { white-space: pre-line; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; overflow-wrap: anywhere; }
 /* Prints have many columns: tighter on laptops, the parts of the cost are in the tooltip */
 @media (min-width: 601px) and (max-width: 1560px) {
   .jobs th, .jobs td { padding-left: 7px; padding-right: 7px; }
@@ -213,6 +215,13 @@ header.slim .logo .sub, header.slim .sysbtn .t, header.slim .sysbtn .minis { dis
   table.stack td:not([data-label])::before, table.stack td[data-label=""]::before { content: none; }
   table.stack td:first-child { font-size: 15px; }
   table.stack td > div { text-align: right; }
+  /* short lists without a table head: what does not fit goes into a second line */
+  table.lines, table.lines tbody { display: block; width: 100%; }
+  table.lines tr { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  table.lines tr:last-child { border-bottom: 0; }
+  table.lines td { border: 0; padding: 0; overflow-wrap: anywhere; }
+  table.lines td:last-child { margin-left: auto; }
+  table.lines.named td:first-child { flex: 1 1 100%; }
   main { padding: 12px 8px; }
   header { padding: 8px 8px 0; }
   .bar { padding: 0 10px 0 12px; }
@@ -3931,7 +3940,7 @@ views.order = async (id) => {
               <button class="ghost icon" data-up="${p.item.id}" title="nach oben" ${i ? "" : "disabled"}>↑</button><button class="ghost icon" data-down="${p.item.id}" title="nach unten" ${i < o.positions.length - 1 ? "" : "disabled"}>↓</button></td><td><div>${esc(p.item.description.split("\n")[0])}</div>${p.item.description.includes("\n") ? `<div class="small muted" style="white-space:pre-line">${esc(p.item.description.split("\n").slice(1).join("\n"))}</div>` : ""}${p.item.job_id ? `<div class="small muted">Druck #${p.item.job_id}</div>` : ""}</td>
             <td class="num">${num(p.item.quantity, p.item.quantity % 1 ? 2 : 0)}</td><td class="num">${eur(p.item.unit_price)}</td><td class="num"><strong>${eur(p.total)}</strong></td>
             <td class="num muted">${p.item.cost ? eur(p.item.cost * p.item.quantity) : "–"}</td>
-            <td class="num">${p.item.discount ? "" : `${isShipping(p.item) ? "" : `<button class="ghost" data-calc="${p.item.id}" title="Wie der Preis berechnet wurde, nur für dich">Kalkulation</button>`}<button class="ghost" data-edit="${p.item.id}">Bearbeiten</button>`}<button class="ghost danger" data-rm="${p.item.id}">Entfernen</button></td></tr>`).join("")}
+            <td class="num"><div class="acts">${p.item.discount ? "" : `${isShipping(p.item) ? "" : `<button class="ghost" data-calc="${p.item.id}" title="Wie der Preis berechnet wurde, nur für dich">Kalkulation</button>`}<button class="ghost" data-edit="${p.item.id}">Bearbeiten</button>`}<button class="ghost danger" data-rm="${p.item.id}">Entfernen</button></div></td></tr>`).join("")}
           </tbody></table>
           <div class="row" style="justify-content:flex-end;gap:24px;margin-top:12px;font-variant-numeric:tabular-nums">
             <span class="muted">Kosten ${eur(o.cost)}</span>${o.packaging ? `<span class="muted" title="Womit du das Paket und die Teile selbst verpackt hast">Verpackung ${eur(o.packaging)}</span>` : ""}${o.fees ? `<span class="muted" title="${o.fees.estimated ? (o.fees.platform === "etsy" ? "Geschätzt mit den Gebühren aus Einstellungen → Etsy (Transaktion, Zahlungsabwicklung, Einstellgebühr, USt auf Etsy-Gebühren)" : `Geschätzt mit den Gebühren aus Einstellungen → eBay${o.fees.source === "angebot" ? " auf den Angebotspreis, falls der Kunde bei eBay kauft" : o.fees.source === "auftrag" ? " auf die Summe des Auftrags (ohne Versandposition zzgl. der günstigsten Versandart), weil alles über eBay verkauft wird" : ""}. Sobald eBay die echten Gebühren meldet, nimmt Layra diese`) : "Wie von eBay berechnet"}. Nur intern, steht nicht auf der Rechnung.">${feeName(o.fees)}-Gebühren ${o.fees.estimated ? "~" : ""}${eur(o.fees.amount)}</span>` : ""}<span class="muted">Gewinn <strong style="color:${o.profit < 0 ? "var(--bad)" : "var(--ok)"}">${eur(o.profit)}</strong></span>
@@ -3949,12 +3958,12 @@ views.order = async (id) => {
         <div class="card"><div class="row" style="margin-bottom:8px"><h3 style="margin:0">Dateien</h3><span class="spacer"></span>
             <select id="filelib" style="max-width:200px;display:none"></select>
             <label class="btn" style="cursor:pointer">Datei hinzufügen<input type="file" id="fileup" multiple style="display:none"></label></div>
-          ${o.files.length ? `<table><tbody>${o.files.map((f) => `<tr><td>${isModel(f.name) ? `<a href="/api/files/${f.id}/preview" target="_blank" rel="noopener" title="Vorschau"><img class="thumb" src="/api/files/${f.id}/preview" alt="" loading="lazy" data-preview></a>` : ""}${f.sliced && !f.size ? `<span title="Von G-Code speichert Layra nur die Werte, die Datei wäre zu groß">${esc(f.name)}</span>` : `<a href="/api/files/${f.id}">${esc(f.name)}</a>`}${f.sliced ? `<div class="small muted">${dur(f.sliced.seconds)} · ${grams(f.sliced.filaments.reduce((a, x) => a + x.grams, 0))}${f.sliced.printer ? ` · ${esc(f.sliced.printer)}` : ""}</div>` : ""}</td><td class="num small muted">${f.sliced && !f.size ? "nur Werte" : f.size >= 1048576 ? num(f.size / 1048576, 1) + " MB" : num(f.size / 1024, 0) + " KB"}</td><td class="small muted">${dt(f.created)}</td>
+          ${o.files.length ? `<table class="lines named"><tbody>${o.files.map((f) => `<tr><td>${isModel(f.name) ? `<a href="/api/files/${f.id}/preview" target="_blank" rel="noopener" title="Vorschau"><img class="thumb" src="/api/files/${f.id}/preview" alt="" loading="lazy" data-preview></a>` : ""}${f.sliced && !f.size ? `<span title="Von G-Code speichert Layra nur die Werte, die Datei wäre zu groß">${esc(f.name)}</span>` : `<a href="/api/files/${f.id}">${esc(f.name)}</a>`}${f.sliced ? `<div class="small muted">${dur(f.sliced.seconds)} · ${grams(f.sliced.filaments.reduce((a, x) => a + x.grams, 0))}${f.sliced.printer ? ` · ${esc(f.sliced.printer)}` : ""}</div>` : ""}</td><td class="num small muted">${f.sliced && !f.size ? "nur Werte" : f.size >= 1048576 ? num(f.size / 1048576, 1) + " MB" : num(f.size / 1024, 0) + " KB"}</td><td class="small muted">${dt(f.created)}</td>
             <td class="num">${isModel(f.name) ? `<button class="ghost" data-flib="${f.id}" title="Datei in die Modell-Bibliothek übernehmen">In Bibliothek</button>` : ""}<button class="ghost danger" data-fdel="${f.id}">Löschen</button></td></tr>`).join("")}</tbody></table>`
           : `<div class="muted small">Keine Dateien. Hier landen die 3D-Dateien aus Shop-Anfragen und deine Druckdateien. Aus einer Druckdatei liest Layra Druckzeit und Filament.</div>`}
         </div>
         ${o.inbox.length && o.inbox.every((m) => m.seen) ? orderMails(o.inbox) : ""}
-        ${o.mails.length ? `<div class="card"><h3>Von Layra verschickt</h3><table><tbody>${o.mails.map((m) => `<tr><td class="small">${dt(m.created)}</td><td>${esc({ bestaetigung: "Eingangsbestätigung", benachrichtigung: "Benachrichtigung an dich", angebot: "Angebot", rueckfrage: "Rückfrage", antwort: "Antwort", erinnerung: "Erinnerung", absage: "Absage", rechnung: "Rechnung", bezahlt: "Zahlung erhalten", druck_start: "Druck läuft", druck_fertig: "Druck fertig", abholbereit: "Bereit zur Abholung", versendet: "Paket unterwegs" }[m.kind] || m.kind)}</td>
+        ${o.mails.length ? `<div class="card"><h3>Von Layra verschickt</h3><table class="lines"><tbody>${o.mails.map((m) => `<tr><td class="small">${dt(m.created)}</td><td>${esc({ bestaetigung: "Eingangsbestätigung", benachrichtigung: "Benachrichtigung an dich", angebot: "Angebot", rueckfrage: "Rückfrage", antwort: "Antwort", erinnerung: "Erinnerung", absage: "Absage", rechnung: "Rechnung", bezahlt: "Zahlung erhalten", druck_start: "Druck läuft", druck_fertig: "Druck fertig", abholbereit: "Bereit zur Abholung", versendet: "Paket unterwegs" }[m.kind] || m.kind)}</td>
           <td class="small">${esc(m.recipient)}</td><td>${m.error ? `<span class="badge b-bad" title="${esc(m.error)}">fehlgeschlagen</span>` : `<span class="badge b-ok">gesendet</span>`}</td></tr>`).join("")}</tbody></table></div>` : ""}
         <div class="card"><h3>Rechnungen zu diesem Auftrag</h3>
           ${o.invoices.length ? `<table><thead><tr><th>Nr.</th><th>Datum</th><th class="num">Betrag</th><th>Status</th><th></th></tr></thead><tbody>
@@ -5313,7 +5322,7 @@ views.inventory = async () => {
     </div>
     <div class="card tablewrap">
     ${items.length ? `<table><thead><tr><th>Artikel</th><th>Lagerort</th><th class="num">Auf Lager</th><th class="num">Kosten/Stk.</th><th class="num">Preis/Stk.</th><th class="num">Wert</th><th>Online</th><th></th></tr></thead><tbody>
-      ${items.map((p) => `<tr style="${p.archived ? "opacity:.55" : ""}"><td>${prodThumb(p)}<strong>${esc(p.name)}</strong>${p.archived ? ` <span class="badge">archiviert</span>` : ""}${p.description ? `<div class="small muted" style="white-space:pre-line">${esc(p.description)}</div>` : ""}${varSummary(p)}${packSummary(p)}</td>
+      ${items.map((p) => `<tr style="${p.archived ? "opacity:.55" : ""}"><td>${prodThumb(p)}<strong>${esc(p.name)}</strong>${p.archived ? ` <span class="badge">archiviert</span>` : ""}${p.description ? `<div class="small muted descr">${esc(p.description)}</div>` : ""}${varSummary(p)}${packSummary(p)}</td>
         <td class="small">${esc(p.location) || `<span class="muted">–</span>`}</td>
         <td class="num" style="white-space:nowrap"><button class="ghost icon" data-iout="${p.id}" title="Ausbuchen" ${p.stock ? "" : "disabled"}>−</button><strong style="display:inline-block;min-width:2.2em;text-align:center">${p.stock}</strong><button class="ghost icon" data-iin="${p.id}" title="Einlagern">+</button>${belowMin(p)}</td>
         <td class="num muted">${costText(p)}</td><td class="num">${priceText(p)}</td><td class="num">${eur(hasVar(p) ? p.variants.reduce((a, v) => a + varPrice(p, v) * v.stock, 0) : p.price * p.stock)}</td>
@@ -5354,13 +5363,13 @@ views.products = async () => {
     <div class="card tablewrap" id="plist">
     ${products.length ? `<table><thead><tr><th>Name</th><th>Details</th><th class="num">Preis</th><th class="num">Kosten</th><th class="num">Gewinn</th>${sh.methods.length ? "<th>Versand</th>" : ""}<th class="num" title="Fertig gedruckte Teile">Auf Lager</th>${ebayOn ? "<th>eBay</th>" : ""}${etsyOn ? "<th>Etsy</th>" : ""}<th></th></tr></thead><tbody>
       ${products.map((p) => `<tr style="${p.archived ? "opacity:.55" : ""}"><td><button class="ghost icon fav" data-fav="${p.id}" aria-pressed="${p.favorite}" aria-label="Favorit" title="${p.favorite ? "Steht im Shop vorn auf der Startseite" : "Im Shop vorn auf der Startseite zeigen"}">${p.favorite ? "★" : "☆"}</button>${prodThumb(p)}<strong>${esc(p.name)}</strong>${p.archived ? ` <span class="badge">archiviert</span>` : ""}${p.on_request ? ` <span class="badge b-run" title="Steht im Shop mit einem Anfrage-Knopf">auf Anfrage</span>` : ""}${varSummary(p)}</td>
-        <td class="small muted" style="white-space:pre-line">${esc(p.description)}</td><td class="num">${priceText(p)}</td><td class="num muted">${costText(p)}</td>
+        <td class="small muted"><div class="descr">${esc(p.description)}</div></td><td class="num">${priceText(p)}</td><td class="num muted">${costText(p)}</td>
         ${profitCell(p)}
         ${sh.methods.length ? `<td class="small">${p.shipping_id && shipName(p.shipping_id) ? esc(shipName(p.shipping_id)) : `<span class="muted">–</span>`}</td>` : ""}
         <td class="num" style="white-space:nowrap"><button class="ghost icon" data-stock="${p.id}" data-d="-1" title="1 Stück ausbuchen" ${p.stock ? "" : "disabled"}>−</button><strong style="display:inline-block;min-width:2.2em;text-align:center">${p.stock}</strong><button class="ghost icon" data-stock="${p.id}" data-d="1" title="1 Stück einlagern">+</button>${belowMin(p)}</td>
         ${ebayOn ? `<td>${p.on_request && !(p.ebay && (p.ebay.status === "aktiv" || p.ebay.error)) ? `<span class="small muted">nach Anfrage</span>` : p.ebay && (p.ebay.enabled || p.ebay.status) ? `${p.ebay.url && p.ebay.status === "aktiv" ? `<a href="${esc(p.ebay.url)}" target="_blank" rel="noopener">${ebayBadge(p.ebay)}</a>` : ebayBadge(p.ebay) || `<span class="badge">nicht eingestellt</span>`}${p.ebay.status === "entwurf" && p.ebay.enabled && !p.archived ? `<div><button class="ghost" data-ebact="${p.id}" title="Den Entwurf bei eBay online stellen">Aktivieren</button></div>` : ""}${p.ebay.status === "aktiv" && p.ebay.ends ? `<div class="small muted" title="Danach lässt er sich im Shop wieder anfragen">bis ${shortDay(p.ebay.ends)}</div>` : p.ebay.enabled && p.ebay.on_demand ? `<div class="small muted" title="Auch ohne Vorrat kaufbar, gedruckt wird nach dem Kauf">auf Bestellung</div>` : ""}${p.ebay.sold ? `<div class="small muted">${p.ebay.sold} verkauft</div>` : ""}` : ""}</td>` : ""}
         ${etsyOn ? `<td>${etsyCell(p.etsy)}</td>` : ""}
-        <td class="num"><button class="ghost" data-toord="${p.id}">+ Auftrag</button><button class="ghost" data-plabel="${p.id}" title="Etiketten für diesen Artikel drucken">Etikett</button><button class="ghost" data-pedit="${p.id}">Bearbeiten</button><button class="ghost danger" data-pdel="${p.id}">Löschen</button></td></tr>`).join("")}
+        <td class="num"><div class="acts"><button class="ghost" data-toord="${p.id}">+ Auftrag</button><button class="ghost" data-plabel="${p.id}" title="Etiketten für diesen Artikel drucken">Etikett</button><button class="ghost" data-pedit="${p.id}">Bearbeiten</button><button class="ghost danger" data-pdel="${p.id}">Löschen</button></div></td></tr>`).join("")}
       </tbody></table>` : `<div class="empty">Noch keine Artikel. Lege Produkte aus deinem Shop oder feste Leistungen wie Versand an. Im Kalkulator kannst du ein Ergebnis direkt als Artikel speichern.</div>`}
     </div>`;
   const byId = (id) => products.find((p) => p.id === +id);
@@ -5631,7 +5640,7 @@ async function ebayCompare(after) {
     : m.state === "none" ? opts([["", "so lassen, Layra legt sie bei Bedarf an"], ...r.free.map((p) => [`=${p.id}`, `gehört zu „${p.name}“`]), ["new", "jetzt neu bei eBay anlegen"]], m.suggest ? `=${m.suggest}` : "") : "";
   const kind = (k, title, text) => {
     const cur = r[k].find((p) => p.id === r.chosen[k]);
-    return `<tr><td style="overflow-wrap:anywhere"><strong>${title}</strong></td><td><select data-kind="${k}" style="width:100%;max-width:340px;min-width:0">${cur ? "" : `<option value="">– wählen –</option>`}${r[k].map((p) => `<option value="${esc(p.id)}" ${p === cur ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>
+    return `<tr><td style="overflow-wrap:anywhere"><strong>${title}</strong></td><td style="flex:1 1 60%;min-width:0"><select data-kind="${k}" style="width:100%;max-width:340px;min-width:0">${cur ? "" : `<option value="">– wählen –</option>`}${r[k].map((p) => `<option value="${esc(p.id)}" ${p === cur ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>
       <div class="small muted" data-says="${k}">${cur ? text(cur) : r[k].length ? "noch keine gewählt" : "bei eBay gibt es noch keine"}</div></td><td class="num">${k === "fulfillment" ? "" : `<button type="button" class="ghost" data-change="${k}" ${cur ? "" : "disabled"}>Ändern</button>`}</td></tr>`;
   };
   const texts = {
@@ -5652,7 +5661,7 @@ async function ebayCompare(after) {
       ${r.free.map((p) => `<tr><td>${esc(p.name)}</td><td>${pol(p)}</td><td>${p.terms ? `<label class="small"><input type="checkbox" data-import="${esc(p.id)}"> als neue Versandart in Layra anlegen</label>` : ""}</td></tr>`).join("")}</tbody></table>` : ""}
     <h3 style="margin-top:16px">Zahlung, Rücknahme und Standard-Versand</h3>
     <p class="small muted">Diese Angaben stehen nur bei eBay, Layra zeigt und ändert sie direkt dort. Der Standard-Versand gilt für Angebote ohne Versandart.</p>
-    <table class="nostack"><tbody>${kind("payment", "Zahlung", texts.payment)}${kind("return", "Rücknahme", texts.return)}${kind("fulfillment", "Standard-Versand", texts.fulfillment)}</tbody></table>
+    <table class="nostack lines named"><tbody>${kind("payment", "Zahlung", texts.payment)}${kind("return", "Rücknahme", texts.return)}${kind("fulfillment", "Standard-Versand", texts.fulfillment)}</tbody></table>
     ${r.offers.length ? `<h3 style="margin-top:16px">Laufende Angebote</h3>${old.length ? `<ul class="small">${old.map((o) => `<li>${esc(o.article)}: ${o.error ? `<span style="color:var(--bad)">${esc(o.error)}</span>` : `noch die alte Richtlinie für ${esc(o.old.join(", "))}, „Übernehmen“ passt sie an`}</li>`).join("")}</ul>` : `<p class="small"><span class="badge b-ok">passt</span> Alle ${r.offers.length} nutzen die richtigen Richtlinien.</p>`}` : ""}
     <h3 style="margin-top:16px">Kategorien der Artikel</h3>
     ${r.sandbox ? `<p class="small muted">Die Sandbox kennt nur Beispielkategorien. Nach dem Umstellen auf das echte eBay steht hier, welche Artikel noch eine Kategorie oder Pflichtmerkmale brauchen.</p>`
@@ -6784,6 +6793,7 @@ views.settings = async () => {
         ? await confirmDlg("Auf die Sandbox umstellen?", "Was auf dem echten eBay läuft, bleibt dort online und kann gekauft werden. Bestellungen von dort holt Layra aber erst wieder, wenn du zurückstellst. Dann sind auch Verbindung, Richtlinien und Angebote wieder da.", "Umstellen")
         : await confirmDlg("Auf das echte eBay umstellen?", `Angebote, Richtlinien, Kategorien und Gutscheine aus der Sandbox gibt es dort nicht, Layra legt sie beiseite. Danach fehlen noch diese Schritte:</p>
           <ol style="padding-left:20px;margin:0"><li><strong>Mit eBay verbinden</strong>, mit deinem echten Verkäuferkonto</li><li><strong>Mit eBay abgleichen</strong>: Versandarten, Zahlung und Rücknahme</li><li><strong>Kategorie für Sonderanfertigungen</strong> neu wählen und speichern</li><li>Bei jedem Artikel, den du verkaufen willst, <strong>Bei eBay anbieten</strong> einschalten. Vorher stellt Layra nichts ein.</li><li>Bei Rabattcodes <strong>Auch bei eBay einlösbar</strong> wieder einschalten</li><li>Im Shop in der <strong>config.php</strong> auch das echte eBay eintragen, siehe Hilfe → eBay</li></ol>
+          <p>Testbestellungen und Testrechnungen bleiben in Layra und zählen als Umsatz. Lösch sie am besten vorher ganz unten unter <strong>Daten zurücksetzen</strong>, nur mit dem Haken bei „Aufträge, Anfragen und Rechnungen“.</p>
           <p class="small muted">Stellst du wieder auf die Sandbox um, ist dort alles wie vorher.`, "Umstellen");
       if (!ok) return false;
     }

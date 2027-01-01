@@ -957,6 +957,13 @@ mod tests {
     }
 
     #[test]
+    fn a_variant_unknown_to_layra_keeps_the_words_of_ebay() {
+        let item = json!({ "variationAspects": [{ "name": "Farbe", "value": "Rot" }, { "name": "Größe", "value": "M" }] });
+        assert_eq!(variation(&item).as_deref(), Some("Farbe: Rot, Größe: M"));
+        assert_eq!((variation(&json!({ "variationAspects": [] })), variation(&json!({ "sku": "LAYRA-P1" }))), (None, None));
+    }
+
+    #[test]
     fn coupon_becomes_discount_position_and_code() {
         let db = Db::open_memory();
         let id = db.create_discount_code(&crate::discounts::DiscountInput { code: "DENNIS10".into(), kind: "prozent".into(), value: 10.0, ..Default::default() }).unwrap();

@@ -1373,7 +1373,7 @@ Unter der Karte steht, wann Layra zuletzt Bestellungen und Verkäufe abgerufen h
 6. Soll ein Rabattcode auch bei eBay gelten, setz den Haken **Auch bei eBay einlösbar** wieder.
 7. Der Shop hat einen eigenen Zugang zu eBay. Trag in seiner `config.php` unter `ebay` ein: bei `environment` das Wort `live`, bei `client_id` und `client_secret` die Production-Schlüssel und bei `seller` deinen Verkäufernamen. Bis dahin zeigt er keine eBay-Artikel, und im Systemstatus steht beim Shop „anderes eBay“.
 
-Testbestellungen und Testrechnungen bleiben, du entfernst sie unter **Einstellungen → Daten zurücksetzen**.
+Testbestellungen und Testrechnungen bleiben und zählen in der Übersicht als Umsatz. Entferne sie am besten schon vor dem Umstellen unter **Einstellungen → Daten zurücksetzen** und lass dort nur den Haken bei **Aufträge, Anfragen und Rechnungen**. Echte Anfragen aus dem Shop wären dann auch weg. Testkäufe haben den Bestand der Artikel verringert, prüf ihn, bevor du sie anbietest.
 
 **Löschmeldungen von eBay**: Löscht jemand sein eBay-Konto, meldet eBay das allen Programmen, die Daten von eBay speichern. Layra entfernt dann, was es über diesen Käufer weiß. Die Meldungen kommen beim Shop an, der sie an Layra weiterreicht. Unter **Shop-Anbindung** muss deshalb die öffentliche Shop-Adresse stehen.
 
