@@ -1572,6 +1572,7 @@ fn order_view(db: &Db, o: &crate::orders::Order) -> crate::db::DbResult<Value> {
     v["calcs"] = json!(db.order_calcs(id)?.iter().map(|(item, c)| json!({
         "item_id": item, "source": c.source, "edited": c.edited, "hours": c.hours, "quantity": c.quantity,
         "filaments": c.filaments, "files": c.files, "prints": c.prints, "printed": c.printed,
+        "real": c.printed.map(|p| p + c.work_per_piece() * c.quantity.max(1) as f64),
         "cost": c.result.as_ref().map(|r| r.total_cost), "price": c.result.as_ref().map(|r| r.price),
     })).collect::<Vec<_>>());
     Ok(v)

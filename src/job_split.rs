@@ -444,6 +444,24 @@ mod tests {
     }
 
     #[test]
+    fn a_split_keeps_the_working_time() {
+        let db = Db::open_memory();
+        let s = spool(&db);
+        let guess = ItemCalc { source: "modell".into(), hours: 2.0, labor_minutes: 15.0, ..Default::default() };
+        let labor = crate::item_calc::compute(&db, &guess).labor;
+        let guess = ItemCalc { result: Some(crate::item_calc::compute(&db, &guess)), ..guess };
+        let halter = db.create_product(&ProductInput { name: "Halter".into(), calc: Some(guess), print_pieces: Some(1), ..Default::default() }).unwrap();
+        let other = article(&db, "Clip");
+        let job = print(&db, s, "Halter_PLA_1h.gcode", 3600.0);
+        let total = cost_of(&db, &db.job(job).unwrap().unwrap()).unwrap().total;
+        for share in [50.0, 25.0] {
+            split(&db, job, &[part(halter, 1, Some(share)), part(other, 1, None)]).unwrap();
+            let cost = db.product(halter).unwrap().unwrap().cost;
+            assert!((cost - total * share / 100.0 - labor).abs() < 0.011, "{share}: {cost} {total} {labor}");
+        }
+    }
+
+    #[test]
     fn split_changed_and_taken_back() {
         let db = Db::open_memory();
         let (s, halter) = (spool(&db), article(&db, "Halter"));

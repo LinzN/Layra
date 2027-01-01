@@ -178,7 +178,8 @@ Die Startseite zeigt **Umsatz**, **Kosten** und **Gewinn**. Oben schaltest du zw
 
 **Diese Kosten rechnet Layra selbst:**
 
-- **Herstellung**: die Kosten der Positionen, also Filament, Strom und Verschleiß.
+- **Herstellung**: die Kosten der Positionen, also Filament, Strom, Verschleiß und Extras.
+- **Arbeitszeit**: deine Zeit für die verkauften Teile, wie sie in der Kalkulation steht, mal Stundensatz. Sie zählt als Kosten wie im Angebot auch, ist aber kein ausgegebenes Geld. Beim Gewinn steht deshalb dabei, wie viel du zusätzlich für deine Arbeit bekommst. Fehlt bei einer Position die Kalkulation, kennt Layra keine Arbeitszeit.
 - **Fehldrucke**: abgebrochene Drucke, die in keinem Auftrag stehen und nicht im Inventar sind. Private Drucke zählen nicht mit.
 - **eBay-Verkaufsgebühren**: Provision und Fixgebühr, einmal je Verkauf.
 - **eBay-Angebotsgebühren**: Jedes Festpreisangebot kostet beim Einstellen und danach jeden Monat noch einmal, auch wenn nichts verkauft wird. Layra merkt sich, wann ein Angebot online ging, und zieht die Gebühr an jedem dieser Tage ab, bis du es beendest. Entwürfe kosten nichts. Den Betrag änderst du unter Einstellungen → eBay. Angebote, die beim Update schon online waren, zählen ab dem Update.
@@ -192,7 +193,7 @@ Die Startseite zeigt **Umsatz**, **Kosten** und **Gewinn**. Oben schaltest du zw
 **Lagerwert** zeigt, was gerade auf Lager liegt, immer mit dem Stand von jetzt, egal welchen Monat du ansiehst. Unter **Jetzt auf Lager** steht, woraus er besteht. Ein Klick auf eine Zeile öffnet die Seite dazu.
 
 - **Filament**: was auf den Spulen noch übrig ist, zum Kaufpreis der Spule. Archivierte Spulen zählen nicht mit.
-- **Fertige Teile**: der Bestand im Inventar zu Herstellungskosten mit Eigenverpackung. Darunter steht, was sie zum Verkaufspreis bringen.
+- **Fertige Teile**: der Bestand im Inventar zu Herstellungskosten mit Eigenverpackung und der kalkulierten Arbeitszeit. Darunter steht, was sie zum Verkaufspreis bringen.
 - **Verpackung**: Kartons und Material zum durchschnittlichen Einkaufspreis.
 
 Steht dort „ohne Preis“, fehlt bei einer Spule, einem Artikel oder einem Material der Preis, und der Lagerwert ist in Wirklichkeit höher. Der Lagerwert ist nicht vom Gewinn abgezogen.
@@ -777,7 +778,7 @@ Lädst du eine 3D-Datei aus einem Auftrag herunter, steht eine kurze Kennung dav
 
 Bestellte Artikel, die gedruckt werden müssen, kennt Layra schon: Im Schritt **Drucken** stehen Druckzeit, Filament und der Name der Druckdatei. Ergibt ein Druck mehr Stück, als bestellt sind, geht der Rest an den nächsten wartenden Auftrag oder ins Lager.
 
-Im Schritt **Drucken** stehen alle Drucke des Auftrags. Mit **Lösen** nimmst du einen falschen heraus, unter **Druck von Hand zuordnen** wählst du einen anderen. Sind alle Drucke fertig, ersetzt Layra die geschätzten Kosten durch die echten, Fehldrucke eingerechnet. Der Preis für den Kunden ändert sich dadurch nie, nur Kosten und Gewinn.
+Im Schritt **Drucken** stehen alle Drucke des Auftrags. Mit **Lösen** nimmst du einen falschen heraus, unter **Druck von Hand zuordnen** wählst du einen anderen. Sind alle Drucke fertig, ersetzt Layra die geschätzten Kosten für Filament, Strom und Verschleiß durch die echten, Fehldrucke eingerechnet. Arbeitszeit und Extras aus der Kalkulation zählen weiter mit, und zwar einmal, auch wenn ein Teil mehrmals gedruckt wurde. Der Preis für den Kunden ändert sich dadurch nie, nur Kosten und Gewinn.
 
 Besteht der Auftrag aus mehreren Teilen, bekommt jedes die Kosten seiner Drucke. Layra erkennt das Teil am Dateinamen. Klappt das nicht, wählst du es hinter dem Druck aus. Lagen mehrere Teile auf einer Platte, nimm **Mehrere zusammen**: Layra verteilt die Kosten auf die Teile ohne eigenen Druck, im Verhältnis der Schätzung. Fertig ist der Schritt, wenn jedes Teil gedruckt ist.
 

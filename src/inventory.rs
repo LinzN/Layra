@@ -155,6 +155,22 @@ impl Db {
         Ok((pieces, crate::orders::round2(cost), crate::orders::round2(value)))
     }
 
+    /// Working time in the production cost of the finished pieces on stock (€).
+    pub fn labor_on_stock(&self) -> DbResult<f64> {
+        let products: Vec<_> = self.products()?.into_iter().filter(|p| p.stock > 0).collect();
+        let ids: Vec<i64> = products.iter().map(|p| p.id).collect();
+        let list = self.many(&[(Of::Product, &ids)], || ids.iter().map(|p| Ok((self.variants(*p)?, self.product_calc(*p)?))).collect::<DbResult<Vec<_>>>())?;
+        let labor = |calc: &Option<crate::item_calc::ItemCalc>, cost: f64, n: i64| calc.as_ref().map_or(0.0, |c| c.labor_in(cost)) * n as f64;
+        let of = |(p, (variants, calc)): (&crate::orders::Product, &(Vec<crate::variants::Variant>, _))| -> f64 {
+            if variants.is_empty() {
+                return labor(calc, p.cost, p.stock);
+            }
+            // a variant with a model of its own is a print of its own
+            variants.iter().map(|v| labor(if v.model_id.is_some() { &v.calc } else { calc }, v.cost_or(p.cost), v.stock)).sum()
+        };
+        Ok(crate::orders::round2(products.iter().zip(&list).map(of).sum()))
+    }
+
     /// The latest stock changes, newest first; optionally of one article.
     pub fn stock_moves(&self, product_id: Option<i64>, limit: i64) -> DbResult<Vec<StockMove>> {
         let c = self.c();

@@ -5,6 +5,7 @@
 
 use crate::calc::{CalcFilament, CalcRequest, CalcResult};
 use crate::db::{Db, DbResult};
+use crate::many::{Of, IN_LIST};
 use crate::orders::round2;
 use crate::sql::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -13,7 +14,11 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-pub const MIGRATIONS: &[(&str, &str, &str)] = &[("order_items", "calc", "TEXT NOT NULL DEFAULT ''")];
+pub const MIGRATIONS: &[(&str, &str, &str)] = &[
+    ("order_items", "calc", "TEXT NOT NULL DEFAULT ''"),
+    // working time in the cost of one piece of an article
+    ("order_items", "labor", "REAL NOT NULL DEFAULT 0"),
+];
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -73,7 +78,8 @@ pub struct ItemCalc {
     pub prints: u32,
     /// Size of one piece in mm, 0 = not known.
     pub size_mm: [f64; 3],
-    /// Real cost of the prints for this position, once they are done.
+    /// Real cost of the prints for this position, once they are done. Without working time and
+    /// extras, see [`ItemCalc::work_per_piece`].
     pub printed: Option<f64>,
     /// Result when it was last calculated.
     pub result: Option<ItemCalcResult>,
@@ -151,6 +157,18 @@ impl ItemCalc {
     /// Only guessed from the 3D model, nobody put in other values.
     pub fn is_estimate(&self) -> bool {
         self.source == "modell" && !self.edited
+    }
+
+    /// Working time and extras in the cost of one piece. No print shows them, so they stay as
+    /// calculated when the real cost of the prints is known.
+    pub fn work_per_piece(&self) -> f64 {
+        self.result.as_ref().map_or(0.0, |r| r.labor + r.extras) / self.quantity.max(1) as f64
+    }
+
+    /// Working time in a piece that costs `cost`, 0 if the owner put in a cost without it.
+    pub fn labor_in(&self, cost: f64) -> f64 {
+        let labor = self.result.as_ref().map_or(0.0, |r| r.labor) / self.quantity.max(1) as f64;
+        if labor <= cost + 0.006 { labor.min(cost) } else { 0.0 }
     }
 
     /// The same print for `quantity` pieces: as many whole prints as it takes.
@@ -307,6 +325,24 @@ impl Db {
     pub fn set_item_calc(&self, item_id: i64, c: &ItemCalc) -> DbResult<()> {
         let json = serde_json::to_string(c).map_err(err)?;
         self.c().execute("UPDATE order_items SET calc = ?2 WHERE id = ?1", params![item_id, json]).map_err(err)?;
+        Ok(())
+    }
+
+    /// Working time in the cost of the positions of an order, for all pieces: (position, €).
+    pub fn order_labor(&self, order_id: i64) -> DbResult<Vec<(i64, f64)>> {
+        let sql = format!("SELECT id, calc, labor, cost, quantity, order_id FROM order_items WHERE order_id {IN_LIST}");
+        self.select_of(Of::Order, "order_labor", order_id, &sql, |r| {
+            let (calc, labor, cost): (String, f64, f64) = (r.get(1)?, r.get(2)?, r.get(3)?);
+            let labor = serde_json::from_str::<ItemCalc>(&calc).map_or(labor.min(cost), |c| c.labor_in(cost));
+            Ok((r.get(0)?, labor * r.get::<_, f64>(4)?))
+        })
+    }
+
+    /// Remembers how much of the cost of a position is working time, as its article has it now.
+    pub fn set_item_labor(&self, item_id: i64, a: crate::article_prints::Ware) -> DbResult<()> {
+        let Some(c) = self.ware_calc(a)? else { return Ok(()) };
+        let cost: f64 = self.c().query_row("SELECT cost FROM order_items WHERE id = ?1", params![item_id], |r| r.get(0)).map_err(err)?;
+        self.c().execute("UPDATE order_items SET labor = ?2 WHERE id = ?1", params![item_id, c.labor_in(cost)]).map_err(err)?;
         Ok(())
     }
 

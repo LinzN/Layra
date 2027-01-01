@@ -1160,7 +1160,7 @@ impl Db {
                 params![item_id, product_id, variant_id, to_print as i64],
             )
             .map_err(err)?;
-        Ok(())
+        self.set_item_labor(item_id, (product_id, variant_id))
     }
 
     /// The position is not on the shelf and has to be printed, or it is there after all.

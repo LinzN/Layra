@@ -391,6 +391,29 @@ pub fn since(db: &Db) -> DbResult<String> {
     Ok(t)
 }
 
+/// Until 2.107.0 the real cost of the prints replaced the working time, too. Puts it back into the
+/// cost of what was printed before, and notes it for the articles that were sold. Runs once.
+pub fn add_labor(db: &Db) -> DbResult<()> {
+    if db.setting("labor_in_cost").is_some() {
+        return Ok(());
+    }
+    db.atomic(|| {
+        for o in db.orders()? {
+            for i in db.items(o.id)? {
+                if let Some(p) = i.product_id {
+                    db.set_item_labor(i.id, (p, i.variant_id))?;
+                }
+                let Some(c) = db.item_calc(i.id)?.filter(|_| i.quantity > 0.0) else { continue };
+                // a cost the owner put in stays
+                if c.printed.is_some_and(|p| (p / i.quantity - i.cost).abs() < 0.006) {
+                    db.set_item_cost(i.id, crate::orders::round2(i.cost + c.work_per_piece()))?;
+                }
+            }
+        }
+        db.set_setting("labor_in_cost", "1")
+    })
+}
+
 /// Days an order shipped by a label from eBay stays on the list until the parcel is handed over.
 const HANDOVER_DAYS: i64 = 3;
 
@@ -2007,7 +2030,8 @@ pub fn print_ended(db: &Db, job_id: i64) {
 }
 
 /// Once everything is printed, the real cost of the prints (also of those that failed) replaces
-/// the estimate of the parts they are for. The price stays as it is, the customer knows it.
+/// the estimate of the parts they are for. Working time and extras stay as calculated. The price
+/// stays as it is, the customer knows it.
 /// `moved`: a print went to another part or order, so one without a print gets its estimate back.
 fn take_costs(db: &Db, order_id: i64, moved: bool) {
     let take = || -> DbResult<f64> {
@@ -2022,7 +2046,7 @@ fn take_costs(db: &Db, order_id: i64, moved: bool) {
         let costs = if done { real_costs(&f, &items, &calcs)? } else { vec![0.0; items.len()] };
         for ((item, calc), cost) in items.iter().zip(calcs).zip(&costs).filter(|((i, _), _)| i.quantity > 0.0) {
             let per_piece = if *cost > 0.0 {
-                cost / item.quantity
+                cost / item.quantity + calc.as_ref().map_or(0.0, |c| c.work_per_piece())
             } else {
                 match calc.as_ref().filter(|c| c.printed.is_some()).and_then(|c| c.result.as_ref()) {
                     Some(r) => r.cost_per_piece,
@@ -2075,7 +2099,7 @@ fn real_costs(f: &Facts, items: &[&Item], calcs: &[Option<ItemCalc>]) -> DbResul
     // several parts on one plate: those without a print of their own share it, in proportion to
     // what each was calculated with
     let all = own.iter().all(|o| *o);
-    let mut weight: Vec<f64> = calcs.iter().map(|c| c.as_ref().and_then(|c| c.result.as_ref()).map_or(0.0, |r| r.total_cost.max(0.0))).collect();
+    let mut weight: Vec<f64> = calcs.iter().map(|c| c.as_ref().and_then(|c| c.result.as_ref()).map_or(0.0, |r| (r.total_cost - r.labor - r.extras).max(0.0))).collect();
     if weight.iter().any(|w| *w <= 0.0) {
         weight.fill(1.0);
     }
@@ -2675,6 +2699,44 @@ mod tests {
         assert_eq!(costs(), c);
         assert!(choose_part(&db, last, Some(999)).is_err());
         assert!(db.items(id).unwrap().iter().zip(&items).all(|(a, b)| a.unit_price == b.unit_price));
+    }
+
+    #[test]
+    fn working_time_stays_in_the_cost() {
+        let db = Db::open_memory();
+        let id = request(&db, "Halter");
+        db.add_item(id, &ItemInput { description: "3D-Druck: Deckel\nPLA".into(), quantity: Some(2.0), unit_price: 9.0, cost: 3.0, ..Default::default() }).unwrap();
+        let ids: Vec<i64> = db.items(id).unwrap().iter().map(|i| i.id).collect();
+        db.save_item_calc(ids[0], ItemCalc { hours: 1.0, labor_minutes: 15.0, extras: 0.5, ..Default::default() }).unwrap();
+        db.save_item_calc(ids[1], ItemCalc { hours: 1.0, quantity: 2, labor_minutes: 6.0, ..Default::default() }).unwrap();
+        db.set_order_status(id, "offen").unwrap();
+        let rate = db.settings().hourly_rate;
+        assert!(rate > 0.0);
+        // one failed: the work is still only once in there
+        for (file, status) in [("Halter.gcode", "failed"), ("Halter.gcode", "finished"), ("Deckel.gcode", "finished")] {
+            finish(&db, start(&db, &format!("{}_{file}", file_tag(id))), status);
+        }
+        let check = || {
+            let (a, b) = (db.item_calc(ids[0]).unwrap().unwrap(), db.item_calc(ids[1]).unwrap().unwrap());
+            let (pa, pb) = (a.printed.unwrap(), b.printed.unwrap());
+            assert!(pb > 0.0 && (pa - 2.0 * pb).abs() < 0.02, "{pa} {pb}");
+            let cost = db.items(id).unwrap().iter().map(|i| i.cost).collect::<Vec<_>>();
+            assert!((cost[0] - pa - rate / 4.0 - 0.5).abs() < 0.02, "{cost:?}");
+            assert!((cost[1] - pb / 2.0 - rate / 20.0).abs() < 0.02, "{cost:?}");
+            let labor = db.order_labor(id).unwrap();
+            assert!((labor[0].1 - rate / 4.0).abs() < 0.01 && (labor[1].1 - rate / 10.0).abs() < 0.01, "{labor:?}");
+        };
+        check();
+        // printed with an older version: the work comes back once, a cost of the owner stays
+        let printed = |n: usize| db.item_calc(ids[n]).unwrap().unwrap().printed.unwrap();
+        db.set_item_cost(ids[0], printed(0)).unwrap();
+        db.set_item_cost(ids[1], printed(1) / 2.0).unwrap();
+        add_labor(&db).unwrap();
+        check();
+        db.set_item_cost(ids[0], printed(0)).unwrap();
+        add_labor(&db).unwrap();
+        assert_eq!(db.items(id).unwrap()[0].cost, printed(0));
+        assert!(db.order_labor(id).unwrap()[0].1 <= printed(0));
     }
 
     #[test]

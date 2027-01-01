@@ -346,7 +346,9 @@ fn sales(db: &Db, ebay: &EbaySettings, notes: &mut Notes) -> DbResult<Vec<Entry>
             }
             let (shipping, goods): (Vec<_>, Vec<_>) = items.iter().filter(|i| !i.discount).partition(|i| crate::discounts::is_shipping(&i.description));
             let cost = |list: &[&crate::orders::Item]| list.iter().map(|i| i.cost * i.quantity).sum::<f64>();
-            add("herstellung", cost(&goods), false);
+            let labor: f64 = db.order_labor(o.id)?.iter().filter(|(id, _)| goods.iter().any(|i| i.id == *id)).map(|(_, eur)| eur).sum();
+            add("herstellung", cost(&goods) - labor, false);
+            add("arbeitszeit", labor, false);
             add("porto", cost(&shipping), false);
             if goods.iter().any(|i| i.cost <= 0.0 && i.unit_price > 0.0) {
                 notes.no_cost.push(date);
@@ -380,6 +382,7 @@ fn sales(db: &Db, ebay: &EbaySettings, notes: &mut Notes) -> DbResult<Vec<Entry>
 /// Kinds of costs that Layra works out itself: key, title, where the amount comes from.
 const COSTS: &[(&str, &str, &str)] = &[
     ("herstellung", "Herstellung", "Filament, Strom und Verschleiß der verkauften Teile"),
+    ("arbeitszeit", "Arbeitszeit", "deine Zeit laut Kalkulation, kein ausgegebenes Geld"),
     ("fehldruck", "Fehldrucke", "abgebrochene Drucke, die in keinem Auftrag stehen"),
     ("ebay", "eBay-Verkaufsgebühren", "Provision und Fixgebühr, einmal je Verkauf"),
     ("angebot", "eBay-Angebotsgebühren", "je Angebot beim Einstellen und danach jeden Monat neu"),
@@ -420,6 +423,7 @@ fn stock(db: &Db) -> DbResult<Value> {
             "value": parts,
             "pieces": pieces,
             "selling": selling,
+            "labor": db.labor_on_stock()?,
             "no_price": db.products()?.iter().filter(|p| p.stock > 0 && p.cost <= 0.0).count(),
         },
         "packaging": {
@@ -486,7 +490,7 @@ pub fn summary(db: &Db, period: &str, today: NaiveDate) -> DbResult<Value> {
     let mut lines: Vec<Value> = COSTS
         .iter()
         .map(|(key, title, hint)| (*key, *title, *hint, shown.iter().copied().filter(|e| e.kind == *key).collect::<Vec<_>>()))
-        .filter(|(key, .., list)| *key != "etsy" || !list.is_empty())
+        .filter(|(key, .., list)| !matches!(*key, "etsy" | "arbeitszeit") || !list.is_empty())
         .map(|(key, title, hint, list)| line(key, title, hint, list))
         .collect();
     let mut own: BTreeMap<&str, Vec<&Entry>> = BTreeMap::new();
@@ -515,6 +519,7 @@ pub fn summary(db: &Db, period: &str, today: NaiveDate) -> DbResult<Value> {
         "revenue": revenue,
         "costs": costs,
         "profit": round2(revenue - costs),
+        "labor": sum(of("arbeitszeit")),
         "sales": of("umsatz"),
         "refunds": sum(of("erstattung")),
         "unpaid": round2(notes.unpaid.iter().filter(|(d, _)| within(*d)).map(|(_, a)| a).sum()),
@@ -541,6 +546,7 @@ pub fn summary(db: &Db, period: &str, today: NaiveDate) -> DbResult<Value> {
 mod tests {
     use super::*;
     use crate::ebay::Listing;
+    use crate::item_calc::ItemCalc;
     use crate::orders::{InvoiceInput, ItemInput, OrderInput};
 
     fn d(s: &str) -> NaiveDate {
@@ -649,6 +655,34 @@ mod tests {
     }
 
     #[test]
+    fn working_time_is_shown_apart() {
+        let db = Db::open_memory();
+        let calc = ItemCalc { hours: 1.0, labor_minutes: 15.0, ..Default::default() };
+        let r = crate::item_calc::compute(&db, &calc);
+        let (labor, each) = (round2(r.labor), round2(r.cost_per_piece));
+        let calc = ItemCalc { result: Some(r), ..calc };
+        let input = crate::orders::ProductInput { name: "Vase".into(), price: 20.0, cost: each, stock: Some(5), calc: Some(calc), ..Default::default() };
+        let vase = db.create_product(&input).unwrap();
+        // without a calculation nobody knows the working time
+        db.create_product(&crate::orders::ProductInput { name: "Topf".into(), price: 20.0, cost: 9.0, stock: Some(1), ..Default::default() }).unwrap();
+        let v = stock(&db).unwrap();
+        assert_eq!((v["parts"]["labor"].as_f64(), v["parts"]["value"].as_f64()), (Some(round2(labor * 5.0)), Some(round2(each * 5.0 + 9.0))));
+
+        let o = db.create_order(&crate::orders::OrderInput { title: "Vasen".into(), customer_name: "Eva".into(), ..Default::default() }).unwrap();
+        db.add_product_item(o, vase, 2.0, None).unwrap();
+        db.create_invoice(o, &InvoiceInput { date: Some("2027-01-05".into()), ..Default::default() }).unwrap();
+        let month = || summary(&db, "2027-01", d("2027-01-31")).unwrap();
+        let v = month();
+        assert_eq!((cost(&v, "arbeitszeit"), v["labor"].as_f64()), (round2(labor * 2.0), Some(round2(labor * 2.0))));
+        assert!((cost(&v, "herstellung") - (each - labor) * 2.0).abs() < 0.011);
+        let goods = cost(&v, "herstellung") + cost(&v, "arbeitszeit");
+        assert!((goods - each * 2.0).abs() < 0.011, "counted once: {goods}");
+        // what the article costs later changes nothing about the sale
+        db.set_product_calc(vase, &ItemCalc::default()).unwrap();
+        assert_eq!(cost(&month(), "arbeitszeit"), cost(&v, "arbeitszeit"));
+    }
+
+    #[test]
     fn value_of_the_stock() {
         use crate::db::SpoolInput;
         use crate::orders::ProductInput;
@@ -668,7 +702,7 @@ mod tests {
 
         let v = stock(&db).unwrap();
         assert_eq!(v["filament"], json!({ "value": 35.0, "spools": 3, "grams": 2500.0, "no_price": 1 }));
-        assert_eq!(v["parts"], json!({ "value": 10.0, "pieces": 4, "selling": 48.0, "no_price": 0 }));
+        assert_eq!(v["parts"], json!({ "value": 10.0, "pieces": 4, "selling": 48.0, "labor": 0.0, "no_price": 0 }));
         assert_eq!(v["packaging"], json!({ "value": 6.0, "materials": 1, "no_price": 0 }));
         assert_eq!(v["total"], 51.0);
         // what is on stock is not a cost

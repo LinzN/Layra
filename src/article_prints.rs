@@ -335,9 +335,11 @@ pub(crate) fn learn_part(db: &Db, a: Ware, job: &Job, share: f64, pieces: i64, c
     let before = db.ware_calc(a)?;
     let own = before.as_ref().is_some_and(|c| c.is_estimate() || learned_from(c, job));
     let old = stored_cost(db, &p, a)?;
-    let learned = before.as_ref().filter(|_| own).and_then(|c| c.result.as_ref()).map(|r| r.cost_per_piece);
-    if cost > 0.0 && (old <= 0.0 || same_cost(old, was) || same_cost(old, learned)) {
-        db.set_ware_print(a, Some(cost), None)?;
+    let mine = before.as_ref().filter(|_| own);
+    let learned = mine.and_then(|c| c.result.as_ref()).map(|r| r.cost_per_piece);
+    let work = mine.map_or(0.0, |c| c.work_per_piece());
+    if cost > 0.0 && (old <= 0.0 || same_cost(old, was) || same_cost(old, was.map(|w| w + work)) || same_cost(old, learned)) {
+        db.set_ware_print(a, Some(crate::orders::round2(cost + work)), None)?;
     }
     if (before.is_some() && !own) || job.print_duration <= 0.0 {
         return Ok(());
@@ -347,7 +349,7 @@ pub(crate) fn learn_part(db: &Db, a: Ware, job: &Job, share: f64, pieces: i64, c
     let mut c = crate::item_calc::from_job(db, job, quantity as u32)?;
     c.hours *= part;
     c.filaments.iter_mut().for_each(|f| f.grams *= part);
-    keep_choices(&mut c, before.as_ref().filter(|c| c.is_estimate()));
+    keep_choices(&mut c, mine);
     c.per_piece_sale = true;
     c.note += &format!(" {pieces} Stück waren {} % des Drucks.", (share * 100.0).round());
     c.result = Some(crate::item_calc::compute(db, &c));

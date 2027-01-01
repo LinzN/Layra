@@ -191,6 +191,9 @@ async fn main() {
     if let Err(e) = workflow::since(&db) {
         tracing::warn!("Abläufe älterer Aufträge: {e}");
     }
+    if let Err(e) = workflow::add_labor(&db) {
+        tracing::warn!("Arbeitszeit in älteren Aufträgen: {e}");
+    }
 
     let meters_changed = Arc::new(tokio::sync::Notify::new());
     macro_rules! keep {

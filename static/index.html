@@ -960,7 +960,7 @@ views.overview = async () => {
     <div class="tiles">
       <div class="tile"><div class="k">Umsatz</div><div class="v">${eur(r.revenue)}</div><div class="small muted">${r.sales.length === 1 ? "1 Verkauf" : `${r.sales.length} Verkäufe`}${r.refunds ? `, ${eur(r.refunds)} erstattet` : ""}${r.unpaid ? `, ${eur(r.unpaid)} noch offen` : ""}</div></div>
       <div class="tile"><div class="k">Kosten</div><div class="v">${eur(r.costs)}</div><div class="small muted">${r.coming.amount ? `bis Ende ${yearly ? "des Jahres" : "des Monats"} kommen noch ${eur(r.coming.amount)} dazu` : "alles zusammen"}</div></div>
-      <div class="tile"><div class="k">Gewinn</div><div class="v"${red(r.profit)}>${eur(r.profit)}</div><div class="small muted">${r.revenue > 0 ? `${num(r.profit / r.revenue * 100, 0)} % vom Umsatz` : "Umsatz minus Kosten"}</div></div>
+      <div class="tile"><div class="k">Gewinn</div><div class="v"${red(r.profit)}>${eur(r.profit)}</div><div class="small muted">${r.revenue > 0 ? `${num(r.profit / r.revenue * 100, 0)} % vom Umsatz` : "Umsatz minus Kosten"}${r.labor ? `, dazu ${eur(r.labor)} für deine Arbeitszeit` : ""}</div></div>
       <div class="tile"><div class="k">Lagerwert</div><div class="v">${eur(st.total)}</div><div class="small muted">Stand jetzt, zu deinen Kosten</div></div>
     </div>
     ${hints.map((h) => `<div class="small finhint">${h}</div>`).join("")}
@@ -974,7 +974,7 @@ views.overview = async () => {
       <div class="finside">
         <div class="card"><h3>Jetzt auf Lager</h3>
           ${stockLine("stock", "Filament", `${st.filament.spools === 1 ? "1 Spule" : `${st.filament.spools} Spulen`}, noch ${grams(st.filament.grams)}${noPrice(st.filament.no_price, "eine", "davon")}`, st.filament.value)}
-          ${stockLine("inventory", "Fertige Teile", `${st.parts.pieces} Stück zu Herstellungskosten${noPrice(st.parts.no_price, "ein Artikel", "Artikel")}`, st.parts.value)}
+          ${stockLine("inventory", "Fertige Teile", `${st.parts.pieces} Stück zu Herstellungskosten${noPrice(st.parts.no_price, "ein Artikel", "Artikel")}${st.parts.labor ? `, davon ${eur(st.parts.labor)} Arbeitszeit` : ""}`, st.parts.value)}
           ${stockLine("packaging", "Verpackung", `${st.packaging.materials === 1 ? "1 Material" : `${st.packaging.materials} Materialien`}${noPrice(st.packaging.no_price, "eins", "davon")}`, st.packaging.value)}
           <div class="finsum"><span>Lagerwert</span><span class="num">${eur(st.total)}</span></div>
           <div class="small muted">Das ist noch nicht als Kosten abgezogen.${st.parts.selling ? ` Verkaufst du alle fertigen Teile, bringen sie ${eur(st.parts.selling)}.` : ""}</div></div>
@@ -3332,7 +3332,7 @@ async function itemCalcDialog(itemId) {
         ${row("Arbeitszeit", eur(n.labor))}
         ${row("Extras", eur(n.extras))}
         <div class="result-row"><strong>Selbstkosten</strong><strong>${eur(n.total_cost)}</strong></div>
-        ${stored && stored.printed != null ? row("Die Drucke haben wirklich gekostet", eur(stored.printed)) : ""}
+        ${stored && stored.printed != null ? row("Die Drucke haben wirklich gekostet", eur(stored.printed)) + (old && old.labor + old.extras > 0.004 ? row(old.extras > 0.004 ? "mit Arbeitszeit und Extras" : "mit Arbeitszeit", eur(stored.printed + old.labor + old.extras)) : "") : ""}
         ${row("Marge", eur(n.margin))}
         ${n.min_price_added > 0.004 ? row("bis Mindestpreis", eur(n.min_price_added)) : ""}
         ${Math.abs(n.quality_fee) > 0.004 ? row(`${n.quality_fee > 0 ? "Aufschlag" : "Nachlass"} Qualität (${num(c.quality_pct, 0)} %)`, eur(n.quality_fee)) : ""}
@@ -3476,7 +3476,7 @@ function calcLines(o, pieces = false, made = []) {
     const plates = c.files.reduce((a, n) => a + ((o.files.find((f) => f.name === n) || {}).sliced?.plates || 1), 0);
     const inFile = c.prints && plates ? Math.max(1, Math.round((c.quantity * plates) / c.prints)) : c.quantity;
     return `<div class="fcalc">${name(p)}<span>${dur(c.hours * 3600)}</span>${c.filaments.filter((f) => f.grams > 0).map(dotLabel).join("")}
-      ${c.prints > 1 ? `<span>${c.prints} Drucke</span>` : ""}${c.cost != null ? `<span class="muted">${c.printed != null ? "Echte Kosten" : "Selbstkosten"} ${eur(c.printed ?? c.cost)}</span>` : ""}<span class="small muted">${esc(from)}</span>
+      ${c.prints > 1 ? `<span>${c.prints} Drucke</span>` : ""}${c.cost != null ? `<span class="muted">${c.real != null ? "Echte Kosten" : "Selbstkosten"} ${eur(c.real ?? c.cost)}</span>` : ""}<span class="small muted">${esc(from)}</span>
       ${pieces && c.files.length && c.quantity > 1 ? `<label class="small muted">Stück in der Datei <input type="number" min="1" max="${c.quantity}" value="${inFile}" data-fpieces="${p.item.id}" style="width:70px;padding:3px 8px"></label>` : ""}${open(p)}</div>`;
   }).join("");
 }
