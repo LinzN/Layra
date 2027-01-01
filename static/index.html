@@ -5710,9 +5710,25 @@ async function policyAsk(kind, p) {
   return (await go) ? { days: +of("days"), payer: of("payer") } : null;
 }
 
+// The eBay service a shipping method means by its name, "" if that is not clear.
+function serviceFor(name, services) {
+  const plain = (t) => t.toLowerCase().replace(/ß/g, "ss").replace(/ä/g, "ae").replace(/packchen/g, "paeckchen");
+  const n = plain(name), all = services.map((x) => ({ code: x.code, n: plain(x.name) }));
+  if (n.includes("brief")) {
+    const sizes = ["gross", "maxi", "kompakt", "standard"], size = sizes.find((w) => n.includes(w));
+    const letters = all.filter((x) => x.n.includes("brief") && x.n.includes("einschreiben") === n.includes("einschreiben"));
+    const hit = (size && letters.find((x) => x.n.includes(size))) || letters.find((x) => !sizes.some((w) => x.n.includes(w)));
+    return hit ? hit.code : "";
+  }
+  const other = ["hermes", "dpd", "gls", "ups", "fedex"].find((c) => n.split(/[^a-z]+/).includes(c));
+  if (other) { const l = all.filter((x) => x.n.includes(other)); return l.length === 1 ? l[0].code : ""; }
+  const code = n.includes("paeckchen") ? "DE_DHLPackchen" : n.includes("paket") ? "DE_DHLPaket" : "";
+  return !services.length || services.some((x) => x.code === code) ? code : "";
+}
+
 async function shipDialog(m) {
   const { ebay: ebayOn, postage } = views.shipping, l = m ? m.limits : {}, own = (x, was) => (x > 0 ? x : was);
-  const v = m || { name: "", price: 0, extra_price: 0, cost: 0, service: "DE_DHLPaket", handling_days: 2, ebay_auto: true, ebay_policy: "", archived: false };
+  const v = m || { name: "", price: 0, extra_price: 0, cost: 0, service: "", handling_days: 2, ebay_auto: true, ebay_policy: "", archived: false };
   const [sv, pol] = ebayOn ? await Promise.all([api("/shipping-methods/services").catch(() => ({ services: [] })), api("/ebay/policies").catch(() => ({ fulfillment: [] }))]) : [{ services: [] }, { fulfillment: [] }];
   const services = sv.services.some((x) => x.code === v.service) || !v.service ? sv.services : [{ code: v.service, name: v.service }, ...sv.services];
   const mine = (pol.fulfillment || []).filter((p) => !String(p.name).startsWith("Layra: ") || p.id === v.ebay_policy);
@@ -5727,7 +5743,7 @@ async function shipDialog(m) {
       <div class="wide" style="border-top:1px solid var(--line);margin-top:6px;padding-top:12px"><strong class="small">eBay</strong></div>
       <label class="f wide">Versandrichtlinie<select name="mode"><option value="auto" ${v.ebay_auto ? "selected" : ""}>Layra legt sie an</option>${mine.map((p) => `<option value="${esc(p.id)}" ${!v.ebay_auto && p.id === v.ebay_policy ? "selected" : ""}>Eigene: ${esc(p.name)}</option>`).join("")}</select></label>
       <div class="wide form" style="padding:0">
-        <label class="f wide">Versandservice bei eBay<select name="service">${services.map((x) => `<option value="${esc(x.code)}" ${x.code === v.service ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label>
+        <label class="f wide">Versandservice bei eBay<select name="service" required>${v.service ? "" : `<option value="">– bitte wählen –</option>`}${services.map((x) => `<option value="${esc(x.code)}" ${x.code === v.service ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label>
         <label class="f">Je weiteres Stück (€)<input type="number" name="extra_price" min="0" step="0.01" value="${+(+v.extra_price).toFixed(2)}" title="Kauft jemand mehrere Stück, zahlt er für jedes weitere diesen Betrag (0 = Versand nur einmal)"></label>
         <label class="f">Versand innerhalb (Tage)<input type="number" name="handling_days" min="0" max="30" step="1" value="${v.handling_days}" title="eBay-Bearbeitungszeit bis zum Versand"></label>
       </div>
@@ -5738,18 +5754,25 @@ async function shipDialog(m) {
       const f = $("#dlgForm").elements;
       const mode = f.mode ? f.mode.value : "auto";
       const body = { name: f.name.value, price: +f.price.value || 0, cost: +f.cost.value || 0, max_g: 1000 * f.kg.value || 0, max_size: [0, 1, 2].map((i) => +f["cm" + i].value || 0), extra_price: f.extra_price ? +f.extra_price.value || 0 : v.extra_price,
-        service: f.service ? f.service.value : v.service, handling_days: f.handling_days ? Math.round(+f.handling_days.value || 0) : v.handling_days,
+        service: f.service ? f.service.value : v.service || serviceFor(f.name.value, []), handling_days: f.handling_days ? Math.round(+f.handling_days.value || 0) : v.handling_days,
         ebay_auto: mode === "auto", ebay_policy: mode === "auto" ? "" : mode, archived: f.archived ? f.archived.checked : false };
       const r = m ? await api(`/shipping-methods/${m.id}`, { method: "PUT", body }) : await api("/shipping-methods", { method: "POST", body });
       toast(r.ebay_error ? "Gespeichert, aber eBay: " + r.ebay_error : ebayOn ? "Versandart gespeichert und bei eBay aktuell" : "Versandart gespeichert", !!r.ebay_error); views.shipping();
     }}]);
   const f = $("#dlgForm").elements;
+  // a new method gets the service that fits its name, until one is chosen
+  let chosen = !!v.service;
+  if (f.service) {
+    f.service.onchange = () => (chosen = true);
+    f.name.addEventListener("input", () => { if (!chosen) f.service.value = serviceFor(f.name.value, sv.services); });
+  }
   // another policy of the owner: its values count
   if (f.mode) f.mode.onchange = () => {
+    f.service.required = f.mode.value === "auto";
     const t = (mine.find((p) => p.id === f.mode.value) || {}).terms;
     if (!t) return;
     if (![...f.service.options].some((x) => x.value === t.service)) f.service.add(new Option(t.service, t.service));
-    f.service.value = t.service; f.price.value = t.price.toFixed(2);
+    chosen = true; f.service.value = t.service; f.price.value = t.price.toFixed(2);
     if (t.extra_price != null) f.extra_price.value = t.extra_price.toFixed(2);
     if (t.handling_days != null) f.handling_days.value = t.handling_days;
   };
@@ -5758,7 +5781,7 @@ async function shipDialog(m) {
     if (!p) return;
     f.name.value = p.name; f.price.value = f.cost.value = p.price.toFixed(2); f.kg.value = p.grams / 1000;
     p.size.forEach((x, i) => (f["cm" + i].value = x));
-    if (f.service && [...f.service.options].some((x) => x.value === p.service)) f.service.value = p.service;
+    if (f.service && [...f.service.options].some((x) => x.value === p.service)) f.service.value = p.service, chosen = true;
     v.service = p.service;
   };
   return done;

@@ -558,7 +558,7 @@ Das Gewicht kommt aus der Druckdatei, die Größe aus dem 3D-Modell, Karton und 
 Ist eBay verbunden, kommen dazu:
 
 - **Versandrichtlinie**: Standard ist „Layra legt sie an“. Layra legt bei eBay eine Versandrichtlinie „Layra: Name“ an, sobald ein Artikel sie braucht. Du kannst stattdessen eine deiner eigenen eBay-Versandrichtlinien wählen, dann übernimmt das Fenster deren Werte. In beiden Fällen gleicht Layra Preis, Versandservice, Preis je weiteres Stück und Tage mit eBay ab. Änderungen gelten bei eBay für alle Angebote mit dieser Versandart.
-- **Versandservice bei eBay**: zum Beispiel DHL Paket oder Hermes Paket. Layra lädt die Liste von eBay.
+- **Versandservice bei eBay**: zum Beispiel DHL Paket oder Deutsche Post Brief Groß. Layra lädt die Liste von eBay und schlägt bei einer neuen Versandart den Service vor, der zum Namen passt. Passt keiner, wählst du ihn selbst.
 - **Je weiteres Stück**: kauft jemand mehrere Stück, zahlt er für jedes weitere diesen Betrag. 0 € heißt, der Versand wird nur einmal berechnet.
 - **Versand innerhalb**: Tage bis zum Versand (eBay-Bearbeitungszeit).
 
