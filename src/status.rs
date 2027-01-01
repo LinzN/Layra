@@ -145,8 +145,9 @@ pub fn ago(secs: i64) -> String {
     }
 }
 
-/// Asks the shop's health.php. `url` is the shop's address (e.g. https://shop.mirras-printlab.de).
-pub async fn check_shop(url: &str, last_seen: Option<String>) -> System {
+/// Asks the shop's health.php. `url` is the shop's address (e.g. https://www.mirras-printlab.de),
+/// `sandbox` the eBay that Layra uses, if any. The shop has its own keys and has to use the same.
+pub async fn check_shop(url: &str, last_seen: Option<String>, sandbox: Option<bool>) -> System {
     let seen = last_seen.as_deref().and_then(age_secs).map(|s| format!("Letzte Anfrage des Shops an Layra: {}.", ago(s)));
     let url = url.trim().trim_end_matches('/');
     if url.is_empty() {
@@ -194,6 +195,16 @@ pub async fn check_shop(url: &str, last_seen: Option<String>) -> System {
             }
             None => notes.push("Artikel noch nie abgeglichen.".into()),
         }
+        let shop = e.get("sandbox").and_then(Value::as_bool);
+        if shop.is_some() && sandbox.is_some() && shop != sandbox {
+            level = "warn";
+            text = "online, anderes eBay".into();
+            notes.push(if shop == Some(true) {
+                "Der Shop arbeitet noch mit der eBay-Sandbox, Layra schon mit dem echten eBay. Trag in der config.php des Shops unter ebay ein: environment live, App ID und Cert ID aus dem Production-Satz und deinen Verkäufernamen.".into()
+            } else {
+                "Der Shop arbeitet mit dem echten eBay, Layra mit der Sandbox.".into()
+            });
+        }
     }
     if let Some(l) = v.get("layra").and_then(Value::as_str) {
         notes.push(
@@ -225,7 +236,8 @@ async fn shop(db: &Db) -> System {
             }
         }
     }
-    let s = check_shop(&url, shop_last_seen(db)).await;
+    let e = db.ebay_settings();
+    let s = check_shop(&url, shop_last_seen(db), e.has_keys().then_some(e.sandbox)).await;
     if let Ok(mut c) = SHOP.lock() {
         *c = Some((Instant::now(), url, s.clone()));
     }
@@ -393,19 +405,27 @@ mod tests {
     async fn shop_online_and_offline() {
         let now = chrono::Utc::now().timestamp();
         let url = serve(json!({ "status": "ok", "demo": false, "ebay": { "updated": now - 600, "items": 7, "ok": true }, "layra": "online" })).await;
-        let s = check_shop(&url, None).await;
+        let s = check_shop(&url, None, None).await;
         assert_eq!(s.level, "ok", "{s:?}");
         assert!(s.detail.contains("7 Artikel"), "{}", s.detail);
 
         let url = serve(json!({ "status": "ok", "ebay": { "updated": now - 5 * 3600, "items": 3, "ok": true }, "layra": "online" })).await;
-        assert_eq!(check_shop(&url, None).await.level, "warn", "stale eBay data");
+        assert_eq!(check_shop(&url, None, None).await.level, "warn", "stale eBay data");
         let url = serve(json!({ "status": "ok", "layra": "offline" })).await;
-        assert_eq!(check_shop(&url, None).await.level, "warn", "shop can't reach Layra");
+        assert_eq!(check_shop(&url, None, None).await.level, "warn", "shop can't reach Layra");
 
-        let s = check_shop("http://127.0.0.1:9", None).await;
+        let url = serve(json!({ "status": "ok", "ebay": { "updated": now - 600, "items": 0, "ok": false, "sandbox": true }, "layra": "online" })).await;
+        let s = check_shop(&url, None, Some(false)).await;
+        assert_eq!((s.level, s.text.as_str()), ("warn", "online, anderes eBay"));
+        assert!(s.detail.contains("Der Shop arbeitet noch mit der eBay-Sandbox"), "{}", s.detail);
+        for same in [Some(true), None] {
+            assert_eq!(check_shop(&url, None, same).await.text, "online, Artikel-Abgleich hängt");
+        }
+
+        let s = check_shop("http://127.0.0.1:9", None, None).await;
         assert_eq!((s.level, s.text.as_str()), ("bad", "nicht erreichbar"));
-        assert_eq!(check_shop("", None).await.level, "off");
-        assert_eq!(check_shop("", Some(crate::db::now())).await.level, "ok", "token used recently");
+        assert_eq!(check_shop("", None, None).await.level, "off");
+        assert_eq!(check_shop("", Some(crate::db::now()), None).await.level, "ok", "token used recently");
     }
 
     #[test]

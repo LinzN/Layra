@@ -5708,7 +5708,7 @@ async function shipDialog(m) {
   const services = sv.services.some((x) => x.code === v.service) || !v.service ? sv.services : [{ code: v.service, name: v.service }, ...sv.services];
   const mine = (pol.fulfillment || []).filter((p) => !String(p.name).startsWith("Layra: ") || p.id === v.ebay_policy);
   const done = dialog(m ? `Versandart ${m.name}` : "Neue Versandart", `<div class="form">
-      ${!m && postage.length ? `<label class="f wide">Vorlage<select name="tpl"><option value="">– selbst eintragen –</option>${postage.map((p, i) => `<option value="${i}">${esc(p.name)} · ${eur(p.price)}</option>`).join("")}</select><span class="small muted">Online-Preise und Grenzen von DHL ab Januar 2027. Den Preis für den Käufer kannst du ändern.</span></label>` : ""}
+      ${!m && postage.length ? `<label class="f wide">Vorlage<select name="tpl"><option value="">– selbst eintragen –</option>${postage.map((p, i) => `<option value="${i}">${esc(p.name)} · ${eur(p.price)}</option>`).join("")}</select><span class="small muted">Online-Preise und Grenzen von DHL, Stand Januar 2027. Den Preis für den Käufer kannst du ändern.</span></label>` : ""}
       <label class="f wide">Name *<input name="name" required maxlength="55" value="${esc(v.name)}" placeholder="z. B. DHL Paket"></label>
       <label class="f">Preis für Käufer (€)<input type="number" name="price" min="0" step="0.01" value="${+(+v.price).toFixed(2)}" title="0 = kostenloser Versand"></label>
       <label class="f">Porto, deine Kosten (€)<input type="number" name="cost" min="0" step="0.01" value="${+(+v.cost).toFixed(2)}" title="Für die Gewinnübersicht, steht nicht auf der Rechnung"></label>
@@ -6782,8 +6782,8 @@ views.settings = async () => {
     if (o.sandbox !== eb.sandbox && eb.client_id) {
       const ok = o.sandbox
         ? await confirmDlg("Auf die Sandbox umstellen?", "Was auf dem echten eBay läuft, bleibt dort online und kann gekauft werden. Bestellungen von dort holt Layra aber erst wieder, wenn du zurückstellst. Dann sind auch Verbindung, Richtlinien und Angebote wieder da.", "Umstellen")
-        : await confirmDlg("Auf das echte eBay umstellen?", `Angebote, Richtlinien und Gutscheine aus der Sandbox gibt es dort nicht, Layra legt sie beiseite. Danach fehlen noch drei Schritte:</p>
-          <ol style="padding-left:20px;margin:0"><li><strong>Mit eBay verbinden</strong></li><li><strong>Richtlinien laden</strong>, auswählen und speichern</li><li>Bei jedem Artikel, den du verkaufen willst, <strong>Bei eBay anbieten</strong> einschalten. Vorher stellt Layra nichts ein.</li></ol>
+        : await confirmDlg("Auf das echte eBay umstellen?", `Angebote, Richtlinien, Kategorien und Gutscheine aus der Sandbox gibt es dort nicht, Layra legt sie beiseite. Danach fehlen noch diese Schritte:</p>
+          <ol style="padding-left:20px;margin:0"><li><strong>Mit eBay verbinden</strong>, mit deinem echten Verkäuferkonto</li><li><strong>Mit eBay abgleichen</strong>: Versandarten, Zahlung und Rücknahme</li><li><strong>Kategorie für Sonderanfertigungen</strong> neu wählen und speichern</li><li>Bei jedem Artikel, den du verkaufen willst, <strong>Bei eBay anbieten</strong> einschalten. Vorher stellt Layra nichts ein.</li><li>Bei Rabattcodes <strong>Auch bei eBay einlösbar</strong> wieder einschalten</li><li>Im Shop in der <strong>config.php</strong> auch das echte eBay eintragen, siehe Hilfe → eBay</li></ol>
           <p class="small muted">Stellst du wieder auf die Sandbox um, ist dort alles wie vorher.`, "Umstellen");
       if (!ok) return false;
     }
@@ -6870,7 +6870,7 @@ views.settings = async () => {
     if (!(await confirmDlg("Benutzer löschen?", "Der Benutzer kann sich dann nicht mehr anmelden und wird überall abgemeldet.", "Löschen"))) return;
     await api(`/users/${b.dataset.udel}`, { method: "DELETE" }); views.settings();
   }));
-  $("#tnew").onclick = () => dialog("API-Token erzeugen", `<div class="form"><label class="f wide">Name<input name="n" required placeholder="z. B. Shop shop.mirras-printlab.de"></label>
+  $("#tnew").onclick = () => dialog("API-Token erzeugen", `<div class="form"><label class="f wide">Name<input name="n" required placeholder="z. B. Shop www.mirras-printlab.de"></label>
       <label class="f wide">Berechtigung<select name="s"><option value="shop">Shop – nur Shop-Schnittstelle (Preise, Anfragen)</option><option value="admin">Admin – ganze Layra-API</option></select></label></div>`,
     [{ label: "Abbrechen" }, { label: "Erzeugen", cls: "primary", submit: true, action: async () => {
       const f = $("#dlgForm").elements; const r = await api("/tokens", { method: "POST", body: { name: f.n.value, scope: f.s.value } });

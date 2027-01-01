@@ -571,13 +571,6 @@ pub async fn category_check(db: &Db) -> DbResult<Vec<Value>> {
     Ok(out)
 }
 
-fn with_ean(mut product: Value, ean: &Option<Value>) -> Value {
-    if let Some(ean) = ean {
-        product["ean"] = ean.clone();
-    }
-    product
-}
-
 /// Description text → HTML: blank line = new paragraph, "## " = heading, "- " = list item.
 pub fn paragraphs_html(text: &str) -> String {
     let mut d = String::new();
@@ -861,7 +854,7 @@ async fn sync_inner(db: &Db, product_id: i64, e: &mut EbayProduct) -> DbResult<(
         &json!({
             "availability": { "shipToLocationAvailability": { "quantity": quantity } },
             "condition": "NEW",
-            "product": with_ean(json!({ "title": title, "description": description, "aspects": aspects, "imageUrls": images }), &ean),
+            "product": crate::ebay::item_product(&title, &description, aspects, &images, &ean),
         }),
     )
     .await?;
@@ -1310,7 +1303,7 @@ async fn send_group(db: &Db, api: &Api, p: &Product, e: &mut EbayProduct, varian
             &json!({
                 "availability": { "shipToLocationAvailability": { "quantity": quantity } },
                 "condition": "NEW",
-                "product": with_ean(json!({ "title": l.title, "description": l.description, "aspects": aspects, "imageUrls": [picture] }), &l.ean),
+                "product": crate::ebay::item_product(&l.title, &l.description, aspects, std::slice::from_ref(picture), &l.ean),
             }),
         )
         .await?;

@@ -1031,6 +1031,19 @@ pub async fn create_listing(db: &Db, order_id: i64) -> DbResult<Listing> {
     r.map(|_| l)
 }
 
+/// The product of an inventory item. eBay takes at most 4000 characters as its description. A longer
+/// text is left out here, buyers see the one of the offer.
+pub fn item_product(title: &str, description: &str, aspects: Value, images: &[String], ean: &Option<Value>) -> Value {
+    let mut p = json!({ "title": title, "aspects": aspects, "imageUrls": images });
+    if description.chars().count() <= 4000 {
+        p["description"] = json!(description);
+    }
+    if let Some(ean) = ean {
+        p["ean"] = ean.clone();
+    }
+    p
+}
+
 async fn publish(db: &Db, s: &EbaySettings, o: &Order, l: &mut Listing, title: &str, description: &str, old: Option<&Listing>) -> DbResult<()> {
     let fulfillment = crate::shipping::policy_for_order(db, o.id).await?;
     let api = Api::new(db).await?;
@@ -1075,11 +1088,8 @@ async fn publish(db: &Db, s: &EbaySettings, o: &Order, l: &mut Listing, title: &
     }
     crate::taxonomy::complete(&wanted, &mut aspects, &facts, &[]);
     let missing = crate::taxonomy::missing(&wanted, &aspects, &[]);
-    let mut product = json!({ "title": title, "description": description, "imageUrls": images });
-    if let Some(ean) = crate::taxonomy::take_ean(&mut aspects) {
-        product["ean"] = ean;
-    }
-    product["aspects"] = aspects;
+    let ean = crate::taxonomy::take_ean(&mut aspects);
+    let product = item_product(title, description, aspects, &images, &ean);
     api.send(
         reqwest::Method::PUT,
         &format!("/sell/inventory/v1/inventory_item/{}", l.sku),
@@ -1212,6 +1222,15 @@ mod tests {
         s.sandbox = true;
         db.save_ebay_settings(s).unwrap();
         assert!(db.ebay_settings().refresh_token.is_empty(), "other environment drops the connection");
+    }
+
+    #[test]
+    fn long_texts_are_only_in_the_offer() {
+        let product = |text: &str, ean| item_product("Hase", text, json!({ "Farbe": ["Rot"] }), &["https://i/1".into()], &ean);
+        assert_eq!(product("<p>Text</p>", None), json!({ "title": "Hase", "description": "<p>Text</p>", "aspects": { "Farbe": ["Rot"] }, "imageUrls": ["https://i/1"] }));
+        assert!(product(&"ä".repeat(4000), None)["description"].is_string());
+        let long = product(&"ä".repeat(4001), Some(json!(["Nicht zutreffend"])));
+        assert_eq!((long.get("description"), &long["ean"]), (None, &json!(["Nicht zutreffend"])));
     }
 
     #[test]

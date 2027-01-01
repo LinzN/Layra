@@ -33,7 +33,7 @@ Rechts oben in der Leiste steht die Statusanzeige. Ihr Punkt fasst alles zusamme
 | System | Grün | Gelb | Rot | Grau |
 | --- | --- | --- | --- | --- |
 | **MQTT** | Verbindung zum MQTT-Broker steht, Druckerdaten kommen an | – | Broker nicht erreichbar | – |
-| **Shop** | Shop ist erreichbar (Layra fragt jede Minute `health.php` ab) | Shop läuft, erreicht aber Layra nicht oder der eBay-Abgleich des Shops hängt | Shop nicht erreichbar | keine Shop-Adresse eingetragen |
+| **Shop** | Shop ist erreichbar (Layra fragt jede Minute `health.php` ab) | Shop läuft, erreicht aber Layra nicht, sein eBay-Abgleich hängt oder er arbeitet mit einem anderen eBay als Layra (Sandbox oder Live) | Shop nicht erreichbar | keine Shop-Adresse eingetragen |
 | **Backup** | letztes Backup ist aktuell | automatische Backups aus, noch keins gemacht, das letzte ist zu alt oder die Kopie außer Haus ging nicht | letztes Backup fehlgeschlagen | – |
 | **eBay** | Konto verbunden, Freigabe gültig | Freigabe läuft in weniger als 30 Tagen ab oder der letzte Abgleich ist fehlgeschlagen | nicht verbunden, Freigabe abgelaufen oder von eBay abgelehnt | eBay nicht eingerichtet |
 | **Etsy** | Shop verbunden | der letzte Abgleich ist fehlgeschlagen | nicht verbunden oder Freigabe von Etsy abgelehnt | Etsy nicht eingerichtet |
@@ -548,7 +548,7 @@ Unter **Artikel → Versandarten** legst du fest, wie du verschickst und was es 
 - **Preis für Käufer**: 0 € heißt kostenloser Versand.
 - **Porto, deine Kosten**: was dich der Versand kostet, nur für die Gewinnübersicht.
 - **Höchstgewicht** und **Höchstmaß**: was die Versandart höchstens nimmt, mit Verpackung. Bei Päckchen und Paketen von DHL erkennt Layra die Grenzen am Namen, zum Beispiel „DHL Paket 2 kg“. Dann kannst du die Felder leer lassen.
-- **Vorlage**: füllt eine neue Versandart mit Preis und Grenzen von DHL aus (Online-Preise ab Januar 2027). Ein Päckchen M nimmt DHL ab dann nur noch bis 1 kg.
+- **Vorlage**: füllt eine neue Versandart mit Preis und Grenzen von DHL aus (Online-Preise von 2027). Ein Päckchen M nimmt DHL nur noch bis 1 kg.
 - **↑** und **↓** ändern die Reihenfolge in den Auswahllisten. **Archiviert** blendet eine Versandart aus, ohne sie zu löschen. Löschen geht erst, wenn kein Artikel sie mehr nutzt.
 
 **Layra wählt die Versandart selbst**, sobald es Größe und Gewicht kennt: bei Shop-Anfragen, bei neuen Artikeln und noch einmal im Schritt **Angebot senden**, wenn die Druckdatei mehr wiegt als geschätzt. Genommen wird die günstigste, in die das Paket passt. Leg deshalb mehrere an, zum Beispiel DHL Päckchen M, Paket 2 kg und Paket 5 kg. Passt keine, nennt Layra das passende Porto von DHL, und **Anlegen und nehmen** macht daraus eine neue Versandart. Der Käufer zahlt dann genau das Porto, ändern kannst du das hier jederzeit.
@@ -1345,7 +1345,6 @@ Mit eBay verbunden verwaltest du in Layra deine Custom-Angebote, deine Artikel a
 In Layra unter **Einstellungen → eBay**:
 
 - **Umgebung** (Live oder Sandbox), **App ID**, **Cert ID** und **RuName** eintragen und **Speichern**.
-- **Von der Sandbox auf das echte eBay umstellen**: Trag die Production-Schlüssel ein, stell die Umgebung auf Live und speichere. Schlüssel, Verbindung, Richtlinien, Kategorien, Angebote und Gutscheine der Sandbox legt Layra beiseite, auf dem echten eBay fängt es damit neu an. Dann verbindest du dein Konto, klickst auf **Mit eBay abgleichen** (siehe Artikel → Versandarten) und wählst die **Kategorie für Sonderanfertigungen** neu. Zuletzt schaltest du bei jedem Artikel, den du verkaufen willst, **Bei eBay anbieten** ein. eBay schlägt dabei zum Namen eine Kategorie vor. Prüf sie und füll die Pflichtmerkmale aus. Vorher stellt Layra nichts ein, es entstehen also keine Gebühren. Stellst du zurück, ist auf der anderen Seite alles wieder wie vorher. Testbestellungen und Testrechnungen bleiben, du entfernst sie unter **Einstellungen → Daten zurücksetzen**.
 - **Mit eBay verbinden**: Ein neuer Tab öffnet eBay. Anmelden und zustimmen. Danach landest du auf der Seite aus Schritt 4. Kopiere die **ganze Adresse** aus der Adresszeile (sie enthält `code=…`) in das Feld in Layra und klicke **Verbinden**. Der Code gilt nur 5 Minuten. Die Verbindung hält 18 Monate, danach einfach neu verbinden.
 - **Richtlinien laden**, die drei Richtlinien auswählen, oder **Mit eBay abgleichen**. Die **Standard-Versandrichtlinie** gilt nur für Artikel und Aufträge ohne Versandart, sonst nimmt Layra die Richtlinie der Versandart.
 - Nur in der **Sandbox**: Neue Sandbox-Testbenutzer haben keine Geschäftsrichtlinien, und die Sandbox-Seiten von eBay dafür funktionieren nicht zuverlässig. **Sandbox-Richtlinien anlegen** schaltet die Richtlinien für den verbundenen Testbenutzer frei, legt je eine Test-Richtlinie für Zahlung, Rücknahme und Versand an (sofern noch keine da ist) und wählt sie aus. Meldet eBay fehlende Berechtigung, trenne die Verbindung und verbinde neu (Verbindungen vor Layra 2.16.2 dürfen keine Richtlinien anlegen).
@@ -1363,6 +1362,18 @@ In Layra unter **Einstellungen → eBay**:
 - **Diese Rechnung automatisch per Mail an den Käufer schicken**: siehe Rechnungen → Rechnung per Mail.
 
 Unter der Karte steht, wann Layra zuletzt Bestellungen und Verkäufe abgerufen hat (alle 10 Minuten). **Bestellungen jetzt abrufen** holt sie sofort.
+
+**Von der Sandbox auf das echte eBay umstellen**: Layra legt Schlüssel, Verbindung, Richtlinien, Kategorien, Angebote und Gutscheine der Sandbox beiseite und fängt auf dem echten eBay neu an. Stellst du zurück, ist dort alles wieder wie vorher.
+
+1. Trag die Production-Schlüssel ein, stell die Umgebung auf **Live** und speichere.
+2. Klick auf **Mit eBay verbinden** und melde dich mit deinem echten Verkäuferkonto an.
+3. Klick auf **Mit eBay abgleichen** und geh Versandarten, Zahlung und Rücknahme durch (siehe Artikel → Versandarten).
+4. Wähl die **Kategorie für Sonderanfertigungen** neu und speichere.
+5. Schalte bei jedem Artikel, den du verkaufen willst, **Bei eBay anbieten** ein. eBay schlägt zum Namen eine Kategorie vor. Prüf sie und füll die Pflichtmerkmale aus. Vorher stellt Layra nichts ein, es entstehen also keine Gebühren.
+6. Soll ein Rabattcode auch bei eBay gelten, setz den Haken **Auch bei eBay einlösbar** wieder.
+7. Der Shop hat einen eigenen Zugang zu eBay. Trag in seiner `config.php` unter `ebay` ein: bei `environment` das Wort `live`, bei `client_id` und `client_secret` die Production-Schlüssel und bei `seller` deinen Verkäufernamen. Bis dahin zeigt er keine eBay-Artikel, und im Systemstatus steht beim Shop „anderes eBay“.
+
+Testbestellungen und Testrechnungen bleiben, du entfernst sie unter **Einstellungen → Daten zurücksetzen**.
 
 **Löschmeldungen von eBay**: Löscht jemand sein eBay-Konto, meldet eBay das allen Programmen, die Daten von eBay speichern. Layra entfernt dann, was es über diesen Käufer weiß. Die Meldungen kommen beim Shop an, der sie an Layra weiterreicht. Unter **Shop-Anbindung** muss deshalb die öffentliche Shop-Adresse stehen.
 

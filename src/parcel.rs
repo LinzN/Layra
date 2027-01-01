@@ -52,8 +52,8 @@ const fn dhl(name: &'static str, service: &'static str, price: f64, grams: f64, 
     Postage { name, service, price, grams, size }
 }
 
-/// From January 2027 (deutschepost.de/de/a/aenderungen2027.html). A Päckchen M then takes 1 kg
-/// instead of 2. The cheapest goes first.
+/// Since January 2027 (deutschepost.de/de/a/aenderungen2027.html). A Päckchen M takes 1 kg now,
+/// it was 2. The cheapest goes first.
 pub const DHL: &[Postage] = &[
     dhl("DHL Päckchen S", "DE_DHLPackchen", 4.49, 1000.0, [35.0, 25.0, 5.0]),
     dhl("DHL Päckchen M", "DE_DHLPackchen", 5.19, 1000.0, [60.0, 30.0, 15.0]),

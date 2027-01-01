@@ -38,7 +38,7 @@ const PLACES: &[Place] = &[
     Place { table: "product_images", key: "id", text: &["eps_url", "eps_until"], numbers: &[] },
     Place { table: "product_models", key: "product_id", text: &["eps_url", "eps_until"], numbers: &[] },
     Place { table: "shipping_methods", key: "id", text: &["ebay_policy", "ebay_pushed", "ebay_error"], numbers: &[] },
-    Place { table: "discount_codes", key: "id", text: &["ebay_promotion_id", "ebay_status", "ebay_error", "ebay_pushed"], numbers: &[] },
+    Place { table: "discount_codes", key: "id", text: &["ebay_promotion_id", "ebay_status", "ebay_error", "ebay_pushed"], numbers: &["ebay"] },
 ];
 
 type Rows = BTreeMap<i64, Map<String, Value>>;
@@ -177,7 +177,8 @@ pub fn switch(db: &Db, old: &EbaySettings, s: &mut EbaySettings) -> DbResult<()>
     for l in db.active_listings()? {
         aside.listings.insert(l.order_id, l.offer_id);
     }
-    db.c().execute("UPDATE ebay_listings SET status = 'beendet' WHERE status = 'aktiv'", []).map_err(err)?;
+    // a quote with such a listing is not valid any more, it needs a new one
+    db.c().execute("UPDATE ebay_listings SET status = 'beendet', checked = ?1 WHERE status = 'aktiv'", params![crate::db::now()]).map_err(err)?;
     for (order, offer) in &back.listings {
         db.c()
             .execute("UPDATE ebay_listings SET status = 'aktiv' WHERE order_id = ?1 AND offer_id = ?2 AND status = 'beendet'", params![order, offer])
@@ -261,6 +262,9 @@ mod tests {
         };
         db.save_listing(&listing(order, "O1", "aktiv")).unwrap();
         db.save_listing(&listing(sold, "O2", "verkauft")).unwrap();
+        db.log_mail(Some(order), "angebot", "a@example.org", "Angebot", None);
+        let quoted = || crate::quotes::sent_at(&db.mail_log(order).unwrap(), db.ebay_listing(order).as_ref()).is_some();
+        assert!(quoted());
 
         // the browser sends the settings without secrets and with the policies of the old site
         let from_browser = |sandbox| EbaySettings { sandbox, client_secret: String::new(), refresh_token: String::new(), ..db.ebay_settings() };
@@ -275,8 +279,10 @@ mod tests {
         assert_eq!(db.variants(id).unwrap()[0].offer_id, "");
         assert_eq!(db.product_image(img).unwrap().unwrap().2, "");
         assert_eq!(db.shipping_method(ship).unwrap().unwrap().ebay_policy, "");
-        assert_eq!(db.discount_code_by_id(code).unwrap().unwrap().ebay_promotion_id, "");
+        let c = db.discount_code_by_id(code).unwrap().unwrap();
+        assert_eq!((c.ebay, c.ebay_promotion_id.as_str()), (false, ""), "a test code must not turn up on the real eBay");
         assert_eq!((db.ebay_listing(order).unwrap().status, db.ebay_listing(sold).unwrap().status), ("beendet".into(), "verkauft".into()));
+        assert!(!quoted(), "its link leads to the other site");
         assert!(db.setting(SINCE).is_none(), "orders of the other site are asked for from the beginning");
         assert!(!db.ebay_settings().public().to_string().contains("test-geheim"));
 
@@ -294,7 +300,8 @@ mod tests {
         assert_eq!((db.variants(id).unwrap()[0].offer_id.as_str(), db.variants(id).unwrap()[0].sold), ("V1", 2));
         assert_eq!(db.product_image(img).unwrap().unwrap().2, "https://i/1");
         assert_eq!(db.shipping_method(ship).unwrap().unwrap().ebay_policy, "F9");
-        assert_eq!(db.discount_code_by_id(code).unwrap().unwrap().ebay_promotion_id, "C1");
+        let c = db.discount_code_by_id(code).unwrap().unwrap();
+        assert_eq!((c.ebay, c.ebay_promotion_id.as_str()), (true, "C1"));
         assert_eq!(db.ebay_listing(order).unwrap().status, "aktiv");
         assert_eq!(db.setting(SINCE).unwrap(), "2026-12-20T10:00:00.000Z");
 
