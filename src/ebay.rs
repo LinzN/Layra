@@ -348,7 +348,7 @@ fn row_listing(r: &crate::sql::Row) -> crate::sql::Result<Listing> {
 impl Db {
     pub fn ebay_settings(&self) -> EbaySettings {
         let mut s: EbaySettings = self.setting_json("ebay").unwrap_or_default();
-        if s.about.replace('\r', "").trim() == crate::description::OLD_ABOUT {
+        if crate::description::OLD_ABOUTS.contains(&s.about.replace('\r', "").trim()) {
             s.about = crate::description::DEFAULT_ABOUT.into();
         }
         s

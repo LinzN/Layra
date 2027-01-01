@@ -2224,8 +2224,10 @@ mod tests {
         assert_eq!(own_text(&db, &sent, &sent.replace("Ein Halter.</p>", "Ein Halter.</p><p>Neu &amp; gut</p>")), text.replace("Halter.", "Halter.\n\nNeu & gut"));
         assert_eq!(db.ebay_settings().about, "Wir sind {firma}.");
         // the default text of an older version becomes the new one
-        db.save_ebay_settings(crate::ebay::EbaySettings { about: crate::description::OLD_ABOUT.into(), ..s.clone() }).unwrap();
-        assert_eq!(db.ebay_settings().about, crate::description::DEFAULT_ABOUT);
+        for old in crate::description::OLD_ABOUTS {
+            db.save_ebay_settings(crate::ebay::EbaySettings { about: old.into(), ..s.clone() }).unwrap();
+            assert_eq!(db.ebay_settings().about, crate::description::DEFAULT_ABOUT);
+        }
         // sent before there was such a text, or without one
         s.about = String::new();
         let plain = crate::description::ebay_html(&db, &s, text, "Titel");
