@@ -44,6 +44,7 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("product_variants", "calc", "TEXT NOT NULL DEFAULT ''"),
     ("product_variants", "base_id", "INTEGER"),
     ("product_variants", "pieces", "INTEGER NOT NULL DEFAULT 1"),
+    ("product_variants", "ebay_rev", "INTEGER NOT NULL DEFAULT 0"),
 ];
 
 /// eBay allows 5 variation names and 250 variants per listing.
@@ -80,11 +81,19 @@ pub struct Variant {
     /// Price of the single, 0: that of the article.
     #[serde(skip)]
     base_price: f64,
+    /// How often it got a new SKU on eBay, see [`Variant::ebay_sku`].
+    #[serde(skip)]
+    pub ebay_rev: i64,
 }
 
 impl Variant {
     pub fn sku(&self) -> String {
         format!("LAYRA-P{}-V{}", self.product_id, self.id)
+    }
+    /// The SKU on eBay. A variant that is online can't be renamed there, so with a new name it
+    /// goes in as another one: LAYRA-P7-V3-R1.
+    pub fn ebay_sku(&self) -> String {
+        if self.ebay_rev > 0 { format!("{}-R{}", self.sku(), self.ebay_rev) } else { self.sku() }
     }
     /// The price the buyer pays.
     pub fn price_or(&self, article: f64) -> f64 {
@@ -138,7 +147,7 @@ pub struct VariantsInput {
     pub variants: Vec<VariantInput>,
 }
 
-const COLS: &str = "v.id, v.product_id, v.vals, v.price, v.stock, v.image_id, v.offer_id, v.sold, v.model_id, COALESCE(b.cost, v.cost), v.calc, v.base_id, v.pieces, COALESCE(b.price, 0)";
+const COLS: &str = "v.id, v.product_id, v.vals, v.price, v.stock, v.image_id, v.offer_id, v.sold, v.model_id, COALESCE(b.cost, v.cost), v.calc, v.base_id, v.pieces, COALESCE(b.price, 0), v.ebay_rev";
 const FROM: &str = "product_variants v LEFT JOIN product_variants b ON b.id = v.base_id";
 
 fn row(r: &Row) -> crate::sql::Result<Variant> {
@@ -158,6 +167,7 @@ fn row(r: &Row) -> crate::sql::Result<Variant> {
         base_id: r.get(11)?,
         pieces: r.get::<_, i64>(12)?.max(1),
         base_price: r.get(13)?,
+        ebay_rev: r.get(14)?,
     })
 }
 
@@ -372,7 +382,7 @@ impl Db {
         if let Some(s) = sent {
             if taken(s.id)? == 0 {
                 self.c()
-                    .execute("INSERT INTO product_variants (id, product_id, offer_id) VALUES (?1, ?2, ?3)", params![s.id, product_id, s.offer])
+                    .execute("INSERT INTO product_variants (id, product_id, offer_id, ebay_rev) VALUES (?1, ?2, ?3, ?4)", params![s.id, product_id, s.offer, s.rev])
                     .map_err(err)?;
                 return Ok(s.id);
             }
@@ -526,6 +536,12 @@ impl Db {
         Ok(())
     }
 
+    /// The variant is another one on eBay from now on.
+    pub(crate) fn set_variant_ebay_rev(&self, id: i64, rev: i64, offer_id: &str) -> DbResult<()> {
+        self.c().execute("UPDATE product_variants SET ebay_rev = ?2, offer_id = ?3 WHERE id = ?1", params![id, rev, offer_id]).map_err(err)?;
+        Ok(())
+    }
+
     /// Price changed on eBay.
     pub(crate) fn set_variant_price(&self, id: i64, price: f64) -> DbResult<()> {
         self.c().execute("UPDATE product_variants SET price = ?2 WHERE id = ?1", params![id, price]).map_err(err)?;
@@ -533,11 +549,14 @@ impl Db {
     }
 }
 
-/// "LAYRA-P7-V3" → (7, Some(3)); "LAYRA-P7" → (7, None)
+/// "LAYRA-P7-V3" and "LAYRA-P7-V3-R1" → (7, Some(3)); "LAYRA-P7" → (7, None)
 pub fn parse_sku(sku: &str) -> Option<(i64, Option<i64>)> {
     let rest = sku.strip_prefix("LAYRA-P")?;
     match rest.split_once("-V") {
-        Some((p, v)) => Some((p.parse().ok()?, Some(v.parse().ok()?))),
+        Some((p, v)) => {
+            let v = v.split_once("-R").map_or(v, |(v, _)| v);
+            Some((p.parse().ok()?, Some(v.parse().ok()?)))
+        }
         None => Some((rest.parse().ok()?, None)),
     }
 }
@@ -583,6 +602,7 @@ mod tests {
         assert!(db.variant(vs[0].id).unwrap().is_none());
         assert_eq!(parse_sku(&vs2[0].sku()), Some((id, Some(vs[1].id))));
         assert_eq!(parse_sku("LAYRA-P7"), Some((7, None)));
+        assert_eq!(parse_sku("LAYRA-P7-V3-R12"), Some((7, Some(3))));
         assert_eq!(parse_sku("LAYRA-A7-1"), None);
         // all removed: plain article again
         db.set_variants(id, &input("", &[])).unwrap();

@@ -4410,6 +4410,7 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
       <div class="f wide" style="border-top:1px solid var(--line);margin-top:6px;padding-top:12px"><strong>Varianten</strong> <span class="small muted">(z. B. Farben oder Größen mit eigenem Preis, Bestand, Bild und 3D-Modell${ebayOn ? ". Bei eBay wird daraus ein Angebot mit Auswahl" : ""})</span>
         <label class="f" style="margin-top:6px;max-width:320px">Unterscheiden sich in<input name="vattrs" value="${esc(((pr && pr.variant_attrs) || []).join(", "))}" placeholder="z. B. Farbe oder Farbe, Größe"></label>
         <div class="tablewrap" id="varwrap"></div>
+        <label class="small" id="setapartbox" style="display:block;margin-top:6px" hidden><input type="checkbox" id="setapart"> Stückzahl als eigene Auswahl <span class="muted">(der Käufer wählt erst die Variante, dann die Stückzahl${e.status === "aktiv" ? ". Ob eBay das im laufenden Angebot annimmt, zeigt sich beim Speichern. Wenn nicht, bleibt das alte online" : ""})</span></label>
         <div class="row" style="gap:8px;margin-top:6px"><button type="button" class="ghost" id="varadd">+ Variante</button><button type="button" class="ghost" id="setadd" title="Mehrere Stück zusammen verkaufen, zum Beispiel günstiger. Der Bestand bleibt gemeinsam.">+ Set</button><label class="btn ghost" style="cursor:pointer" title="Jede Datei wird eine Variante mit eigenem 3D-Modell, geschätztem Preis und Vorschaubild">+ Modelle als Varianten …<input type="file" id="varfiles" multiple accept=".stl,.3mf,.obj,.amf" style="display:none"></label><span class="small muted" id="varhint"></span></div></div>
       ${pr ? `<label class="small wide"><input type="checkbox" name="a" ${v.archived ? "checked" : ""}> archiviert (nicht mehr auswählbar${e.enabled ? ", eBay-Angebot wird beendet" : ""})</label>` : ""}
       <div class="f wide">Bilder <span class="small muted">(höchstens 12, das erste ist das Titelbild${ebayOn ? ", gehen automatisch zu eBay" : ""}; eBay verlangt mindestens 500 px)</span>
@@ -4812,8 +4813,30 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
   // "RA-N, 2 Stück", or only the number where the variants differ in it
   const countAttr = () => vattrs().findIndex((a) => /^(stückzahl|stück|anzahl|menge|set|setgröße|packung|packungsgröße)$/i.test(a));
   const setValues = (x, n) => { const k = countAttr(); return vattrs().map((_, i) => { const t = x.values[i] || ""; return k >= 0 ? (i === k ? `${n} Stück` : t) : i ? t : `${t}, ${n} Stück`; }); };
+  // The number of pieces as a choice of its own ("Ventiltyp" and then "Stückzahl"), or as part of the name.
+  const splitCounts = () => {
+    const k = countAttr();
+    if (k < 0) return;
+    for (const x of vrows) {
+      if (x.base && k > 0) x.values[0] = (x.values[0] || "").replace(/,?\s*\d+\s*Stück$/i, "") || x.base.values[0];
+      if (!(x.values[k] || "").trim()) x.values[k] = `${x.base ? x.pieces : 1} Stück`;
+    }
+  };
+  const countsApart = (on) => {
+    readVars();
+    if (on) { f.elements.vattrs.value = [...vattrs(), "Stückzahl"].join(", "); splitCounts(); }
+    else {
+      const k = countAttr(), at = vattrs();
+      for (const x of vrows) x.values = x.values.filter((_, i) => i !== k);
+      f.elements.vattrs.value = at.filter((_, i) => i !== k).join(", ");
+      for (const x of vrows) if (x.base) x.values[0] = `${x.values[0] || ""}, ${x.pieces} Stück`;
+    }
+    renderVars(); ebayFacts();
+  };
   const addSet = (x) => {
     readVars();
+    // eBay may refuse another choice in a running listing, so there it is up to the owner
+    if (e.status !== "aktiv" && !vrows.some((y) => y.base) && countAttr() < 0 && vattrs().length < 5) { f.elements.vattrs.value = [...vattrs(), "Stückzahl"].join(", "); splitCounts(); ebayFacts(); }
     const has = setsOf(x), n = Math.max(1, ...has.map((y) => y.pieces)) * 2;
     if (n > 100) return;
     const row = { values: setValues(x, n), price: "", stock: 0, image_id: x.image_id === "model" ? "" : x.image_id, base: x, pieces: n };
@@ -4825,6 +4848,7 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
     readVars();
     if (base) { const m = /(\d+)\s*(er|x|×|stück|stk)/i.exec(x.values.join(" ")); Object.assign(x, { had: { stock: x.stock, was: x.was, model: x.model, calc: x.calc, cost: x.cost, image_id: x.image_id }, base, pieces: Math.min(100, Math.max(2, m ? +m[1] : 2)), model: null, calc: null, cost: 0, image_id: x.image_id === "model" ? "" : x.image_id }); }
     else Object.assign(x, { base: null, pieces: 1, stock: 0, was: null }, x.had);
+    if (base) splitCounts();
     renderVars();
   };
   const drawSet = (x, box) => {
@@ -4953,11 +4977,14 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
   const renderVars = () => {
     const at = vattrs().length ? vattrs() : ["Variante"];
     $("#varwrap").innerHTML = vrows.length ? `<table class="nostack"><thead><tr>${at.map((a) => `<th>${esc(a)}</th>`).join("")}<th>Preis (€)</th><th>Auf Lager</th><th>Bild</th><th></th></tr></thead><tbody>
-      ${vrows.map((x, i) => `<tr data-vrow="${i}" class="vtop">${at.map((a, k) => `<td><input data-vval="${k}" value="${esc(x.values[k] || "")}" placeholder="z. B. ${k ? "M" : "Rot"}" style="min-width:90px" required></td>`).join("")}
+      ${vrows.map((x, i) => `<tr data-vrow="${i}" class="vtop">${at.map((a, k) => `<td><input data-vval="${k}" value="${esc(x.values[k] || "")}" placeholder="z. B. ${k === countAttr() ? "1 Stück" : k ? "M" : "Rot"}" style="${k === countAttr() ? "width:96px" : "min-width:90px"}" required></td>`).join("")}
         <td><input type="number" data-vprice step="0.01" min="0" value="${x.price === "" ? "" : +(+x.price).toFixed(2)}" placeholder="${(x.base ? varRowPrice({ ...x, price: "" }) : +f.elements.p.value || 0).toFixed(2)}" style="width:90px"></td>
         <td><input type="number" data-vstock step="1" min="0" value="${x.base ? setStock(x) : x.stock || 0}" ${x.base ? `disabled title="So viele Sets ergibt der Bestand von ${esc(varLabel(x.base))}"` : ""} style="width:70px"></td>
         <td><select data-vimg style="max-width:150px">${picOptions(x)}</select></td>
         <td><button type="button" class="ghost danger icon" data-vdel="${i}" title="Variante entfernen">×</button></td></tr><tr><td colspan="${at.length + 4}" data-vprint="${i}" style="border-top:0;padding-top:0"></td></tr>`).join("")}</tbody></table>` : "";
+    const k = countAttr();
+    $("#setapartbox").hidden = !vrows.some((x) => x.base) || (k >= 0 && vattrs().length < 2) || (k < 0 && vattrs().length > 4);
+    $("#setapart").checked = k >= 0;
     vrows.forEach(drawVarPrint);
     $("#varwrap").querySelectorAll("[data-vprice],[data-vval]").forEach((el) => el.addEventListener("input", () => { readVars(); feePreview(); }));
     feePreview();
@@ -5006,7 +5033,8 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
     ebayFacts();
   };
   f.elements.vattrs.oninput = () => { readVars(); renderVars(); };
-  f.elements.vattrs.onchange = () => ebayFacts();
+  f.elements.vattrs.onchange = () => { readVars(); splitCounts(); renderVars(); ebayFacts(); };
+  $("#setapart").onchange = (e) => countsApart(e.target.checked);
   // ---- eBay: the category and what it asks for
   const varies = () => (vrows.length ? vattrs() : []);
   const cat = f.elements.eb && categoryField($("#ebcat"), "ec", e.category_id, () => ebayFacts(false));
