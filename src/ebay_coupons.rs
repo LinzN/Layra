@@ -408,6 +408,11 @@ mod tests {
         sync(&db, d.id).await.unwrap();
         assert_eq!(db.discount_code_by_id(d.id).unwrap().unwrap().ebay_status, "RUNNING");
         assert_eq!(db.discount_code_by_promotion("P42").unwrap().as_deref(), Some("DENNIS10"));
+        db.set_discount_ebay(d.id, "P42@EBAY_DE", "RUNNING", "", None).unwrap();
+        for id in ["P42", "P42@EBAY_DE"] {
+            assert_eq!(db.discount_code_by_promotion(id).unwrap().as_deref(), Some("DENNIS10"), "{id}");
+        }
+        assert_eq!(db.discount_code_by_promotion("P4").unwrap(), None);
         std::env::remove_var("LAYRA_EBAY_API");
     }
 }

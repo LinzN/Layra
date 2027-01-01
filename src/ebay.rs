@@ -491,7 +491,12 @@ pub(crate) fn ebay_error(status: reqwest::StatusCode, body: &str) -> String {
         return format!("eBay: {}", msgs.join("; "));
     }
     if let Some(d) = v.get("error_description").and_then(Value::as_str) {
-        return format!("eBay: {d}");
+        // what goes wrong while Layra is connected
+        return match v.get("error").and_then(Value::as_str) {
+            Some("invalid_client") => "eBay kennt diese Schlüssel nicht. App ID und Cert ID müssen aus demselben Satz kommen und zur Umgebung passen, für Live aus dem Production-Satz.".into(),
+            Some("invalid_grant") if d.contains("grant code") => "eBay nimmt diesen Code nicht an. Er gilt nur einmal und nur 5 Minuten. Klicke noch einmal auf „Mit eBay verbinden“ und kopiere die neue Adresse.".into(),
+            _ => format!("eBay: {d}"),
+        };
     }
     format!("eBay antwortet mit {status}: {}", body.chars().take(300).collect::<String>())
 }
@@ -579,10 +584,10 @@ pub(crate) async fn access_token(s: &EbaySettings) -> DbResult<String> {
             return keep_token(s, &v).ok_or_else(|| "eBay hat kein Access-Token geliefert".into());
         }
         refused = ebay_error(status, &body);
-        if status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        if status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS || body.contains("invalid_client") {
             return Err(refused);
         }
-        if body.contains("invalid_grant") || body.contains("invalid_client") {
+        if body.contains("invalid_grant") {
             break; // fewer rights would not help
         }
     }
@@ -1348,6 +1353,11 @@ mod tests {
         refused(400, r#"{"error":"invalid_scope","error_description":"The requested scope is invalid"}"#);
         assert!(access_token(&a).await.is_ok());
         assert_eq!(asked().len(), 3, "a connection from before 2.16.2");
+        refused(401, r#"{"error":"invalid_client","error_description":"client authentication failed"}"#);
+        let e = access_token(&a).await.unwrap_err();
+        assert!(e.contains("Production-Satz") && !e.contains("verbinde"), "{e}");
+        refused(400, r#"{"error":"invalid_grant","error_description":"the provided authorization grant code is invalid or was issued to another client"}"#);
+        assert!(connect(&db, "old").await.unwrap_err().contains("nur 5 Minuten"));
         state.lock().unwrap().answer = None;
         std::env::remove_var("LAYRA_EBAY_API");
     }

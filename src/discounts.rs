@@ -387,13 +387,15 @@ impl Db {
         }
     }
 
-    /// The Layra code behind an eBay promotion.
+    /// The Layra code behind an eBay promotion. eBay adds the marketplace to the id ("123@EBAY_DE"),
+    /// but not everywhere.
     pub fn discount_code_by_promotion(&self, promotion_id: &str) -> DbResult<Option<String>> {
-        if promotion_id.trim().is_empty() {
+        let plain = promotion_id.split('@').next().unwrap_or_default().trim();
+        if plain.is_empty() {
             return Ok(None);
         }
         self.c()
-            .query_row("SELECT code FROM discount_codes WHERE ebay_promotion_id = ?1", params![promotion_id.trim()], |r| r.get(0))
+            .query_row("SELECT code FROM discount_codes WHERE ebay_promotion_id = ?1 OR ebay_promotion_id LIKE ?1 || '@%'", params![plain], |r| r.get(0))
             .optional()
             .map_err(err)
     }

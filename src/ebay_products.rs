@@ -809,8 +809,11 @@ async fn sync_inner(db: &Db, product_id: i64, e: &mut EbayProduct) -> DbResult<(
     }
     // a listing with variants and a single listing can't share the article: switch
     if !variants.is_empty() && e.group_key.is_empty() {
+        let single = !e.offer_id.is_empty();
         drop_single(db, &api, e).await?;
-        tracing::info!("eBay: Artikel {} hat jetzt Varianten, Einzelangebot beendet", p.name);
+        if single {
+            tracing::info!("eBay: Artikel {} hat jetzt Varianten, Einzelangebot beendet", p.name);
+        }
         e.group_key = format!("LAYRA-G{product_id}");
     } else if variants.is_empty() && !e.group_key.is_empty() {
         drop_group(db, &api, e).await?;
@@ -983,6 +986,8 @@ struct Online {
     bought: Vec<Choice>,
     /// Pieces that offers have left which are not online: none means sold out, not ended.
     left: i64,
+    /// How often an offer was bought so far.
+    sold: HashMap<String, i64>,
 }
 
 impl Online {
@@ -1004,6 +1009,9 @@ async fn online_offers(db: &Db, api: &Api, e: &EbayProduct, variants: &[crate::v
             unknown += 1;
             continue;
         };
+        if let Some(n) = o.pointer("/listing/soldQuantity").and_then(Value::as_i64) {
+            on.sold.insert(id.to_string(), n);
+        }
         if !is_online(&o) {
             on.left += o.get("availableQuantity").and_then(Value::as_i64).unwrap_or(1).max(0);
         } else if sku.is_empty() || variants.iter().any(|v| v.sku() == sku) {
@@ -1438,7 +1446,8 @@ async fn send_group(db: &Db, api: &Api, p: &Product, e: &mut EbayProduct, varian
         let price = was.unwrap_or_else(|| v.price_or(p.price));
         let mut c = Choice { sku, offer: v.offer_id.clone(), values: v.values.clone(), price, quantity, picture: picture.clone() };
         c.offer = send_variant(api, e, l, &attrs, &base, &c).await?;
-        db.save_variant_ebay(v.id, &c.offer, v.sold)?;
+        // one that was entered again does not know its sales
+        db.save_variant_ebay(v.id, &c.offer, *there.sold.get(&c.offer).unwrap_or(&v.sold))?;
         choices.push(c);
     }
     // the others have to have pieces before the bought ones lose theirs: eBay may end an empty listing
@@ -2845,7 +2854,7 @@ mod tests {
         assert_eq!((v[1].id == blue, v[2].id), (false, blue));
         sync(&db, id).await.unwrap();
         assert_eq!((online(), values()), (vec![2, 5, 1], json!(["Rot", "Gelb", "Blau"])));
-        assert_eq!(shop.lock().unwrap().offers["O2"].price, "8.00");
+        assert_eq!((shop.lock().unwrap().offers["O2"].price.as_str(), db.variant(blue).unwrap().unwrap().sold), (Some("8.00"), 1), "with its sales");
 
         // all the others go: the new ones are online before the bought one has no pieces
         set(&[(None, "Lila", 8.0, 1)]).unwrap();

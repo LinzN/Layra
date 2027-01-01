@@ -6821,14 +6821,19 @@ views.settings = async () => {
     } finally { e.target.disabled = false; }
   };
   if ($("#ebcomp")) $("#ebcomp").onclick = () => ebayCompare(() => views.settings());
-  $("#ebpol").onclick = async () => {
-    const pol = await api("/ebay/policies");
+  const ebPolicies = async (silent) => {
+    const pol = silent ? await fetch("/api/ebay/policies").then((r) => (r.ok ? r.json() : null)).catch(() => null) : await api("/ebay/policies");
+    if (!pol || !$("#ebayf")) return;
     view.querySelectorAll("select[data-pol]").forEach((sel) => {
-      const list = pol[sel.dataset.pol] || [], cur = sel.value;
-      sel.innerHTML = `<option value="">– wählen –</option>` + list.map((p) => `<option value="${esc(p.id)}" ${p.id === cur || list.length === 1 ? "selected" : ""}>${esc(p.name)}</option>`).join("");
+      const list = pol[sel.dataset.pol] || [], cur = sel.value, lost = silent && cur && !list.some((p) => p.id === cur);
+      sel.innerHTML = `<option value="">– wählen –</option>` + (lost ? `<option value="${esc(cur)}" selected>${esc(cur)} (nicht mehr bei eBay)</option>` : "") + list.map((p) => `<option value="${esc(p.id)}" ${p.id === cur || (list.length === 1 && !silent) ? "selected" : ""}>${esc(p.name)}</option>`).join("");
     });
+    if (silent) return;
     toast(pol.payment.length && pol.return.length && pol.fulfillment.length ? "Richtlinien geladen – auswählen und speichern" : "Es fehlen Richtlinien in deinem eBay-Konto (Verkäufer-Cockpit → Geschäftsrichtlinien)", !(pol.payment.length && pol.return.length && pol.fulfillment.length));
   };
+  $("#ebpol").onclick = () => ebPolicies(false);
+  // show names instead of numbers
+  if (eb.connected) ebPolicies(true);
   $("#unew").onclick = () => dialog("Neuer Benutzer", `<div class="form"><label class="f wide">Benutzername<input name="u" required autocomplete="off"></label>
       <label class="f wide">Passwort (mindestens 8 Zeichen)<input type="password" name="p" required minlength="8" autocomplete="new-password"></label></div>`,
     [{ label: "Abbrechen" }, { label: "Anlegen", cls: "primary", submit: true, action: async () => {
