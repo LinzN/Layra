@@ -507,6 +507,14 @@ impl Db {
         rows.collect::<Result<_, _>>().map_err(err)
     }
 
+    /// The picture of every variant on eBay, for the shop: eBay itself shows one per value of the
+    /// first name only. Empty without variants.
+    pub fn variant_pictures(&self, product_id: i64) -> DbResult<Vec<Value>> {
+        let urls: HashMap<i64, String> = self.image_urls(product_id)?.into_iter().filter(|(_, u)| !u.is_empty()).collect();
+        let picture = |v: &crate::variants::Variant| v.image_id.and_then(|i| urls.get(&i));
+        Ok(self.variants(product_id)?.iter().map(|v| json!({ "values": v.values, "image": picture(v) })).collect())
+    }
+
     /// Puts the pictures of an article in this order (the first is the title picture).
     pub fn set_image_order(&self, product_id: i64, ids: &[i64]) -> DbResult<()> {
         let mut c = self.c();
@@ -1060,7 +1068,7 @@ async fn bought_variant(api: &Api, sku: &str, id: &str, offer: &Value, attrs: &[
         values,
         price: offer_price(offer).unwrap_or(0.0),
         quantity: 0,
-        picture: item.pointer("/product/imageUrls/0").and_then(Value::as_str).unwrap_or_default().into(),
+        pictures: item.pointer("/product/imageUrls").and_then(|u| serde_json::from_value(u.clone()).ok()).unwrap_or_default(),
     }))
 }
 
@@ -1254,7 +1262,7 @@ struct Choice {
     values: Vec<String>,
     price: f64,
     quantity: i64,
-    picture: String,
+    pictures: Vec<String>,
 }
 
 /// The values of every variation name, in the order of the variants.
@@ -1282,22 +1290,37 @@ fn specifications<'a>(attrs: &[String], variants: impl Iterator<Item = &'a Vec<S
 #[derive(Debug, PartialEq)]
 struct Pictures {
     listing: Vec<String>,
-    /// One per variant, eBay wants at least that.
-    variants: Vec<String>,
+    /// At least one per variant, the first is the one the buyer sees.
+    variants: Vec<Vec<String>>,
     /// The picture changes with the variant the buyer picks.
     by_variant: bool,
 }
 
-/// `all`: the pictures of the article, the title picture first; `own`: what each variant has chosen.
-fn split_pictures(all: &[String], own: &[Option<String>]) -> Pictures {
+/// The pictures of all variants with the same first value, in their order. eBay changes the pictures
+/// with one name only, never with a combination, so these variants share theirs.
+fn shared_pictures(variants: &[crate::variants::Variant], urls: &HashMap<i64, String>) -> Vec<Vec<String>> {
+    let shared = |v: &crate::variants::Variant| {
+        let mut list: Vec<String> = Vec::new();
+        for u in variants.iter().filter(|x| x.values.first() == v.values.first()).filter_map(|x| urls.get(&x.image_id?)) {
+            if !list.contains(u) {
+                list.push(u.clone());
+            }
+        }
+        list
+    };
+    variants.iter().map(shared).collect()
+}
+
+/// `all`: the pictures of the article, the title picture first; `own`: what each variant has.
+fn split_pictures(all: &[String], own: &[Vec<String>]) -> Pictures {
     let title = all.first().cloned().unwrap_or_default();
     // the same picture for all of them says nothing about a variant
-    let by_variant = own.iter().all(Option::is_some) && (own.len() == 1 || own.iter().any(|o| *o != own[0]));
-    let belongs = |u: &String| by_variant && own.iter().flatten().any(|o| o == u);
+    let by_variant = own.iter().all(|o| !o.is_empty()) && (own.len() == 1 || own.iter().any(|o| *o != own[0]));
+    let belongs = |u: &String| by_variant && own.iter().any(|o| o.contains(u));
     // the title picture stays, it is the one in the search results
     let mut listing: Vec<String> = all.iter().enumerate().filter(|(i, u)| *i == 0 || !belongs(u)).map(|(_, u)| u.clone()).collect();
     listing.truncate(12);
-    Pictures { listing, variants: own.iter().map(|o| o.clone().unwrap_or_else(|| title.clone())).collect(), by_variant }
+    Pictures { listing, variants: own.iter().map(|o| if o.is_empty() { vec![title.clone()] } else { o.clone() }).collect(), by_variant }
 }
 
 /// Sends the final group of a listing. eBay keeps the pictures of a variant that was removed or
@@ -1465,7 +1488,7 @@ async fn send_variant(api: &Api, e: &EbayProduct, l: &Listing, attrs: &[String],
         &json!({
             "availability": { "shipToLocationAvailability": { "quantity": c.quantity } },
             "condition": "NEW",
-            "product": crate::ebay::item_product(&l.title, &l.description, aspects, std::slice::from_ref(&c.picture), &l.ean),
+            "product": crate::ebay::item_product(&l.title, &l.description, aspects, &c.pictures, &l.ean),
         }),
     )
     .await?;
@@ -1532,18 +1555,15 @@ async fn send_group(db: &Db, api: &Api, p: &Product, e: &mut EbayProduct, varian
         b.retain(|k, _| !attrs.iter().any(|a| a.eq_ignore_ascii_case(k)));
     }
     let old = db.pushed(p.id);
-    // eBay changes the picture with the first name only, so what has the same value there shares one
-    let first = |v: &crate::variants::Variant| variants.iter().filter(|x| x.values.first() == v.values.first()).find_map(|x| x.image_id);
-    let own: Vec<Option<String>> = variants.iter().map(|v| first(v).and_then(|i| l.image_urls.get(&i).cloned())).collect();
-    let pictures = split_pictures(&l.images, &own);
+    let pictures = split_pictures(&l.images, &shared_pictures(variants, &l.image_urls));
     let online = |offer: &String| there.kept.contains(offer);
     let mut choices = Vec::new();
-    for (v, picture) in variants.iter().zip(&pictures.variants) {
+    for (v, own) in variants.iter().zip(&pictures.variants) {
         let (sku, quantity) = (v.ebay_sku(), e.offered(v.stock));
         // eBay takes a new price only for a variant that has pieces
         let was = old.pointer(&format!("/variants/{sku}/price")).and_then(Value::as_f64).filter(|_| quantity == 0 && online(&v.offer_id));
         let price = was.unwrap_or_else(|| v.price_or(p.price));
-        let mut c = Choice { sku, offer: v.offer_id.clone(), values: v.values.clone(), price, quantity, picture: picture.clone() };
+        let mut c = Choice { sku, offer: v.offer_id.clone(), values: v.values.clone(), price, quantity, pictures: own.clone() };
         c.offer = send_variant(api, e, l, &attrs, &base, &c).await.map_err(|m| format!("{m} (bei „{}“)", v.name()))?;
         // one that was entered again does not know its sales
         db.save_variant_ebay(v.id, &c.offer, *there.sold.get(&c.offer).unwrap_or(&v.sold))?;
@@ -2173,9 +2193,9 @@ mod tests {
     fn every_picture_goes_to_one_place() {
         let list = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let split = |all: &[&str], own: &[&str]| {
-            let own: Vec<Option<String>> = own.iter().map(|o| Some(o.to_string()).filter(|o| !o.is_empty())).collect();
+            let own: Vec<Vec<String>> = own.iter().map(|o| o.split_whitespace().map(str::to_string).collect()).collect();
             let p = split_pictures(&list(all), &own);
-            (p.listing, p.variants, p.by_variant)
+            (p.listing, p.variants.iter().map(|v| v.join(" ")).collect::<Vec<_>>(), p.by_variant)
         };
         assert_eq!(split(&["title", "red", "size", "blue"], &["red", "blue"]), (list(&["title", "size"]), list(&["red", "blue"]), true));
         // the same for all, for some only, or none: all pictures belong to the listing
@@ -2184,6 +2204,23 @@ mod tests {
         assert_eq!(split(&["title", "red"], &["red"]), (list(&["title"]), list(&["red"]), true));
         // the title picture stays in front
         assert_eq!(split(&["red", "blue"], &["red", "blue"]), (list(&["red"]), list(&["red", "blue"]), true));
+        // a value with several pictures takes all of them along
+        assert_eq!(split(&["title", "egg", "red", "blue"], &["egg", "red blue", "red blue"]), (list(&["title"]), list(&["egg", "red blue", "red blue"]), true));
+    }
+
+    #[test]
+    fn variants_with_the_same_first_value_share_their_pictures() {
+        let db = Db::open_memory();
+        let id = db.create_product(&ProductInput { name: "Ostern".into(), price: 9.0, ..Default::default() }).unwrap();
+        let pics: Vec<i64> = (0..3).map(|i| db.add_product_image(id, "x.jpg", "", format!("GIF89a {i}").as_bytes()).unwrap()).collect();
+        let one = |model: &str, color: &str, pic: usize| crate::variants::VariantInput { values: vec![model.into(), color.into()], image_id: Some(pics[pic]), ..Default::default() };
+        db.set_variants(id, &crate::variants::VariantsInput { attrs: "Modell, Farbe".into(), variants: vec![one("Ei", "Weiß", 0), one("Hase", "Weiß", 1), one("Hase", "Schwarz", 2)] }).unwrap();
+        let urls: HashMap<i64, String> = pics.iter().zip(["egg", "white", "black"]).map(|(i, u)| (*i, u.to_string())).collect();
+        assert_eq!(shared_pictures(&db.variants(id).unwrap(), &urls), [vec!["egg"], vec!["white", "black"], vec!["white", "black"]]);
+        // the shop gets the picture of every single variant
+        db.set_image_url(pics[2], "https://i.ebayimg.com/black", "").unwrap();
+        let v = db.variant_pictures(id).unwrap();
+        assert_eq!((v.len(), &v[0]["image"], &v[2]), (3, &Value::Null, &json!({ "values": ["Hase", "Schwarz"], "image": "https://i.ebayimg.com/black" })));
     }
 
     #[test]

@@ -535,7 +535,7 @@ Gibt es einen Artikel in mehreren Farben oder Größen, legst du ihn einmal an u
 **Sets**: Willst du mehrere Stück zusammen günstiger verkaufen, klick bei der Variante auf **+ Set**. Hat der Artikel noch keine Varianten, nimm **+ Set** unter der Tabelle, dann wählt der Käufer zwischen `1 Stück` und `2 Stück`.
 
 - **Stückzahl als eigene Auswahl**: Hat der Artikel schon ein Merkmal wie `Ventiltyp`, kommt beim ersten Set das Merkmal `Stückzahl` dazu. Der Käufer wählt dann erst das Ventil und danach `1 Stück` oder `2 Stück`. Nimmst du den Haken unter der Tabelle heraus, bleibt es bei einem Merkmal und das Set heißt zum Beispiel „RA-N, 2 Stück“. So ist es auch, wenn der Artikel schon bei eBay online ist. Dort kannst du den Haken selbst setzen. Nimmt eBay die zweite Auswahl im laufenden Angebot nicht an, bleibt es mit der alten online und Layra sagt dir, was zu tun ist.
-- Mit zwei Merkmalen zeigt eBay je Wert des ersten Merkmals ein Bild. Das Set hat dort dasselbe wie das Einzelstück.
+- Mit zwei Merkmalen wechselt eBay das Bild nur beim **ersten** Merkmal, für jede Kombination ein eigenes erlaubt eBay nicht. Zu jedem Wert stehen dort die Bilder aller Varianten mit diesem Wert hintereinander. Dein eigener Shop zeigt immer genau das Bild der gewählten Variante.
 - Trag ein, aus wie vielen Stück das Set besteht, und was es kostet. Ohne Preis kostet es so viel wie die Stück einzeln.
 - Ein Set hat **keinen eigenen Bestand**. Bei 5 Stück auf Lager gibt es zwei 2er-Sets. Wird eines verkauft, zieht Layra 2 Stück bei der einzelnen Variante ab, und die Mengen bei eBay folgen.
 - Kosten, Eigenverpackung, Gewicht und die Stückzahl zum Drucken rechnet Layra aus dem Einzelstück.
