@@ -748,6 +748,19 @@ async fn sync_inner(db: &Db, product_id: i64, e: &mut EbayProduct) -> DbResult<(
     let api = Api::new(db).await?;
     api.ensure_location().await?;
     let mut there = Online::default();
+    // eBay refused the other names in the running listing, and the owner wants a new one
+    let sent = db.pushed(product_id);
+    if e.status == "aktiv" && !converts && restart && sent["attrs"].is_array() && sent["attrs"] != json!(db.variant_attrs(product_id)) {
+        let key = e.group_key.clone();
+        drop_group(db, &api, e).await?;
+        e.group_key = key;
+        for v in &variants {
+            // eBay counts the sales of a listing anew
+            db.save_variant_ebay(v.id, "", 0)?;
+        }
+        variants = db.variants(product_id)?;
+        tracing::info!("eBay: Artikel {} unterscheidet sich in etwas anderem und bekommt ein neues Angebot", p.name);
+    }
     if e.status == "aktiv" && !converts {
         if rename_variants(db, product_id, &variants)? {
             variants = db.variants(product_id)?;
@@ -943,7 +956,7 @@ async fn published(api: &Api, e: &mut EbayProduct, answer: &Value, offer_path: &
     }
 }
 
-const NAMES_REFUSED: &str = "eBay nimmt im laufenden Angebot keine andere Auswahl an, es bleibt mit der alten online:";
+pub(crate) const NAMES_REFUSED: &str = "eBay nimmt im laufenden Angebot keine andere Auswahl an, es bleibt mit der alten online:";
 const SAME_NAME: &str = "So lässt sich das laufende eBay-Angebot nicht in einem Schritt ändern, es bleibt unverändert online. Gib den Varianten zuerst ganz andere Namen und speichere, danach die richtigen.";
 const FIRST_VARIANTS: &str = "Das laufende eBay-Angebot hat keine Auswahl, und nachträglich geht das bei eBay nicht. Es bleibt unverändert online. Mit Varianten braucht der Artikel ein neues Angebot, das kann eine Gebühr kosten. Speichere den Artikel noch einmal, dann fragt Layra dich danach.";
 const NO_VARIANTS_LEFT: &str = "Das laufende eBay-Angebot hat eine Auswahl, der Artikel aber keine Varianten mehr. Es bleibt unverändert online. Ohne Varianten braucht der Artikel ein neues Angebot, das kann eine Gebühr kosten. Speichere den Artikel noch einmal, dann fragt Layra dich danach.";
@@ -3383,6 +3396,33 @@ mod tests {
         save("Ventiltyp", &[(a, &["Ravl"], 1), (c, &["RAVL SET, 4 Stück"], 4)]);
         sync(&db, id).await.unwrap();
         assert_eq!((choices().len(), shop.lock().unwrap().listings), (2, 1));
+
+        // two names become one: in the running listing if eBay takes it, and only if the owner agrees in a new one
+        let two = || save("Ventiltyp, Farbe", &[(a, &["Ravl", "Rot"], 1), (c, &["Ravl", "Blau"], 1)]);
+        let one = || save("Ausführung", &[(a, &["Ravl, Rot"], 1), (c, &["Ravl, Blau"], 1)]);
+        shop.lock().unwrap().fixed_names = false;
+        two();
+        sync(&db, id).await.unwrap();
+        one();
+        sync(&db, id).await.unwrap();
+        assert_eq!((choices(), shop.lock().unwrap().listings), (vec!["Ravl, Blau".to_string(), "Ravl, Rot".into()], 1));
+        two();
+        sync(&db, id).await.unwrap();
+        shop.lock().unwrap().fixed_names = true;
+        one();
+        assert!(sync(&db, id).await.unwrap_err().starts_with(NAMES_REFUSED));
+        assert_eq!((choices().len(), shop.lock().unwrap().listings), (2, 1));
+        let sold = db.variant(v[0].id).unwrap().unwrap();
+        db.save_variant_ebay(sold.id, &sold.offer_id, 3).unwrap();
+        db.allow_ebay_restart(id, true).unwrap();
+        sync(&db, id).await.unwrap();
+        let mut now = choices();
+        now.sort();
+        assert_eq!((now, shop.lock().unwrap().listings), (vec!["Ravl, Blau".to_string(), "Ravl, Rot".into()], 2));
+        assert_eq!(db.variant(v[0].id).unwrap().unwrap().sold, 0, "the new listing has sold nothing yet");
+        let n = shop.lock().unwrap().changes;
+        refresh_all(&db).await.unwrap();
+        assert_eq!((shop.lock().unwrap().changes, db.ebay_restart_allowed(id).unwrap()), (n, false));
         std::env::remove_var("LAYRA_EBAY_API");
     }
 

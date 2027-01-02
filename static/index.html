@@ -4438,7 +4438,7 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
         <label class="f" style="margin-top:6px;max-width:320px">Unterscheiden sich in<input name="vattrs" value="${esc(((pr && pr.variant_attrs) || []).join(", "))}" placeholder="z. B. Farbe oder Farbe, Größe"></label>
         <div class="tablewrap" id="varwrap"></div>
         <label class="small" id="setapartbox" style="display:block;margin-top:6px" hidden><input type="checkbox" id="setapart"> Stückzahl als eigene Auswahl <span class="muted">(der Käufer wählt erst die Variante, dann die Stückzahl${e.status === "aktiv" ? ". Ob eBay das im laufenden Angebot annimmt, zeigt sich beim Speichern. Wenn nicht, bleibt das alte online" : ""})</span></label>
-        <div class="row" style="gap:8px;margin-top:6px"><button type="button" class="ghost" id="varadd">+ Variante</button><button type="button" class="ghost" id="setadd" title="Mehrere Stück zusammen verkaufen, zum Beispiel günstiger. Der Bestand bleibt gemeinsam.">+ Set</button><label class="btn ghost" style="cursor:pointer" title="Jede Datei wird eine Variante mit eigenem 3D-Modell, geschätztem Preis und Vorschaubild">+ Modelle als Varianten …<input type="file" id="varfiles" multiple accept=".stl,.3mf,.obj,.amf" style="display:none"></label><span class="small muted" id="varhint"></span></div></div>
+        <div class="row" style="gap:8px;margin-top:6px"><button type="button" class="ghost" id="varadd">+ Variante</button><button type="button" class="ghost" id="setadd" title="Mehrere Stück zusammen verkaufen, zum Beispiel günstiger. Der Bestand bleibt gemeinsam.">+ Set</button><button type="button" class="ghost" id="varjoin" hidden title="Aus mehreren Merkmalen wird eines, zum Beispiel „Hase, Schwarz“. eBay wechselt das Bild nur mit dem ersten Merkmal, so zeigt dort jede Variante ihr eigenes.">Zu einer Auswahl zusammenlegen</button><label class="btn ghost" style="cursor:pointer" title="Jede Datei wird eine Variante mit eigenem 3D-Modell, geschätztem Preis und Vorschaubild">+ Modelle als Varianten …<input type="file" id="varfiles" multiple accept=".stl,.3mf,.obj,.amf" style="display:none"></label><span class="small muted" id="varhint"></span></div></div>
       ${pr ? `<label class="small wide"><input type="checkbox" name="a" ${v.archived ? "checked" : ""}> archiviert (nicht mehr auswählbar${e.enabled ? ", eBay-Angebot wird beendet" : ""})</label>` : ""}
       <div class="f wide">Bilder <span class="small muted">(höchstens 12, das erste ist das Titelbild${ebayOn ? ", gehen automatisch zu eBay" : ""}; eBay verlangt mindestens 500 px)</span>
         <div class="row" id="imgbox" style="gap:10px;flex-wrap:wrap;margin-top:6px"><label class="btn" style="cursor:pointer;align-self:center">Bilder wählen …<input type="file" name="imgs" multiple accept="image/jpeg,image/png,image/webp" style="display:none"></label><button type="button" id="picnew" style="align-self:center" title="Foto oder 3D-Modell vor einen anderen Hintergrund stellen, das Objekt selbst bleibt wie es ist">✨ Bild mit neuem Hintergrund</button><span class="small muted" id="imgsel" style="align-self:center"></span></div>
@@ -4542,6 +4542,7 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
           onlySave = !(await ask("Bei eBay ist das Angebot beendet", `Der Artikel ist gespeichert, sein Angebot gibt es bei eBay aber nicht mehr. ${paid}`, [{ label: "Neu einstellen", cls: "primary", value: true }]));
           if (!onlySave) r = await put(true);
         }
+        if (r.names_refused && wanted && !restart && (await ask("Dafür braucht es ein neues eBay-Angebot", `Der Artikel ist gespeichert, eBay nimmt die andere Auswahl im laufenden Angebot aber nicht an. Layra würde es beenden und ein neues einstellen, mit neuer eBay-Nummer. ${paid}`, [{ label: "Beenden und neu einstellen", cls: "danger", value: true }]))) r = await put(true);
         errs = r.ebay_error ? [r.ebay_error] : [];
         if (onlySave && !errs.length) toast("Artikel gespeichert. Das eBay-Angebot bleibt beendet.");
         else if (!errs.length && r.ebay && f.eb.checked) r.ebay.status === "aktiv" ? toast("Artikel gespeichert und bei eBay aktuell") : r.ebay.status === "entwurf" ? toast("Artikel gespeichert, der Entwurf liegt bei eBay") : toast("Gespeichert. Zu eBay geht der Artikel, sobald etwas auf Lager ist.", false, 5000);
@@ -4860,6 +4861,18 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
     }
     renderVars(); ebayFacts();
   };
+  // "Hase" and "Schwarz" become "Hase, Schwarz": eBay changes the picture with one name only. The number of pieces stays apart.
+  const joinable = () => vattrs().map((_, i) => i).filter((i) => i !== countAttr());
+  const joinAttrs = () => {
+    readVars();
+    const k = countAttr(), parts = joinable();
+    const joined = vrows.map((x) => parts.map((i) => (x.values[i] || "").trim()).filter(Boolean).join(", "));
+    const long = joined.find((t) => t.length > 65);
+    if (long) return toast(`„${long}“ hat ${long.length} Zeichen, erlaubt sind 65. Kürze zuerst die Namen.`, true);
+    f.elements.vattrs.value = k >= 0 ? `Ausführung, ${vattrs()[k]}` : "Ausführung";
+    vrows.forEach((x, i) => (x.values = k >= 0 ? [joined[i], x.values[k]] : [joined[i]]));
+    renderVars(); ebayFacts();
+  };
   const addSet = (x) => {
     readVars();
     // eBay may refuse another choice in a running listing, so there it is up to the owner
@@ -5012,6 +5025,7 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
     const k = countAttr();
     $("#setapartbox").hidden = !vrows.some((x) => x.base) || (k >= 0 && vattrs().length < 2) || (k < 0 && vattrs().length > 4);
     $("#setapart").checked = k >= 0;
+    $("#varjoin").hidden = !vrows.length || joinable().length < 2;
     vrows.forEach(drawVarPrint);
     $("#varwrap").querySelectorAll("[data-vprice],[data-vval]").forEach((el) => el.addEventListener("input", () => { readVars(); feePreview(); }));
     feePreview();
@@ -5062,6 +5076,7 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
   };
   f.elements.vattrs.oninput = () => { readVars(); renderVars(); };
   f.elements.vattrs.onchange = () => { readVars(); splitCounts(); renderVars(); ebayFacts(); };
+  $("#varjoin").onclick = joinAttrs;
   $("#setapart").onchange = (e) => countsApart(e.target.checked);
   // ---- eBay: the category and what it asks for
   const varies = () => (vrows.length ? vattrs() : []);

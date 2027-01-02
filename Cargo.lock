@@ -1302,7 +1302,7 @@ dependencies = [
 
 [[package]]
 name = "layra"
-version = "2.114.4"
+version = "2.115.0"
 dependencies = [
  "argon2",
  "axum",

@@ -2383,7 +2383,9 @@ async fn put_product_ebay(State(st): State<AppState>, Path(id): Path<i64>, Json(
     st.db.set_ebay_product(id, &e)?;
     crate::shop_articles::settle(&st.db, id)?;
     let error = sync_if_listed(&st.db, id).await;
-    Ok(Json(json!({ "ebay": st.db.ebay_product(id)?, "ebay_error": error })))
+    // other names for the choice: with a new listing it works
+    let refused = error.as_ref().is_some_and(|m| m.starts_with(crate::ebay_products::NAMES_REFUSED));
+    Ok(Json(json!({ "ebay": st.db.ebay_product(id)?, "ebay_error": error, "names_refused": refused })))
 }
 
 async fn sync_product_ebay(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Value> {
