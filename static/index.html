@@ -379,6 +379,20 @@ nav a .cnt.calm { background: var(--accent); }
 }
 .filters { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; } .filters button.on { background: var(--cta); color: #fff; box-shadow: inset 1px 1px 0 rgba(255,255,255,.28), 0 8px 18px -10px #2339c1; }
 dialog { border: 0; border-radius: 18px; padding: 0; background: rgba(252,253,255,.96); color: var(--text); width: min(720px, calc(100vw - 24px)); box-shadow: var(--rim), var(--hair), 0 40px 80px -24px rgba(11,18,48,.55); }
+/* The article with its table of variants needs more room than other dialogs */
+#dlg:has(#varwrap) { width: min(1240px, calc(100vw - 24px)); }
+#varwrap [data-vval] { width: 100%; }
+#varwrap .vtop > td:last-child { text-align: right; white-space: nowrap; }
+@media (min-width: 601px) { #dlg:has(#varwrap) #dlgBody > .form { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+/* Too narrow for the columns: the fields of a variant below each other, with their names */
+@media (max-width: 800px) {
+  #varwrap thead { display: none; }
+  #varwrap table, #varwrap tbody, #varwrap tr, #varwrap td { display: block; }
+  #varwrap .vtop { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 10px; padding: 12px 0 8px; }
+  #varwrap .vtop > td { padding: 0; } #varwrap .vtop > td:has([data-vval]) { flex: 1 1 100%; } #varwrap .vtop > td:last-child { margin-left: auto; }
+  #varwrap .vtop > td[data-label]::before { content: attr(data-label); display: block; margin-bottom: 4px; font-size: 12px; color: var(--muted); }
+  #varwrap [data-vprint] { padding: 0 0 12px; } #varwrap [data-vprint] > div { max-width: none; }
+}
 dialog::backdrop { background: rgba(11,18,48,.36); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
 dialog .dh { padding: 16px 22px; border-bottom: 1px solid var(--line); font-weight: 700; font-size: 18px; letter-spacing: -.02em; }
 dialog .db { padding: 20px 22px; }
@@ -4990,11 +5004,11 @@ async function productDialog(pr, preset, ebayOn = true, etsyOn = false, files = 
   const renderVars = () => {
     const at = vattrs().length ? vattrs() : ["Variante"];
     $("#varwrap").innerHTML = vrows.length ? `<table class="nostack"><thead><tr>${at.map((a) => `<th>${esc(a)}</th>`).join("")}<th>Preis (€)</th><th>Auf Lager</th><th>Bild</th><th></th></tr></thead><tbody>
-      ${vrows.map((x, i) => `<tr data-vrow="${i}" class="vtop">${at.map((a, k) => `<td><input data-vval="${k}" value="${esc(x.values[k] || "")}" placeholder="z. B. ${k === countAttr() ? "1 Stück" : k ? "M" : "Rot"}" style="${k === countAttr() ? "width:96px" : "min-width:90px"}" required></td>`).join("")}
-        <td><input type="number" data-vprice step="0.01" min="0" value="${x.price === "" ? "" : +(+x.price).toFixed(2)}" placeholder="${(x.base ? varRowPrice({ ...x, price: "" }) : +f.elements.p.value || 0).toFixed(2)}" style="width:90px"></td>
-        <td><input type="number" data-vstock step="1" min="0" value="${x.base ? setStock(x) : x.stock || 0}" ${x.base ? `disabled title="So viele Sets ergibt der Bestand von ${esc(varLabel(x.base))}"` : ""} style="width:70px"></td>
-        <td><select data-vimg style="max-width:150px">${picOptions(x)}</select></td>
-        <td style="white-space:nowrap">${i ? `<button type="button" class="ghost icon" data-vup="${i}" title="Nach oben">↑</button>` : ""}<button type="button" class="ghost danger icon" data-vdel="${i}" title="Variante entfernen">×</button></td></tr><tr><td colspan="${at.length + 4}" data-vprint="${i}" style="border-top:0;padding-top:0"></td></tr>`).join("")}</tbody></table>` : "";
+      ${vrows.map((x, i) => `<tr data-vrow="${i}" class="vtop">${at.map((a, k) => `<td data-label="${esc(a)}"><input data-vval="${k}" value="${esc(x.values[k] || "")}" placeholder="z. B. ${k === countAttr() ? "1 Stück" : k ? "M" : "Rot"}" style="${k === countAttr() ? "width:96px" : "min-width:90px"}" required></td>`).join("")}
+        <td data-label="Preis (€)"><input type="number" data-vprice step="0.01" min="0" value="${x.price === "" ? "" : +(+x.price).toFixed(2)}" placeholder="${(x.base ? varRowPrice({ ...x, price: "" }) : +f.elements.p.value || 0).toFixed(2)}" style="width:90px"></td>
+        <td data-label="Auf Lager"><input type="number" data-vstock step="1" min="0" value="${x.base ? setStock(x) : x.stock || 0}" ${x.base ? `disabled title="So viele Sets ergibt der Bestand von ${esc(varLabel(x.base))}"` : ""} style="width:70px"></td>
+        <td data-label="Bild"><select data-vimg style="max-width:150px">${picOptions(x)}</select></td>
+        <td>${i ? `<button type="button" class="ghost icon" data-vup="${i}" title="Nach oben">↑</button>` : ""}<button type="button" class="ghost danger icon" data-vdel="${i}" title="Variante entfernen">×</button></td></tr><tr><td colspan="${at.length + 4}" data-vprint="${i}" style="border-top:0;padding-top:0"></td></tr>`).join("")}</tbody></table>` : "";
     const k = countAttr();
     $("#setapartbox").hidden = !vrows.some((x) => x.base) || (k >= 0 && vattrs().length < 2) || (k < 0 && vattrs().length > 4);
     $("#setapart").checked = k >= 0;
